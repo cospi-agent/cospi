@@ -1,0 +1,7 @@
+{
+  "_说明": "OAuth2 资源服务器(§33.1):只验签不发 token。HS256 用 secret;RS256 改用 public_key_pem(公钥 PEM 字符串)。auto_project_person=false 时未认领 sub 只降权不建人。",
+  "secret": "REPLACE-WITH-IDP-SHARED-SECRET",
+  "issuer": "https://idp.example.com",
+  "audience": "mastrapi",
+  "auto_project_person": false
+}

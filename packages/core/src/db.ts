@@ -69,6 +69,20 @@ export function migrate(db: DatabaseSync): void {
   CREATE TABLE IF NOT EXISTS exec_health (
     executor TEXT PRIMARY KEY, last_seen TEXT NOT NULL
   );
+  -- M14 身份基座(§33.2):委托人 + 多对一身份映射 + 一次性认领码。
+  CREATE TABLE IF NOT EXISTS person (
+    id TEXT PRIMARY KEY, display TEXT, role TEXT NOT NULL DEFAULT 'user', created_ts TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS identity (
+    provider TEXT NOT NULL, external_id TEXT NOT NULL, person_id TEXT,
+    note TEXT, claimed_ts TEXT, revoked_ts TEXT,
+    PRIMARY KEY (provider, external_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_identity_person ON identity(person_id);
+  CREATE TABLE IF NOT EXISTS claim_code (
+    code TEXT PRIMARY KEY, provider TEXT NOT NULL, external_id TEXT NOT NULL,
+    created_ts TEXT NOT NULL, expires_ts TEXT NOT NULL, used_ts TEXT
+  );
   `);
   // 旧库加列:CREATE IF NOT EXISTS 不补新字段,PRAGMA 探测后补。
   const cols = db.prepare("PRAGMA table_info(ticket)").all() as unknown as { name: string }[];
@@ -91,4 +105,6 @@ export function migrate(db: DatabaseSync): void {
   if (!lcols.some((c) => c.name === "basis")) {
     db.exec("ALTER TABLE usage_ledger ADD COLUMN basis TEXT NOT NULL DEFAULT 'settled'");
   }
+  // M14:票面委托人(未映射=null,降权语义由呈现/检索侧执法)。
+  if (!cols.some((c) => c.name === "person")) db.exec("ALTER TABLE ticket ADD COLUMN person TEXT");
 }

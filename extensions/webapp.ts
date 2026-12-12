@@ -28,6 +28,10 @@ export default function setup(api: ExtApi, config: WebappConfig): void {
     send: async (target, text) => {
       pub(target, { kind: "message", text });
     },
+    // 会话即身份源(§33.4):面板 session → webapp provider;person 映射归中心 identity 表。
+    resolveSender: (e) => ({ provider: "webapp", external_id: e.target }),
+    resolveTarget: (t) => ({ kind: "dm", id: t }),
+    capabilities: ["dm"],
   });
 
   const json = (res: ServerResponse, status: number, obj: Record<string, unknown>): true => {

@@ -110,11 +110,15 @@ export interface ExtApi {
    * pushes inbound messages into Router chat and answers back through `send`. The plugin
    * owns its own lifecycle: connect during setup, teardown via onStop.
    */
-  channel(def: { name: string; send(target: string, text: string): Promise<void> }): (e: {
-    target: string;
-    user: string;
-    text: string;
-  }) => Promise<void>;
+  channel(def: {
+    name: string;
+    send(target: string, text: string): Promise<void>;
+    /** 无状态翻译(§33.4):入站事件 → 渠道身份;映射归中心 identity 表。返回 null=本事件无人称(系统消息)。 */
+    resolveSender?(e: { target: string; user: string; text: string; raw?: unknown }): { provider: string; external_id: string } | null;
+    /** target 形态翻译:dm=私聊、group=群(输出侧隔离 33.5 的输入)。 */
+    resolveTarget?(target: string): { kind: "dm" | "group"; id: string };
+    capabilities?: ("dm" | "group" | "media")[];
+  }): (e: { target: string; user: string; text: string; raw?: unknown }) => Promise<void>;
   /** permission "exec". Register a worker-type remote-compute provider (consumed as Router remote_exec). */
   exec(provider: ExecProvider): void;
   /**
@@ -152,7 +156,7 @@ interface ExtEntry {
  */
 export interface ExtChannelBus {
   register(adapter: { name: string; send(target: string, text: string): Promise<void> }): void;
-  ingest(adapterName: string, target: string, user: string, text: string): Promise<void>;
+  ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
 }
 
 /** setTimeout caps at ~24.8d; re-arm chained for longer intervals. */
@@ -339,7 +343,7 @@ export class ExtensionHost {
         const bus = host.channels;
         if (!bus) throw new Error(`ext ${name}: channel bus unavailable (daemon bug)`);
         bus.register(def);
-        return (e) => bus.ingest(def.name, e.target, e.user, e.text);
+        return (e) => bus.ingest(def.name, e.target, e.user, e.text, def.resolveSender ? def.resolveSender(e) ?? undefined : undefined);
       },
       exec(provider) {
         if (!granted.has("exec")) deny("exec");

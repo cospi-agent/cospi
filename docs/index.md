@@ -17,6 +17,7 @@
 | **三档算力** | L0 宿主直跑；L1 quicksand VM（真 Alpine 内核，9p 回传产物，**4 并发单工单 5.2s**、成本 ~0.001 元）；Cloudflare Workers 远程算力（`remote_exec` 工具，Code Mode 无 eval） | `submit --sandbox`、`remote_exec` |
 | **执行体接入（M11/M13）** | 拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）；caps 硬闸 fail-closed；租约过期回收/`attempt++`/3 次弃单/迟到 report 409 留痕；两本账 `settled` vs `reported_external` 分列；名册硬闸：`owner` 归属（`forbidden`）+ `stale_after_s` 健康降级；**human 执行体** `submit --exec human`（waiting_human→自由回执即交付，超时不代答 failed 升级） | CLI `submit --exec external\|human`、`executors.example.json`、`tools/external-agent-demo.mjs` |
 | **排障链 P0（M12）** | `decideNext` 宿主纯函数判四停止条件（预算≥顶/收口/置信转人），台账权威计数不信模型自报；票级硬顶网关预检 429；证据链铁律（无 evidence 的 claim 写库处机械降级）；人回合候选反问/回执/超时 assumed | CLI `triage decide\|report\|ask\|reply`、面板候选按钮 |
+| **身份基座（M14）** | identity↔person 多对一 + 一次性认领码 + 解绑留痕；OAuth2 纯资源服务器（HS256/RS256 验签，未认人降权可对话无委托人）；渠道契约 `resolveSender/resolveTarget`（翻译归插件、映射归中心）；票面 `person`；身份管理 admin 专属 | CLI `identity list\|issue\|bind\|revoke`、`oauth.example.json` |
 | **多 agent 代码协调** | `repo add` 托管仓库 → 绑仓工单自动 `mastrapi/<ticket>` worktree（session/.agentdir 永不入库）；集成双通道：git-only stack 或 GitButler `but merge` 逐条 land | CLI `repo`/`integrate [--but] [--push]` |
 | **托管仓库 + wiki** | deepwiki 插件 = cron + git 原语拼出：定期 clone/pull → wiki 生成派单 → FTS5 检索（`wiki_search`），**Router 盘点注入**（"有哪些项目"零 token 零工具直答） | CLI `wiki`、面板 wiki 页、`wiki_search` 工具 |
 | **会话版本管理** | agent-git 归档插件：worker 会话 JSONL 树按工单入归档仓 | `extensions/archive.ts` |
@@ -28,7 +29,7 @@
 | **长跑治理** | 终态工单会话目录按 `MASTRAPI_GC_DAYS`（默认 30）回收（产物保留）；L1 起 VM 前内存预检，不足排队不 OOM | `tools/gc-mem-test.mjs` |
 | **质量回归** | Router 会话折叠（纪要+最近 12 条，零模型成本、prompt 硬上界）+ eval 集：假 gw 脚本化 4 场景守决策形态（派单/澄清/远程算力/盘点直答） | `tools/router-fold-test.mjs`、`tools/router-eval-test.mjs` |
 | **主动性（M8）** | Trigger 事件队列 + 两级过滤（规则 ignore 零模型调用 → 廉价模型 YES/NO → Router 复核）+ Watchdog（session mtime 进展证据，停顿免过滤直审）；`triage.json` 声明式配置 | `tools/trigger-test.mjs`、`triage.example.json` |
-| **工程质量** | CI 双 job：typecheck + 17 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
+| **工程质量** | CI 双 job：typecheck + 18 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
 
 ## 未做（明示）
 

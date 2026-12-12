@@ -34,6 +34,7 @@ export function createRouterTools(
   channel: string,
   audit: ToolAuditEntry[],
   execs?: ExecToolBus,
+  person?: string,
 ): Record<string, any> {
   const submitTask = createTool({
     id: "submit_task",
@@ -44,7 +45,7 @@ export function createRouterTools(
       alias: z.string().optional().describe("Optional model alias override (e.g. scout/cheap); default worker"),
     }),
     execute: async ({ text, alias }) => {
-      const r = engine.submit({ text, user, channel, alias });
+      const r = engine.submit({ text, user, channel, alias, person });
       const result = { ticket_id: r.ticketId, assignment_id: r.assignmentId, status: "queued" };
       audit.push({ tool: "submit_task", args: { text, alias }, result });
       return result;

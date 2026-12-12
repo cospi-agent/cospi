@@ -23,6 +23,8 @@ export interface ChatContext {
   session: string;
   user: string;
   channel: string;
+  /** M14 委托人(identity 表解析命中时才有;派生票落 ticket.person)。 */
+  person?: string;
 }
 
 export interface ChatReply {
@@ -89,7 +91,7 @@ export class Router {
       name: "mastrapi-router",
       instructions: (this.opts.execs && this.opts.execs.list().length > 0 ? INSTRUCTIONS + EXEC_RULES : INSTRUCTIONS) + inventory,
       model: provider(alias),
-      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs),
+      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs, ctx.person),
     });
     const messages: ModelMessage[] = [
       ...foldHistory(this.store.history(ctx.session, this.opts.historyLimit ?? 60), 12),

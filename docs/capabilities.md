@@ -27,6 +27,19 @@
 | 名册硬闸（M13） | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
 | human 执行体（M13） | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
 
+### 身份基座（M14，设计单 03 第一刀）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| identity↔person | 多对一身份表（`feishu:ou_x`/`github:uid`/`oauth:sub`/`qq:openid`/`webapp:session` → 同一委托人）；解析 fail-closed（未映射/已解绑=null）；解绑置 `revoked_ts` 不删行 | `identity-test.mjs` L2 |
+| 认领流程 | 未知身份入 pending → admin 发一次性码（10 分钟、重发废旧）→ `identity bind <code> <person>` 绑定（person 自动建，id 白名单拦注入）→ `identity.claim` 留痕 | 同上（全周期 8 断言） |
+| OAuth2 资源服务器 | `oauth.json`（HS256 secret 或 RS256 公钥 PEM + issuer/aud）；只验签不发 token；alg=none 拒、**验不过不回落票面**；闸三源=共享票→具名票→JWT | `identity-test.mjs` L1 全分支 |
+| 未认人降权 | 已验签未认领 → `oauth:<sub>` chat 级：可对话、票无委托人、admin 面全关；`auto_project_person` 默认 false（先认证后认人） | 同上（真闸 http 断言） |
+| 渠道身份翻译 | `api.channel` 扩 `resolveSender/resolveTarget/capabilities`：插件只做无状态翻译，映射归中心；webapp=session、qqbot=`user_openid`（c2c/群同人）；命中映射才顶替 IM 自报 user（票面/OAuth 验证身份优先） | `qqbot-mock`/`webapp-channel` + 活体 |
+| 票面委托人 | `ticket.person` 列；chat/submit 带 `identity` 即解析落票；`show` 呈现；`/v1/admin/identity` list/issue/bind/revoke=admin/legacy 专属 | 活体：认人前 null→认人后 alice |
+
+> 身份边界（M14）：认证与登记已齐，**隔离面在 M15**——wiki `acl` 检索期过滤与跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤。owner 硬闸（M13）现按 `@` 前段 person 匹配，identity 表就绪后可切 person id 直连。
+
 ### 排障链 P0（M12，设计单 06）
 
 | 能力 | 说明 | 证据 |

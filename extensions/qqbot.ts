@@ -62,6 +62,16 @@ export default function setup(api: ExtApi, config: QqbotConfig): void {
 
   const ingest = api.channel({
     name: "qqbot",
+    // openid 是 QQ 唯一人称(c2c/群同一人);翻译结果交中心映射,昵称只做展示归 user 字段。
+    resolveSender: (e) => {
+      const openid = String((e.raw as { openid?: unknown } | undefined)?.openid ?? "");
+      return openid ? { provider: "qq", external_id: openid } : null;
+    },
+    resolveTarget: (t) => {
+      const at = t.indexOf(":");
+      return { kind: t.slice(0, at) === "group" ? "group" : "dm", id: t.slice(at + 1) };
+    },
+    capabilities: ["dm", "group"],
     async send(target, text) {
       const at = target.indexOf(":");
       if (at <= 0) throw new Error(`qqbot: bad target "${target}" (want c2c:<openid>|group:<gid>)`);
@@ -183,7 +193,7 @@ export default function setup(api: ExtApi, config: QqbotConfig): void {
     lastInbound.set(target, { msgId: String(d?.id ?? ""), at: Date.now() });
     msgSeq.delete(target); // 新被动上下文
     const user = config.users?.[openid] ?? config.default_user ?? "qq-user";
-    await ingest({ target, user, text }).catch((e) => console.error("qqbot ingest:", e));
+    await ingest({ target, user, text, raw: { openid } }).catch((e) => console.error("qqbot ingest:", e));
   }
 
   connect();

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { openDb } from "./db.ts";
 import { WikiIndex } from "./wiki.ts";
@@ -34,6 +34,8 @@ export interface SubmitInput {
   /** 票级硬顶(M12):网关预检执法,超限 429——不能只靠模型自觉收口。 */
   maxCalls?: number;
   maxTokens?: number;
+  /** M14 委托人(identity 表解析后的 person id;未映射=调用方不传,票面 null)。 */
+  person?: string;
 }
 
 export interface LedgerRecord {
@@ -83,6 +85,7 @@ export interface TicketRow {
   budget_tokens: number | null;
   report_json: string | null;
   human: string | null;
+  person: string | null;
 }
 
 export interface AssignmentRow {
@@ -217,11 +220,11 @@ export class Engine {
     try {
       this.db.prepare("INSERT INTO trigger_msg(id,ts,source,channel,sender,text) VALUES(?,?,?,?,?,?)")
         .run(triggerId, now(), channel, channel, user, input.text);
-      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens,person)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0",
           input.repo ?? null, input.execHint ?? null, input.caps?.length ? JSON.stringify(input.caps) : null,
-          input.kind ?? null, input.maxCalls ?? null, input.maxTokens ?? null);
+          input.kind ?? null, input.maxCalls ?? null, input.maxTokens ?? null, input.person ?? null);
       this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, "open", now(), null);
       if (!noLocalWorker) {
         this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");
@@ -257,7 +260,7 @@ export class Engine {
       this.emit("human.requested", `ticket:${ticketId}`, { executor: "human", seq: stack.length });
     }
     this.emit("trigger.received", `trigger:${triggerId}`, { user, channel, ticketId });
-    this.emit("ticket.created", `ticket:${ticketId}`, { alias, user, channel, exec: external ? "external" : humanExec ? "human" : "local" });
+    this.emit("ticket.created", `ticket:${ticketId}`, { alias, user, channel, exec: external ? "external" : humanExec ? "human" : "local", person: input.person ?? null });
     return { ticketId, triggerId, assignmentId };
   }
 
@@ -823,6 +826,110 @@ export class Engine {
       n++;
     }
     return n;
+  }
+
+  // ------- 身份基座(M14,§33.2):identity ↔ person 多对一;认领=一次性 code,解绑=revoked -------
+
+  /** person id 白名单:入库前必过(auto-project 的 sub 也要 sanitize)。 */
+  static readonly PERSON_ID_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+  /** 渠道入站登记:未知身份落账(可见性降权归检索/呈现侧),返回是否新身份。 */
+  identityNote(provider: string, externalId: string, note?: string): boolean {
+    const r = this.db.prepare("INSERT OR IGNORE INTO identity(provider,external_id,note) VALUES(?,?,?)")
+      .run(provider, externalId, note ?? null);
+    return Number(r.changes) > 0;
+  }
+
+  /** 有效映射 → person id;未映射/已解绑一律 null(fail-closed,不做模糊匹配)。 */
+  resolvePerson(provider: string, externalId: string): string | null {
+    const row = typed<{ person_id: string | null }>(
+      this.db.prepare("SELECT person_id FROM identity WHERE provider=? AND external_id=? AND revoked_ts IS NULL"),
+      provider, externalId);
+    return row?.person_id ?? null;
+  }
+
+  pendingIdentities(): { provider: string; external_id: string; note: string | null }[] {
+    return typedAll<{ provider: string; external_id: string; note: string | null }>(this.db.prepare(
+      "SELECT provider,external_id,note FROM identity WHERE person_id IS NULL AND revoked_ts IS NULL ORDER BY rowid DESC LIMIT 200"));
+  }
+
+  identities(): { provider: string; external_id: string; person_id: string | null; claimed_ts: string | null; revoked_ts: string | null }[] {
+    return typedAll<{ provider: string; external_id: string; person_id: string | null; claimed_ts: string | null; revoked_ts: string | null }>(this.db.prepare("SELECT provider,external_id,person_id,claimed_ts,revoked_ts FROM identity ORDER BY provider,external_id"));
+  }
+
+  persons(): { id: string; display: string | null; role: string }[] {
+    return typedAll<{ id: string; display: string | null; role: string }>(this.db.prepare("SELECT id,display,role FROM person ORDER BY id"));
+  }
+
+  ensurePerson(id: string, display?: string, role = "user"): { ok: boolean; error?: string } {
+    if (!Engine.PERSON_ID_RE.test(id)) return { ok: false, error: `person id 不合白名单(小写字母开头,[a-z0-9._-],≤32):${id}` };
+    this.db.prepare("INSERT OR IGNORE INTO person(id,display,role,created_ts) VALUES(?,?,?,?)").run(id, display ?? id, role, now());
+    return { ok: true };
+  }
+
+  /** 认领码:一次性、10 分钟;重发即废旧码——同一身份同时至多一个有效码。 */
+  claimIssue(provider: string, externalId: string): { code: string; expiresTs: string } {
+    this.db.prepare("DELETE FROM claim_code WHERE provider=? AND external_id=? AND used_ts IS NULL").run(provider, externalId);
+    const code = randomBytes(4).toString("hex").toUpperCase();
+    const expiresTs = new Date(Date.now() + 10 * 60_000).toISOString();
+    this.db.prepare("INSERT INTO claim_code(code,provider,external_id,created_ts,expires_ts) VALUES(?,?,?,?,?)")
+      .run(code, provider, externalId, now(), expiresTs);
+    this.emit("identity.claim_issued", `identity:${provider}:${externalId}`, { expires: expiresTs });
+    return { code, expiresTs };
+  }
+
+  /** 绑码:验码(未用过+未过期)→ person 自动建立 → 绑定 + `identity.claim` 留痕。 */
+  claimBind(code: string, personId: string): { ok: boolean; error?: string } {
+    if (!Engine.PERSON_ID_RE.test(personId)) return { ok: false, error: `person id 不合白名单:${personId}` };
+    const row = typed<{ provider: string; external_id: string; expires_ts: string; used_ts: string | null }>(
+      this.db.prepare("SELECT provider,external_id,expires_ts,used_ts FROM claim_code WHERE code=?"), code.trim().toUpperCase());
+    if (!row) return { ok: false, error: "认领码不存在" };
+    if (row.used_ts) return { ok: false, error: "认领码已使用(一次性)" };
+    if (row.expires_ts < now()) return { ok: false, error: "认领码已过期,请重新生成" };
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("INSERT OR IGNORE INTO person(id,display,role,created_ts) VALUES(?,?,?,?)").run(personId, personId, "user", now());
+      this.db.prepare("INSERT OR IGNORE INTO identity(provider,external_id) VALUES(?,?)").run(row.provider, row.external_id);
+      this.db.prepare("UPDATE identity SET person_id=?, claimed_ts=?, revoked_ts=NULL WHERE provider=? AND external_id=?")
+        .run(personId, now(), row.provider, row.external_id);
+      this.db.prepare("UPDATE claim_code SET used_ts=? WHERE code=?").run(now(), code.trim().toUpperCase());
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+    this.emit("identity.claim", `identity:${row.provider}:${row.external_id}`, { person: personId });
+    return { ok: true };
+  }
+
+  /** 解绑:置 revoked_ts 不删行(审计可溯),事件留痕。 */
+  revokeIdentity(provider: string, externalId: string): { ok: boolean; error?: string } {
+    const r = this.db.prepare("UPDATE identity SET person_id=NULL, revoked_ts=? WHERE provider=? AND external_id=? AND person_id IS NOT NULL")
+      .run(now(), provider, externalId);
+    if (Number(r.changes) === 0) return { ok: false, error: "该身份本就未绑定" };
+    this.emit("identity.revoke", `identity:${provider}:${externalId}`, {});
+    return { ok: true };
+  }
+
+  /**
+   * OAuth sub → Principal 身份(auto-project 仅在调用方明确允许时发生)。
+   * 命中映射 → person(角色 admin→admin 否则 chat);未命中且允许自动建 → `oid-<sha1前8>` sanitize 建 person;
+   * 都不满足 → null(由闸回落为 `oauth:<sub>` 降权身份,不拒绝对话但无委托人)。
+   */
+  oauthPerson(sub: string, autoProject: boolean): { user: string; scope: "chat" | "admin" } | null {
+    const mapped = this.resolvePerson("oauth", sub);
+    if (mapped) {
+      const p = typed<{ role: string }>(this.db.prepare("SELECT role FROM person WHERE id=?"), mapped);
+      return { user: mapped, scope: p?.role === "admin" ? "admin" : "chat" };
+    }
+    if (!autoProject) return null;
+    const slug = sub.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24);
+    const pid = (`oid-${slug}-${createHash("sha1").update(sub).digest("hex").slice(0, 8)}`).slice(0, 32);
+    this.db.prepare("INSERT OR IGNORE INTO person(id,display,role,created_ts) VALUES(?,?,?,?)").run(pid, sub, "user", now());
+    this.db.prepare("INSERT INTO identity(provider,external_id,person_id,claimed_ts,note) VALUES('oauth',?,?,?,?) ON CONFLICT(provider,external_id) DO NOTHING")
+      .run(sub, pid, now(), "oauth auto-project");
+    this.emit("identity.auto", "identity:oauth:" + sub, { person: pid });
+    return { user: pid, scope: "chat" };
   }
 
   // ------- read views -------

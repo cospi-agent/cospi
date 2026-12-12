@@ -5,12 +5,16 @@ import type { TicketRow } from "@mastrapi/core";
 export interface ChannelAdapter {
   readonly name: string;
   send(target: string, text: string): Promise<void>;
+  /** 无状态身份翻译(§33.4);映射归中心,插件只翻译。 */
+  resolveSender?(e: unknown): { provider: string; external_id: string } | null;
+  resolveTarget?(target: string): { kind: "dm" | "group"; id: string };
+  capabilities?: ("dm" | "group" | "media")[];
 }
 
 /** Kernel-facing surface ExtensionHost needs — ChannelManager satisfies it structurally. */
 export interface ChannelBus {
   register(adapter: ChannelAdapter): void;
-  ingest(adapterName: string, target: string, user: string, text: string): Promise<void>;
+  ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
 }
 
 /**
@@ -35,8 +39,8 @@ export class ChannelManager implements ChannelBus {
     this.adapters.set(adapter.name, adapter);
   }
 
-  /** Inbound IM message -> Router chat -> answer back to the same chat. */
-  async ingest(adapterName: string, target: string, user: string, text: string): Promise<void> {
+  /** Inbound IM message -> Router chat -> answer back to the same chat. identity=插件 resolveSender 的翻译结果。 */
+  async ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void> {
     const adapter = this.adapters.get(adapterName);
     if (!adapter) return;
     const channel = `${adapterName}:${target}`;
@@ -45,7 +49,7 @@ export class ChannelManager implements ChannelBus {
       const res = await fetch(`${this.baseUrl}/chat`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ message: text, session: channel, user, channel }),
+        body: JSON.stringify({ message: text, session: channel, user, channel, ...(identity ? { identity } : {}) }),
       });
       const data = (await res.json()) as { reply?: string; error?: string | { message?: string } };
       const errText = typeof data.error === "string" ? data.error : data.error ? JSON.stringify(data.error) : undefined;

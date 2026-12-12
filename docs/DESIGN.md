@@ -822,3 +822,15 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **human 执行体**：`submit --exec human` 不建派遣、不启 worker，提交即挂开放人回合（`options:null`=自由文本）转 `waiting_human`。自由回执即交付→`ended`+report（零模型成本，动作本体归人）。**超时语义与候选反问相反**：候选反问超时按默认继续（assumed），人执行票超时**不代答**→`failed` 升级——"假设人已做完"是审计事故源。`replyHuman` 加 stage 闸：非 waiting_human 一律拒，收口票不可重复回执。
 - 面板人回合渲染从 `kind=triage` 门内提出为独立块：候选按钮（M12）与自由回执框（M13）并存，回执统一 `/v1/triage/reply`。
 - 剩余挂账：owner↔identity/person（03 单）；人回合到 IM 的推送通知归渠道插件。
+
+## 41. M14 身份基座：identity↔person、认领码、OAuth 资源服务器、渠道身份翻译（2026-12-12 落地）
+
+设计单 03 的实现第一刀（隔离面 ACL/输出侧留 M15）。
+
+- **表**：`person(id,display,role)`、`identity(provider,external_id,person_id,claimed_ts,revoked_ts)` 多对一、`claim_code`（一次性、10 分钟、重发废旧）。解绑置 `revoked_ts` 不删行；解析一律 fail-closed（未映射/已解绑=null，无模糊匹配）。
+- **person id 白名单** `/^[a-z0-9][a-z0-9._-]{0,31}$/`：auto-project 的 sub 先 sanitize 再拼 `oid-<slug>-<sha1₈>`，注入面在入库前掐死。
+- **OAuth 只做认证（§33.1）**：`verifyJwt`（HS256/RS256，exp/nbf 60s 容差，iss/aud 可选，alg=none 与未列算法拒）；闸内三源顺序=共享票→具名票→JWT，**像 JWT 但验不过不回落票面**。sub→person 交中心 `oauthPerson`；未认人 → `oauth:<sub>` chat 级——已验签未认人：可对话、无委托人、面板 admin 面全关。`auto_project_person` 默认 false：先认证后认人。
+- **渠道契约扩展（§33.4）**：`api.channel` 加 `resolveSender/resolveTarget/capabilities`，插件只做无状态翻译，映射归中心。webapp：session→`webapp`；qqbot：`author.user_openid`→`qq`（c2c/群同一人）+ target→dm/group。身份翻译结果经 ChannelManager 透传 `/v1/chat|/admin/submit`，未知身份 `identityNote` 落账进 pending；命中映射才 person 顶替 IM 自报 user（票面/OAuth 已验证身份优先级更高）。
+- **票面 person**：`ticket.person` 列；`/v1/admin/identity`（list/issue/bind/revoke）admin/legacy 专属——chat/降权票连认领码都发不了。CLI `mastrapi identity <list|issue|bind|revoke>`。
+- 验收 `tools/identity-test.mjs`（CI）：L1 验签全分支（错密钥/过期/none/无sub/iss/改payload/RS256 不回落 HS）；L2 认领码全周期、解绑留痕、票面 person、闸上未认人降权与 admin 角色升级。
+- **M15 剩余**：wiki acl 检索期过滤+跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤、人回合 IM 推送。

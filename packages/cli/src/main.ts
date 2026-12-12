@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Engine, decideNext, principalOf, type TicketRow } from "@mastrapi/core";
-import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type PrincipalDef } from "@mastrapi/modelgw";
+import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@mastrapi/modelgw";
 import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
 import { Router, Triage } from "@mastrapi/router";
@@ -89,9 +89,21 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       return true;
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+    let user = verifiedUser(req) ?? str(raw.user) ?? "local";
+    let person: string | undefined;
+    const ident = raw.identity as { provider?: unknown; external_id?: unknown } | undefined;
+    if (typeof ident?.provider === "string" && typeof ident?.external_id === "string") {
+      // §33.4 翻译归插件、映射归中心:未知身份先落账(降权),命中映射才换 person。
+      engine.identityNote(ident.provider, ident.external_id, "chat");
+      const pid = engine.resolvePerson(ident.provider, ident.external_id);
+      if (pid) {
+        person = pid;
+        if (!verifiedUser(req)) user = pid; // 票面/OAuth 已验证身份优先;IM 自报 user 由 person 顶替
+      }
+    }
     try {
       const r = await router.chat(
-        { session: str(raw.session) ?? "default", user: verifiedUser(req) ?? str(raw.user) ?? "local", channel: str(raw.channel) ?? "chat" },
+        { session: str(raw.session) ?? "default", user, channel: str(raw.channel) ?? "chat", person },
         message,
       );
       sendJson(res, 200, r);
@@ -114,6 +126,12 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       return true;
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+    let person: string | undefined;
+    const ident = raw.identity as { provider?: unknown; external_id?: unknown } | undefined;
+    if (typeof ident?.provider === "string" && typeof ident?.external_id === "string") {
+      engine.identityNote(ident.provider, ident.external_id, "submit");
+      person = engine.resolvePerson(ident.provider, ident.external_id) ?? undefined;
+    }
     const r = engine.submit({
       text, user: verifiedUser(req) ?? str(raw.user), channel: str(raw.channel), alias: str(raw.alias),
       envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),
@@ -122,8 +140,50 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       kind: raw.kind === "triage" ? "triage" : undefined,
       maxCalls: typeof raw.maxCalls === "number" && raw.maxCalls > 0 ? raw.maxCalls : undefined,
       maxTokens: typeof raw.maxTokens === "number" && raw.maxTokens > 0 ? raw.maxTokens : undefined,
+      person,
     });
     sendJson(res, 201, { ok: true, ...r });
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/admin/identity") {
+    // 身份管理=admin/legacy 专属(chat/降权票连认领码都发不了)。
+    const p = principalOf(req);
+    if (!(p && (p.scope === "admin" || p.legacy))) {
+      sendJson(res, 403, { error: "identity admin requires admin scope" });
+      return true;
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const str = (v: unknown): string => (typeof v === "string" ? v : "");
+    const op = str(raw.op);
+    if (op === "list") {
+      sendJson(res, 200, { ok: true, persons: engine.persons(), identities: engine.identities(), pending: engine.pendingIdentities() });
+      return true;
+    }
+    if (op === "issue") {
+      if (!str(raw.provider) || !str(raw.external_id)) {
+        sendJson(res, 400, { error: "provider/external_id required" });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, ...engine.claimIssue(str(raw.provider), str(raw.external_id)) });
+      return true;
+    }
+    if (op === "bind") {
+      const r = engine.claimBind(str(raw.code), str(raw.person));
+      sendJson(res, r.ok ? 200 : 400, r);
+      return true;
+    }
+    if (op === "revoke") {
+      const r = engine.revokeIdentity(str(raw.provider), str(raw.external_id));
+      sendJson(res, r.ok ? 200 : 400, r);
+      return true;
+    }
+    sendJson(res, 400, { error: `unknown op: ${op || "(empty)"}` });
     return true;
   }
   if (req.method === "POST" && url.pathname === "/v1/trigger") {
@@ -291,6 +351,15 @@ function loadPrincipals(stateDir: string): Record<string, PrincipalDef> {
   }
 }
 
+/** oauth.json(M14 资源服务器配置):缺省=不开 OAuth 面。每次现读,热改。 */
+function loadOauth(stateDir: string): OAuthConfig | undefined {
+  try {
+    return JSON.parse(readFileSync(join(stateDir, "oauth.json"), "utf8")) as OAuthConfig;
+  } catch {
+    return undefined;
+  }
+}
+
 function panelBudgets(engine: Engine, principals: () => Record<string, PrincipalDef>) {
   const rows: { user: string; used: number; hard: number | null; soft: number | null }[] = [];
   for (const def of Object.values(principals())) {
@@ -377,7 +446,10 @@ async function cmdStart(): Promise<void> {
     },
     dayCost: (u) => engine.dayCost(u),
     ticketOverBudget: (t) => engine.ticketOverBudget(t),
-    auth: makeAuthGate(process.env.MASTRAPI_TOKEN, principals),
+    auth: makeAuthGate(process.env.MASTRAPI_TOKEN, principals, {
+      config: () => loadOauth(stateDir),
+      identityOf: (sub, auto) => engine.oauthPerson(sub, auto),
+    }),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       panelRouter(req, res, url) || (await extHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url),
@@ -609,6 +681,40 @@ function cmdIntegrate(args: string[], flags: Record<string, string>): void {
   else console.log(`栈分支 ${r.stack} 就绪(本地)。--push 推远端;PR: gh pr create --base <主干> --head ${r.stack}`);
 }
 
+function cmdIdentity(args: string[]): void {
+  const engine = new Engine(stateDir);
+  const op = args[0];
+  try {
+    if (!op || op === "list") {
+      for (const p of engine.persons()) console.log(`person   ${p.id}  role=${p.role}  ${p.display ?? ""}`);
+      for (const i of engine.identities()) console.log(`identity ${i.provider}:${i.external_id} → ${i.person_id ?? "(未认领)"}${i.revoked_ts ? " [revoked]" : ""}`);
+      const pend = engine.pendingIdentities();
+      if (pend.length) console.log(`待认领 ${pend.length} 个:mastrapi identity issue <provider> <external_id> 发码`);
+    } else if (op === "issue") {
+      if (!args[1] || !args[2]) {
+        console.error("usage: mastrapi identity issue <provider> <external_id>");
+        process.exitCode = 1;
+        return;
+      }
+      const r = engine.claimIssue(args[1], args[2]);
+      console.log(`认领码 ${r.code}(一次性,至 ${r.expiresTs})→ 本人执行:mastrapi identity bind ${r.code} <person-id>`);
+    } else if (op === "bind") {
+      const r = engine.claimBind(args[1] ?? "", args[2] ?? "");
+      console.log(r.ok ? `已绑定 → person ${args[2]}` : `绑定失败:${r.error}`);
+      if (!r.ok) process.exitCode = 1;
+    } else if (op === "revoke") {
+      const r = engine.revokeIdentity(args[1] ?? "", args[2] ?? "");
+      console.log(r.ok ? "已解绑(revoked_at 留痕)" : `解绑失败:${r.error}`);
+      if (!r.ok) process.exitCode = 1;
+    } else {
+      console.error("usage: mastrapi identity <list|issue <provider> <ext>|bind <code> <person>|revoke <provider> <ext>>");
+      process.exitCode = 1;
+    }
+  } finally {
+    engine.db.close();
+  }
+}
+
 async function cmdCf(args: string[], flags: Record<string, string>): Promise<void> {
   const base = (flags.url ?? process.env.MASTRAPI_CF_URL ?? "").replace(/\/+$/, "");
   const token = flags.token ?? process.env.MASTRAPI_CF_TOKEN ?? "";
@@ -693,6 +799,7 @@ function cmdShow(id: string): void {
   console.log(`ticket   ${t.id}`);
   console.log(`title    ${t.title}`);
   console.log(`stage    ${t.stage}   alias ${t.model_alias}   user ${t.user}@${t.channel}`);
+  if (t.person) console.log(`person   ${t.person}`);
   if (t.exec_hint === "human") console.log("exec     human    人执行:面板人回合或 triage reply 回执即交付");
   else if (t.exec_hint === "external") {
     let caps: string[] = ["model.local"];
@@ -888,7 +995,10 @@ switch (cmd) {
   case "cf":
     await cmdCf(positional, flags);
     break;
+  case "identity":
+    cmdIdentity(positional);
+    break;
   default:
-    console.log("usage: mastrapi <start|stop|submit [--exec external|human] [--caps a,b]|chat|trigger|ls|show|usage|wiki|repo|integrate|cf health|status|get>");
+    console.log("usage: mastrapi <start|stop|submit [--exec external|human] [--caps a,b]|chat|trigger|ls|show|usage|wiki|repo|integrate|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
