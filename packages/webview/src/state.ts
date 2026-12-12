@@ -133,8 +133,12 @@ function isSameDay(iso: string, sinceMs: number): boolean {
   return Number.isFinite(t) && t >= sinceMs;
 }
 
-export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = []): PanelState {
-  const tickets: TicketRow[] = engine.listTickets();
+export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = [], scope?: { user: string; full: boolean }): PanelState {
+  const full = scope?.full ?? true;
+  // §33.6 泄漏面:chat/降权主体只见本人票;跨 user 聚合(用量/趋势/事件)对其关闭——panel/admin/legacy 全量。
+  const tickets: TicketRow[] = full
+    ? engine.listTickets()
+    : engine.listTickets().filter((t) => t.user === scope!.user || t.person === scope!.user);
   const listed = new Set(tickets.map((t) => t.id));
 
   const allDurations = engine.stageDurations();
@@ -189,7 +193,8 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     };
   });
 
-  const usageSummary = engine.usageSummary();
+  const usageSummary0 = engine.usageSummary();
+  const usageSummary = full ? usageSummary0 : usageSummary0.filter((g) => g.user === scope!.user);
   const today = startOfToday();
   let calls = 0;
   let tokensIn = 0;
@@ -204,18 +209,20 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     if (g.basis === "reported_external") costExternal += g.cost;
   }
 
-  const recentRows = engine.db
+  const recentRows = (engine.db
     .prepare("SELECT id, ts, type, subject, data FROM domain_events ORDER BY id DESC LIMIT 50")
-    .all() as unknown as RawEventRow[];
+    .all() as unknown as RawEventRow[]).filter((r) => full || (r.subject !== null && r.subject.startsWith("ticket:") && listed.has(r.subject.slice(7))));
 
   let detail: TicketDetail | undefined;
   if (ticketId !== undefined && ticketId !== "") {
     const show = engine.ticketShow(ticketId);
-    detail = { ...show, ticket: show.ticket ?? null };
+    const ownerOk = full || (show.ticket !== null && show.ticket !== undefined && (show.ticket.user === scope!.user || show.ticket.person === scope!.user));
+    if (show.ticket && ownerOk) detail = { ...show, ticket: show.ticket };
   }
 
   // 近 7 日(含今日)逐日成本;本地日界,与水位同一时间语义
-  const trend = engine.budgetTrend(new Date(today - 6 * 86_400_000).toISOString());
+  const trendAll = engine.budgetTrend(new Date(today - 6 * 86_400_000).toISOString());
+  const trend = full ? trendAll : trendAll.filter((r) => r.user === scope!.user);
 
   return {
     generated_ts: new Date().toISOString(),
@@ -234,11 +241,9 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     stageDurations,
     usageSummary,
     recentEvents: recentRows.reverse().map(toEvent),
-    triggers: engine
-      .listTriggers(20)
-      .map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })),
-    budgets,
+    budgets: full ? budgets : budgets.filter((b) => b.user === scope!.user),
     budgetTrend: trend,
+    ...(full ? { triggers: engine.listTriggers(20).map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })) } : { triggers: [] }),
     ...(detail ? { detail } : {}),
   };
 }

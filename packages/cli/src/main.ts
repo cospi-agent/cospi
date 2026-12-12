@@ -141,6 +141,7 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       maxCalls: typeof raw.maxCalls === "number" && raw.maxCalls > 0 ? raw.maxCalls : undefined,
       maxTokens: typeof raw.maxTokens === "number" && raw.maxTokens > 0 ? raw.maxTokens : undefined,
       person,
+      public: raw.public === true,
     });
     sendJson(res, 201, { ok: true, ...r });
     return true;
@@ -301,11 +302,20 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
   }
   if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
     const stage = url.searchParams.get("stage") ?? undefined;
-    sendJson(res, 200, { tickets: engine.listTickets(stage) });
+    const tp = principalOf(req);
+    const own = tp && tp.scope !== "admin" && tp.legacy !== true;
+    const rows = engine.listTickets(stage);
+    sendJson(res, 200, { tickets: own ? rows.filter((t) => t.user === tp!.user || t.person === tp!.user) : rows });
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/admin/ticket") {
-    sendJson(res, 200, engine.ticketShow(url.searchParams.get("id") ?? ""));
+    const tp = principalOf(req);
+    const show = engine.ticketShow(url.searchParams.get("id") ?? "");
+    if (tp && tp.scope !== "admin" && tp.legacy !== true && show.ticket && show.ticket.user !== tp.user && show.ticket.person !== tp.user) {
+      sendJson(res, 404, { error: "no such ticket (for this principal)" });
+      return true;
+    }
+    sendJson(res, 200, show);
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/wiki/search") {
@@ -314,16 +324,26 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       sendJson(res, 400, { error: "q required" });
       return true;
     }
+    const wp = principalOf(req);
+    const wall = !!wp && (wp.scope === "admin" || wp.legacy === true);
     const repo = url.searchParams.get("repo") ?? undefined;
-    sendJson(res, 200, { query: q, hits: engine.wiki.search(q, { repo, limit: Number(url.searchParams.get("limit") ?? "20") }) });
+    sendJson(res, 200, { query: q, hits: engine.wiki.search(q, { repo, limit: Number(url.searchParams.get("limit") ?? "20"), person: wp?.user, all: wall }) });
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/wiki/tree") {
-    sendJson(res, 200, { repos: engine.wiki.tree() });
+    const wp = principalOf(req);
+    sendJson(res, 200, { repos: engine.wiki.tree({ person: wp?.user, all: !!wp && (wp.scope === "admin" || wp.legacy === true) }) });
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/wiki/page") {
-    const p = engine.wiki.page(url.searchParams.get("repo") ?? "", url.searchParams.get("path") ?? "");
+    const repo = url.searchParams.get("repo") ?? "";
+    const path = url.searchParams.get("path") ?? "";
+    const wp = principalOf(req);
+    if (!engine.wiki.viewable(repo, path, wp?.user, !!wp && (wp.scope === "admin" || wp.legacy === true))) {
+      sendJson(res, 403, { error: "acl: page not viewable by this principal" });
+      return true;
+    }
+    const p = engine.wiki.page(repo, path);
     if (!p) {
       sendJson(res, 404, { error: "page not found" });
       return true;
@@ -533,7 +553,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined }),
+    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -571,6 +591,31 @@ async function cmdTrigger(args: string[], flags: Record<string, string>): Promis
 }
 
 async function cmdWiki(query: string, flags: Record<string, string>): Promise<void> {
+  if (flags.acl !== undefined) {
+    // 页级 ACL 直改(engine 本地写,daemon 检索即时生效):--acl repo/path alice,bob | --acl repo/path public
+    const target = flags.acl;
+    const slash = target.indexOf("/");
+    const persons = query.trim();
+    if (slash <= 0 || (!persons && persons !== "public")) {
+      console.error("用法: mastrapi wiki --acl <repo>/<path.md> <person[,person]|public>");
+      process.exitCode = 1;
+      return;
+    }
+    const engine = new Engine(stateDir);
+    try {
+      const acl = persons === "public" ? ("public" as const) : persons.split(",").map((s) => s.trim()).filter(Boolean);
+      if (acl !== "public" && !acl.length) {
+        console.error("person 列表为空");
+        process.exitCode = 1;
+        return;
+      }
+      engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
+      console.log(`acl ${target} → ${acl === "public" ? "public" : acl.join(",")}`);
+    } finally {
+      engine.db.close();
+    }
+    return;
+  }
   const port = gwFilePort() ?? readGwPort();
   if (flags.page) {
     const slash = flags.page.indexOf("/");

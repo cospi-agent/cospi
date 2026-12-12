@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Engine } from "@mastrapi/core";
+import { principalOf } from "@mastrapi/core";
 import { openEventStream } from "./events.ts";
 import { PANEL_HTML } from "./page.ts";
 import { buildState } from "./state.ts";
@@ -27,6 +28,10 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     if (!isPanel && !isState && !isEvents && !isAudit) return false;
     if (req.method !== "GET" && req.method !== "HEAD") return false;
 
+    const p = principalOf(req);
+    const full = !p || p.scope === "admin" || p.legacy === true;
+    const scope = { user: p?.user ?? "local", full };
+
     if (isAudit) {
       // M10 审计包导出:一票全记录(原始行)。json=整包存档;jsonl=一行一记录流式喂 grep/jq
       const ticket = url.searchParams.get("ticket");
@@ -39,6 +44,12 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       if (!b.ticket) {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
+        return true;
+      }
+      // §33.6:非 admin/legacy 只许导出本人票(别人的审计包=整条执行史,不存在"看一眼")。
+      if (!full && b.ticket.user !== scope.user && b.ticket.person !== scope.user) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "audit of foreign ticket" }));
         return true;
       }
       if (url.searchParams.get("format") === "jsonl") {
@@ -70,7 +81,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       const ticket = url.searchParams.get("ticket") ?? undefined;
       let body: string;
       try {
-        body = JSON.stringify(buildState(engine, ticket, opts.budgets?.() ?? []));
+        body = JSON.stringify(buildState(engine, ticket, opts.budgets?.() ?? [], scope));
       } catch (err) {
         res.writeHead(500, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: String((err as Error)?.message ?? err) }));
@@ -82,6 +93,11 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     }
 
     if (path === "/panel/events") {
+      if (!full) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "live event stream requires panel scope" }));
+        return true;
+      }
       if (req.headers.accept !== undefined && !req.headers.accept.includes("text/event-stream")) {
         res.writeHead(406, { "content-type": "text/plain; charset=utf-8" });
         res.end("expected Accept: text/event-stream");

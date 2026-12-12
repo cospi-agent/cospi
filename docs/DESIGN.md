@@ -834,3 +834,14 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **票面 person**：`ticket.person` 列；`/v1/admin/identity`（list/issue/bind/revoke）admin/legacy 专属——chat/降权票连认领码都发不了。CLI `mastrapi identity <list|issue|bind|revoke>`。
 - 验收 `tools/identity-test.mjs`（CI）：L1 验签全分支（错密钥/过期/none/无sub/iss/改payload/RS256 不回落 HS）；L2 认领码全周期、解绑留痕、票面 person、闸上未认人降权与 admin 角色升级。
 - **M15 剩余**：wiki acl 检索期过滤+跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤、人回合 IM 推送。
+
+## 42. M15 隔离面：wiki ACL 检索期过滤、输出侧隔离、principal 收窄（2026-12-13 落地）
+
+设计单 03 第二刀——§33.5/§33.6 的实现收口。**泄漏面清单逐条对上负向用例**（`tools/acl-test.mjs`，活体 8 条负向）。
+
+- **检索期隔离**：`wiki_acl(repo,path,acl,source)` 旁表——无行=public（deepwiki 存量零变化，不做 per-person 索引复制）。`acl`="public" 或 person ids JSON；坏值 fail-closed 不可见。search/tree/page 三入口全过宿主谓词；FTS 命中被私有页占位的问题用 4×窗口后过滤解决（语料小）。`source` 列自 M15 起进 hit 标注（§35 外部源同表接入的准备）。
+- **输出侧隔离**：`ticket.visibility`（默认 `owner`，显式 `public` 才放开全文外发）。`ChannelManager.notify` 经 `resolveTarget.kind`：群+非 public → 只发一句状态摘要（`已完成;完整报告见面板`），全文留在面板；dm/私聊照旧全文。**group→发起人 DM 的全文投递未做**——需要 person→IM 目标登记（identity note 是原料），挂 M16。
+- **HTTP/面板收窄**（非 admin/legacy 一律本人）：`/panel/state` 票列表+详情+事件+用量+水位+trigger 六项过滤（buildState `scope` 参数）；`/panel/audit` 他人票 403；`/panel/events` 直接要求 panel scope；`/v1/admin/tickets|ticket` 过滤/404 语义（他人票=不存在，不证实存在性）；`/v1/wiki/search|tree|page` 过 ACL（page 403 fail-closed）。
+- **Router 侧**：`wiki_search` 工具带 principal person 进谓词；Router prompt 本就不注入他票（盘点=仓库元信息）——§33.6 该行以结构保证。
+- 泄漏面清单状态：archive 导出=宿主本地文件无 HTTP 出口（不适用）；L3 快照脱敏随 L3 基线一起做（未建成，无泄漏面）；其余六行全部绿负向用例。
+- CLI：`wiki --acl <repo>/<path> <persons|public>` 管 ACL；`submit --public` 显式放开外发。

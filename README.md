@@ -91,6 +91,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M12 排障链 P0（设计单 06）**：`decideNext` 宿主纯函数判四停止条件（预算≥顶/收口完成/置信转人/继续），`triage decide` CLI 的 calls/tokens 取台账权威值不信模型自报；票级硬顶 `--max-calls/--max-tokens` 网关预检 429（与 M9 同位）；`report_json` 证据链铁律（无 evidence 的 claim 写库处机械降级进 pending+`triage.demoted`）；人回合反问必须给候选、回执∈候选、超时 assumed、面板候选按钮。验收 `tools/triage-test.mjs`
 - [x] **M13 执行体硬闸 + human 执行体（02 单余量）**：名册 `owner` 归属硬闸（不符 `forbidden`、poll 不展示、不计覆盖）、`stale_after_s` 健康过期降级；`submit --exec human` 提交即 waiting_human，自由回执=交付收口（ended+report），**超时不代答**→failed 升级人处置；面板人回合渲染从 triage 门内提出（候选按钮+自由回执框）。验收 `tools/exec-test.mjs` §8/§9
 - [x] **M14 身份基座（03 单第一刀）**：`identity↔person` 多对一表 + 一次性认领码（10 分钟、重发废旧、解绑 revoked 留痕）+ person id 白名单；OAuth2 纯资源服务器 `verifyJwt`（HS256/RS256、alg=none 拒、验不过不回落票面；未认人=`oauth:<sub>` chat 级降权）；渠道契约扩 `resolveSender/resolveTarget/capabilities`（webapp→session、qqbot→openid 翻译，映射归中心，命中才顶替 IM 自报 user）；票面 `person` 列、`/v1/admin/identity` admin 专属、CLI `identity`。验收 `tools/identity-test.mjs`
+- [x] **M15 隔离面（03 单收口）**：wiki `wiki_acl` 旁表检索期过滤（无行=public、坏值 fail-closed，search/tree/page 同谓词，hit 带 source）；`ticket.visibility` 默认 owner——群票非 public 只发状态摘要全文留面板（`submit --public` 放开）；principal 收窄六件套（panel state 限本人、audit 他人 403、events 要 panel scope、admin/ticket 他人=404、wiki page 403、wiki_search 带 person）。验收 `tools/acl-test.mjs`（活体 8 条负向）
 - [ ] **M3c+** 更多渠道（Telegram 按裁定暂缓）、R2→沙箱输入面（暂无消费者）、面板端小模型（选配）、观察源插件按需拼装（群聊监控/CI 回调→trigger）、ModelQueue 优先级（交互抢占后台）——pi-in-VM 已随 L1 实现（VM 内即完整 pi agent）
 
 ## License

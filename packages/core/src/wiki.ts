@@ -8,6 +8,7 @@ export interface WikiHit {
   title: string;
   snippet: string;
   score: number;
+  source: string;
 }
 
 export interface WikiPageRef {
@@ -71,6 +72,11 @@ export class WikiIndex {
     db.exec(`
       CREATE TABLE IF NOT EXISTS wiki_meta(repo TEXT, path TEXT, title TEXT, size INTEGER, mtime REAL, PRIMARY KEY(repo,path));
       CREATE VIRTUAL TABLE IF NOT EXISTS wiki_doc USING fts5(repo UNINDEXED, path UNINDEXED, title, body, tokenize='trigram');
+      -- M15 检索期隔离(§33.5):一份索引 + ACL 维度。无行=public(deepwiki 存量零变化)。
+      CREATE TABLE IF NOT EXISTS wiki_acl (
+        repo TEXT, path TEXT, acl TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'deepwiki',
+        PRIMARY KEY (repo, path)
+      );
     `);
   }
 
@@ -116,27 +122,63 @@ export class WikiIndex {
       if (!seen.has(`${r.repo}\u0000${r.path}`)) {
         this.db.prepare("DELETE FROM wiki_doc WHERE repo=? AND path=?").run(r.repo, r.path);
         this.db.prepare("DELETE FROM wiki_meta WHERE repo=? AND path=?").run(r.repo, r.path);
+        this.db.prepare("DELETE FROM wiki_acl WHERE repo=? AND path=?").run(r.repo, r.path); // 页没了,ACL 不留僵尸(§35 删除对账)
       }
     }
   }
 
-  search(query: string, opts: { repo?: string; limit?: number } = {}): WikiHit[] {
+  /** 页级 ACL(§33.5):"public" 或 person id JSON 数组;无行=public。写入即校验,库里不会有脏 JSON。 */
+  setAcl(repo: string, path: string, acl: string[] | "public", source = "deepwiki"): void {
+    const val = acl === "public" ? "public" : JSON.stringify(acl.map(String));
+    this.db
+      .prepare("INSERT OR REPLACE INTO wiki_acl(repo,path,acl,source) VALUES(?,?,?,?)")
+      .run(repo, path, val, source);
+  }
+
+  private aclMap(): Map<string, { acl: string; source: string }> {
+    const rows = this.db.prepare("SELECT repo,path,acl,source FROM wiki_acl").all() as unknown as { repo: string; path: string; acl: string; source: string }[];
+    return new Map(rows.map((r) => [`${r.repo}Ā${r.path}`, { acl: r.acl, source: r.source }]));
+  }
+
+  /** 检索期过滤:一份索引,谓词在宿主。无 ACL 行/public=可见;数组=仅列名 person;坏值=fail-closed 不可见。 */
+  private static visible(a: { acl: string; source: string } | undefined, person: string | undefined): boolean {
+    if (!a || a.acl === "public") return true;
+    if (!person) return false;
+    try {
+      const arr = JSON.parse(a.acl) as unknown;
+      return Array.isArray(arr) && arr.map(String).includes(person);
+    } catch {
+      return false;
+    }
+  }
+
+  search(query: string, opts: { repo?: string; limit?: number; person?: string; all?: boolean } = {}): WikiHit[] {
     this.sync();
     const rawLimit = Number(opts.limit ?? 20);
     const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? rawLimit : 20));
     const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (tokens.length === 0) return [];
+    const filter = !opts.all;
+    const acl = filter ? this.aclMap() : new Map<string, { acl: string; source: string }>();
+    const visible = (repo: string, path: string): boolean =>
+      !filter || WikiIndex.visible(acl.get(`${repo}Ā${path}`), opts.person);
+    const sourceOf = (repo: string, path: string): string => acl.get(`${repo}Ā${path}`)?.source ?? "deepwiki";
 
     if (tokens.every((t) => t.length >= TRIGRAM_MIN)) {
       const match = tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" AND ");
+      // ACL 过滤在宿主:命中位可能被私有页占用,取 4 倍窗口再过滤截断(语料小,代价可忽略)。
+      const fetch = filter ? Math.min(limit * 4, 200) : limit;
       const sql = opts.repo
         ? `SELECT repo,path,title,snippet(wiki_doc,3,'[',']','…',24) AS sn,bm25(wiki_doc,0,0,4,1) AS sc
              FROM wiki_doc WHERE wiki_doc MATCH ? AND repo=? ORDER BY sc LIMIT ?`
         : `SELECT repo,path,title,snippet(wiki_doc,3,'[',']','…',24) AS sn,bm25(wiki_doc,0,0,4,1) AS sc
              FROM wiki_doc WHERE wiki_doc MATCH ? ORDER BY sc LIMIT ?`;
-      const params: (string | number)[] = opts.repo ? [match, opts.repo, limit] : [match, limit];
+      const params: (string | number)[] = opts.repo ? [match, opts.repo, fetch] : [match, fetch];
       const rows = this.db.prepare(sql).all(...params) as { repo: string; path: string; title: string; sn: string; sc: number }[];
-      return rows.map((r) => ({ repo: r.repo, path: r.path, title: r.title, snippet: r.sn, score: -r.sc }));
+      return rows
+        .filter((r) => visible(r.repo, r.path))
+        .slice(0, limit)
+        .map((r) => ({ repo: r.repo, path: r.path, title: r.title, snippet: r.sn, score: -r.sc, source: sourceOf(r.repo, r.path) }));
     }
 
     // LIKE 退路:短词全表打分(语料=百级文件,微秒级)。title 命中权重×3,body 命中封顶 20。
@@ -150,6 +192,7 @@ export class WikiIndex {
     }[];
     const hits: WikiHit[] = [];
     for (const r of cand) {
+      if (!visible(r.repo, r.path)) continue;
       const tl = r.title.toLowerCase();
       const bl = r.body.toLowerCase();
       let score = 0;
@@ -176,19 +219,28 @@ export class WikiIndex {
       } else {
         snippet = `[${tokens[0]}] ` + r.body.slice(0, 70).replace(/\s+/g, " ") + "…";
       }
-      hits.push({ repo: r.repo, path: r.path, title: r.title, snippet, score });
+      hits.push({ repo: r.repo, path: r.path, title: r.title, snippet, score, source: sourceOf(r.repo, r.path) });
     }
     hits.sort((a, b) => b.score - a.score);
     return hits.slice(0, limit);
   }
 
-  tree(): { repo: string; pages: WikiPageRef[] }[] {
+  /** 取页前鉴权用:该页对主体是否可看(all=admin 旁路)。 */
+  viewable(repo: string, path: string, person: string | undefined, all = false): boolean {
+    const a = this.aclMap().get(`${repo}Ā${path}`);
+    return all || WikiIndex.visible(a, person);
+  }
+
+  tree(opts: { person?: string; all?: boolean } = {}): { repo: string; pages: WikiPageRef[] }[] {
     this.sync();
+    const filter = !opts.all;
+    const acl = filter ? this.aclMap() : new Map<string, { acl: string; source: string }>();
     const rows = this.db
       .prepare("SELECT repo,path,title,size,mtime FROM wiki_meta ORDER BY repo,path")
       .all() as unknown as MetaRow[];
+    const visibleRows = rows.filter((r) => !filter || WikiIndex.visible(acl.get(`${r.repo}Ā${r.path}`), opts.person));
     const out: { repo: string; pages: WikiPageRef[] }[] = [];
-    for (const r of rows) {
+    for (const r of visibleRows) {
       const last = out[out.length - 1];
       const page: WikiPageRef = {
         path: r.path,

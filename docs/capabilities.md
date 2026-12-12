@@ -27,6 +27,17 @@
 | 名册硬闸（M13） | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
 | human 执行体（M13） | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
 
+### 隔离面（M15，设计单 03 收口）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| wiki ACL 检索期过滤 | `wiki_acl` 旁表：无行=public（存量零变化）；"public"/person ids JSON 两态，坏值 fail-closed；search/tree/page 三入口同一宿主谓词；hit 带 `source` 标注 | `acl-test.mjs` §1（bob 查不到 alice 私有页） |
+| 输出侧隔离 | `ticket.visibility` 默认 owner；群票（`resolveTarget.kind=group`）非 public 只发一句状态摘要，全文留面板；`submit --public` 显式放开 | 同上 §2（群摘要不含报告体） |
+| principal 收窄 | 非 admin/legacy：panel state 票/事件/用量/水位/trigger 六项限本人，audit 他人票 403，events 流要求 panel scope，`/v1/admin/ticket` 他人=404（不证实存在性），wiki page 403 | 同上 §3/§4（活体 8 条负向） |
+| ACL 管理 | `wiki --acl <repo>/<path> <persons\|public>`；页删除时 ACL 行连带清理（不留僵尸） | CLI + `acl-test.mjs` |
+
+> 隔离边界（M15）：group→发起人 DM 的全文投递未做（需 person→IM 目标登记，identity.note 是原料）；L3 回归集快照脱敏随 L3 基线落地；archive 为宿主本地面无 HTTP 出口。跨源 ACL 求交在外部源接入时（05 单）按同一 `wiki_acl` 表兑现。
+
 ### 身份基座（M14，设计单 03 第一刀）
 
 | 能力 | 说明 | 证据 |

@@ -63,6 +63,7 @@ export class ChannelManager implements ChannelBus {
   /**
    * Task finished on an IM-originated ticket (channel = "<adapter>:<target>").
    * Exactly-once via im_notify claim; failed sends release the claim so a later event can retry.
+   * §33.5 输出侧隔离:群(kind=group)且非 public 票只发一句状态摘要,全文留在面板。
    */
   notify(ticket: TicketRow): void {
     const sep = ticket.channel.indexOf(":");
@@ -71,7 +72,10 @@ export class ChannelManager implements ChannelBus {
     const adapter = this.adapters.get(adapterName);
     if (!adapter) return;
     const target = ticket.channel.slice(sep + 1);
-    const text = `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title}\n${ticket.report ?? ""}`.trim();
+    const kind = adapter.resolveTarget?.(target)?.kind ?? "dm";
+    const text = kind === "group" && ticket.visibility !== "public"
+      ? `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`
+      : `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title}\n${ticket.report ?? ""}`.trim();
     const claim = this.db
       .prepare("INSERT OR IGNORE INTO im_notify(ticket_id,sent_ts) VALUES(?,?)")
       .run(ticket.id, new Date().toISOString());

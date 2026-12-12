@@ -107,4 +107,6 @@ export function migrate(db: DatabaseSync): void {
   }
   // M14:票面委托人(未映射=null,降权语义由呈现/检索侧执法)。
   if (!cols.some((c) => c.name === "person")) db.exec("ALTER TABLE ticket ADD COLUMN person TEXT");
+  // M15:输出侧隔离(§33.5)——默认 owner,群内只发摘要;public 才允许全文外发。
+  if (!cols.some((c) => c.name === "visibility")) db.exec("ALTER TABLE ticket ADD COLUMN visibility TEXT NOT NULL DEFAULT 'owner'");
 }

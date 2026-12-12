@@ -110,7 +110,8 @@ export function createRouterTools(
       repo: z.string().optional().describe("Optional repo name filter"),
     }),
     execute: async ({ query, repo }) => {
-      const result = { hits: engine.wiki.search(query, { repo, limit: 8 }) };
+      // 检索期隔离(§33.5):principal 的 person 进谓词,未认人主体只见 public。
+      const result = { hits: engine.wiki.search(query, { repo, limit: 8, person }) };
       audit.push({ tool: "wiki_search", args: { query, repo }, result });
       return result;
     },
