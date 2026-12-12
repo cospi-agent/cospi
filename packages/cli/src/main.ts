@@ -117,7 +117,7 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
     const r = engine.submit({
       text, user: verifiedUser(req) ?? str(raw.user), channel: str(raw.channel), alias: str(raw.alias),
       envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),
-      execHint: raw.execHint === "external" ? "external" : undefined,
+      execHint: raw.execHint === "external" || raw.execHint === "human" ? raw.execHint : undefined,
       caps: Array.isArray(raw.caps) ? raw.caps.map(String) : undefined,
       kind: raw.kind === "triage" ? "triage" : undefined,
       maxCalls: typeof raw.maxCalls === "number" && raw.maxCalls > 0 ? raw.maxCalls : undefined,
@@ -461,7 +461,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" ? "external" : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined }),
+    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -471,7 +471,9 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   }
   console.log(body.assignmentId
     ? `ticket ${String(body.ticketId)} (assignment ${String(body.assignmentId)})`
-    : `ticket ${String(body.ticketId)} (external:等 /v1/exec/poll 领取)`);
+    : flags.exec === "human"
+      ? `ticket ${String(body.ticketId)} (human 执行:面板人回合或 triage reply 回执)`
+      : `ticket ${String(body.ticketId)} (external:等 /v1/exec/poll 领取)`);
 }
 
 async function cmdTrigger(args: string[], flags: Record<string, string>): Promise<void> {
@@ -691,7 +693,8 @@ function cmdShow(id: string): void {
   console.log(`ticket   ${t.id}`);
   console.log(`title    ${t.title}`);
   console.log(`stage    ${t.stage}   alias ${t.model_alias}   user ${t.user}@${t.channel}`);
-  if (t.exec_hint === "external") {
+  if (t.exec_hint === "human") console.log("exec     human    人执行:面板人回合或 triage reply 回执即交付");
+  else if (t.exec_hint === "external") {
     let caps: string[] = ["model.local"];
     try {
       const parsed = t.caps ? (JSON.parse(t.caps) as unknown) : null;
@@ -886,6 +889,6 @@ switch (cmd) {
     await cmdCf(positional, flags);
     break;
   default:
-    console.log("usage: mastrapi <start|stop|submit [--exec external] [--caps a,b]|chat|trigger|ls|show|usage|wiki|repo|integrate|cf health|status|get>");
+    console.log("usage: mastrapi <start|stop|submit [--exec external|human] [--caps a,b]|chat|trigger|ls|show|usage|wiki|repo|integrate|cf health|status|get>");
     process.exitCode = cmd ? 1 : 0;
 }

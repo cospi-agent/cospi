@@ -1,5 +1,9 @@
-[
-  { "id": "laptop-a", "kind": "remote", "owner": "wuyiwei", "caps": ["model.local", "fs.read", "fs.write", "git"] },
-  { "id": "cloud-sandbox", "kind": "cf", "caps": ["net", "model.remote"], "max_parallel": 2 },
-  { "id": "retired-vm", "caps": ["exec"], "enabled": false }
-]
+{
+  "stale_after_s": 86400,
+  "executors": [
+    { "id": "laptop-a", "kind": "remote", "owner": "wuyiwei", "caps": ["model.local", "fs.read", "fs.write", "git"] },
+    { "id": "cloud-sandbox", "kind": "cf", "caps": ["net", "model.remote"], "max_parallel": 2 },
+    { "id": "intern-mac", "kind": "remote", "owner": "alice", "caps": ["model.local", "fs.read"] },
+    { "id": "retired-vm", "caps": ["exec"], "enabled": false }
+  ]
+}

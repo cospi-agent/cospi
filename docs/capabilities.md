@@ -23,7 +23,9 @@
 | 租约治理 | TTL + watchdog 回收：过期→requeued/`attempt++`、派遣记 `lease expired`、3 次弃单；迟到 report 409 + `exec.late_report` 留痕（旧结果不得覆盖新派发） | `exec-test.mjs` + `exec-live-test.mjs` |
 | 两本账 | `basis=settled`（网关实测）/`reported_external`（外部自报，归因照票面）分列；unreported 缺列不并 0；`show`/`usage`/面板/审计全部按 basis 呈现 | `exec-live-test.mjs` + `audit-test.mjs` |
 | 外跑活体演示 | 零依赖演示执行体：`tools/external-agent-demo.mjs`（`--cmd` 在外部机器真跑命令，缺省模拟计算；可选迟到回写自检） | `exec-live-test.mjs`（临时 MASTRAPI_HOME + 随机端口，CI 常跑） |
-| ExecRegistry 名册（M11b） | `executors.json` 热读：名册存在且无人覆盖声明能力→提交即 `waiting_exec`+`exec.unavailable`；能力够的 poll 解锁（`exec.resumed`）；`busy`（max_parallel 满）/`disabled` claim 409；poll/claim 记 `exec_health`。名册非白名单：无文件=闸门关闭走当场校验 | `exec-test.mjs` §7、`executors.example.json` |
+| ExecRegistry 名册（M11b） | `executors.json` 热读：名册存在且无人覆盖声明能力→提交即 `waiting_exec`+`exec.unavailable`；能力够的 poll 解锁（`exec.resumed`）；`busy`（max_parallel 满）/`disabled` claim 409；poll/claim 记 `exec_health`。名册非白名单：无文件=闸门关闭走当场校验（fail-closed） | `exec-test.mjs` §7、`executors.example.json` |
+| 名册硬闸（M13） | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
+| human 执行体（M13） | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
 
 ### 排障链 P0（M12，设计单 06）
 
@@ -37,7 +39,7 @@
 
 > 排障链边界（M12）：机制面已齐，**剩余是数据与运营**——L3 回归集需 ≥2 周真实故障票做基线（设计单要求的 10–20 条历史故障）；反问超 2 次的票内计数由 worker 自律+`triage.decide` 台账侧可稽核，硬拦在 02 终态硬闸；「要不要继续」的 Router 路由决策（人回执后派给谁）复用 02 派发面，未单做。
 
-> 拉取面边界（M11b，2026-12-12）：拉取面 + 两本账 + 呈现面 + **ExecRegistry 名册**均已落地——`executors.json` 热读（caps 覆盖判定/disabled 排除/`max_parallel` 满→claim 409 busy）、名册存在且无人覆盖声明能力时提交即转 `waiting_exec` + `exec.unavailable`，能力匹配的 poll 自动解锁（`exec.resumed`），poll/claim 记 `exec_health`。名册**不是白名单**：无名册文件时闸门关闭，ad-hoc 执行体仍按当场校验（fail-closed）通行。**剩余未实现**：owner 授权硬闸（与 permissions 统一）、健康过期降级（last_seen 超窗视为不可用）。
+> 拉取面边界（M13 更新）：拉取面 + 两本账 + 呈现面 + ExecRegistry 名册 + **owner 归属硬闸/健康过期降级 + human 执行体回执面**均已落地——02 单实现面收口。名册**不是白名单**：无名册文件时闸门关闭，ad-hoc 执行体仍按当场校验（fail-closed）通行。**剩余**：owner 与 identity/person 统一身份表（03 单）挂钩后人-机绑定才算闭环；通道推送通知（人回合提醒推到 IM）归渠道插件。
 
 ### 对话与渠道
 

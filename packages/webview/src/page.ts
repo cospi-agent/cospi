@@ -211,22 +211,29 @@ function showDetail(id) {
         try { var parsed = d.ticket.caps ? JSON.parse(d.ticket.caps) : null; if (parsed && parsed.length) caps = parsed; } catch (e) {}
         h += '<div class="dim">external 执行体 · caps=' + esc(caps.join(",")) + " · attempts=" + esc(d.ticket.exec_attempts) + "</div>";
       }
+      if (d.ticket.exec_hint === "human") h += '<div class="dim">human 执行体票 · 回执即交付(超时不代答,升级人处置)</div>';
+      // 人回合(M12 候选反问 / M13 human 执行体自由回执):triage 与人执行票都渲染,回执统一走 /v1/triage/reply。
+      if (d.ticket.human) {
+        try {
+          JSON.parse(d.ticket.human).forEach(function (hh, i) {
+            if (hh.answer) {
+              h += '<div style="color:#d2a8ff">human#' + (i + 1) + " " + esc(hh.question) + " → <b>" + esc(hh.answer) + (hh.assumed ? "(assumed)" : "") + "</b></div>";
+            } else if (hh.assumed) {
+              h += '<div style="color:#e5534b">human#' + (i + 1) + " " + esc(hh.question) + " 超时未答(已升级)</div>";
+            } else if (!hh.options) {
+              h += '<div style="color:#d2a8ff">待答 human#' + (i + 1) + " " + esc(hh.question) + "</div>" +
+                '<div><input id="hfree" style="width:55%;background:#161b22;color:inherit;border:1px solid #30363d;padding:2px 6px" placeholder="自由回执=交付" />' +
+                ' <button class="rep" data-op="__free__">回执</button></div>';
+            } else {
+              h += '<div style="color:#d2a8ff">待答 ' + esc(hh.question) + " " +
+                hh.options.map(function (op) {
+                  return '<button class="rep" data-op="' + esc(op) + '">用 ' + esc(op) + "</button>";
+                }).join(" ") + ' <span class="dim">(超时默认 ' + esc(hh["default"]) + ")</span></div>";
+            }
+          });
+        } catch (e) {}
+      }
       if (d.ticket.kind === "triage") {
-        // 人回合:开放中的反问给按钮,必答;超时自动按默认(assumed 标注)。
-        if (d.ticket.human) {
-          try {
-            JSON.parse(d.ticket.human).forEach(function (hh, i) {
-              if (hh.answer) {
-                h += '<div style="color:#d2a8ff">human#' + (i + 1) + " " + esc(hh.question) + " → <b>" + esc(hh.answer) + (hh.assumed ? "(assumed)" : "") + "</b></div>";
-              } else {
-                h += '<div style="color:#d2a8ff">待答 ' + esc(hh.question) + " " +
-                  hh.options.map(function (op) {
-                    return '<button class="rep" data-op="' + esc(op) + '">用 ' + esc(op) + "</button>";
-                  }).join(" ") + ' <span class="dim">(超时默认 ' + esc(hh["default"]) + ")</span></div>";
-              }
-            });
-          } catch (e) {}
-        }
         // 证据链:findings 必挂证据(宿主已机械降级),pending 显式列出缺什么。
         if (d.ticket.report_json) {
           try {
@@ -289,10 +296,12 @@ function showDetail(id) {
       el.innerHTML = h;
       el.querySelectorAll("button.rep").forEach(function (b) {
         b.onclick = function () {
+          var op = b.getAttribute("data-op");
+          if (op === "__free__") { var inp = document.getElementById("hfree"); op = inp ? inp.value : ""; }
           fetch("/v1/triage/reply", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ ticket_id: id, choice: b.getAttribute("data-op") }),
+            body: JSON.stringify({ ticket_id: id, choice: op }),
           }).then(function () { refresh(); showDetail(id); });
         };
       });

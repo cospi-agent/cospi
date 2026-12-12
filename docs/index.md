@@ -15,7 +15,8 @@
 | **渠道层** | 标准渠道面（`api.channel` + ChannelManager）：console、QQ 官方 bot、**webapp 默认渠道**（面板即渠道，SSE 收发，报告恰好一次）；Telegram 等按同一面扩展 | `POST /v1/ext/webapp/inbound`、`GET .../events` |
 | **extension v2** | `permissions` 硬闸 + `requires` 拓扑装载 + `provides` 服务注入 + `api.exec`（worker 型算力槽）+ `api.http`（插件自有路由/webhook 入站面） | `docs/extensions.example.json` |
 | **三档算力** | L0 宿主直跑；L1 quicksand VM（真 Alpine 内核，9p 回传产物，**4 并发单工单 5.2s**、成本 ~0.001 元）；Cloudflare Workers 远程算力（`remote_exec` 工具，Code Mode 无 eval） | `submit --sandbox`、`remote_exec` |
-| **执行体接入（M11）** | 拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）；caps 硬闸 fail-closed；租约过期回收/`attempt++`/3 次弃单/迟到 report 409 留痕；两本账 `settled` vs `reported_external` 分列 | CLI `submit --exec external`、`executors.example.json`、`tools/external-agent-demo.mjs` |
+| **执行体接入（M11/M13）** | 拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）；caps 硬闸 fail-closed；租约过期回收/`attempt++`/3 次弃单/迟到 report 409 留痕；两本账 `settled` vs `reported_external` 分列；名册硬闸：`owner` 归属（`forbidden`）+ `stale_after_s` 健康降级；**human 执行体** `submit --exec human`（waiting_human→自由回执即交付，超时不代答 failed 升级） | CLI `submit --exec external\|human`、`executors.example.json`、`tools/external-agent-demo.mjs` |
+| **排障链 P0（M12）** | `decideNext` 宿主纯函数判四停止条件（预算≥顶/收口/置信转人），台账权威计数不信模型自报；票级硬顶网关预检 429；证据链铁律（无 evidence 的 claim 写库处机械降级）；人回合候选反问/回执/超时 assumed | CLI `triage decide\|report\|ask\|reply`、面板候选按钮 |
 | **多 agent 代码协调** | `repo add` 托管仓库 → 绑仓工单自动 `mastrapi/<ticket>` worktree（session/.agentdir 永不入库）；集成双通道：git-only stack 或 GitButler `but merge` 逐条 land | CLI `repo`/`integrate [--but] [--push]` |
 | **托管仓库 + wiki** | deepwiki 插件 = cron + git 原语拼出：定期 clone/pull → wiki 生成派单 → FTS5 检索（`wiki_search`），**Router 盘点注入**（"有哪些项目"零 token 零工具直答） | CLI `wiki`、面板 wiki 页、`wiki_search` 工具 |
 | **会话版本管理** | agent-git 归档插件：worker 会话 JSONL 树按工单入归档仓 | `extensions/archive.ts` |

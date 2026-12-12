@@ -814,3 +814,11 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **worker 契约**：`workerPrompt(kind=triage)` 注入四段契约（回路+decide 命令/报告 JSON schema/降级规则/反问命令），运行形态仍是单 pi 会话——**workflow 语义在宿主契约与执法，不在编排层**。
 - **命名债（挂账）**：router 包既有 `Triage` 类=trigger 两级过滤（M8 命名），与本单排障撞词——待改名 `TriggerFilter`，本单产物统一用 `triage.ts/decideNext/排障` 语境。
 - 验收 `tools/triage-test.mjs`（CI）：L1 全分支+单调性、L2 网关 429（含拒因文案）、降级留痕恰一条、反问三拒一发（候选外/空候选/合法）、超时 assumed、CLI 台账权威计数。
+
+## 40. M13 执行体硬闸与 human 执行体：02 单实现面收口（2026-12-12 落地）
+
+- **owner 归属硬闸**：名册条目 `owner` 只接 person 相符的票（person=`user` 的 `@` 前段，identity 表落地后换 person id）。三处执法：提交覆盖判定（不符不算覆盖）、poll 可领清单（不符不展示、**不触发 waiting_exec 解锁**）、claim（`forbidden`）。票无主对 owner 限定执行体不放行（fail-closed）。无 owner 条目与未登记 ad-hoc 不受限——名册仍是名册，不是白名单。
+- **健康过期降级**：名册顶层 `stale_after_s`（未声明=不降级）；`exec_health.last_seen` 超窗即视为不可用：不算覆盖、claim 拒 `stale`。从未露面的执行体不算过期——新机器注册即可用。
+- **human 执行体**：`submit --exec human` 不建派遣、不启 worker，提交即挂开放人回合（`options:null`=自由文本）转 `waiting_human`。自由回执即交付→`ended`+report（零模型成本，动作本体归人）。**超时语义与候选反问相反**：候选反问超时按默认继续（assumed），人执行票超时**不代答**→`failed` 升级——"假设人已做完"是审计事故源。`replyHuman` 加 stage 闸：非 waiting_human 一律拒，收口票不可重复回执。
+- 面板人回合渲染从 `kind=triage` 门内提出为独立块：候选按钮（M12）与自由回执框（M13）并存，回执统一 `/v1/triage/reply`。
+- 剩余挂账：owner↔identity/person（03 单）；人回合到 IM 的推送通知归渠道插件。

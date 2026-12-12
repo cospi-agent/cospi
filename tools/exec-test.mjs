@@ -114,6 +114,46 @@ ok(engine.getTicket(g.ticketId).stage === "waiting_exec", "disabled 执行体不
 ok(engine.execClaim("off", g.ticketId, ["fs.read"]).conflict === "disabled", "disabled 执行体 claim 被拒");
 ok(engine.db.prepare("SELECT last_seen FROM exec_health WHERE executor='adhoc'").get() !== undefined, "poll 带 executor 记健康");
 
+// 8) 名册硬闸(02 单):stale 健康降级 / owner 归属
+writeFileSync(join(state, "executors.json"), JSON.stringify({
+  stale_after_s: 60,
+  executors: [
+    { id: "ghost", caps: ["model.local"] },
+    { id: "alice-box", owner: "alice", caps: ["model.local"] },
+  ],
+}));
+engine.db.prepare("INSERT INTO exec_health(executor,last_seen) VALUES(?,?) ON CONFLICT(executor) DO UPDATE SET last_seen=excluded.last_seen")
+  .run("ghost", "2020-01-01T00:00:00.000Z");
+const h1 = engine.submit({ text: "外跑:ghost 过期无人覆盖", user: "bob", execHint: "external" });
+ok(engine.getTicket(h1.ticketId).stage === "waiting_exec", "stale(last_seen 超窗)不算覆盖→waiting_exec");
+ok(engine.execClaim("ghost", h1.ticketId, ["model.local"]).conflict === "stale", "stale 执行体 claim 被拒");
+const h2 = engine.submit({ text: "外跑:alice 专属机别人勿碰", user: "bob", execHint: "external" });
+ok(engine.execClaim("alice-box", h2.ticketId, ["model.local"]).conflict === "forbidden", "owner≠票 person→forbidden");
+ok(!engine.execPoll(["model.local"], 5, "alice-box").some((t) => t.ticket_id === h2.ticketId), "别人的票不进 owner 执行体 poll(也不解锁)");
+const h3 = engine.submit({ text: "外跑:alice 自己的活", user: "alice@im", execHint: "external" });
+ok(engine.getTicket(h3.ticketId).stage === "queued", "owner 匹配计入覆盖判定");
+ok(engine.execClaim("alice-box", h3.ticketId, ["model.local"]).ok === true, "alice@im person 匹配 owner→可领");
+
+// 9) human 执行体(02 单):提交即 waiting_human;自由回执=交付收口;超时不代答→failed
+const t1 = engine.submit({ text: "人执行:重启 prod 网关", user: "wuyiwei", execHint: "human" });
+ok(engine.getTicket(t1.ticketId).stage === "waiting_human", "human 票提交即 waiting_human");
+ok(engine.db.prepare("SELECT COUNT(*) n FROM assignment WHERE ticket_id=?").get(t1.ticketId).n === 0, "human 票不建派遣不启 worker");
+ok(!engine.replyHuman(t1.ticketId, "   ").ok, "空自由回执被拒");
+{
+  const rp = engine.replyHuman(t1.ticketId, "已重启,主切备");
+  ok(rp.ok === true, "自由回执受理");
+  const after = engine.getTicket(t1.ticketId);
+  ok(after.stage === "ended" && after.report === "已重启,主切备", "回执=交付→ended 且 report 落账");
+  ok(engine.db.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='human.answered' AND subject=?").get(`ticket:${t1.ticketId}`).n === 1, "human.answered 留痕");
+  ok(!engine.replyHuman(t1.ticketId, "再答一次").ok, "票已收口,再回执被拒");
+}
+const t2 = engine.submit({ text: "人执行:超时无人认领的换钥匙", user: "wuyiwei", execHint: "human" });
+const hs = JSON.parse(engine.getTicket(t2.ticketId).human);
+hs[0].deadline_ts = "2020-01-01T00:00:00.000Z";
+engine.db.prepare("UPDATE ticket SET human=? WHERE id=?").run(JSON.stringify(hs), t2.ticketId);
+ok(engine.recoverHumanTimeouts() >= 1, "human 票超时被回收");
+ok(engine.getTicket(t2.ticketId).stage === "failed", "human 票超时不代答→failed 升级");
+
 engine.db.close();
 rmSync(state, { recursive: true, force: true });
 if (fails) { console.log(`\n${fails} FAILURES`); process.exit(1); }

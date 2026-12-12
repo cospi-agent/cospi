@@ -8,6 +8,15 @@ import { sanitizeReport } from "./triage.ts";
 
 export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended";
 
+/** ExecRegistry 名册条目(§32.7;owner/stale 硬闸见 02 单实现)。 */
+export interface ExecDef {
+  id: string;
+  caps: string[];
+  enabled?: boolean;
+  max_parallel?: number;
+  owner?: string;
+}
+
 export interface SubmitInput {
   text: string;
   user?: string;
@@ -16,8 +25,8 @@ export interface SubmitInput {
   envTier?: string;
   /** 绑定的托管仓库名(repofs `repo add` 注册过);worker 直接在 mastrapi/<ticket> worktree 里干活。 */
   repo?: string;
-  /** M11 拉取面:external=不外派本机 worker,等外部执行体 poll/claim。 */
-  execHint?: "external";
+  /** M11 拉取面:external=不外派本机 worker,等外部执行体 poll/claim;human=人执行(02 单:提交即 waiting_human,自由回执即交付)。 */
+  execHint?: "external" | "human";
   /** 任务声明能力(§32 封闭词表);缺省=最小集 fail-closed。 */
   caps?: string[];
   /** 票种:triage=排障链(证据链报告契约+宿主裁决可用)。 */
@@ -198,9 +207,11 @@ export class Engine {
     const channel = input.channel ?? "cli";
     const alias = input.alias ?? "worker";
     const external = input.execHint === "external";
+    const humanExec = input.execHint === "human";
+    const noLocalWorker = external || humanExec;
     const triggerId = uid("trg");
     const ticketId = uid("tkt");
-    const assignmentId = external ? "" : uid("asg");
+    const assignmentId = noLocalWorker ? "" : uid("asg");
     const title = input.text.slice(0, 72).replace(/\s+/g, " ");
     this.db.exec("BEGIN");
     try {
@@ -209,10 +220,10 @@ export class Engine {
       this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0",
-          input.repo ?? null, external ? "external" : null, input.caps?.length ? JSON.stringify(input.caps) : null,
+          input.repo ?? null, input.execHint ?? null, input.caps?.length ? JSON.stringify(input.caps) : null,
           input.kind ?? null, input.maxCalls ?? null, input.maxTokens ?? null);
       this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, "open", now(), null);
-      if (!external) {
+      if (!noLocalWorker) {
         this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");
         this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES(?,?,?,?)")
           .run("launch_worker", JSON.stringify({ assignmentId, ticketId }), "pending", now());
@@ -225,15 +236,28 @@ export class Engine {
     this.setStage(ticketId, "queued");
     if (external) {
       const need = input.caps?.length ? input.caps : Engine.MIN_CAPS;
-      const registry = this.executors();
-      if (registry.length && !registry.some((e) => e.enabled !== false && need.every((c) => e.caps.includes(c)))) {
-        // 名册存在却无人能盖住声明能力:转 waiting_exec 明示"没有可派对象",不静默排队。
+      const { defs, staleAfterS } = this.registry();
+      const stale = this.staleIds(staleAfterS);
+      const eligible = defs.filter((e) => e.enabled !== false && !stale.has(e.id) && Engine.ownerOk(e, user));
+      if (defs.length && !eligible.some((e) => need.every((c) => e.caps.includes(c)))) {
+        // 名册存在却无人能盖住声明能力(停用/健康过期/owner 不符都不算):转 waiting_exec 明示"没有可派对象",不静默排队。
         this.setStage(ticketId, "waiting_exec", `no executor covers ${need.join(",")}`);
-        this.emit("exec.unavailable", `ticket:${ticketId}`, { need, registry: registry.map((e) => e.id) });
+        this.emit("exec.unavailable", `ticket:${ticketId}`, { need, registry: defs.map((e) => e.id) });
       }
     }
+    if (humanExec) {
+      // 02 单 human 执行体:动作本体归人,agent 只登记。提交即挂开放人回合→waiting_human,回执即交付。
+      const stack = this.humanStack(this.getTicket(ticketId)!);
+      stack.push({
+        question: title, options: null, default: null,
+        asked_ts: now(), deadline_ts: new Date(Date.now() + 72 * 3_600_000).toISOString(), answer: null,
+      });
+      this.db.prepare("UPDATE ticket SET human=?, updated_ts=? WHERE id=?").run(JSON.stringify(stack), now(), ticketId);
+      this.setStage(ticketId, "waiting_human", "human executor:等执行人回执");
+      this.emit("human.requested", `ticket:${ticketId}`, { executor: "human", seq: stack.length });
+    }
     this.emit("trigger.received", `trigger:${triggerId}`, { user, channel, ticketId });
-    this.emit("ticket.created", `ticket:${ticketId}`, { alias, user, channel, exec: external ? "external" : "local" });
+    this.emit("ticket.created", `ticket:${ticketId}`, { alias, user, channel, exec: external ? "external" : humanExec ? "human" : "local" });
     return { ticketId, triggerId, assignmentId };
   }
 
@@ -414,15 +438,23 @@ export class Engine {
   static readonly MAX_ATTEMPTS = 3;
 
   /**
-   * ExecRegistry 名册(`<stateDir>/executors.json`,热读):
-   * `[{ id, caps, enabled?, max_parallel?, owner?, kind? }]`——名册是名册不是调度器。
+   * ExecRegistry 名册(`<stateDir>/executors.json`,热读):裸数组或 `{ stale_after_s?, executors: [...] }`。
+   * 条目 `{ id, caps, enabled?, max_parallel?, owner?, kind? }`——名册是名册不是调度器。
+   * `stale_after_s`:last_seen 超窗视为不可用(02 单健康降级);未声明不降级。
+   * `owner`:归属硬闸(02 单)——只接 person 相符的票(person=user 前段)。
    * 文件缺失/坏=空名册=闸门关闭(维持 queued,由 poll/claim 当场校验兜底)。
    */
-  executors(): { id: string; caps: string[]; enabled?: boolean; max_parallel?: number }[] {
+  registry(): { defs: ExecDef[]; staleAfterS: number | null } {
     try {
       const raw = JSON.parse(readFileSync(join(this.stateDir, "executors.json"), "utf8")) as unknown;
-      if (!Array.isArray(raw)) return [];
-      return raw
+      const arr = Array.isArray(raw)
+        ? raw
+        : raw && typeof raw === "object" && Array.isArray((raw as { executors?: unknown }).executors)
+          ? (raw as { executors: unknown[] }).executors
+          : null;
+      if (!arr) return { defs: [], staleAfterS: null };
+      const top = !Array.isArray(raw) ? (raw as { stale_after_s?: unknown }) : {};
+      const defs = arr
         .filter((e): e is Record<string, unknown> => typeof e === "object" && e !== null)
         .filter((e) => typeof e.id === "string" && Array.isArray(e.caps))
         .map((e) => ({
@@ -430,14 +462,31 @@ export class Engine {
           caps: (e.caps as unknown[]).map(String),
           enabled: e.enabled !== false,
           max_parallel: typeof e.max_parallel === "number" ? e.max_parallel : undefined,
+          owner: typeof e.owner === "string" ? e.owner : undefined,
         }));
+      return { defs, staleAfterS: typeof top.stale_after_s === "number" && top.stale_after_s > 0 ? top.stale_after_s : null };
     } catch {
-      return [];
+      return { defs: [], staleAfterS: null };
     }
   }
 
-  private canCover(need: string[]): boolean {
-    return this.executors().some((e) => e.enabled !== false && need.every((c) => e.caps.includes(c)));
+  executors(): ExecDef[] {
+    return this.registry().defs;
+  }
+
+  /** last_seen 超窗=过期集;从未露面(无健康行)不算过期——新执行体随时可出现。 */
+  private staleIds(staleAfterS: number | null): Set<string> {
+    if (staleAfterS === null) return new Set();
+    const cutoff = new Date(Date.now() - staleAfterS * 1000).toISOString();
+    return new Set(typedAll<{ executor: string }>(
+      this.db.prepare("SELECT executor FROM exec_health WHERE last_seen < ?"), cutoff).map((r) => r.executor));
+  }
+
+  /** owner 硬闸:无 owner=不限;票无主时对 owner 限定执行体不放行(fail-closed)。 */
+  private static ownerOk(def: ExecDef | undefined, user: string | null): boolean {
+    if (!def?.owner) return true;
+    if (!user) return false;
+    return def.owner === user || def.owner === user.split("@")[0];
   }
 
   private touchHealth(executor: string): void {
@@ -465,9 +514,11 @@ export class Engine {
         AND NOT EXISTS (SELECT 1 FROM exec_leases l WHERE l.ticket_id=t.id AND l.status='active' AND l.expires_ts>?)
       ORDER BY t.created_ts LIMIT 50`), now());
     const out: { ticket_id: string; title: string; brief: string; caps: string[]; attempt: number }[] = [];
+    const self = executor ? this.executors().find((e) => e.id === executor) : undefined;
     for (const t of rows) {
       const need = this.declaredCaps(t);
       if (need.every((c) => executorCaps.includes(c))) {
+        if (!Engine.ownerOk(self, t.user)) continue; // owner 硬闸:别人的票不进本执行体可领清单(也不触发解锁)
         if (t.stage === "waiting_exec") {
           this.setStage(t.id, "queued", "capable executor appeared");
           this.emit("exec.resumed", `ticket:${t.id}`, { executor: executor ?? "anon" });
@@ -479,9 +530,9 @@ export class Engine {
     return out;
   }
 
-  /** 单行 CAS:并发双 claim 恰好一成功,其余 409(taken)。 */
+  /** 单行 CAS:并发双 claim 恰好一成功,其余 409(taken)。disabled/stale/forbidden(busy)=名册硬闸。 */
   execClaim(executor: string, ticketId: string, executorCaps: string[], ttlMs = Engine.LEASE_TTL_MS):
-    { ok: true; leaseId: string; expiresAt: string } | { ok: false; conflict: "no_ticket" | "stage" | "taken" | "caps" | "disabled" | "busy" } {
+    { ok: true; leaseId: string; expiresAt: string } | { ok: false; conflict: "no_ticket" | "stage" | "taken" | "caps" | "disabled" | "busy" | "stale" | "forbidden" } {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const t = this.getTicket(ticketId);
@@ -508,6 +559,14 @@ export class Engine {
       if (def && def.enabled === false) {
         this.db.exec("ROLLBACK");
         return { ok: false, conflict: "disabled" };
+      }
+      if (def && this.staleIds(this.registry().staleAfterS).has(executor)) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, conflict: "stale" };
+      }
+      if (!Engine.ownerOk(def, t.user)) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, conflict: "forbidden" };
       }
       if (def?.max_parallel !== undefined) {
         const active = typed<{ n: number }>(
@@ -700,21 +759,33 @@ export class Engine {
   replyHuman(ticketId: string, choice: string): { ok: boolean; error?: string } {
     const t = this.getTicket(ticketId);
     if (!t) return { ok: false, error: "no ticket" };
+    if (t.stage !== "waiting_human") return { ok: false, error: "票不在人回合" };
     const stack = this.humanStack(t);
     let open = -1;
     for (let i = stack.length - 1; i >= 0; i--) if (stack[i].answer === null) { open = i; break; }
     if (open < 0) return { ok: false, error: "无待答人回合" };
     const item = stack[open]!;
-    if (!item.options.includes(choice)) return { ok: false, error: "choice 必须是给出的候选之一" };
+    if (item.options === null) {
+      // human 执行体票:自由文本回执即交付,无候选限制(不得为空)。
+      if (!choice.trim()) return { ok: false, error: "自由回执不能为空" };
+    } else if (!item.options.includes(choice)) {
+      return { ok: false, error: "choice 必须是给出的候选之一" };
+    }
     item.answer = choice;
     item.answer_ts = now();
     this.db.prepare("UPDATE ticket SET human=?, updated_ts=? WHERE id=?").run(JSON.stringify(stack), now(), ticketId);
-    this.setStage(ticketId, "working", `human: ${choice}`);
-    this.emit("human.answered", `ticket:${ticketId}`, { choice, seq: open + 1 });
+    this.emit("human.answered", `ticket:${ticketId}`, { choice: choice.slice(0, 200), seq: open + 1 });
+    if (t.exec_hint === "human") {
+      // 人执行即动作本体:回执=交付,票收口(不经 worker,零模型成本)。
+      this.db.prepare("UPDATE ticket SET report=?, updated_ts=? WHERE id=?").run(choice, now(), ticketId);
+      this.setStage(ticketId, "ended", "human executor done");
+    } else {
+      this.setStage(ticketId, "working", `human: ${choice}`);
+    }
     return { ok: true };
   }
 
-  private humanStack(t: TicketRow): { question: string; options: string[]; default: string; asked_ts: string; deadline_ts: string; answer: string | null; answer_ts?: string; assumed?: boolean }[] {
+  private humanStack(t: TicketRow): { question: string; options: string[] | null; default: string | null; asked_ts: string; deadline_ts: string; answer: string | null; answer_ts?: string; assumed?: boolean }[] {
     if (!t.human) return [];
     try {
       const a: unknown = JSON.parse(t.human);
@@ -734,6 +805,15 @@ export class Engine {
       for (let i = stack.length - 1; i >= 0; i--) if (stack[i].answer === null) { open = i; break; }
       if (open < 0 || stack[open]!.deadline_ts > now()) continue;
       const item = stack[open]!;
+      if (item.options === null) {
+        // human 执行体票超时:不能替人"假设已做完"——failed 升级,人来处置。
+        item.assumed = true;
+        this.db.prepare("UPDATE ticket SET human=?, updated_ts=? WHERE id=?").run(JSON.stringify(stack), now(), t.id);
+        this.setStage(t.id, "failed", "human executor 超时无人回执");
+        this.emit("human.timeout", `ticket:${t.id}`, { seq: open + 1, unattended: true });
+        n++;
+        continue;
+      }
       item.answer = item.default;
       item.assumed = true;
       item.answer_ts = now();
