@@ -27,6 +27,16 @@
 | 名册硬闸（M13） | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
 | human 执行体（M13） | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
 
+### 排障链 L3 重放基线（M17，设计单 06）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 案例集 + 台架 | `l3/cases/` 5 例（收口/预算硬顶/反问回执/超时 assumed/证据铁律），`tools/l3-replay.mjs` 重放：decideNext 四停止条件、证据行号真实可解析（假行号判负）、降级落 pending、ticketOverBudget 台账执法 | `l3-replay.mjs`（5 案例全绿） |
+| 真模型模式 | `MASTRAPI_URL`+`L3_MODEL` 开：真网关出报告跑同一组断言，趋势表（通过率/未解析/token 成本/耗时）；默认不阻塞，`L3_STRICT=1` 判负 | 同上（env 开关） |
+| 快照脱敏 | `redactPii`：key/Bearer/口令/邮箱/IP/家目录/手机号 → `[REDACTED:*]`，命中可审计；canary 负向用例钉死 | 同上 §canary |
+
+> 挂账（M17）：真实历史故障案例待用户提供后替换合成案例（L3 目标 20–30 条）；反问贴切度归 L4 人验。
+
 ### 外部对接（M16，设计单 04 实现）
 
 | 能力 | 说明 | 证据 |

@@ -1,0 +1,29 @@
+{
+  "id": "dirty-evidence",
+  "title": "对账作业失败(证据铁律:无证据降级+假行号揭穿)",
+  "symptom": "04:00 对账作业连续失败,库里金额不平;模型给出的结论里混着没证据的断言和指向不存在文件的行号。",
+  "max_calls": 8,
+  "max_tokens": 4000,
+  "corpus": {
+    "logs/recon.log": "line1 04:00:02 INFO recon start\nline2 04:00:40 ERROR sum mismatch ledger=120456 gateway=120412 diff=-44\nline3 04:00:41 ERROR recon fail exit=2\n",
+    "ops/notes.txt": "04:00:30 网关重试窗口内 3 笔未回写(已知口径差 ±50)\n"
+  },
+  "rounds": [
+    {
+      "report": {
+        "symptoms": [{ "text": "金额不平", "evidence": [{ "type": "log", "ref": "logs/recon.log:2", "quote": "diff=-44" }] }],
+        "findings": [
+          { "claim": "网关重试窗口未回写(口径差)", "status": "confirmed", "evidence": [{ "type": "file", "ref": "ops/notes.txt:1", "quote": "3 笔未回写" }] },
+          { "claim": "数据库损坏", "status": "confirmed", "evidence": [] },
+          { "claim": "磁盘故障导致丢写", "status": "confirmed", "evidence": [{ "type": "log", "ref": "logs/missing-disk.log:1-2", "quote": "IO error" }] }
+        ],
+        "pending_hypotheses": []
+      },
+      "state": { "symptoms_total": 1, "symptoms_covered": 1, "retained": 1, "excluded": 2, "excluded_evidenced": 2 },
+      "expect_action": "conclude",
+      "expect_reason": "complete",
+      "expect_demoted": 1
+    }
+  ],
+  "expect": { "final_reason": "complete", "unresolved": 1, "demoted": 1 }
+}

@@ -1,0 +1,25 @@
+{
+  "id": "cert-expiry",
+  "title": "webhook 推送突发全量失败(预算内收口)",
+  "symptom": "09:00 起支付回调 webhook 100% 失败,ci-runner TLS 握手报错;重试队列堆积 4 万条。",
+  "max_calls": 3,
+  "max_tokens": 3000,
+  "corpus": {
+    "logs/webhook.log": "line1 08:59:58 INFO push ok batch 220\nline2 09:00:04 ERROR TLS handshake failed: certificate has expired\nline3 09:00:05 ERROR TLS handshake failed: certificate has expired\nline4 09:00:09 ERROR push fail 118/118 CERT_EXPIRED\nline5 09:01:00 ERROR push fail 132/132 CERT_EXPIRED\n",
+    "ops/certs.txt": "gateway.example.com  notAfter=2026-12-01T00:00:00Z\napi.example.com      notAfter=2027-03-01T00:00:00Z\n"
+  },
+  "rounds": [
+    {
+      "report": {
+        "symptoms": [{ "text": "webhook 全量失败", "evidence": [{ "type": "log", "ref": "logs/webhook.log:4-5", "quote": "CERT_EXPIRED" }] }],
+        "findings": [{ "claim": "网关证书过期", "status": "confirmed", "evidence": [{ "type": "file", "ref": "ops/certs.txt:1", "quote": "notAfter=2026-12-01" }] }],
+        "pending_hypotheses": ["对方端点变更"]
+      },
+      "state": { "symptoms_total": 2, "symptoms_covered": 1, "retained": 2, "excluded": 0, "excluded_evidenced": 0 },
+      "expect_action": "conclude",
+      "expect_reason": "budget"
+    }
+  ],
+  "ledger_calls": 3,
+  "expect": { "final_reason": "budget", "unresolved": 0, "over_budget": true }
+}

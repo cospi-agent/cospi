@@ -1,0 +1,49 @@
+{
+  "id": "pool-exhaustion",
+  "title": "下单 500 激增 + 慢请求",
+  "symptom": "10:20 起下单接口 500 激增(P99>2s),前端上报错误集中;网关 203.0.113.9 显示 orders 服务连接超时;调试密钥 sk-liveCANARY0001 已在日志打码任务中处理。",
+  "max_calls": 6,
+  "max_tokens": 4000,
+  "corpus": {
+    "logs/orders.log": "line1 10:20:01 INFO accept 312/s\nline2 10:20:15 WARN slow request 1.8s\nline3 10:20:30 WARN slow request 2.1s\nline4 10:20:41 ERROR 500 GET /orders/submit\nline5 10:20:42 ERROR 500 GET /orders/submit\nline6 10:20:55 ERROR 500 GET /orders/submit\nline7 10:21:10 ERROR HikariPool-1 - Connection is not available, request timed out after 30000ms\nline8 10:21:11 ERROR 500 GET /orders/submit\nline9 10:21:40 INFO health db=ok redis=ok\nline10 10:21:55 ERROR 500 GET /orders/submit\nline11 10:22:03 ERROR 500 count=87 last 60s\nline12 10:22:20 WARN dns resolve user-svc 312ms (baseline 4ms)\n",
+    "src/pool.ts": "export const poolCfg = {\n  max: 10,\n  minIdle: 1,\n  acquireTimeoutMs: 30_000,\n};\nexport function leakProbe() {\n  // TODO: 归还路径未覆盖 payment 回调分支\n  return poolCfg.max;\n}\n"
+  },
+  "rounds": [
+    {
+      "report": {
+        "symptoms": [
+          { "text": "500 激增", "evidence": [{ "type": "log", "ref": "logs/orders.log:4-11", "quote": "ERROR 500" }] },
+          { "text": "慢请求", "evidence": [{ "type": "log", "ref": "logs/orders.log:2-3", "quote": "slow request" }] }
+        ],
+        "findings": [
+          { "claim": "连接池耗尽", "status": "confirmed", "evidence": [{ "type": "log", "ref": "logs/orders.log:7", "quote": "HikariPool-1" }, { "type": "code", "ref": "src/pool.ts:2", "quote": "max: 10" }] }
+        ],
+        "pending_hypotheses": ["dns 抖动"],
+        "excluded": [{ "claim": "redis 故障", "evidence": [{ "type": "log", "ref": "logs/orders.log:9", "quote": "redis=ok" }] }]
+      },
+      "state": { "symptoms_total": 2, "symptoms_covered": 2, "retained": 2, "excluded": 1, "excluded_evidenced": 1 },
+      "expect_action": "continue",
+      "expect_demoted": 0
+    },
+    {
+      "report": {
+        "symptoms": [
+          { "text": "500 激增", "evidence": [{ "type": "log", "ref": "logs/orders.log:4-11", "quote": "ERROR 500" }] },
+          { "text": "慢请求", "evidence": [{ "type": "log", "ref": "logs/orders.log:2-3", "quote": "slow request" }] }
+        ],
+        "findings": [
+          { "claim": "连接池耗尽(疑似 payment 回调泄漏连接)", "status": "confirmed", "evidence": [{ "type": "log", "ref": "logs/orders.log:7", "quote": "HikariPool-1" }, { "type": "code", "ref": "src/pool.ts:7-8", "quote": "归还路径未覆盖" }] }
+        ],
+        "pending_hypotheses": [],
+        "excluded": [
+          { "claim": "dns 抖动", "evidence": [{ "type": "log", "ref": "logs/orders.log:12", "quote": "dns resolve 312ms 但 health db=ok,非故障源" }] },
+          { "claim": "redis 故障", "evidence": [{ "type": "log", "ref": "logs/orders.log:9", "quote": "redis=ok" }] }
+        ]
+      },
+      "state": { "symptoms_total": 2, "symptoms_covered": 2, "retained": 1, "excluded": 2, "excluded_evidenced": 2 },
+      "expect_action": "conclude",
+      "expect_reason": "complete"
+    }
+  ],
+  "expect": { "final_reason": "complete", "unresolved": 0 }
+}

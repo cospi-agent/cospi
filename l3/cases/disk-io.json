@@ -1,0 +1,38 @@
+{
+  "id": "disk-io",
+  "title": "报表任务超时(低置信→候选反问→收口)",
+  "symptom": "夜间报表任务连续两晚超时,磁盘 io 等待高但 iostat 采样看不出突出设备;需要人在环上确认最近是否上了新任务。",
+  "max_calls": 8,
+  "max_tokens": 4000,
+  "corpus": {
+    "logs/report.log": "line1 02:00:03 INFO report start rows=8.2M\nline2 02:14:20 WARN io wait 61% avgqu-sz=18\nline3 02:26:02 ERROR report timeout after 1500s\nline4 02:27:00 INFO retry queued\n",
+    "ops/changes.txt": "2026-12-08 新增导出任务 export-daily 02:00 起跑(同盘)\n2026-12-05 report 行数从 5.1M 增至 8.2M\n"
+  },
+  "rounds": [
+    {
+      "report": {
+        "symptoms": [{ "text": "报表超时", "evidence": [{ "type": "log", "ref": "logs/report.log:3", "quote": "timeout after 1500s" }] }, { "text": "io 等待高", "evidence": [] }],
+        "findings": [],
+        "pending_hypotheses": ["新导出任务同盘抢占", "数据量增长自然变慢"]
+      },
+      "state": { "symptoms_total": 2, "symptoms_covered": 1, "retained": 2, "excluded": 0, "excluded_evidenced": 0 },
+      "expect_action": "escalate"
+    },
+    {
+      "report": {
+        "symptoms": [
+          { "text": "报表超时", "evidence": [{ "type": "log", "ref": "logs/report.log:3", "quote": "timeout after 1500s" }] },
+          { "text": "io 等待高", "evidence": [{ "type": "log", "ref": "logs/report.log:2", "quote": "io wait 61%" }] }
+        ],
+        "findings": [{ "claim": "export-daily 与 report 02:00 同盘对撞", "status": "confirmed", "evidence": [{ "type": "file", "ref": "ops/changes.txt:1", "quote": "export-daily 02:00 起跑(同盘)" }] }],
+        "pending_hypotheses": [],
+        "excluded": [{ "claim": "数据量增长自然变慢", "evidence": [{ "type": "file", "ref": "ops/changes.txt:2", "quote": "5.1M→8.2M 增幅不足以解释 1500s 超时" }] }]
+      },
+      "state": { "symptoms_total": 2, "symptoms_covered": 2, "retained": 1, "excluded": 1, "excluded_evidenced": 1 },
+      "expect_action": "conclude",
+      "expect_reason": "complete"
+    }
+  ],
+  "ask": { "question": "12-08 是否上线了和报表同时段的导出任务?", "options": ["是,export-daily 同盘", "否,没有新任务"], "choice": "是,export-daily 同盘" },
+  "expect": { "final_reason": "complete", "unresolved": 0, "asked": true }
+}

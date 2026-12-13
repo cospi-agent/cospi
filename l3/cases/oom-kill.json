@@ -1,0 +1,39 @@
+{
+  "id": "oom-kill",
+  "title": "容器 OOM(反问超时按默认继续)",
+  "symptom": "app 容器 03:12 被 OOMKilled,最近内存曲线缓涨;无人在线确认是否例行的缓存扩容。",
+  "max_calls": 6,
+  "max_tokens": 4000,
+  "corpus": {
+    "logs/kern.log": "line1 03:12:07 Out of memory: Killed process 2211 (java) total-vm 6.1GB\nline2 03:12:07 app container restarted by kubelet\n",
+    "ops/changes.txt": "2026-12-10 cache 扩容 1G→2G(feature flag cache_v2)\n2026-12-09 内存基线 3.2G→4.1G\n"
+  },
+  "rounds": [
+    {
+      "report": {
+        "symptoms": [{ "text": "OOMKilled", "evidence": [{ "type": "log", "ref": "logs/kern.log:1", "quote": "Out of memory: Killed" }] }, { "text": "内存缓涨", "evidence": [] }],
+        "findings": [],
+        "pending_hypotheses": ["cache_v2 扩容未同步提 limit", "对象泄漏"]
+      },
+      "state": { "symptoms_total": 2, "symptoms_covered": 1, "retained": 2, "excluded": 0, "excluded_evidenced": 0 },
+      "expect_action": "escalate"
+    },
+    {
+      "report": {
+        "symptoms": [
+          { "text": "OOMKilled", "evidence": [{ "type": "log", "ref": "logs/kern.log:1", "quote": "Out of memory: Killed" }] },
+          { "text": "内存缓涨", "evidence": [{ "type": "file", "ref": "ops/changes.txt:2", "quote": "3.2G→4.1G" }] }
+        ],
+        "findings": [{ "claim": "cache_v2 扩容未同步提容器 limit(按默认假设)", "status": "confirmed", "assumed": true, "evidence": [{ "type": "file", "ref": "ops/changes.txt:1", "quote": "cache 扩容 1G→2G" }] }],
+        "pending_hypotheses": [],
+        "excluded": []
+      },
+      "state": { "symptoms_total": 2, "symptoms_covered": 2, "retained": 1, "excluded": 0, "excluded_evidenced": 0 },
+      "expect_action": "conclude",
+      "expect_reason": "complete"
+    }
+  ],
+  "ask": { "question": "03:12 前后是否有人做了缓存扩容?", "options": ["是,cache_v2 例行扩容", "否,无人操作"] },
+  "ask_timeout": true,
+  "expect": { "final_reason": "complete", "unresolved": 0, "asked": true, "assumed": true }
+}
