@@ -39,7 +39,7 @@
   <text x="54" y="248" class="s">· 决策工具：submit_task / remote_exec / wiki_search / ask_user</text>
   <text x="54" y="264" class="s">· wiki 盘点注入 →「有哪些项目」零 token 直答</text>
   <text x="54" y="280" class="s">· eval 集：假 gw 脚本化 4 场景守决策形态（CI）</text>
-  <text x="54" y="302" class="s">packages/router ｜ M8：Trigger 两级过滤 + Watchdog 巡检</text>
+  <text x="54" y="302" class="s">packages/router ｜ Trigger 两级过滤 + Watchdog 巡检</text>
 
   <rect x="408" y="190" width="300" height="128" class="hl"/>
   <text x="422" y="212" class="t">Engine（sqlite 域表状态机）</text>
@@ -64,7 +64,7 @@
   <rect x="40" y="360" width="668" height="84" class="gw"/>
   <text x="54" y="382" class="t">ModelGW —— OpenAI 兼容网关（同 server 承载全部 HTTP 面）</text>
   <text x="54" y="402" class="s">· alias→provider，class 模型分类 · MASTRAPI_TOKEN 一闸盖住所有路由（模型端点同闸）</text>
-  <text x="54" y="420" class="s">· principals.json 具名票=已验证归因 + scope + hard 预算预检 429（M9）　· purpose 标注：router / worker / filter…</text>
+  <text x="54" y="420" class="s">· principals.json 具名票=已验证归因 + scope + hard 预算预检 429　· purpose 标注：router / worker / filter…</text>
   <text x="54" y="436" class="s">· 不经网关的调用 = 计量盲区（须收口）　packages/modelgw + cf/runner</text>
   <rect x="736" y="360" width="340" height="84" class="gw"/>
   <text x="750" y="382" class="t">ledger 台账（自建，不依赖 magpie）</text>

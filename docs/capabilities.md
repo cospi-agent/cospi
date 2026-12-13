@@ -14,7 +14,7 @@
 | stage 级耗时 | 每工单分阶段耗时 + token/成本小票 | ledger + 面板实测 |
 | 三档算力 | L0 worktree / L1 qemu VM（pi-in-VM、9p 产物、Alpine 真内核、按工单冷启动 14s 全 ready）/ L2 CF Worker（Code Mode，sync + `?async=1` 轮询） | `cf-runner-test.mjs`、DESIGN §25 |
 
-### 执行体接入（M11）
+### 执行体接入
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
@@ -23,11 +23,11 @@
 | 租约治理 | TTL + watchdog 回收：过期→requeued/`attempt++`、派遣记 `lease expired`、3 次弃单；迟到 report 409 + `exec.late_report` 留痕（旧结果不得覆盖新派发） | `exec-test.mjs` + `exec-live-test.mjs` |
 | 两本账 | `basis=settled`（网关实测）/`reported_external`（外部自报，归因照票面）分列；unreported 缺列不并 0；`show`/`usage`/面板/审计全部按 basis 呈现 | `exec-live-test.mjs` + `audit-test.mjs` |
 | 外跑活体演示 | 零依赖演示执行体：`tools/external-agent-demo.mjs`（`--cmd` 在外部机器真跑命令，缺省模拟计算；可选迟到回写自检） | `exec-live-test.mjs`（临时 MASTRAPI_HOME + 随机端口，CI 常跑） |
-| ExecRegistry 名册（M11b） | `executors.json` 热读：名册存在且无人覆盖声明能力→提交即 `waiting_exec`+`exec.unavailable`；能力够的 poll 解锁（`exec.resumed`）；`busy`（max_parallel 满）/`disabled` claim 409；poll/claim 记 `exec_health`。名册非白名单：无文件=闸门关闭走当场校验（fail-closed） | `exec-test.mjs` §7、`executors.example.json` |
-| 名册硬闸（M13） | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
-| human 执行体（M13） | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
+| ExecRegistry 名册 | `executors.json` 热读：名册存在且无人覆盖声明能力→提交即 `waiting_exec`+`exec.unavailable`；能力够的 poll 解锁（`exec.resumed`）；`busy`（max_parallel 满）/`disabled` claim 409；poll/claim 记 `exec_health`。名册非白名单：无文件=闸门关闭走当场校验（fail-closed） | `exec-test.mjs` §7、`executors.example.json` |
+| 名册硬闸 | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
+| human 执行体 | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
 
-### 自我进化（M19，设计单 08 实现）
+### 自我进化
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
@@ -39,16 +39,16 @@
 
 > 裁定（08 单）：三层次不混——事实→archive、流程→skill、禁忌→Policy 断言（文本无执行力，必须硬拦+测试钉死）；自修改走最保守档（VM+人工合并）——"这是它自己"更严因为递归污染基座。真实历史 L3 重放统计挂账。
 
-### 外部数据源（M18，设计单 05 实现）
+### 外部数据源
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
-| 同一索引两维 | 外部源落 `wiki_meta.source` + `wiki_acl`（M15 旁表）；磁盘清扫只清文件行（外部行免疫）；hit/tree/page 带 source 标注；`page()` 无文件走 wiki_doc 回退 | `knowledge-test.mjs` §A |
+| 同一索引两维 | 外部源落 `wiki_meta.source` + `wiki_acl`；磁盘清扫只清文件行（外部行免疫）；hit/tree/page 带 source 标注；`page()` 无文件走 wiki_doc 回退 | `knowledge-test.mjs` §A |
 | MCP 复用硬规则 | 优先复用现成 MCP server（`extensions/knowledge-sync.ts` 内置 stdio JSON-RPC client）；delta 契约 `{docs,deleted?,next_cursor?}`；没有 server 才写 adapter | 同上 §B（假 MCP server 全链） |
 | ACL 映射归中心 | readers `{provider,external_id}` 经 identity 映射 person，未映射 **fail-closed 丢弃计 dropped**；显式声明解析空=仅 admin（坏映射不得变 public） | 同上（负向） |
 | 增量同步 | `sync_cursor` 按源持久；删除=delta 报 deleted（ACL 连带清）；权限变更=源重发即重写 acl | 同上（二轮增量） |
 
-### 开发助手（M18，设计单 07 实现）
+### 开发助手
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
@@ -59,7 +59,7 @@
 
 > 裁定（07 单 Q3/Q6）：不建符号索引（ripgrep+结构约定，触发条件=单查询 p95>500ms 再议）；上线效果跟踪归 trigger/watchdog 观察源。日志/DB 窄接口=模板注册表+redactPii 边界脱敏，模板工具随场景链补。
 
-### 排障链 L3 重放基线（M17，设计单 06）
+### 排障链 L3 重放基线
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
@@ -67,9 +67,9 @@
 | 真模型模式 | `MASTRAPI_URL`+`L3_MODEL` 开：真网关出报告跑同一组断言，趋势表（通过率/未解析/token 成本/耗时）；默认不阻塞，`L3_STRICT=1` 判负 | 同上（env 开关） |
 | 快照脱敏 | `redactPii`：key/Bearer/口令/邮箱/IP/家目录/手机号 → `[REDACTED:*]`，命中可审计；canary 负向用例钉死 | 同上 §canary |
 
-> 挂账（M17）：真实历史故障案例待用户提供后替换合成案例（L3 目标 20–30 条）；反问贴切度归 L4 人验。
+> 挂账：真实历史故障案例待用户提供后替换合成案例（L3 目标 20–30 条）；反问贴切度归 L4 人验。
 
-### 外部对接（M16，设计单 04 实现）
+### 外部对接
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
@@ -79,9 +79,9 @@
 | 日对账 | `reconcile --settlement <file> --rate <pts/CNY>`：ledger=事实层 vs 网关结算层，逐 user diff；阈值内放行、超阈值 EXCEED+exit1（不静默改账） | 同上 §C |
 | ExtApi 受控扩展 | `effect/onEffect`（"effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket`+`submit.origin/public`（"submit"）——§32 登记清单扩五件 | `extensions.example.json` 两新条目 |
 
-> 边界（M16）：入站只吃 issues 事件（PR 事件按需加）；接公司网关的 prompt 前缀缓存对照是上线前运维动作（cache_read 命中率对照），不进代码；对账对象=公司网关非 magpie（裁定不变）。
+> 边界：入站只吃 issues 事件（PR 事件按需加）；接公司网关的 prompt 前缀缓存对照是上线前运维动作（cache_read 命中率对照），不进代码；对账对象=公司网关非 magpie（裁定不变）。
 
-### 隔离面（M15，设计单 03 收口）
+### 隔离面
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
@@ -90,9 +90,9 @@
 | principal 收窄 | 非 admin/legacy：panel state 票/事件/用量/水位/trigger 六项限本人，audit 他人票 403，events 流要求 panel scope，`/v1/admin/ticket` 他人=404（不证实存在性），wiki page 403 | 同上 §3/§4（活体 8 条负向） |
 | ACL 管理 | `wiki --acl <repo>/<path> <persons\|public>`；页删除时 ACL 行连带清理（不留僵尸） | CLI + `acl-test.mjs` |
 
-> 隔离边界（M15）：group→发起人 DM 的全文投递未做（需 person→IM 目标登记，identity.note 是原料）；L3 回归集快照脱敏随 L3 基线落地；archive 为宿主本地面无 HTTP 出口。跨源 ACL 求交在外部源接入时（05 单）按同一 `wiki_acl` 表兑现。
+> 隔离边界：group→发起人 DM 的全文投递未做（需 person→IM 目标登记，identity.note 是原料）；L3 回归集快照脱敏随 L3 基线落地；archive 为宿主本地面无 HTTP 出口。跨源 ACL 求交在外部源接入时（05 单）按同一 `wiki_acl` 表兑现。
 
-### 身份基座（M14，设计单 03 第一刀）
+### 身份基座
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
@@ -103,21 +103,21 @@
 | 渠道身份翻译 | `api.channel` 扩 `resolveSender/resolveTarget/capabilities`：插件只做无状态翻译，映射归中心；webapp=session、qqbot=`user_openid`（c2c/群同人）；命中映射才顶替 IM 自报 user（票面/OAuth 验证身份优先） | `qqbot-mock`/`webapp-channel` + 活体 |
 | 票面委托人 | `ticket.person` 列；chat/submit 带 `identity` 即解析落票；`show` 呈现；`/v1/admin/identity` list/issue/bind/revoke=admin/legacy 专属 | 活体：认人前 null→认人后 alice |
 
-> 身份边界（M14）：认证与登记已齐，**隔离面在 M15**——wiki `acl` 检索期过滤与跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤。owner 硬闸（M13）现按 `@` 前段 person 匹配，identity 表就绪后可切 person id 直连。
+> 身份边界：认证与登记已齐，**隔离面见下节**——wiki `acl` 检索期过滤与跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤。owner 硬闸现按 `@` 前段 person 匹配，identity 表就绪后可切 person id 直连。
 
-### 排障链 P0（M12，设计单 06）
+### 排障链 P0
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
 | 宿主裁决 | `decideNext` 纯函数判四停止条件（预算≥顶/收口完成/置信<阈值转人/继续）；`triage decide` CLI 暴露给 worker，**calls/tokens 取台账权威值不信模型自报** | `triage-test.mjs` L1 全分支+单调性 |
-| 票级硬顶 | `submit --max-calls/--max-tokens`；网关转发前预检（与 M9 人级预算同位），达顶拒下一笔 429；票面账 settled+外报全计入 | `triage-test.mjs`（真 gw 桩 429） |
+| 票级硬顶 | `submit --max-calls/--max-tokens`；网关转发前预检（与人级预算同位），达顶拒下一笔 429；票面账 settled+外报全计入 | `triage-test.mjs`（真 gw 桩 429） |
 | 证据链铁律 | 报告=结构化 `report_json`；evidence 须 `type+ref` 齐备才进 findings，无证据 claim 写库处机械降级进 pending + `triage.demoted` 留痕；非 JSON 报告 `triage.report_unstructured` | 同上 |
 | 人回合 | 反问必须给候选（空候选拒装载=不做开放式追问）、回执∈候选、超时按默认继续标 `assumed`（72h 默认，tick 回收）；面板票详情问答+候选按钮 | `triage-test.mjs` + 活体 ask/reply |
 | worker 契约 | `kind=triage` 票的 prompt 注入四段排障契约（回路/报告 schema/降级/反问），运行形态仍单 pi 会话——workflow 语义在宿主执法不在编排 | `workerPrompt` + 活体 |
 
-> 排障链边界（M12）：机制面已齐，**剩余是数据与运营**——L3 回归集需 ≥2 周真实故障票做基线（设计单要求的 10–20 条历史故障）；反问超 2 次的票内计数由 worker 自律+`triage.decide` 台账侧可稽核，硬拦在 02 终态硬闸；「要不要继续」的 Router 路由决策（人回执后派给谁）复用 02 派发面，未单做。
+> 排障链边界：机制面已齐，**剩余是数据与运营**——L3 回归集需 ≥2 周真实故障票做基线（设计单要求的 10–20 条历史故障）；反问超 2 次的票内计数由 worker 自律+`triage.decide` 台账侧可稽核，硬拦在 02 终态硬闸；「要不要继续」的 Router 路由决策（人回执后派给谁）复用 02 派发面，未单做。
 
-> 拉取面边界（M13 更新）：拉取面 + 两本账 + 呈现面 + ExecRegistry 名册 + **owner 归属硬闸/健康过期降级 + human 执行体回执面**均已落地——02 单实现面收口。名册**不是白名单**：无名册文件时闸门关闭，ad-hoc 执行体仍按当场校验（fail-closed）通行。**剩余**：owner 与 identity/person 统一身份表（03 单）挂钩后人-机绑定才算闭环；通道推送通知（人回合提醒推到 IM）归渠道插件。
+> 拉取面边界：拉取面 + 两本账 + 呈现面 + ExecRegistry 名册 + **owner 归属硬闸/健康过期降级 + human 执行体回执面**均已落地——02 单实现面收口。名册**不是白名单**：无名册文件时闸门关闭，ad-hoc 执行体仍按当场校验（fail-closed）通行。**剩余**：owner 与 identity/person 统一身份表（03 单）挂钩后人-机绑定才算闭环；通道推送通知（人回合提醒推到 IM）归渠道插件。
 
 ### 对话与渠道
 
@@ -130,7 +130,7 @@
 | QQ 官方机器人 | 含任务报告主动推送恰好一次 | `qqbot-mock-test.mjs` |
 | 任意 webhook 渠道 | ext `http` 能力面：插件自有路由，webhook 型渠道可自建 | `ext-v2-test.mjs` |
 
-### 主动性与守护（M8）
+### 主动性与守护
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
@@ -145,9 +145,9 @@
 | --- | --- | --- |
 | token 台账全自建 | user×channel×purpose×model_class×transport 五维归因，不依赖 magpie | 核心环断言 + 面板用量表 |
 | 鉴权面 | `MASTRAPI_TOKEN` 一闸全路由（模型端点同闸防白嫖）；Bearer + httpOnly cookie + 面板弹层 | `auth-test.mjs` + 活体浏览器 |
-| 具名凭证（M9） | `principals.json`：token→已验证 user；scope 三级（panel/chat/admin）卡访问面；归因以票面为准、自报 header 作废；legacy 共享票存量零变化 | `quota-test.mjs` |
-| 预算执法（M9） | hard：网关转发前预检，达顶拒下一笔 429（零模型流量）；soft：ledger 收口处每日一条 `budget.soft` 域事件；面板水位条 | `quota-test.mjs` |
-| 审计导出（M10） | `/panel/audit?ticket=`：一票全记录（票/派遣/时间线/账/域事件）JSON 整包或 JSONL 流；无关主体事件不混入由查询收口保证 | `audit-test.mjs` |
+| 具名凭证 | `principals.json`：token→已验证 user；scope 三级（panel/chat/admin）卡访问面；归因以票面为准、自报 header 作废；legacy 共享票存量零变化 | `quota-test.mjs` |
+| 预算执法 | hard：网关转发前预检，达顶拒下一笔 429（零模型流量）；soft：ledger 收口处每日一条 `budget.soft` 域事件；面板水位条 | `quota-test.mjs` |
+| 审计导出 | `/panel/audit?ticket=`：一票全记录（票/派遣/时间线/账/域事件）JSON 整包或 JSONL 流；无关主体事件不混入由查询收口保证 | `audit-test.mjs` |
 | MCP 门面 | magpie 等 MCP 客户端反向接入，Bearer 透传 | `mcp-smoke-test.mjs` |
 | 治理 | 终态会话 GC（默认 30 天，留产物）、L1 内存底线预检排队 | `gc-mem-test.mjs` |
 
@@ -163,15 +163,15 @@
 
 ## B. 距离"数字员工"的真实差距
 
-> 结论先行（2026-12-12 三次更新）：**三大身份级差距合拢（M8/M9）+ 面板二期落地（M10 审计导出/瀑布/趋势）**。机制面已齐；方向转入设计单 8 张（GitHub issues，label `design`）——执行体接入、身份权限、场景链（排障 P0）。
+> 结论先行（2026-12-12 三次更新）：**三大身份级差距合拢+ 面板二期落地**。机制面已齐；方向转入设计单 8 张（GitHub issues，label `design`）——执行体接入、身份权限、场景链（排障 P0）。
 
 ### 高优先（数字员工身份级）
 
 | # | 差距 | 现状 |
 | --- | --- | --- |
-| 1 | ~~主动找活闭环~~ ✅ M8 | trigger_queue + 两级过滤 + Watchdog；残余=观察源插件按需拼装（`api.trigger` 入口已备） |
-| 2 | ~~预算与配额执行~~ ✅ M9 | hard 预检 429 / soft 每日一条 / 面板水位。挂账：ModelQueue 优先级（交互抢占后台）——单用户下 slot+BusyError 排队已够用 |
-| 3 | ~~per-user 凭证~~ ✅ M9 | `principals.json` 具名票=已验证归因 + scope 访问面。挂账：票的生成/吊销 CLI 助手（现在直接编辑文件） |
+| 1 | ~~主动找活闭环~~ ✅ | trigger_queue + 两级过滤 + Watchdog；残余=观察源插件按需拼装（`api.trigger` 入口已备） |
+| 2 | ~~预算与配额执行~~ ✅ | hard 预检 429 / soft 每日一条 / 面板水位。挂账：ModelQueue 优先级（交互抢占后台）——单用户下 slot+BusyError 排队已够用 |
+| 3 | ~~per-user 凭证~~ ✅ | `principals.json` 具名票=已验证归因 + scope 访问面。挂账：票的生成/吊销 CLI 助手（现在直接编辑文件） |
 
 ### 中优先（运维与省 token 深化）
 
@@ -194,8 +194,8 @@
 
 ## C. 建议路线图（按差距编号）
 
-1. ~~M8 主动性~~ ✅ **已完成**：trigger_queue + 两级过滤 + watchdog。
-2. ~~M9 自控~~ ✅ **已完成**：principals.json 具名票（已验证归因+scope）+ hard/soft 预算执法。
-3. ~~M10 面板二期~~ ✅ **已完成 2026-12-12**：阶段瀑布 + 审计包导出（JSON/JSONL）+ 近 7 日成本趋势（`audit-test.mjs` CI）。
+1. ~~主动性~~ ✅ **已完成**：trigger_queue + 两级过滤 + watchdog。
+2. ~~自控~~ ✅ **已完成**：principals.json 具名票（已验证归因+scope）+ hard/soft 预算执法。
+3. ~~面板二期~~ ✅ **已完成 2026-12-12**：阶段瀑布 + 审计包导出（JSON/JSONL）+ 近 7 日成本趋势（`audit-test.mjs` CI）。
 4. 之后按使用反馈穿插：ModelQueue 优先级、观察源插件（群聊监控/CI→trigger）、launchd 常驻、端点调度 fallback、渠道补测、GitButler 实战。
 5. **设计单 8 张已开 GitHub issues（label `design`）**：01 总纲（骨架宪法/能力矩阵/不可自改清单/测试五分层）、02 执行体接入（统一工具面/租约/两本账）、03 身份与权限（OAuth2/身份表/检索期隔离/泄漏面）、04 外部对接（magpie 分发/issue 双向同步/对账）、05 数据源场景链、06 排障回路（P0 首发场景）、07 开发助手（破坏性四档）、08 自我进化（重放验证/回滚）。每张附「维护者状态对照」标注与现物差距。**2026-12-12 全部出完并关闭：DESIGN §31–§38。**

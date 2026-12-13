@@ -16,9 +16,9 @@
 | **渠道层** | 标准渠道面（`api.channel` + ChannelManager）：console、QQ 官方 bot、**webapp 默认渠道**（面板即渠道，SSE 收发，报告恰好一次）；Telegram 等按同一面扩展 | `POST /v1/ext/webapp/inbound`、`GET .../events` |
 | **extension v2** | `permissions` 硬闸 + `requires` 拓扑装载 + `provides` 服务注入 + `api.exec`（worker 型算力槽）+ `api.http`（插件自有路由/webhook 入站面） | `docs/extensions.example.json` |
 | **三档算力** | L0 宿主直跑；L1 quicksand VM（真 Alpine 内核，9p 回传产物，**4 并发单工单 5.2s**、成本 ~0.001 元）；Cloudflare Workers 远程算力（`remote_exec` 工具，Code Mode 无 eval） | `submit --sandbox`、`remote_exec` |
-| **执行体接入（M11/M13）** | 拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）；caps 硬闸 fail-closed；租约过期回收/`attempt++`/3 次弃单/迟到 report 409 留痕；两本账 `settled` vs `reported_external` 分列；名册硬闸：`owner` 归属（`forbidden`）+ `stale_after_s` 健康降级；**human 执行体** `submit --exec human`（waiting_human→自由回执即交付，超时不代答 failed 升级） | CLI `submit --exec external\|human`、`executors.example.json`、`tools/external-agent-demo.mjs` |
-| **排障链 P0（M12）** | `decideNext` 宿主纯函数判四停止条件（预算≥顶/收口/置信转人），台账权威计数不信模型自报；票级硬顶网关预检 429；证据链铁律（无 evidence 的 claim 写库处机械降级）；人回合候选反问/回执/超时 assumed | CLI `triage decide\|report\|ask\|reply`、面板候选按钮 |
-| **身份基座（M14/M15）** | identity↔person 多对一 + 一次性认领码 + 解绑留痕；OAuth2 纯资源服务器（HS256/RS256 验签，未认人降权可对话无委托人）；渠道契约 `resolveSender/resolveTarget`（翻译归插件、映射归中心）；票面 `person`；**隔离面**：wiki ACL 检索期过滤、群票默认只发摘要、panel/audit/wiki/票路由按 principal 收窄 | CLI `identity`/`wiki --acl`、`oauth.example.json` |
+| **执行体接入** | 拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）；caps 硬闸 fail-closed；租约过期回收/`attempt++`/3 次弃单/迟到 report 409 留痕；两本账 `settled` vs `reported_external` 分列；名册硬闸：`owner` 归属（`forbidden`）+ `stale_after_s` 健康降级；**human 执行体** `submit --exec human`（waiting_human→自由回执即交付，超时不代答 failed 升级） | CLI `submit --exec external\|human`、`executors.example.json`、`tools/external-agent-demo.mjs` |
+| **排障链 P0** | `decideNext` 宿主纯函数判四停止条件（预算≥顶/收口/置信转人），台账权威计数不信模型自报；票级硬顶网关预检 429；证据链铁律（无 evidence 的 claim 写库处机械降级）；人回合候选反问/回执/超时 assumed | CLI `triage decide\|report\|ask\|reply`、面板候选按钮 |
+| **身份基座** | identity↔person 多对一 + 一次性认领码 + 解绑留痕；OAuth2 纯资源服务器（HS256/RS256 验签，未认人降权可对话无委托人）；渠道契约 `resolveSender/resolveTarget`（翻译归插件、映射归中心）；票面 `person`；**隔离面**：wiki ACL 检索期过滤、群票默认只发摘要、panel/audit/wiki/票路由按 principal 收窄 | CLI `identity`/`wiki --acl`、`oauth.example.json` |
 | **多 agent 代码协调** | `repo add` 托管仓库 → 绑仓工单自动 `mastrapi/<ticket>` worktree（session/.agentdir 永不入库）；集成双通道：git-only stack 或 GitButler `but merge` 逐条 land | CLI `repo`/`integrate [--but] [--push]` |
 | **托管仓库 + wiki** | deepwiki 插件 = cron + git 原语拼出：定期 clone/pull → wiki 生成派单 → FTS5 检索（`wiki_search`），**Router 盘点注入**（"有哪些项目"零 token 零工具直答） | CLI `wiki`、面板 wiki 页、`wiki_search` 工具 |
 | **会话版本管理** | agent-git 归档插件：worker 会话 JSONL 树按工单入归档仓 | `extensions/archive.ts` |
@@ -26,15 +26,15 @@
 | **MCP 门面** | stdio MCP 服务器（submit_task/task_status/wiki_search/usage_query 四工具纯翻译层，受控扩展），magpie 等任何 MCP 客户端直配 | `docs/mcp.example.json` |
 | **省 token 设计** | 小模型分层（router/aux tier）、prompt cache 命中入账（实测 87%）、盘点注入、便宜计算走 `remote_exec` 不派 worker、prompt 前缀稳定化 | 全局 |
 | **安全面** | `MASTRAPI_TOKEN` 单闸覆盖全部路由（**模型端点同闸**，裸网关=烧钱口）；Bearer 供 CLI/MCP，面板/SSE 走 `POST /v1/auth` 换 httpOnly cookie（401 自动弹层）；零数据入口 HTML 豁免以承载弹层 | `tools/auth-test.mjs` |
-| **多人自控（M9）** | `principals.json` 具名票：token→**已验证 user**（自报归因作废）、scope panel/chat/admin、日预算 hard 预检 429 + soft 每日报警、面板水位条 | `tools/quota-test.mjs`、`principals.example.json` |
+| **多人自控** | `principals.json` 具名票：token→**已验证 user**（自报归因作废）、scope panel/chat/admin、日预算 hard 预检 429 + soft 每日报警、面板水位条 | `tools/quota-test.mjs`、`principals.example.json` |
 | **长跑治理** | 终态工单会话目录按 `MASTRAPI_GC_DAYS`（默认 30）回收（产物保留）；L1 起 VM 前内存预检，不足排队不 OOM | `tools/gc-mem-test.mjs` |
 | **质量回归** | Router 会话折叠（纪要+最近 12 条，零模型成本、prompt 硬上界）+ eval 集：假 gw 脚本化 4 场景守决策形态（派单/澄清/远程算力/盘点直答） | `tools/router-fold-test.mjs`、`tools/router-eval-test.mjs` |
-| **主动性（M8）** | Trigger 事件队列 + 两级过滤（规则 ignore 零模型调用 → 廉价模型 YES/NO → Router 复核）+ Watchdog（session mtime 进展证据，停顿免过滤直审）；`triage.json` 声明式配置 | `tools/trigger-test.mjs`、`triage.example.json` |
-| **外部对接（M16）** | magpie 资源分发（providers 两档零代码分支／skills 复制断链独占写／MCP 合并非覆盖）；GitHub issue 双向同步（origin 归并／防回声／HMAC／幂等回写重试不重复／冲突优先级：执行中内部为准）；日对账 ledger vs 网关结算层 | `extensions/magpie-sync.ts`、`extensions/github-sync.ts`、CLI `reconcile` |
-| **排障链 L3 基线（M17）** | 案例集 5 例 + 重放台架：四停止条件/证据行号可解析（假行号判负）/降级铁律/人回合全链/票级硬顶台账执法；真模型模式出趋势表+单例成本；快照脱敏 canary 负向 | `tools/l3-replay.mjs`、`l3/cases/` |
-| **外部数据源（M18/05 单）** | 外部源落同一索引（source+acl 两维，磁盘清扫不误删外部行）；MCP 复用硬规则（stdio client+delta 契约）；identity 映射归中心未映射 fail-closed；增量游标+delta 删除+权限变更重写 acl；检索统一 `wiki_search(query, source?)` | `extensions/knowledge-sync.ts`、`tools/knowledge-test.mjs` |
-| **开发助手（M18/07 单）** | 破坏性四档（readonly/artifact/reversible/irreversible）；不可逆档 dry-run 两阶段+人批（**审批超时 fail-closed 按拒绝**）；review 换执行体硬闸（同 alias 拒）；`create_approval` 窄接口宿主校验 | `tools/devassist-test.mjs`、`approval-templates.json` 模式 |
-| **自我进化（M19/08 单）** | 不可自改清单硬拦（fail-closed）；重放对照纯函数（完成不回退底线）+better 率/误判率批统计；候选=同类第 n 次提名走 trigger 全链；隔离分支单条 revertable commit+人工合并+精确回滚；衰减/上限治理 | `packages/core/src/selfdev.ts`、`tools/selfdev-test.mjs` |
+| **主动性** | Trigger 事件队列 + 两级过滤（规则 ignore 零模型调用 → 廉价模型 YES/NO → Router 复核）+ Watchdog（session mtime 进展证据，停顿免过滤直审）；`triage.json` 声明式配置 | `tools/trigger-test.mjs`、`triage.example.json` |
+| **外部对接** | magpie 资源分发（providers 两档零代码分支／skills 复制断链独占写／MCP 合并非覆盖）；GitHub issue 双向同步（origin 归并／防回声／HMAC／幂等回写重试不重复／冲突优先级：执行中内部为准）；日对账 ledger vs 网关结算层 | `extensions/magpie-sync.ts`、`extensions/github-sync.ts`、CLI `reconcile` |
+| **排障链 L3 基线** | 案例集 5 例 + 重放台架：四停止条件/证据行号可解析（假行号判负）/降级铁律/人回合全链/票级硬顶台账执法；真模型模式出趋势表+单例成本；快照脱敏 canary 负向 | `tools/l3-replay.mjs`、`l3/cases/` |
+| **外部数据源** | 外部源落同一索引（source+acl 两维，磁盘清扫不误删外部行）；MCP 复用硬规则（stdio client+delta 契约）；identity 映射归中心未映射 fail-closed；增量游标+delta 删除+权限变更重写 acl；检索统一 `wiki_search(query, source?)` | `extensions/knowledge-sync.ts`、`tools/knowledge-test.mjs` |
+| **开发助手** | 破坏性四档（readonly/artifact/reversible/irreversible）；不可逆档 dry-run 两阶段+人批（**审批超时 fail-closed 按拒绝**）；review 换执行体硬闸（同 alias 拒）；`create_approval` 窄接口宿主校验 | `tools/devassist-test.mjs`、`approval-templates.json` 模式 |
+| **自我进化** | 不可自改清单硬拦（fail-closed）；重放对照纯函数（完成不回退底线）+better 率/误判率批统计；候选=同类第 n 次提名走 trigger 全链；隔离分支单条 revertable commit+人工合并+精确回滚；衰减/上限治理 | `packages/core/src/selfdev.ts`、`tools/selfdev-test.mjs` |
 | **工程质量** | CI 双 job：typecheck + 24 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/selfdev/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
 
 ## 未做（明示）
@@ -59,6 +59,6 @@ Worker   pi agent 会话 × L0 宿主 / L1 quicksand VM      Cloudflare Worker(C
 
 ## 进度
 
-M1–M19 全部落地；设计单 8/8 实现（总纲/执行体/身份/外部对接/数据源/排障 L3/开发助手/自我进化）。测试 24 组真链全绿（CI）。明细见 [README 状态清单](https://github.com/mizuka-wu/mastrapi#状态)。
+全部能力域落地（核心环/对话/渠道/插件/算力/检索/计量/身份隔离/排障/开发/进化），测试 24 组真链全绿（CI）。明细见 [README 功能清单](https://github.com/mizuka-wu/mastrapi#功能清单)。
 
 **测试者入口**：[接入测试指南](integration.md) 逐点验证 → 发现问题按指南末尾模板开 issue。升级/换机先看 [数据迁移与更新](upgrade.md)（`mastrapi backup` 一条命令）。

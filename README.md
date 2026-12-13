@@ -2,11 +2,11 @@
 
 [![ci](https://github.com/mizuka-wu/mastrapi/actions/workflows/ci.yml/badge.svg)](https://github.com/mizuka-wu/mastrapi/actions/workflows/ci.yml)
 
-个人数字员工 / super-agent 底座：**pi**（worker 执行内核）+ **Mastra**（Router 对话层，M3a）+ 自建 **ModelGW**（token 计量与路由），参考 DeepSeek Harness 的 Super-agent 双层架构（Router/Worker + 事件驱动 + Effects 持久副作用 + 看门狗）。
+个人数字员工 / super-agent 底座：**pi**（worker 执行内核）+ **Mastra**（Router 对话层）+ 自建 **ModelGW**（token 计量与路由），参考 DeepSeek Harness 的 Super-agent 双层架构（Router/Worker + 事件驱动 + Effects 持久副作用 + 看门狗）。
 
 目标：省 token 的多渠道任务代理，全程可审计——谁（user）、从哪（channel）、干了什么（ticket/session 树）、花了多少（token 台账）、耗时多久（stage 时间线）。
 
-## 架构（M1 已实现部分）
+## 架构
 
 ```
 chat(CLI/panel/IM…) ─► Router(Mastra Agent，模型也走自家网关 purpose=router)
@@ -64,39 +64,63 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 
 上游模型别名在 `gw.json` 配置（示例默认指向 magpie 本地网关 `127.0.0.1:3425/v1`；本地 ollama/LM Studio 用 `transport:"local"` 别名，计量记 `cost=0`）。
 
-## 状态
+## 功能清单
 
-- [x] **M1** 无界面核心环：submit→worker→report、token 台账、stage 耗时、崩溃恢复（重放恰好一次）、并发 slot、长任务超时
-- [x] **M2a** 控制页 `/panel`（任务流转/逐段耗时/token/SSE 实时）、ModelGW 换装 Vercel AI SDK 多 provider、GitHub Actions CI（typecheck + 无网上游 smoke）
-- [x] **M2b** pi 会话续跑（崩溃后 `--session` 恢复原会话树继续干，非裸重放）、daemon 退出回收全部 pi 子进程、定价表（`cost_per_1k_in/out` → ledger 实测 cost 精确对账）
-- [x] **M3b 渠道（渠道即插件）**：`cp docs/extensions.example.json .mastrapi/extensions.json` 填 `app_id/app_secret` 即接入——首选 **QQ 机器人**（`extensions/qqbot.ts`：官方 OpenAPI v2 私聊+群@，网关 WebSocket 心跳/断线重连/Invalid Session 重鉴权，60min 内挂 `msg_id` 被动回复，支持沙箱域与 mock 域）；飞书长连接同构可用（`extensions/feishu.ts`）；入站消息→Router 对话→回复到原会话；后台任务完成自动回推；用量按 `<adapter>:<target>` 会话粒度入账；协议验收见 `tools/qqbot-mock-test.mjs`（回环 mock 网关+REST，CI 常跑）
-- [x] **M3a** Router 对话层：`POST /v1/chat` + `mastrapi chat` + panel 聊天框；Mastra Agent（`@mastra/core`）挂 `submit_task`/`task_status` 工具分派 Engine（只分派不执行）；Router 自身模型调用走自家网关（`purpose=router` 入台账）；会话历史 `router_message` 表可审计
-- [x] **M3c extension 体系**：`cp docs/extensions.example.json .mastrapi/extensions.json` 启用即用；插件 = default-export `setup(api,config)`，窄接口 `ExtApi`（`submit`/`every`/`log`/`stateDir`）；cron 下次触发时刻持久化在 `ext_cron` 表——重启不重复触发、逾期补跑一次；内置 `extensions/deepwiki.ts`（clone/pull + wiki 生成派单，渠道 `cron:deepwiki` 审计）与 `extensions/archive.ts`（agent-git 会话归档，见 DESIGN §17）
-- [x] **M3e 沙箱执行**：`MASTRAPI_SANDBOX=1` + `submit --sandbox` 即走 VM(一次性构建镜像:`pip install 'quick-sandbox[alpine]'` + node 镜像装 pi 同版本 + save);实测 9.7s ready,uname 为 guest Linux,文件经 9p 落宿主,ledger 归因不变,daemon 重启无 QEMU 残留
-- [x] **M4 wiki 检索**：deepwiki 产物自动进 FTS5 三元组索引（中文子串可查，插件写完即搜得到）；三面消费——HTTP `/v1/wiki/search|tree|page`、CLI `mastrapi wiki <关键词>`、**Router 工具 `wiki_search`**（"哪个项目做过 X"零 token 回答，实测不再误派 worker）；面板新增 Wiki Tab（搜索/命中高亮/点击阅读）
-- [x] **MCP 门面**：`node packages/mcp/src/main.ts` 即 stdio MCP 服务器（magpie/任何 MCP 客户端 command 直配）；瘦面四工具 submit_task/task_status/wiki_search/usage_query（usage_query 只读，chat scope 只见本人），归属默认 `mcp@mcp` 可覆盖，`sandbox:true`→L1；`tools/mcp-smoke-test.mjs` 回环验收进 CI
-- [x] **R9 GitButler 集成面**：`mastrapi repo add <name> <url>` 注册托管仓库 → `submit --repo` 的工单直接在 `mastrapi/<ticket>` worktree 里干活（成功自动收口提交，session/.agentdir 永不入库），多工单物理并发；落地两条路：`integrate <repo> <tkt…> [--push]`（git-only stack，冲突停在最后成功点）或 `--but`（GitButler `but merge` 逐条 land 主干推 origin，实测双工单落 `origin/main`）
-- [x] **R5 CF runner(选配)**:`cf/runner` 部署到 Workers(免费额度可跑)--Code Mode 官方形态(Dynamic Workers + capability RPC,无 eval),D1 状态 + R2 制品回传,`mastrapi cf health|submit|status|get` 直连;`tools/cf-runner-test.mjs` 全链验收进 CI
-- [x] **ext v2 拓展面**：`permissions` 权限声明（硬闸拒绝）+ `requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）+ `api.exec` worker 型算力槽——Cloudflare runner 由 `extensions/cfworker.ts` 挂成远程算力插件（CF 降为插件而非内核路由层，DESIGN §23），Router 经 `remote_exec` 工具直接消费（便宜计算不派 worker）；验收 `tools/ext-v2-test.mjs`（拓扑/注入/越权拒绝/失败子树/remote_exec 全链/cfworker×stub-runner 协议，CI 常跑）
-- [x] **webapp 默认渠道（面板即渠道）**：控制页走与 QQ/飞书完全相同的标准渠道面——入站 `POST /v1/ext/webapp/inbound`（归属 `webuser`×`web:<tab>`），Router 回复与任务报告(`im_notify` 恰好一次)同经 `send()` 落回该 tab 的 SSE(`GET /v1/ext/webapp/events`)；插件禁用时页面自动回退 `/v1/chat` 直连；配套新增 ext `http` 能力面（插件自有路由，webhook 型渠道通用）；验收 `tools/webapp-channel-test.mjs`（SSE 全链/恰好一次/入站校验/权限闸，CI 常跑）
-- [x] **L1 压测 + Router wiki 盘点注入**：`--sandbox` 工单 3 并发 **14s 全 ready**、4 并发打满 slot 单工单 **5.2s**（VM 并行冷启动、收工 qemu 归零、guest 真 Alpine 内核、产物 9p 落宿主、归属台账准确、单工单成本 0.001 元）——按工单冷启动够用，无需 VM 池；Router INSTRUCTIONS 注入 wiki 目录盘点，"有哪些托管项目"零 token 零工具直答（DESIGN §25）
-- [x] **鉴权面（多人/远程前提）**：`MASTRAPI_TOKEN` 一闸盖住全部路由（模型端点同闸，仅 health 豁免）；Bearer 供 CLI/MCP，面板与 SSE 走 `POST /v1/auth` 换 httpOnly cookie（401 自动弹层）；MCP 门面透传。未设 token = 完全关闭，存量零变化；验收 `tools/auth-test.mjs`
-- [x] **Router 会话折叠 + eval 集**：最近 12 条逐字、更早折成确定性纪要（零模型调用，prompt 有硬上界）；假 gw 脚本化 4 场景（派单/澄清/remote_exec/盘点直答）守决策质量；验收 `tools/router-fold-test.mjs`、`tools/router-eval-test.mjs`
-- [x] **长跑治理**：`MASTRAPI_GC_DAYS`（默认 30）启动清终态超期会话目录（产物保留，会话已由 archive 入仓）；L1 内存预检（宿主 free 低于 `MASTRAPI_MEM_FLOOR_MB`=2048 排队不起 VM）；验收 `tools/gc-mem-test.mjs`
-- [x] **CF 异步任务**：runner `?async=1`（waitUntil 续跑，D1 持久状态）+ cfworker `mode:"async"` 轮询——长任务不吊 HTTP 连接；stub 双态进 ext-v2 验收
-- [x] **M8 主动性（DSH 最后拼图）**：`trigger_queue` + 两级过滤（规则零成本 ignore → 廉价模型 YES/NO → Router 复核）+ Watchdog（session mtime 进展证据，停顿免过滤直审，同进展点去重）；`api.trigger`/`POST /v1/trigger`/CLI 三面入队，面板可见省账统计；验收 `tools/trigger-test.mjs`
-- [x] **M9 自控（多人前提）**：`principals.json` 具名票（token→已验证 user + scope panel/chat/admin + 日预算）；归因以票面为准（自报作废）；hard 预算网关预检 429、soft 越线每日一条域事件；面板预算水位。`MASTRAPI_TOKEN` 共享票=legacy 零变化；验收 `tools/quota-test.mjs`
-- [x] **M10 面板二期**：审计包导出 `/panel/audit?ticket=`（JSON 整包 / JSONL 一行一记录：票+派遣+阶段时间线+账+域事件全记录）；票详情阶段耗时瀑布条；近 7 日 user×日 成本趋势格；验收 `tools/audit-test.mjs`
-- [x] **M11 执行体接入（拉取面 + 两本账 + 活体演示）**：`submit --exec external --caps a,b` 不预建 assignment、不启本机 pi worker，外部执行体经 `GET /v1/exec/poll` → `POST /v1/exec/claim|heartbeat|report` 自领（中心永不主动连执行体）；能力未声明按最小集 fail-closed，claim 单行 CAS 唯一，租约过期 watchdog 回收 `attempt++`（3 次弃单），迟到 report 409 + `exec.late_report` 留痕；自报账 `basis=reported_external` 与网关实测 `settled` 分列（`show`/`usage`/面板/审计，unreported 单列不并 0）。演示执行体 `tools/external-agent-demo.mjs`；验收 `tools/exec-test.mjs`（engine 状态机）+ `tools/exec-live-test.mjs`（真 daemon + 外部执行体进程走 HTTP 全链，CI）
-- [x] **M12 排障链 P0（设计单 06）**：`decideNext` 宿主纯函数判四停止条件（预算≥顶/收口完成/置信转人/继续），`triage decide` CLI 的 calls/tokens 取台账权威值不信模型自报；票级硬顶 `--max-calls/--max-tokens` 网关预检 429（与 M9 同位）；`report_json` 证据链铁律（无 evidence 的 claim 写库处机械降级进 pending+`triage.demoted`）；人回合反问必须给候选、回执∈候选、超时 assumed、面板候选按钮。验收 `tools/triage-test.mjs`
-- [x] **M13 执行体硬闸 + human 执行体（02 单余量）**：名册 `owner` 归属硬闸（不符 `forbidden`、poll 不展示、不计覆盖）、`stale_after_s` 健康过期降级；`submit --exec human` 提交即 waiting_human，自由回执=交付收口（ended+report），**超时不代答**→failed 升级人处置；面板人回合渲染从 triage 门内提出（候选按钮+自由回执框）。验收 `tools/exec-test.mjs` §8/§9
-- [x] **M14 身份基座（03 单第一刀）**：`identity↔person` 多对一表 + 一次性认领码（10 分钟、重发废旧、解绑 revoked 留痕）+ person id 白名单；OAuth2 纯资源服务器 `verifyJwt`（HS256/RS256、alg=none 拒、验不过不回落票面；未认人=`oauth:<sub>` chat 级降权）；渠道契约扩 `resolveSender/resolveTarget/capabilities`（webapp→session、qqbot→openid 翻译，映射归中心，命中才顶替 IM 自报 user）；票面 `person` 列、`/v1/admin/identity` admin 专属、CLI `identity`。验收 `tools/identity-test.mjs`
-- [x] **M15 隔离面（03 单收口）**：wiki `wiki_acl` 旁表检索期过滤（无行=public、坏值 fail-closed，search/tree/page 同谓词，hit 带 source）；`ticket.visibility` 默认 owner——群票非 public 只发状态摘要全文留面板（`submit --public` 放开）；principal 收窄六件套（panel state 限本人、audit 他人 403、events 要 panel scope、admin/ticket 他人=404、wiki page 403、wiki_search 带 person）。验收 `tools/acl-test.mjs`（活体 8 条负向）
-- [x] **M16 外部对接（04 单实现刀）**：magpie 资源分发（bundle 施加：providers 按 tier 两档零代码分支、skills 复制断硬链 mastrapi 独占写、MCP 合并非覆盖）；GitHub issue 双向同步（origin 归并、bot 事件防回声闭环、HMAC 验签、`once_key` 幂等回写失败重试不重复生效、外部 close 只落未落地票）；日对账 `reconcile`（ledger vs 网关结算层，阈值内放行超阈值 exit1）；ExtApi 受控扩展五件（effect/onEffect/onEvent/findTicket/getTicket/closeTicket + submit.origin/public）。验收 `tools/sync-test.mjs`（34 断言）
-- [x] **M17 排障链 L3 重放基线（06 单实现刀）**：`l3/cases/` 5 例（收口/预算硬顶/反问回执/超时 assumed/证据铁律）+ `tools/l3-replay.mjs` 台架——decideNext 四停止条件、`resolveEvidence` 证据行号真实可解析（假行号判负）、无证据 claim 降级落 pending、`ticketOverBudget` 台账执法、人回合候选反问/回执/超时 assumed 全链；真模型模式（env 开）出趋势表+单例成本不阻塞；`redactPii` 快照脱敏 canary 负向钉死。验收 `tools/l3-replay.mjs`
-- [x] **M18 外部数据源+开发助手（05/07 双单实现刀）**：外部源同一索引（source+acl 两维/清扫免疫/MCP 复用 stdio client+delta 契约/identity 映射 fail-closed/游标+删除+权限变更感知，检索统一 `wiki_search(query, source?)`）；破坏性四档+dry-run 两阶段人批（审批超时 fail-closed 按拒绝）+review 换执行体硬闸（同 alias 拒）+`create_approval` 窄接口宿主校验。验收 `tools/knowledge-test.mjs`+`tools/devassist-test.mjs`（35 断言）
-- [x] **M19 自我进化（08 单实现刀）**：不可自改清单 `DENY_PATHS` 硬拦（五类+Effects 表结构/迁移/CI/清单自身，fail-closed）；`replayCompare` 重放对照纯函数（完成不回退底线，质量升或成本降≥5%才 better，暴涨一票否决）+`replayStats` better 率/误判率；`selfdevTick` 同类第 n 次提名走 trigger 全链；专项=真 git 全链（隔离分支 `mastrapi/selfdev/<id>` 单条 commit→回归→人工合并→单条 revert 精确回滚→改禁改文件硬拦不落 commit）；`decaySkills`/`capSkills` 膨胀治理。验收 `tools/selfdev-test.mjs`（32 断言）
-- [ ] **M3c+** 更多渠道（Telegram 按裁定暂缓）、R2→沙箱输入面（暂无消费者）、面板端小模型（选配）、观察源插件按需拼装（群聊监控/CI 回调→trigger）、ModelQueue 优先级（交互抢占后台）——pi-in-VM 已随 L1 实现（VM 内即完整 pi agent）
+**执行与算力**
+- [x] 核心环：submit→worker→report、token 台账、stage 级耗时、崩溃恢复（重放恰好一次）、并发 slot、长任务超时
+- [x] 三档算力：L0 本机 worktree / L1 quicksand VM（pi-in-VM、9p 产物、内存预检）/ L2 Cloudflare Worker（Code Mode，sync/async）
+- [x] 执行体接入：拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）、caps 硬闸 fail-closed、租约回收、两本账（settled/reported_external 分列）、名册 owner/stale 硬闸、human 执行体（回执即交付，超时不代答）
+- [x] 破坏性四档：readonly/artifact/reversible/irreversible；不可逆档 dry-run 两阶段+人批（审批超时 fail-closed 按拒绝）；review 换执行体硬闸；`create_approval` 窄接口
+
+**对话与渠道**
+- [x] Router 对话层：Vercel AI SDK 多 provider、工具调用全量审计、会话折叠（prompt 硬上界）、eval 集守决策形态
+- [x] 渠道即插件：webapp 默认渠道（面板即渠道，SSE 恰好一次）、QQ 官方 bot、飞书长连接、console；`api.channel` 标准面 + `api.http` webhook 入站
+- [x] MCP 门面：stdio 四工具（submit_task/task_status/wiki_search/usage_query），magpie 等任意 MCP 客户端直配
+
+**检索与知识**
+- [x] wiki 检索：deepwiki 产物 FTS5（中文子串可查）+ Router 盘点注入（零 token 直答）
+- [x] 外部知识源：飞书/Notion 等经 MCP 复用接入，同一索引（source+acl 两维）、增量游标、权限变更感知、检索统一 `wiki_search(query, source?)`
+- [x] 多 agent 代码协调：托管仓库 worktree（`mastrapi/<ticket>` 分支）、git stack / GitButler 集成
+
+**计量审计与安全（全自建）**
+- [x] 五维台账：user × channel × purpose × class × transport + 两本账；日对账 `reconcile`（超阈值 exit 1）
+- [x] 预算与凭证：`principals.json` 具名票（已验证归因、scope、日预算 hard 429/soft 每日提醒）；`MASTRAPI_TOKEN` 一闸盖全路由
+- [x] 身份与隔离：identity↔person 多对一+认领码、OAuth2 资源服务器、渠道身份翻译、wiki ACL 检索期过滤、群票输出摘要、审计包导出（JSON/JSONL）
+
+**主动与进化**
+- [x] 主动性：Trigger 事件队列 + 两级过滤（规则→廉价模型→Router）+ Watchdog 停顿报警
+- [x] 自我进化：不可自改清单硬拦、重放对照（better 率/误判率）、隔离分支单条 revertable commit、命中衰减/规模上限
+- [x] 质量面：24 组真链测试 + smoke 哨兵进 CI；L3 回归台架（案例重放+真模型趋势+快照脱敏）
+
+**未做（明示）**：更多 IM 渠道（Telegram 暂缓）、R2→沙箱输入面、面板端小模型、ModelQueue 优先级。
+
+## 部署 Prompt（复制给任意 agent 即可部署）
+
+把下面整段发给有 shell 的 coding agent（或人照着跑）：
+
+```text
+请部署 mastrapi（个人数字员工平台；Node ≥ 23.6 + pnpm，TypeScript 零构建直跑）：
+
+1. git clone https://github.com/mizuka-wu/mastrapi && cd mastrapi
+2. corepack enable && pnpm install
+3. mkdir -p .mastrapi && cp docs/gw.example.json .mastrapi/gw.json
+   在 gw.json 填 OpenAI 兼容端点与 API key（providers 一 key 一归属分账；tiers.router=对话主模型，tiers.aux=廉价小模型）
+4. node packages/cli/src/main.ts start
+5. node packages/cli/src/main.ts doctor      # 自检，全部就绪再继续
+6. node packages/cli/src/main.ts submit "测试任务：整理仓库结构并写一页摘要" --user me --channel cli
+7. node packages/cli/src/main.ts ls && node packages/cli/src/main.ts show <ticket>   # 验证全链
+
+可选（按需）：
+- 对外服务：启动前 export MASTRAPI_TOKEN=<随机令牌>（全路由要 Bearer/cookie）；多人使用编辑
+  .mastrapi/principals.json 给每人发令牌（模板 docs/principals.example.json，scope/日预算）
+- 插件（飞书/QQ/知识源/GitHub 同步/归档等）：cp docs/extensions.example.json .mastrapi/extensions.json，按需 enabled
+- 升级：stop → git pull → pnpm install → start（schema 开机自动迁移，只增不改）
+- 备份/换机：mastrapi backup → 目标机 mastrapi restore（state 目录一个整包）
+
+文档：docs/quickstart.md（上手）· docs/integration.md（接入测试）· docs/upgrade.md（迁移与更新）
+      docs/config.md（配置）· docs/cli.md（命令）
+验收判据：doctor 无缺项；工单走到 ready；usage 出现台账行；面板 http://127.0.0.1:3470 可开。
+```
 
 ## License
 
