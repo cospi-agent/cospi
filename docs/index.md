@@ -3,7 +3,8 @@
 **省 token 的"数字员工"**：个人/小团队的多用户 agent 助手。Router/Worker 双层架构（DeepSeek Harness super-agent 同构），计量与审计**全自建**（用户 × 渠道 × 用途 × 模型分类 × 传输），能力全部走 extension 协议拼装——内核里没有一件专属代码。
 
 - 代码：[github.com/mizuka-wu/mastrapi](https://github.com/mizuka-wu/mastrapi)（Node ≥ 23.6，pnpm，TypeScript 零构建直跑）
-- 上手：[快速接入](quickstart.md) · 原理：[完整设计](DESIGN.md) · 选型依据：[调研报告](RESEARCH.md)
+- **上手**：[快速上手（5 分钟）](quickstart.md) · **接入**：[接入测试指南（8 个接入点）](integration.md) · **运维**：[数据迁移与更新](upgrade.md)
+- **参考**：[CLI 参考](cli.md) · [配置手册](config.md) · 原理：[完整设计](DESIGN.md) · 选型：[调研报告](RESEARCH.md)
 
 ## 能力矩阵（已实现）
 
@@ -58,4 +59,6 @@ Worker   pi agent 会话 × L0 宿主 / L1 quicksand VM      Cloudflare Worker(C
 
 ## 进度
 
-M1–M4 全部落地（核心环 / Router / 渠道 / extension 体系 / 沙箱 / wiki / MCP / GitButler / CF 插件 / webapp 渠道 / L1 压测）；M8–M11 主动/自控/审计/执行体接入同样落地。明细见 [README 状态清单](https://github.com/mizuka-wu/mastrapi#状态)。
+M1–M19 全部落地；设计单 8/8 实现（总纲/执行体/身份/外部对接/数据源/排障 L3/开发助手/自我进化）。测试 24 组真链全绿（CI）。明细见 [README 状态清单](https://github.com/mizuka-wu/mastrapi#状态)。
+
+**测试者入口**：[接入测试指南](integration.md) 逐点验证 → 发现问题按指南末尾模板开 issue。升级/换机先看 [数据迁移与更新](upgrade.md)（`mastrapi backup` 一条命令）。

@@ -12,21 +12,37 @@ export default defineConfig({
     logo: undefined,
     nav: [
       { text: "首页", link: "/" },
+      { text: "快速上手", link: "/quickstart" },
+      { text: "接入测试", link: "/integration" },
+      { text: "迁移与更新", link: "/upgrade" },
       { text: "架构图", link: "/architecture" },
       { text: "能力与差距", link: "/capabilities" },
-      { text: "快速接入", link: "/quickstart" },
       { text: "完整设计", link: "/DESIGN" },
       { text: "调研报告", link: "/RESEARCH" },
     ],
     sidebar: [
       {
-        text: "文档",
+        text: "上手",
         items: [
           { text: "首页 · 能力矩阵", link: "/" },
+          { text: "快速上手（5 分钟）", link: "/quickstart" },
+          { text: "接入测试指南（8 个接入点）", link: "/integration" },
+          { text: "数据迁移与更新", link: "/upgrade" },
+        ],
+      },
+      {
+        text: "参考",
+        items: [
+          { text: "CLI 参考", link: "/cli" },
+          { text: "配置手册", link: "/config" },
           { text: "总体架构图", link: "/architecture" },
           { text: "能力清单与数字员工差距", link: "/capabilities" },
-          { text: "快速接入", link: "/quickstart" },
-          { text: "完整设计", link: "/DESIGN" },
+        ],
+      },
+      {
+        text: "深度",
+        items: [
+          { text: "完整设计（DESIGN §1–47）", link: "/DESIGN" },
           { text: "调研报告", link: "/RESEARCH" },
         ],
       },

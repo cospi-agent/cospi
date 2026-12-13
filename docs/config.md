@@ -1,0 +1,115 @@
+# 配置手册
+
+全部配置住在 **state 目录**（默认 `.mastrapi/`，`MASTRAPI_HOME` 可换）。本文逐份讲字段；样例文件在 [docs/*.example.json](https://github.com/mizuka-wu/mastrapi/tree/main/docs)。改配置的生效方式各不相同，逐条标注。
+
+## gw.json —— 模型网关（必需）
+
+```jsonc
+{
+  "port": 3470,                        // daemon 端口（面板同端口）
+  "providers": {
+    "<名字>": {                        // 一个 key 一个"归属"，台账按此分账
+      "baseUrl": "https://…/v1",       // OpenAI 兼容端点
+      "apiKey": "sk-…",
+      "models": [{ "id": "模型名", "contextWindow": 128000, "maxTokens": 8192 }]
+    }
+  },
+  "tiers": { "router": "模型名", "aux": "小模型名" }   // tier 分层：router=对话主模型，aux=廉价判别
+}
+```
+
+- 生效：启动时读（改后 `mastrapi stop && mastrapi start`）。
+- 双档出口：个人档指 magpie 转发端点、企业档指公司网关——**只改 baseUrl，代码零分支**。
+
+## principals.json —— 令牌与预算（可选）
+
+```jsonc
+{
+  "<随机令牌>": { "user": "bob", "scope": "chat", "hard_cny": 0.5, "soft_cny": 0.3 }
+}
+```
+
+- `scope`：`admin`（全量）/ `panel`（面板面）/ `chat`（对话面，只见本人）。
+- `hard_cny`/`soft_cny`：日预算硬顶（达顶网关 429）/ 软顶（提醒一次）。
+- 生效：**每次请求现读，改文件即生效**（不重启）。模板 `docs/principals.example.json`。
+
+## oauth.json —— OAuth 资源服务器（可选）
+
+```jsonc
+{
+  "jwt": { "alg": "HS256", "secret": "…" },         // 或 RS256: { alg:"RS256", "publicKeyPem":"…" }
+  "issuer": "https://你的 IdP", "audience": "mastrapi",
+  "auto_project_person": false                      // true=未认领身份自动建 person（默认 false：先认证后认人）
+}
+```
+
+- 生效：启动时读。验签失败不回落票面；未认人=`oauth:<sub>` 降权。模板 `docs/oauth.example.json`（若无则按此手写）。
+
+## extensions.json —— 插件装载清单
+
+```jsonc
+[
+  {
+    "module": "extensions/webapp.ts",     // 相对仓库根或绝对路径
+    "name": "webapp",
+    "enabled": true,
+    "permissions": ["channel", "http"],   // 能力白名单：submit/trigger/cron/channel/exec/http/effect/events/knowledge
+    "requires": [],                       // 依赖插件名（拓扑装载，provides 注入 api.deps）
+    "config": { "user": "webuser" }
+  }
+]
+```
+
+- 内置插件：`webapp`（面板渠道）、`console`、`feishu`、`qqbot`、`cfworker`（远程算力）、`deepwiki`（cron+git 拼装）、`archive`（审计归档）、`magpie-sync`（资源分发）、`github-sync`（issue 双向）、`knowledge-sync`（知识源）。
+- 生效：启动时装载（`enabled=false` 即卸）；装载失败只影响该插件。完整样例 `docs/extensions.example.json`。
+
+## approval-templates.json —— 审批模板（可选）
+
+```jsonc
+{
+  "deploy": {
+    "fields": {
+      "env":    { "required": true, "enum": ["staging", "prod"] },
+      "reason": { "required": true }
+    }
+  }
+}
+```
+
+- `create_approval(template_id, fields)` 的宿主校验依据：未知模板/未知字段/枚举越界/缺必填一律拒（fail-closed）。
+- 生效：**每次调用现读**（改文件即生效）。
+
+## executors.json —— 外部执行体名册（可选）
+
+```jsonc
+{
+  "stale_after_s": 300,
+  "executors": [
+    { "id": "同事的 agent", "caps": ["fs.read", "exec"], "enabled": true, "max_parallel": 2, "owner": "alice" }
+  ]
+}
+```
+
+- 能力词表封闭：`fs.read/fs.write/exec/net/git/model.remote/model.local/human`。
+- 硬闸：`owner` 归属不符→`forbidden`；`stale_after_s` 超时→健康降级。模板 `docs/executors.example.json`。
+
+## triage.json —— 主动性/排障行为（可选）
+
+- Trigger 两级过滤（规则 ignore → 廉价模型 YES/NO → Router 复核）、watchdog 停顿阈值、反问预算等。
+- `{"enabled": false}` 整体关闭。模板 `docs/triage.example.json`。
+
+## mcp.example.json —— MCP 客户端接入片段
+
+- 贴进 magpie Library→MCP 或任意 `mcpServers`；env：`MASTRAPI_URL`、`MASTRAPI_TOKEN`、`MASTRAPI_MCP_USER/CHANNEL`（归属分账）。
+
+## env 变量总表
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `MASTRAPI_HOME` | `.mastrapi` | state 目录 |
+| `MASTRAPI_TOKEN` | 未设=无鉴权 | 设了全路由要 Bearer/cookie |
+| `MASTRAPI_GC_DAYS` | 30 | 终态工单会话目录回收（0=关） |
+| `MASTRAPI_SLOTS` | 4 | 并发 worker 槽 |
+| `MASTRAPI_MEM_FLOOR_MB` | 2048 | L1 VM 内存底线 |
+| `MASTRAPI_URL` / `MASTRAPI_MCP_USER` | — | MCP 客户端/脚本的接入面 |
+| `L3_MODEL` / `L3_STRICT` | — | L3 真模型回归开关 |

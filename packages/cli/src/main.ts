@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Engine, decideNext, principalOf, type TicketRow } from "@mastrapi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@mastrapi/modelgw";
@@ -1062,6 +1063,85 @@ for (let i = 0; i < rest.length; i++) {
   }
 }
 
+function daemonAlive(): number | null {
+  // 存活 daemon 的 pid;null=没在跑。doctor/backup/restore 共用。
+  try {
+    const pid = Number(readFileSync(pidPath, "utf8").trim());
+    if (!Number.isFinite(pid) || pid <= 0) return null;
+    process.kill(pid, 0);
+    return pid;
+  } catch {
+    return null;
+  }
+}
+
+/** 接入/升级自检:只读报告 state 目录/配置/进程/库状态——迁移与接入的第一道验证。 */
+function cmdDoctor(): void {
+  const engine = new Engine(stateDir); // 打开即自动迁移(additive-only),schema 永远最新
+  try {
+    const alive = daemonAlive();
+    const row = (label: string, v: string) => console.log(`  ${label.padEnd(13)} ${v}`);
+    console.log(`mastrapi doctor — state: ${stateDir}`);
+    row("schema", "auto-migrated at open ✓");
+    row("daemon", alive ? `running (pid ${alive}, port ${readGwPort()})` : "stopped");
+    row("gateway", existsSync(gwPath) ? `gw.json ✓ (port ${readGwPort()})` : "缺 gw.json → cp docs/gw.example.json .mastrapi/gw.json");
+    row("principals", existsSync(join(stateDir, "principals.json")) ? "principals.json ✓" : "未配置(开放模式)");
+    row("oauth", existsSync(join(stateDir, "oauth.json")) ? "oauth.json ✓" : "未配置");
+    row("approval", existsSync(join(stateDir, "approval-templates.json")) ? "approval-templates.json ✓" : "未配置(create_approval 会拒单)");
+    let exts: string[] = [];
+    try {
+      exts = (JSON.parse(readFileSync(join(stateDir, "extensions.json"), "utf8")) as { name?: string; enabled?: boolean }[])
+        .filter((e) => e.enabled).map((e) => e.name ?? "?");
+    } catch {
+      /* 无清单=无插件 */
+    }
+    row("extensions", exts.length ? exts.join(", ") : "none enabled");
+    const c = engine.db.prepare(
+      "SELECT (SELECT COUNT(*) FROM ticket) AS t, (SELECT COUNT(*) FROM ticket WHERE stage NOT IN ('ready','failed','ended')) AS active, (SELECT COUNT(*) FROM usage_ledger) AS l, (SELECT COUNT(*) FROM wiki_meta) AS w",
+    ).get() as { t: number; active: number; l: number; w: number };
+    row("tickets", `${c.t} total (${c.active} active)`);
+    row("ledger/wiki", `${c.l} rows / ${c.w} pages`);
+    row("skills", existsSync(join(stateDir, "skills")) ? "skills/ ✓" : "none");
+    console.log("\n就绪判据:doctor 无缺项 + `mastrapi ls` 列得出工单。迁移/升级详见 docs/upgrade.md");
+  } finally {
+    engine.db.close();
+  }
+}
+
+/** 数据迁移:state 目录=唯一数据单元;daemon 停止时打包,防撕裂快照。 */
+function cmdBackup(file?: string): void {
+  const alive = daemonAlive();
+  if (alive) {
+    console.error(`daemon 运行中(pid ${alive}):先 \`mastrapi stop\` 再备份`);
+    process.exitCode = 1;
+    return;
+  }
+  const out = file ?? `mastrapi-backup-${new Date().toISOString().slice(0, 10)}.tar.gz`;
+  execFileSync("tar", ["-czf", out, "-C", resolve(stateDir, ".."), basename(stateDir)], { stdio: "inherit" });
+  console.log(`backup → ${out}(${stateDir} 整包:sqlite/配置/skills/wiki;换机还原即迁移)`);
+}
+
+function cmdRestore(file: string, force: boolean): void {
+  const alive = daemonAlive();
+  if (alive) {
+    console.error(`daemon 运行中(pid ${alive}):先 \`mastrapi stop\` 再还原`);
+    process.exitCode = 1;
+    return;
+  }
+  if (!existsSync(file)) {
+    console.error(`备份不存在: ${file}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (existsSync(join(stateDir, "mastrapi.db")) && !force) {
+    console.error(`state 目录已有数据(${stateDir}):--force 覆盖,或先 mv 走做快照`);
+    process.exitCode = 1;
+    return;
+  }
+  execFileSync("tar", ["-xzf", file, "-C", resolve(stateDir, "..")], { stdio: "inherit" });
+  console.log(`restore → ${stateDir};跑 \`mastrapi doctor\` 自检`);
+}
+
 switch (cmd) {
   case "start":
     await cmdStart();
@@ -1108,7 +1188,16 @@ switch (cmd) {
   case "reconcile":
     cmdReconcile(flags);
     break;
+  case "doctor":
+    cmdDoctor();
+    break;
+  case "backup":
+    cmdBackup(positional[0]);
+    break;
+  case "restore":
+    cmdRestore(positional[0] ?? "", flags.force !== undefined);
+    break;
   default:
-    console.log("usage: mastrapi <start|stop|submit [--exec external|human] [--caps a,b]|chat|trigger|ls|show|usage|reconcile --settlement f --rate r|wiki|repo|integrate|cf health|status|get|identity list>");
+    console.log("usage: mastrapi <start|stop|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|reconcile --settlement f --rate r|wiki|repo|integrate|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
