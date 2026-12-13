@@ -74,7 +74,7 @@ ok(cap.kept.join() === "b,a" && cap.archived.join() === "c", "库规模上限:�
 {
   const repo = mkdtempSync(join(tmpdir(), "selfdev-git-"));
   const git = (...args) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo, encoding: "utf8" });
-  git("init", "-q");
+  git("init", "-q", "-b", "main"); // 显式定分支:CI runner 默认分支未必是 main
   // 基线:一个允许改的文件 + 一个不可自改的文件
   execFileSync("mkdir", ["-p", join(repo, "extensions"), join(repo, "packages/core/src")]);
   writeFileSync(join(repo, "extensions/foo.ts"), "export const foo = 1;\n");
