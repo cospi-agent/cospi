@@ -905,3 +905,18 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **代码检索策略裁定（单 Q3）**：**不建符号索引**——ripgrep+结构约定够用（百级文件语料,符号索引的维护成本>收益）;若未来仓库数×体积上量再评估,触发条件=单查询 p95 超 500ms。
 - **上线效果跟踪归属（单 Q6）**：归 trigger/watchdog 观察源（08 单场景）,开发链只管到"上线动作"为止。
 - 验收：`tools/devassist-test.mjs`（18 断言：review 三情形/dry-run 三路径（拒绝/批准/超时 fail-closed）/四档票面/create_approval 五拒绝一成功）。
+
+## 47. M19 自我进化：候选 → 重放验证 → diff 审批 → 落库（2026-12-13 落地）
+
+设计单 08 实现刀——**核心不是生成能力,是验证与回滚能力**。前提已定:允许改核心代码,一律人工合并。
+
+1. **不可自改清单(精确边界,文件级)**:策略/守卫/审计/台账/鉴权五类 + Effects 表结构/迁移脚本/CI 配置/清单自身 → `DENY_PATHS` 硬拦:`core/src/{engine,db,selfdev,principal}.ts`(engine=策略/台账/守卫混合载体,db=迁移+Effects 表结构,selfdev=清单自身)、`modelgw/src/{auth,oauth}.ts`(鉴权)、`extensions/archive.ts`(审计出库)、`.github/workflows/*`(CI)、`tools/selfdev-test.mjs`(守卫断言)。**改动走什么流程**:候选 patch 路径过 `checkPatchPaths`,命中即拒(fail-closed,不看 diff 内容——改写措辞绕不过路径判定),改动留在工作区等人处置;清单变更=人工直接改(不走自进化),测试同步。
+2. **候选时机与频率**:`selfdevTick(kind, n)`=同类第 n 次出现才提名(计数=trigger_queue 该 kind 全量,命中发 `selfdev.candidate` 域事件)——**只在计数命中时问**,事前不打扰;事后复盘挂钩 M17 的 L3 重放基线(ticket 收口后跑对照)。
+3. **重放验证**:`replayCompare(old,new)` 纯函数判定式——**完成不回退是底线**(旧完成新没完成一票否决=误判防线)∧ (质量严格升 ∨ (质量持平 ∧ 成本降≥5%)) ∧ 成本≤1.5×(暴涨一票否决)。对照组防"只挑好样本":批统计 `replayStats` 同时报 better 率与**误判率**(说 better 而真值更差的比例),L3 批量重放全部历史不筛选(真实历史待提供,挂账)。
+4. **三层次不混**:事实→记忆(archive 会话/台账)、流程→skill(skills 目录)、**禁忌→Policy/checklist 断言**(DENY_PATHS 代码+测试)。禁忌不能只写文本:文本无执行力,必须是 `checkPatchPaths` 硬拦+断言钉死(§47.1 即样例)。
+5. **审批形态**:diff + 回放对照(旧/新结果与成本差)三件套一次人批(复用人回合/`create_approval`);**每个候选=隔离分支上一条可单独 revert 的 commit,禁止批量**——专项用例验证 revert 精确回滚到原状。
+6. **自修改执行档**:最保守档(VM 沙箱 + 人工合并)。"这是它自己"反而要更严:自我修改的错误会污染后续所有判断的基座(递归风险),所以四道闸=deny 硬拦 → 隔离分支 `mastrapi/selfdev/<id>` → 全量回归 → 人工合并;出错单条 revert 即回滚。
+7. **膨胀与失效**:`decaySkills`(TTL 内不命中自动归档)+`capSkills`(规模上限只留高命中)——Router 按命中率选择而不是被淹没;失效技能归档后不再进 prompt。
+- **git 布局(与 ADR-05 私有 registry 对齐)**:候选=分支 `mastrapi/selfdev/<id>` 上单条 commit(消息 `selfdev: <改动>`);合并=人 merge --no-ff(保留候选 sha 供 revert);技能库=state 的 skills 目录(magpie 分发走 M16 复制语义),候选与技能的变更史就是 registry 本体,不另立账本。
+- **验收**:`tools/selfdev-test.mjs` 32 断言——L1 判定式全分支+批统计+deny 九路径硬拦+衰减/上限;L2 候选走 trigger 全链(第 3/6 次提名恰好各一条);专项=真 git 全链(隔离分支→单条 commit→回归→人工合并→`revert HEAD^2` 精确回滚→改 db.ts 硬拦不落 commit)。
+- **挂账**:真实历史 ticket 的 L3 重放(统计更好率/误判率)待历史数据;候选生成本体(模型写 patch)是 agent 行为,台架只执法不生成。

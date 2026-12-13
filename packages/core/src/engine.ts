@@ -5,6 +5,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { openDb } from "./db.ts";
 import { WikiIndex } from "./wiki.ts";
 import { sanitizeReport } from "./triage.ts";
+import { candidateDue } from "./selfdev.ts";
 
 export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended";
 
@@ -824,6 +825,18 @@ export class Engine {
     const agg = typed<{ calls: number; tokens: number }>(
       this.db.prepare("SELECT COUNT(*) AS calls, COALESCE(SUM(COALESCE(tokens_in,0)+COALESCE(tokens_out,0)),0) AS tokens FROM usage_ledger WHERE ticket=?"), ticketId);
     return { calls: agg?.calls ?? 0, tokens: agg?.tokens ?? 0 };
+  }
+
+  /**
+   * 自我进化候选(§47.2):同类第 n 次出现才提名——事前询问只在计数命中时,不打扰。
+   * 计数=trigger_queue 该 kind 全量;命中即发域事件,候选走 trigger 全链(L2 验收)。
+   */
+  selfdevTick(kind: string, everyN: number): { due: boolean; count: number } {
+    const agg = typed<{ c: number }>(this.db.prepare("SELECT COUNT(*) AS c FROM trigger_queue WHERE kind=?"), kind);
+    const count = agg?.c ?? 0;
+    const due = candidateDue(count, everyN);
+    if (due) this.emit("selfdev.candidate", `kind:${kind}`, { kind, count, everyN });
+    return { due, count };
   }
 
   /**

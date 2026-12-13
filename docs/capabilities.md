@@ -27,6 +27,18 @@
 | 名册硬闸（M13） | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
 | human 执行体（M13） | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
 
+### 自我进化（M19，设计单 08 实现）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 不可自改清单硬拦 | `DENY_PATHS` 文件级精确边界（engine/db/selfdev/principal、modelgw auth/oauth、archive、workflows、守卫测试）；候选 patch 命中即拒 fail-closed，改动留工作区等人处置 | `selfdev-test.mjs`（九路径全负向） |
+| 重放对照 | `replayCompare` 纯函数：完成不回退底线 ∧（质量升 ∨ 成本降≥5%）∧ 成本≤1.5×；`replayStats` 报 better 率+**误判率**（防只挑好样本） | 同上 L1 |
+| 候选时机 | `selfdevTick(kind, n)`：同类第 n 次才提名（不打扰），命中发 `selfdev.candidate` 走 trigger 全链 | 同上 L2 |
+| 回滚与审批 | 每候选=隔离分支 `mastrapi/selfdev/<id>` 上**单条可 revert commit**（禁批量）；回归→人工合并→`revert` 精确回滚；diff+回放对照+成本差一次人批 | 同上专项（真 git 全链） |
+| 膨胀治理 | `decaySkills`（TTL 不命中归档）+`capSkills`（上限留高命中） | 同上 L1 |
+
+> 裁定（08 单）：三层次不混——事实→archive、流程→skill、禁忌→Policy 断言（文本无执行力，必须硬拦+测试钉死）；自修改走最保守档（VM+人工合并）——"这是它自己"更严因为递归污染基座。真实历史 L3 重放统计挂账。
+
 ### 外部数据源（M18，设计单 05 实现）
 
 | 能力 | 说明 | 证据 |

@@ -46,6 +46,8 @@ jobs:
         run: node tools/knowledge-test.mjs
       - name: dev assistant (destructive grades / dry-run approval / review executor swap)
         run: node tools/devassist-test.mjs
+      - name: self evolution (replay comparator / deny-list hard block / single-revert flow)
+        run: node tools/selfdev-test.mjs
       - name: L3 replay baseline (triage loop form + evidence line-number + snapshot redaction)
         run: node tools/l3-replay.mjs
       - name: external sync (magpie bundle/origin-merge/echo-guard/idempotent writeback)

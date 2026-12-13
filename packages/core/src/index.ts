@@ -6,3 +6,4 @@ export type { SubmitInput, LedgerRecord, Stage, TicketRow, AssignmentRow, Trigge
 export { principalOf, setPrincipal, type Principal } from "./principal.ts";
 export { decideNext, confidenceOf, sanitizeReport, type TriageState, type TriageBudget, type TriageDecision, type TriageAction } from "./triage.ts";
 export { resolveEvidence, redactPii, type ResolveResult, type EvidenceRefLike } from "./l3.ts";
+export { replayCompare, replayStats, candidateDue, checkPatchPaths, decaySkills, capSkills, DENY_PATHS, type ReplayOutcome, type ReplayCompareResult } from "./selfdev.ts";
