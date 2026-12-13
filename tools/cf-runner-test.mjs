@@ -1,7 +1,8 @@
 // CF runner 端到端:wrangler dev(local,含 workerd)+ CLI 真调用。
 // 链路:schema 落 D1 → dev server → cf health → 401 校验 → Code Mode 任务(真实 fetchAllowed
-// api.github.com/zen + store 制品 + args 注入)→ CLI status 断言 done → CLI get 制品回读 →
-// 清单外 host 任务如实 failed。CI  ubuntu 可跑(api.github.com 公开可达)。
+// example.com 探针——Cloudflare 自家域名无速率封锁,生产默认 CAP_HOSTS 仍 api.github.com + store
+// 制品 + args 注入)→ CLI status 断言 done → CLI get 制品回读 →
+// 清单外 host 任务如实 failed。CI ubuntu 可跑;探针选 example.com 是因 GitHub 对数据中心 IP 间歇 403。
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,7 +29,7 @@ const cli = (args) =>
     timeout: 60_000,
   });
 
-const dev = spawn(join(ROOT, "node_modules", ".bin", "wrangler"), ["dev", "--ip", "127.0.0.1", "--port", String(PORT), "--var", `RUNNER_TOKEN:${TOKEN}`], {
+const dev = spawn(join(ROOT, "node_modules", ".bin", "wrangler"), ["dev", "--ip", "127.0.0.1", "--port", String(PORT), "--var", `RUNNER_TOKEN:${TOKEN}`, "--var", "CAP_HOSTS:example.com"], {
   cwd: CF,
   stdio: ["ignore", "pipe", "pipe"],
   detached: true, // 独立进程组:workerd 孙进程一起收
@@ -72,23 +73,23 @@ try {
   writeFileSync(
     codeFile,
     `caps.log('start', caps.args.tag);
-const r = await caps.fetchAllowed('https://api.github.com/zen');
+const r = await caps.fetchAllowed('https://example.com/');
 caps.log('status', r.status);
-if (r.status !== 200) throw new Error('zen 非 200: ' + r.status);
-await caps.store('zen.txt', r.text);
-return { zen_len: r.text.length, host: 'api.github.com' };`,
+if (r.status !== 200) throw new Error('probe 非 200: ' + r.status);
+await caps.store('page.txt', r.text);
+return { probe_len: r.text.length, host: 'example.com' };`,
   );
   const out = cli(["submit", "--file", codeFile, "--args", '{"tag":"t1"}']);
   const idm = /task (tsk_[0-9a-f-]{8}) → done/.exec(out);
   if (!idm) fail(`submit 输出异常:\n${out}`);
   assert(out.includes("start t1") && out.includes("status 200"), `logs 缺失:\n${out}`);
-  assert(out.includes("zen_len") && out.includes("api.github.com"), `result 缺失:\n${out}`);
+  assert(out.includes("probe_len") && out.includes("example.com"), `result 缺失:\n${out}`);
   const id = idm[1];
 
   // 5) status + 制品回读
   const st = cli(["status", id]);
-  assert(st.includes("done") && st.includes("zen.txt"), `status 输出:\n${st}`);
-  const zen = cli(["get", id, "zen.txt"]);
+  assert(st.includes("done") && st.includes("page.txt"), `status 输出:\n${st}`);
+  const zen = cli(["get", id, "page.txt"]);
   assert(zen.trim().length > 10, "制品回读为空");
 
   // 6) 清单外 host → 如实 failed(经 HTTP 直投,拿状态)
