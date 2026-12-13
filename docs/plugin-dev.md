@@ -121,3 +121,48 @@ host.stop();
 | webhook 404 | 路径是 `/v1/ext/<name>/<path>`（name 是注册名） |
 
 相关：[配置手册 · extensions.json](./config#extensionsjson-——-插件装载清单) · [接入测试指南](./integration) · 内置插件源码 `extensions/*.ts`（最好的文档）。
+
+## 7. 安装与分发（本地 + 插件市场）
+
+插件**留在本地**：用户插件住 `<stateDir>/plugins/`，随 state 目录一起备份/迁移（`mastrapi backup` 整包带走）；仓库里的 `extensions/` 是内置参照，用户插件不进仓库。
+
+```bash
+mastrapi plugin install ./my-plugin.ts                        # 本地单文件
+mastrapi plugin install ./my-plugins-dir/                     # 本地目录=批量装 *.ts
+mastrapi plugin install greeter --from https://…/marketplace.json   # 插件市场
+mastrapi plugin inspect greeter --from https://…/marketplace.json   # 只看不装（权限/版本/来源）
+mastrapi plugin list                                          # 已装：启停态/权限/来源/版本
+mastrapi plugin disable greeter | enable greeter              # 启停（重启 daemon 生效）
+mastrapi plugin remove greeter                                # 卸载（登记+文件）
+```
+
+- **升级=重装同名**（文件覆盖 + 版本更新，不产生重复登记）。
+- `module` 登记为 state 相对路径（`<state>/plugins/<name>.ts`）——state 目录整体迁移后插件照常装载（目录名保持一致）。
+- 本地安装按需在 `extensions.json` 补 `permissions`（没声明=装了也用不了受限 API，fail-closed）。
+
+### 市场契约（marketplace.json）
+
+任何静态托管（GitHub raw / 对象存储 / 自建站）都能当市场：
+
+```json
+{
+  "name": "my marketplace",
+  "plugins": [
+    {
+      "name": "greeter",
+      "version": "1.2.0",
+      "description": "每日问候",
+      "permissions": ["cron"],
+      "file": "greeter.ts",
+      "sha256": "<hex,可选但强烈建议>",
+      "author": "you"
+    }
+  ]
+}
+```
+
+- `file` 相对 marketplace.json 的 URL 解析；也可用绝对 `entry` URL。
+- **sha256 建议带上**：不匹配=拒绝安装（fail-closed）；不带则安装时提示"未做完整性校验"。
+- 信任模型：插件=受信代码（宿主进程内无沙箱）；市场解决**分发**，`permissions` 是授予清单（装载时硬闸执法）。装前用 `inspect` 看清楚。
+
+样例：[docs/marketplace.example.json](https://github.com/mizuka-wu/mastrapi/blob/main/docs/marketplace.example.json)。

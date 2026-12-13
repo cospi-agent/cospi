@@ -49,6 +49,18 @@
 | `mastrapi submit --exec human "<任务>"` | 人执行体（提交即 waiting_human，回执即交付） |
 | `mastrapi cf health\|status\|get\|submit …` | Cloudflare runner（Code Mode 远程算力） |
 
+## 插件管理
+
+| 命令 | 说明 |
+| --- | --- |
+| `mastrapi plugin list` | 已装插件（启停态/权限/来源/版本） |
+| `mastrapi plugin install <spec> [--from url]` | 安装：spec=本地 `.ts`/本地目录（批量）/市场插件名（`--from` 市场 `marketplace.json` URL）；重装同名=升级 |
+| `mastrapi plugin inspect <spec> [--from url]` | 只看不装（权限/版本/来源） |
+| `mastrapi plugin enable\|disable <name>` | 启停（重启 daemon 生效） |
+| `mastrapi plugin remove <name>` | 卸载（登记+文件） |
+
+插件住 `<stateDir>/plugins/` 随 state 迁移；市场契约与写法见 [插件开发指南 §7](./plugin-dev#7-安装与分发本地-插件市场)。
+
 ## 身份与计量
 
 | 命令 | 说明 |

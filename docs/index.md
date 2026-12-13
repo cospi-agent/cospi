@@ -35,7 +35,7 @@
 | **外部数据源** | 外部源落同一索引（source+acl 两维，磁盘清扫不误删外部行）；MCP 复用硬规则（stdio client+delta 契约）；identity 映射归中心未映射 fail-closed；增量游标+delta 删除+权限变更重写 acl；检索统一 `wiki_search(query, source?)` | `extensions/knowledge-sync.ts`、`tools/knowledge-test.mjs` |
 | **开发助手** | 破坏性四档（readonly/artifact/reversible/irreversible）；不可逆档 dry-run 两阶段+人批（**审批超时 fail-closed 按拒绝**）；review 换执行体硬闸（同 alias 拒）；`create_approval` 窄接口宿主校验 | `tools/devassist-test.mjs`、`approval-templates.json` 模式 |
 | **自我进化** | 不可自改清单硬拦（fail-closed）；重放对照纯函数（完成不回退底线）+better 率/误判率批统计；候选=同类第 n 次提名走 trigger 全链；隔离分支单条 revertable commit+人工合并+精确回滚；衰减/上限治理 | `packages/core/src/selfdev.ts`、`tools/selfdev-test.mjs` |
-| **工程质量** | CI 双 job：typecheck + 24 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/selfdev/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
+| **工程质量** | CI 双 job：typecheck + 25 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/selfdev/plugin/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
 
 ## 未做（明示）
 

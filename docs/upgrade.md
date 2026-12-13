@@ -18,12 +18,13 @@ state/
 ├── extensions.json      # 插件装载清单
 ├── daemon.pid           # daemon 进程号（运行时）
 ├── skills/              # 技能文件（magpie 分发/自进化写入）
+├── plugins/             # 用户插件（本地/市场安装，随 state 迁移）
 ├── wiki/                # deepwiki 产出（文件行）
 ├── workers/<ticket>/    # 每票工作目录 + session JSONL（超期自动回收）
 └── magpie/              # magpie 分发的应用状态（providers/mcp/applied）
 ```
 
-**迁移口径**：`mastrapi.db` + 配置文件 + `skills/`、`wiki/` 三个是必须的；`workers/` 是过程产物（丢了不影响账目，报告在库里）；`daemon.pid` 永远不搬。
+**迁移口径**：`mastrapi.db` + 配置文件 + `skills/`、`wiki/`、`plugins/`（若装了插件）是一体的；`workers/` 是过程产物（丢了不影响账目，报告在库里）；`daemon.pid` 永远不搬。
 
 ## 2. 备份 / 还原 / 换机迁移
 

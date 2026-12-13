@@ -1,0 +1,24 @@
+{
+  "_说明": "插件市场索引样例:任何静态托管(GitHub raw/对象存储/自建站)都可作为市场;mastrapi plugin install <name> --from <本文件 URL>。file 相对本文件解析,也可用绝对 entry URL;sha256 强烈建议(不匹配=拒装);permissions=授予清单(装载时硬闸执法)。",
+  "name": "mastrapi community",
+  "updated": "2026-12-14",
+  "plugins": [
+    {
+      "name": "daily-brief",
+      "version": "1.0.0",
+      "description": "每日台账摘要发到指定渠道",
+      "permissions": ["cron", "channel"],
+      "file": "plugins/daily-brief.ts",
+      "sha256": "<hex>",
+      "author": "you"
+    },
+    {
+      "name": "greeter",
+      "version": "1.2.0",
+      "description": "定时问候示例",
+      "permissions": ["cron"],
+      "entry": "https://example.com/plugins/greeter.ts",
+      "author": "you"
+    }
+  ]
+}

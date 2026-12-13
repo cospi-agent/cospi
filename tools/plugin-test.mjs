@@ -1,0 +1,148 @@
+// 插件管理验收:本地/市场安装、**装载贯通**(模块路径随 state 目录迁移)、启停、升级、卸载、sha 校验。
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { Engine } from "../packages/core/src/engine.ts";
+import { ExtensionHost, ExtHttpRegistry } from "../packages/ext/src/index.ts";
+import { installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "../packages/ext/src/manager.ts";
+
+let fails = 0;
+const ok = (c, m) => {
+  console.log(`${c ? "ok  " : "FAIL"} ${m}`);
+  if (!c) fails++;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const root = mkdtempSync(join(tmpdir(), "pluginmgr-"));
+const state = join(root, "state");
+
+// ---- 本地安装(单文件) + 装载贯通 ----
+const localDir = join(root, "my-plugins");
+mkdirSync(localDir);
+writeFileSync(
+  join(localDir, "hello.ts"),
+  `import { writeFileSync } from "node:fs";
+export default function setup(api, config) {
+  writeFileSync(api.stateDir + "/hello-loaded.txt", "loaded:" + (config?.tag ?? ""));
+}
+`,
+);
+const r1 = await installPlugin({ stateDir: state, spec: join(localDir, "hello.ts") });
+ok(r1.length === 1 && r1[0].entry.name === "hello", "本地单文件安装");
+ok(r1[0].entry.module === join(basename(state), "plugins", "hello.ts"), "module 路径=state 相对(随目录迁移)");
+ok(r1[0].entry.source.kind === "local", "溯源=local");
+ok(existsSync(join(state, "plugins", "hello.ts")), "文件落 <stateDir>/plugins/");
+
+// 装载贯通:真实 ExtensionHost 按登记路径加载(核心断言——迁移故事的根基)
+{
+  const engine = new Engine(state);
+  const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+  await host.start();
+  await sleep(150);
+  ok(readFileSync(join(state, "hello-loaded.txt"), "utf8") === "loaded:", "插件被真实装载(setup 执行)");
+  host.stop();
+  engine.db.close();
+}
+
+// 启停 + 卸载
+ok(setEnabled(state, "hello", false) && listPlugins(state).find((p) => p.name === "hello").enabled === false, "disable 生效");
+ok(setEnabled(state, "hello", true), "enable 生效");
+const rm = removePlugin(state, "hello");
+ok(rm.removed && rm.fileRemoved && !existsSync(join(state, "plugins", "hello.ts")) && listPlugins(state).length === 0, "卸载=登记移除+文件删除");
+
+// ---- 本地目录批量 ----
+writeFileSync(join(localDir, "alpha.ts"), "export default function setup() {}\n");
+writeFileSync(join(localDir, "beta.ts"), "export default function setup() {}\n");
+const r2 = await installPlugin({ stateDir: state, spec: localDir });
+ok(r2.length === 3 && r2.map((x) => x.entry.name).sort().join() === "alpha,beta,hello", "本地目录=批量安装 *.ts(重装既有=升级语义)");
+
+// ---- 市场安装(本地 http 假市场) ----
+const greeterV1 = `import { writeFileSync } from "node:fs";
+export default function setup(api) {
+  writeFileSync(api.stateDir + "/greeter-loaded.txt", "v1");
+}
+`;
+const greeterV2 = greeterV1.replace('"v1"', '"v2"');
+const evil = "export default function setup() {}\n";
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+const market = {
+  name: "test-market",
+  plugins: [
+    { name: "greeter", version: "1.2.0", description: "打招呼", permissions: ["cron"], file: "greeter.ts", sha256: sha(greeterV1) },
+    { name: "evil", version: "0.0.1", permissions: [], file: "evil.ts", sha256: sha("别的内容") },
+  ],
+};
+let greeterNow = greeterV1;
+let marketNow = market;
+const srv = createServer((req, res) => {
+  if (req.url === "/marketplace.json") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(marketNow));
+  } else if (req.url === "/greeter.ts") {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end(greeterNow);
+  } else if (req.url === "/evil.ts") {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end(evil);
+  } else {
+    res.writeHead(404).end();
+  }
+});
+await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+const mktUrl = `http://127.0.0.1:${srv.address().port}/marketplace.json`;
+
+const r3 = await installPlugin({ stateDir: state, spec: "greeter", from: mktUrl });
+ok(r3[0].entry.name === "greeter" && r3[0].entry.source.kind === "marketplace" && r3[0].entry.source.version === "1.2.0", "市场安装+版本溯源");
+ok(r3[0].entry.permissions.join() === "cron", "permissions 取市场授予清单");
+ok(r3[0].warnings.some((w) => w.includes("sha256 校验通过")), "sha256 校验通过留痕");
+
+// sha 不匹配=拒绝,不落文件不登记
+let evilErr = "";
+try {
+  await installPlugin({ stateDir: state, spec: "evil", from: mktUrl });
+} catch (e) {
+  evilErr = String(e.message);
+}
+ok(evilErr.includes("sha256 不匹配") && !existsSync(join(state, "plugins", "evil.ts")) && !listPlugins(state).some((p) => p.name === "evil"), "sha 不匹配=硬拒(fail-closed)");
+
+// inspect 只看不装
+const meta = await inspectPlugin({ spec: "greeter", from: mktUrl });
+ok(meta.version === "1.2.0" && meta.permissions.join() === "cron", "inspect 市场条目元信息");
+
+// 升级:重装同名=覆盖 + 版本更新
+greeterNow = greeterV2;
+marketNow = { ...market, plugins: market.plugins.map((p) => (p.name === "greeter" ? { ...p, version: "1.3.0", sha256: sha(greeterV2) } : p)) };
+const r4 = await installPlugin({ stateDir: state, spec: "greeter", from: mktUrl });
+ok(r4[0].entry.source.version === "1.3.0" && readFileSync(join(state, "plugins", "greeter.ts"), "utf8").includes('"v2"'), "重装=升级覆盖");
+ok(listPlugins(state).filter((p) => p.name === "greeter").length === 1, "升级不产生重复登记");
+
+// 市场插件装载贯通
+{
+  const engine = new Engine(state);
+  const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+  await host.start();
+  await sleep(150);
+  ok(readFileSync(join(state, "greeter-loaded.txt"), "utf8") === "v2", "市场插件被真实装载");
+  host.stop();
+  engine.db.close();
+}
+
+// 市场没有的插件=明确报错
+let missErr = "";
+try {
+  await installPlugin({ stateDir: state, spec: "nope", from: mktUrl });
+} catch (e) {
+  missErr = String(e.message);
+}
+ok(missErr.includes("没有插件"), "市场缺件=明确报错");
+
+srv.close();
+srv.closeAllConnections();
+rmSync(root, { recursive: true, force: true });
+if (fails) {
+  console.log(`\n${fails} FAILURES`);
+  process.exit(1);
+}
+console.log("\nplugin-test: all green");

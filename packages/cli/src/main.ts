@@ -11,7 +11,7 @@ import { mountPanel } from "@mastrapi/webview";
 import { Router, Triage } from "@mastrapi/router";
 import { ChannelManager } from "@mastrapi/channel";
 import { RepoFs } from "@mastrapi/repofs";
-import { ExecRegistry, ExtHttpRegistry, ExtensionHost } from "@mastrapi/ext";
+import { ExecRegistry, ExtHttpRegistry, ExtensionHost, installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "@mastrapi/ext";
 
 const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
 const gwPath = join(stateDir, "gw.json");
@@ -1154,6 +1154,72 @@ function cmdRestore(file: string, force: boolean): void {
   console.log(`restore → ${stateDir};跑 \`mastrapi doctor\` 自检`);
 }
 
+/** 插件管理:插件住 <stateDir>/plugins/ 随 state 迁移;安装源=本地文件/目录 或插件市场(--from marketplace.json URL)。 */
+async function cmdPlugin(args: string[], flags: Record<string, string>): Promise<void> {
+  const sub = args[0] ?? "";
+  const from = flags.from;
+  try {
+    if (sub === "list") {
+      const rows = listPlugins(stateDir);
+      if (!rows.length) {
+        console.log("(无插件;安装: mastrapi plugin install <本地.ts|目录|市场名> [--from <marketplace.json URL>])");
+        return;
+      }
+      for (const p of rows) {
+        const src = p.source ? `${p.source.kind}${p.source.version ? `@${p.source.version}` : ""} · ${p.source.ref}` : "builtin";
+        console.log(`  ${p.enabled ? "[on ]" : "[off]"} ${p.name.padEnd(16)} ${(p.permissions.join(",") || "-").padEnd(20)} ${src}${p.installed ? "" : " (文件缺失)"}`);
+      }
+      return;
+    }
+    if (sub === "install") {
+      const spec = args[1];
+      if (!spec) throw new Error("用法: mastrapi plugin install <本地.ts|本地目录|市场插件名> [--from <marketplace.json URL>]");
+      for (const r of await installPlugin({ stateDir, spec, from })) {
+        for (const w of r.warnings) console.log(`  · ${w}`);
+        console.log(`installed ${r.entry.name} → ${r.path}`);
+        console.log(`  permissions: ${r.entry.permissions.join(",") || "(无——按需在 extensions.json 补)"};重启 daemon 生效`);
+      }
+      return;
+    }
+    if (sub === "remove") {
+      const r = removePlugin(stateDir, args[1] ?? "");
+      if (!r.removed) {
+        console.error(`没有插件: ${args[1]}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`removed ${args[1]}${r.fileRemoved ? "(文件已删)" : ""};重启 daemon 生效`);
+      return;
+    }
+    if (sub === "enable" || sub === "disable") {
+      const done = setEnabled(stateDir, args[1] ?? "", sub === "enable");
+      if (!done) {
+        console.error(`没有插件: ${args[1]}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`${sub}d ${args[1]};重启 daemon 生效`);
+      return;
+    }
+    if (sub === "inspect") {
+      const spec = args[1];
+      if (!spec) throw new Error("用法: mastrapi plugin inspect <本地.ts|市场插件名> [--from <marketplace.json URL>]");
+      const m = await inspectPlugin({ spec, from });
+      console.log(`  name        ${m.name}`);
+      if (m.version) console.log(`  version     ${m.version}`);
+      if (m.description) console.log(`  description ${m.description}`);
+      console.log(`  permissions ${m.permissions.join(",") || "-"}(授予清单;装载时硬闸执法)`);
+      console.log(`  source      ${m.source}`);
+      return;
+    }
+    console.log("usage: mastrapi plugin <list|install <spec> [--from url]|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");
+    process.exitCode = sub ? 1 : 0;
+  } catch (e) {
+    console.error("plugin:", String((e as Error)?.message ?? e));
+    process.exitCode = 1;
+  }
+}
+
 switch (cmd) {
   case "start":
     await cmdStart();
@@ -1209,7 +1275,10 @@ switch (cmd) {
   case "restore":
     cmdRestore(positional[0] ?? "", flags.force !== undefined);
     break;
+  case "plugin":
+    await cmdPlugin(positional, flags);
+    break;
   default:
-    console.log("usage: mastrapi <start|stop|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|reconcile --settlement f --rate r|wiki|repo|integrate|cf health|status|get|identity list>");
+    console.log("usage: mastrapi <start|stop|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
