@@ -36,6 +36,7 @@ export default defineConfig({
           { text: "CLI 参考", link: "/cli" },
           { text: "配置手册", link: "/config" },
           { text: "总体架构图", link: "/architecture" },
+          { text: "插件开发指南", link: "/plugin-dev" },
           { text: "能力清单与数字员工差距", link: "/capabilities" },
         ],
       },

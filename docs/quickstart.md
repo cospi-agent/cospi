@@ -48,6 +48,7 @@ mastrapi stop                            # 停
 | 接飞书/Notion 知识源 | [接入指南 §3](./integration#3-知识源飞书notionmcp-复用) |
 | 接 GitHub issue 派单/回写 | [接入指南 §4](./integration#4-github-issue-双向同步) |
 | 多人使用/隔离/审计 | [接入指南 §5](./integration#5-身份与隔离多委托人) |
+| 自己写插件 | [插件开发指南](./plugin-dev) |
 | 备份、换机、升级 | [数据迁移与更新](./upgrade) |
 
 ## 5. 测试与反馈

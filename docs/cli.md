@@ -1,6 +1,6 @@
 # CLI 参考
 
-统一入口：`mastrapi <命令>`（仓库根运行；本文用 `mastrapi` 代称 `node packages/cli/src/main.ts`，可自行 alias）。全局环境变量：`MASTRAPI_HOME`（state 目录，默认 `.mastrapi`）、`MASTRAPI_TOKEN`（设了就开鉴权）。
+统一入口：`mastrapi <命令>`（仓库根运行；本文用 `mastrapi` 代称 `node packages/cli/src/main.ts`——`pnpm mastrapi <命令>` 或 alias 均可）。全局环境变量：`MASTRAPI_HOME`（state 目录，默认 `.mastrapi`）、`MASTRAPI_TOKEN`（设了就开鉴权）。
 
 ## 进程与自检
 

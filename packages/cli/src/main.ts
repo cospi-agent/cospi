@@ -1116,6 +1116,11 @@ function cmdBackup(file?: string): void {
     process.exitCode = 1;
     return;
   }
+  if (!existsSync(stateDir)) {
+    console.error(`state 目录不存在: ${stateDir}(先启动一次生成,或确认 MASTRAPI_HOME)`);
+    process.exitCode = 1;
+    return;
+  }
   const out = file ?? `mastrapi-backup-${new Date().toISOString().slice(0, 10)}.tar.gz`;
   execFileSync("tar", ["-czf", out, "-C", resolve(stateDir, ".."), basename(stateDir)], { stdio: "inherit" });
   console.log(`backup → ${out}(${stateDir} 整包:sqlite/配置/skills/wiki;换机还原即迁移)`);
@@ -1135,6 +1140,13 @@ function cmdRestore(file: string, force: boolean): void {
   }
   if (existsSync(join(stateDir, "mastrapi.db")) && !force) {
     console.error(`state 目录已有数据(${stateDir}):--force 覆盖,或先 mv 走做快照`);
+    process.exitCode = 1;
+    return;
+  }
+  // 归档顶层目录名必须与当前 state 目录名一致,否则会解进错误的目录(迁移场景见 docs/upgrade.md)。
+  const top = (execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split("\n").filter(Boolean)[0] ?? "").split("/")[0];
+  if (top !== basename(stateDir)) {
+    console.error(`备份内容是 "${top}/",与当前 state 目录名 "${basename(stateDir)}" 不一致:把 MASTRAPI_HOME 指到同名目录再还原(见 docs/upgrade.md §2)`);
     process.exitCode = 1;
     return;
   }

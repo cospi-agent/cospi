@@ -1,0 +1,123 @@
+# 插件开发指南
+
+mastrapi 的能力全部是插件：内核里没有一件专属代码，你自己写的插件和内置插件（webapp/qqbot/knowledge-sync/github-sync…）走完全相同的面。本文讲**怎么写一个自己的插件**。
+
+## 0. 模型总览
+
+一个插件 = 一个 TS 文件 + 一个 default export：
+
+```ts
+import type { ExtApi } from "../packages/ext/src/index.ts";
+
+export default function setup(api: ExtApi, config: unknown): void {
+  // 装载即执行;能力没声明就用 = 抛错(fail-closed)
+}
+```
+
+注册进 `<stateDir>/extensions.json`：
+
+```json
+{
+  "module": "extensions/my-plugin.ts",
+  "name": "my-plugin",
+  "enabled": true,
+  "permissions": ["submit", "cron"],
+  "config": { "greeting": "hi" }
+}
+```
+
+重启 daemon（`mastrapi stop && mastrapi start`）→ 日志出现 `ext my-plugin: loaded` 即装载成功。装载失败只影响该插件，其余照跑。
+
+## 1. ExtApi 能力面（按权限声明）
+
+| 方法 | 权限 | 作用 |
+| --- | --- | --- |
+| `submit({text, user?, channel?, alias?, origin?, public?})` | `submit` | 派单（返回 ticketId） |
+| `findTicket(origin)` / `getTicket(id)` / `closeTicket(id, note)` | `submit` | 外部来源归并、回写定位、联动关单（仅未落地票可关） |
+| `trigger({kind, text, source?, key?, sameSince?})` | `trigger` | 事件入主动队列（两级过滤），`key` 去重 |
+| `every(seconds, job)` | `cron` | 定时任务；下次触发时刻持久化（重启不重复触发、逾期补跑一次） |
+| `channel({name, send, resolveSender?, resolveTarget?, capabilities?})` | `channel` | 注册 IM 渠道；返回 ingest 函数把入站消息推进对话 |
+| `exec(provider)` | `exec` | 注册远程算力（Router 出现 `remote_exec` 工具） |
+| `http({method, path, handler})` | `http` | 挂 `/v1/ext/<name>/<path>` 路由（webhook 入站面） |
+| `effect({kind, payload, once?})` / `onEffect(kind, handler)` | `effect` | 幂等出站队列（`once` 键=同一逻辑效果至多一行，失败退避重试） |
+| `onEvent(fn)` | `events` | 订阅域事件（`ticket.created`/`stage.changed`/…，落库后同步回调） |
+| `knowledge.upsert/remove/cursor/setCursor/resolvePerson` | `knowledge` | 外部知识写入同一索引（source+acl 两维） |
+| `api.deps` | — | `requires` 依赖插件的 `provides()` 导出 |
+| `onStop(fn)` / `log(msg)` / `api.stateDir` | — | 无闸：停机钩子、日志、state 目录路径 |
+
+**铁律**：`permissions` 是白名单，未声明即抛 `permission "x" not declared`——先声明再用。
+
+## 2. 五个典型模式（照内置插件抄）
+
+1. **渠道**（照 `extensions/webapp.ts`/`qqbot.ts`）：`api.channel` 注册 `send` + 无状态身份翻译（`resolveSender`/`resolveTarget`），可选 `api.http` 挂 webhook。
+2. **观察源**（照 trigger 面）：外部事件 → `api.trigger` 进过滤队列（规则→廉价模型→Router，不直接烧大模型）；`key` 做"同一进展点只报一次"。
+3. **出站集成**（照 `extensions/github-sync.ts`）：`api.onEvent` 监听 `stage.changed` → `api.effect` 幂等入队 → `api.onEffect` 发 HTTP；失败自动退避重试、不重复生效。
+4. **资源同步**（照 `extensions/knowledge-sync.ts`/`magpie-sync.ts`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
+5. **算力**（照 `extensions/cfworker.ts`）：`api.exec` 注册 `{name, health, run}`，Router 直接消费 `remote_exec`（便宜计算不派 worker）。
+
+## 3. 完整最小示例：日报提醒插件
+
+```ts
+// extensions/daily-brief.ts —— 每天 9:00 把昨日台账摘要发到指定渠道
+import type { ExtApi } from "../packages/ext/src/index.ts";
+
+export default function setup(api: ExtApi, config: { target: string; at_hour?: number }): void {
+  const hour = config.at_hour ?? 9;
+  api.every(3600, async () => {
+    if (new Date().getHours() !== hour) return; // 每小时醒一次,到点才干活
+    // 这里读台账/发消息:渠道 send 由别的插件注册的话,可经 api.deps 或 HTTP 自环
+    api.log(`daily brief tick at hour ${hour} → ${config.target}`);
+  });
+}
+```
+
+进阶要点：
+- **幂等**：会重复执行的东西（cron 重启、webhook 重放）用 `effect(once)` 或 `trigger(key)` 去重。
+- **归属**：`submit` 时给 `user`/`channel`，台账自动按 `user×channel` 分账——别自己记账。
+- **秘密**：token/secret 放 `config`（state 目录内）或 env，别硬编码进插件文件。
+
+## 4. 依赖与服务注入
+
+```json
+{ "name": "consumer", "requires": ["provider"], "permissions": ["submit"] }
+```
+
+被依赖方 `export function provides() { return { fetchThing: ... }; }`，消费方 `api.deps.provider.fetchThing()`。装载按拓扑排序；依赖缺/环只失败受影响子树。
+
+## 5. 测试你的插件
+
+进程内装载，不起网络（照 `tools/knowledge-test.mjs` 的骨架）：
+
+```js
+import { Engine } from "../packages/core/src/engine.ts";
+import { ExtensionHost, ExtHttpRegistry } from "../packages/ext/src/index.ts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const state = mkdtempSync(join(tmpdir(), "myplugin-"));
+const engine = new Engine(state);
+writeFileSync(join(state, "extensions.json"), JSON.stringify([
+  { module: join(process.cwd(), "extensions/my-plugin.ts"), name: "my-plugin",
+    enabled: true, permissions: ["submit", "cron"], config: { /* … */ } },
+]));
+const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+await host.start();
+await sleep(300);            // cron 首拍/异步装载等它落定
+// 断言 engine 侧效果(票/台账/域事件/wiki 行)…
+host.stop();
+```
+
+`api.http` 的路由在测试里直接对 `ExtHttpRegistry` 发请求（起一个 node http server 转发即可，照 `tools/sync-test.mjs`）。
+
+## 6. 调试速查
+
+| 现象 | 原因 |
+| --- | --- |
+| `ext X: load failed: permission "y" not declared` | `permissions` 白名单没声明 `y` |
+| `ext X: load failed: missing dependency "z"` | `requires` 的插件没启用/装载失败 |
+| 日志没出现 `ext X: loaded` | `enabled:false` 或 module 路径不对（相对 daemon cwd 或绝对路径） |
+| cron 不触发 | `every` 的 `permissions` 有没有 `cron`；`ext_cron` 表看 next_ts |
+| webhook 404 | 路径是 `/v1/ext/<name>/<path>`（name 是注册名） |
+
+相关：[配置手册 · extensions.json](./config#extensionsjson-——-插件装载清单) · [接入测试指南](./integration) · 内置插件源码 `extensions/*.ts`（最好的文档）。

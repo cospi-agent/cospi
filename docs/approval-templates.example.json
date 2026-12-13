@@ -1,0 +1,15 @@
+{
+  "_说明": "复制为 <stateDir>/approval-templates.json。create_approval(template_id, fields) 的宿主校验注册表——未知模板/未知字段/枚举越界/缺必填一律拒(fail-closed);每次调用现读,改文件即生效(热加载)。字段:required=true 必填;enum=允许值清单(省略=任意字符串)。成功后入 effects(create_approval) 由公司审批系统集成插件消费。",
+  "deploy": {
+    "fields": {
+      "env": { "required": true, "enum": ["staging", "prod"] },
+      "reason": { "required": true }
+    }
+  },
+  "change-window": {
+    "fields": {
+      "window": { "required": true, "enum": ["workday-daytime", "night", "weekend"] },
+      "ticket": { "required": true }
+    }
+  }
+}

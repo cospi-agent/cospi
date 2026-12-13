@@ -1,0 +1,19 @@
+{
+  "_说明": "复制为 <stateDir>/executors.json。外部执行体名册:stale_after_s=健康过期阈值(超时降级,claim 拒 stale);executors=名册条目。能力词表封闭:fs.read/fs.write/exec/net/git/model.remote/model.local/human。硬闸:owner 归属不符→forbidden(poll 不展示);名册存在但无人覆盖声明能力→提交即 waiting_exec。无文件=闸门关闭,ad-hoc 执行体仍按当场校验(fail-closed)。",
+  "stale_after_s": 300,
+  "executors": [
+    {
+      "id": "alice-agent",
+      "caps": ["fs.read", "fs.write", "exec", "git"],
+      "enabled": true,
+      "max_parallel": 2,
+      "owner": "alice"
+    },
+    {
+      "id": "shared-scout",
+      "caps": ["fs.read", "net"],
+      "enabled": true,
+      "max_parallel": 4
+    }
+  ]
+}
