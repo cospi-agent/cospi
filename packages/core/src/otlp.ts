@@ -1,0 +1,293 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { Engine } from "./engine.ts";
+
+/**
+ * OTLP 出库(§48):自建台账/事件/阶段耗时 → 任何 OTel 后端(Jaeger/Prometheus/Grafana/…)。
+ * 与 audit/ledger 同级的**数据出库面**,住 core 不进插件(插件不该开台账读口)。
+ *
+ * 协议:OTLP/HTTP JSON(`POST {endpoint}/v1/traces|metrics|logs`,application/json),
+ * 零新依赖——protobuf-JSON 映射手写,fetch 直发。
+ *
+ * 语义:
+ *  - traces:终态工单一次导出完整 trace(root=ticket span,子 span=各 stage 段+各 assignment),
+ *    traceId/spanId 由 ticket id 确定性派生——重放/重发幂等。进行中的工单不出(面板管实时,
+ *    OTLP 管趋势);崩溃安全=从库重算,无内存态。
+ *  - metrics:累计口径(cumulative sum),每次 flush 全量重算——重启/丢包自愈,不需要 delta 游标。
+ *    lead_time/stage 时长走 histogram(explicit bounds)。
+ *  - logs:domain_events 增量(游标按行 id)。
+ * 失败=该流游标不前进,下轮重试(不丢不重);导出永不拖垮 daemon(调用方 catch)。
+ */
+
+export interface OtlpConfig {
+  /** 文件存在即启用;显式 false 关闭 */
+  enabled?: boolean;
+  /** collector 根地址(不含 /v1 后缀),如 http://127.0.0.1:4318 */
+  endpoint: string;
+  headers?: Record<string, string>;
+  service_name?: string;
+  interval_s?: number;
+  traces?: boolean;
+  metrics?: boolean;
+  logs?: boolean;
+}
+
+interface Cursor {
+  ev: number;
+  tkt: number;
+}
+
+const TERMINAL = "('ready','failed','ended')";
+
+/** traceId=32hex / spanId=16hex,ticket id 确定性派生(重发幂等)。 */
+function ids(seed: string): { traceId: string; spanId: string } {
+  const h = createHash("sha256").update(seed).digest("hex");
+  return { traceId: h.slice(0, 32), spanId: h.slice(32, 48) };
+}
+
+const attr = (key: string, v: string | number | boolean): { key: string; value: Record<string, unknown> } => ({
+  key,
+  value: typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { boolValue: v } : Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v },
+});
+
+const nano = (iso: string): string => String(Math.max(0, Math.floor(new Date(iso).getTime() * 1e6)));
+
+export class OtlpExporter {
+  private readonly engine: Engine;
+  private readonly cfg: Required<Pick<OtlpConfig, "service_name" | "interval_s">> & OtlpConfig;
+  private readonly cursorPath: string;
+
+  constructor(engine: Engine, stateDir: string, cfg: OtlpConfig) {
+    this.engine = engine;
+    this.cfg = { service_name: "mastrapi", interval_s: 60, ...cfg };
+    this.cursorPath = join(stateDir, "otlp.cursor.json");
+  }
+
+  private readCursor(): Cursor {
+    try {
+      return JSON.parse(readFileSync(this.cursorPath, "utf8")) as Cursor;
+    } catch {
+      return { ev: 0, tkt: 0 };
+    }
+  }
+
+  private writeCursor(c: Cursor): void {
+    mkdirSync(dirname(this.cursorPath), { recursive: true });
+    const tmp = `${this.cursorPath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(c));
+    renameSync(tmp, this.cursorPath);
+  }
+
+  private resource(): Record<string, unknown> {
+    return { attributes: [attr("service.name", this.cfg.service_name)] };
+  }
+
+  private async post(path: string, body: unknown): Promise<void> {
+    const res = await fetch(`${this.cfg.endpoint.replace(/\/$/, "")}/v1/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(this.cfg.headers ?? {}) },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`otlp ${path} ${res.status}`);
+  }
+
+  /**
+   * 导出一轮。各流独立成败:成功的流推进游标,失败的下轮重试。
+   * 返回各流结果;调用方(仅 daemon)catch 住一切,导出永不影响主链。
+   */
+  async flush(): Promise<{ traces: string; metrics: string; logs: string }> {
+    const out = { traces: "skipped", metrics: "skipped", logs: "skipped" };
+    const cur = this.readCursor();
+    const next: Cursor = { ...cur };
+
+    // ---- traces:终态工单全量重算(幂等) ----
+    if (this.cfg.traces !== false) {
+      try {
+        const done = this.engine.db
+          .prepare(`SELECT rowid AS rid, * FROM ticket WHERE rowid > ? AND stage IN ${TERMINAL} ORDER BY rowid`)
+          .all(cur.tkt) as unknown as ({ rid: number } & Record<string, unknown>)[];
+        const resourceSpans = [];
+        for (const t of done) {
+          const stages = this.engine.db
+            .prepare("SELECT stage, ts, note FROM stage_history WHERE ticket_id=? ORDER BY id")
+            .all(String(t.id)) as unknown as { stage: string; ts: string; note: string | null }[];
+          const asgs = this.engine.db
+            .prepare("SELECT id, status, created_ts, ended_ts, cost FROM assignment WHERE ticket_id=? ORDER BY created_ts")
+            .all(String(t.id)) as unknown as { id: string; status: string; created_ts: string; ended_ts: string | null; cost: number }[];
+          const root = ids(`ticket:${t.id}`);
+          const endTs = String(t.updated_ts);
+          const baseAttrs = [
+            attr("mastrapi.ticket.id", String(t.id)),
+            attr("mastrapi.user", String(t.user ?? "")),
+            attr("mastrapi.channel", String(t.channel ?? "")),
+            attr("mastrapi.stage", String(t.stage)),
+            attr("mastrapi.title", String(t.title ?? "")),
+          ];
+          const spans: Record<string, unknown>[] = [];
+          // root=ticket 全程
+          spans.push({
+            traceId: root.traceId,
+            spanId: root.spanId,
+            name: `ticket ${String(t.id)}`,
+            kind: 1,
+            startTimeUnixNano: nano(String(t.created_ts)),
+            endTimeUnixNano: nano(endTs),
+            attributes: baseAttrs,
+            status: { code: t.stage === "failed" ? 2 : 1 },
+          });
+          // stage 段=子 span(时间轴铺满:段 i 起于 stage_history[i].ts,止于下一段/终态)
+          for (let i = 0; i < stages.length; i++) {
+            const seg = stages[i]!;
+            const segEnd = i + 1 < stages.length ? stages[i + 1]!.ts : endTs;
+            const sid = ids(`stage:${t.id}:${seg.stage}:${seg.ts}`);
+            spans.push({
+              traceId: root.traceId,
+              spanId: sid.spanId,
+              parentSpanId: root.spanId,
+              name: `stage:${seg.stage}`,
+              kind: 1,
+              startTimeUnixNano: nano(seg.ts),
+              endTimeUnixNano: nano(segEnd),
+              attributes: [attr("mastrapi.stage", seg.stage), ...(seg.note ? [attr("mastrapi.note", seg.note)] : [])],
+              status: { code: 1 },
+            });
+          }
+          // assignment 段=子 span(成本/tokens 进属性)
+          for (const a of asgs) {
+            const sid = ids(`asg:${a.id}`);
+            spans.push({
+              traceId: root.traceId,
+              spanId: sid.spanId,
+              parentSpanId: root.spanId,
+              name: `assignment ${a.id}`,
+              kind: 1,
+              startTimeUnixNano: nano(a.created_ts),
+              endTimeUnixNano: nano(a.ended_ts ?? endTs),
+              attributes: [attr("mastrapi.assignment.status", a.status), attr("mastrapi.cost", Number(a.cost ?? 0))],
+              status: { code: a.status === "failed" ? 2 : 1 },
+            });
+          }
+          resourceSpans.push({ resource: this.resource(), scopeSpans: [{ scope: { name: "mastrapi" }, spans }] });
+        }
+        if (resourceSpans.length) await this.post("traces", { resourceSpans });
+        if (done.length) next.tkt = Number(done[done.length - 1]!.rid);
+        out.traces = `sent ${done.length} traces`;
+      } catch (e) {
+        out.traces = `error: ${String((e as Error)?.message ?? e).slice(0, 80)}`;
+      }
+    }
+
+    // ---- metrics:累计口径全量重算(自愈) ----
+    if (this.cfg.metrics !== false) {
+      try {
+        const rows = this.engine.db
+          .prepare(`SELECT user, channel, purpose, model_class, transport,
+              COUNT(*) AS calls, COALESCE(SUM(tokens_in),0) AS tin, COALESCE(SUM(tokens_out),0) AS tout,
+              COALESCE(SUM(cache_read),0) AS cache, COALESCE(SUM(cost),0) AS cost
+            FROM usage_ledger GROUP BY user, channel, purpose, model_class, transport`)
+          .all() as unknown as Record<string, unknown>[];
+        const now = nano(new Date().toISOString());
+        const t0 = nano(new Date(0).toISOString());
+        const metric = (name: string, unit: string, key: string) => ({
+          name,
+          unit,
+          sum: {
+            aggregationTemporality: 2,
+            isMonotonic: true,
+            dataPoints: rows.map((r) => ({
+              attributes: [
+                attr("user", String(r.user ?? "")),
+                attr("channel", String(r.channel ?? "")),
+                attr("purpose", String(r.purpose ?? "")),
+                attr("model_class", String(r.model_class ?? "")),
+                attr("transport", String(r.transport ?? "")),
+              ],
+              startTimeUnixNano: t0,
+              timeUnixNano: now,
+              asDouble: Number(r[key] ?? 0),
+            })),
+          },
+        });
+        const metrics = [
+          metric("mastrapi.calls", "1", "calls"),
+          metric("mastrapi.tokens.in", "1", "tin"),
+          metric("mastrapi.tokens.out", "1", "tout"),
+          metric("mastrapi.tokens.cache_read", "1", "cache"),
+          metric("mastrapi.cost", "CNY", "cost"),
+        ];
+        // lead_time 直方图:终态工单 created→updated
+        const bounds = [1000, 5000, 30000, 120000, 600000, 3600000];
+        const term = this.engine.db
+          .prepare(`SELECT created_ts, updated_ts, stage FROM ticket WHERE stage IN ${TERMINAL}`)
+          .all() as unknown as { created_ts: string; updated_ts: string; stage: string }[];
+        const buckets = new Map<string, { counts: number[]; sum: number; count: number }>();
+        for (const t of term) {
+          const ms = new Date(t.updated_ts).getTime() - new Date(t.created_ts).getTime();
+          const b = buckets.get(t.stage) ?? { counts: new Array<number>(bounds.length + 1).fill(0), sum: 0, count: 0 };
+          const idx = bounds.findIndex((x) => ms <= x);
+          b.counts[idx < 0 ? bounds.length : idx]!++;
+          b.sum += ms;
+          b.count++;
+          buckets.set(t.stage, b);
+        }
+        metrics.push({
+          name: "mastrapi.ticket.lead_time_ms",
+          unit: "ms",
+          histogram: {
+            aggregationTemporality: 2,
+            dataPoints: [...buckets.entries()].map(([stage, b]) => ({
+              attributes: [attr("mastrapi.stage", stage)],
+              startTimeUnixNano: t0,
+              timeUnixNano: now,
+              count: String(b.count),
+              sum: b.sum,
+              bucketCounts: b.counts.map(String),
+              explicitBounds: bounds,
+            })),
+          },
+        } as never);
+        await this.post("metrics", { resourceMetrics: [{ resource: this.resource(), scopeMetrics: [{ scope: { name: "mastrapi" }, metrics }] }] });
+        out.metrics = `sent ${metrics.length} metrics`;
+      } catch (e) {
+        out.metrics = `error: ${String((e as Error)?.message ?? e).slice(0, 80)}`;
+      }
+    }
+
+    // ---- logs:domain_events 增量(行 id 游标) ----
+    if (this.cfg.logs !== false) {
+      try {
+        const evs = this.engine.db
+          .prepare("SELECT rowid AS rid, ts, type, subject, data FROM domain_events WHERE rowid > ? ORDER BY rowid LIMIT 1000")
+          .all(cur.ev) as unknown as { rid: number; ts: string; type: string; subject: string | null; data: string }[];
+        if (evs.length) {
+          await this.post("logs", {
+            resourceLogs: [
+              {
+                resource: this.resource(),
+                scopeLogs: [
+                  {
+                    scope: { name: "mastrapi" },
+                    logRecords: evs.map((e) => ({
+                      timeUnixNano: nano(e.ts),
+                      severityNumber: 9,
+                      body: { stringValue: e.type },
+                      attributes: [attr("subject", String(e.subject ?? "")), attr("data", e.data)],
+                    })),
+                  },
+                ],
+              },
+            ],
+          });
+          next.ev = Number(evs[evs.length - 1]!.rid);
+        }
+        out.logs = `sent ${evs.length} logs`;
+      } catch (e) {
+        out.logs = `error: ${String((e as Error)?.message ?? e).slice(0, 80)}`;
+      }
+    }
+
+    this.writeCursor(next);
+    return out;
+  }
+}

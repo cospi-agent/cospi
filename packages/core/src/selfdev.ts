@@ -64,7 +64,7 @@ export function candidateDue(count: number, everyN: number): boolean {
  * 但仍走隔离分支 + 人工合并 + 单条 revert(§47.5/§47.6)。
  */
 export const DENY_PATHS: RegExp[] = [
-  /^packages\/core\/src\/(engine|db|selfdev|principal)\.ts$/,
+  /^packages\/core\/src\/(engine|db|selfdev|principal|otlp)\.ts$/, // otlp=台账/审计出库面,同类不可自改
   /^packages\/modelgw\/src\/(auth|oauth)\.ts$/,
   /^extensions\/archive\.ts$/,
   /^\.github\/workflows\//,

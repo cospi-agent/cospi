@@ -920,3 +920,15 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **git 布局(与 ADR-05 私有 registry 对齐)**:候选=分支 `mastrapi/selfdev/<id>` 上单条 commit(消息 `selfdev: <改动>`);合并=人 merge --no-ff(保留候选 sha 供 revert);技能库=state 的 skills 目录(magpie 分发走 M16 复制语义),候选与技能的变更史就是 registry 本体,不另立账本。
 - **验收**:`tools/selfdev-test.mjs` 32 断言——L1 判定式全分支+批统计+deny 九路径硬拦+衰减/上限;L2 候选走 trigger 全链(第 3/6 次提名恰好各一条);专项=真 git 全链(隔离分支→单条 commit→回归→人工合并→`revert HEAD^2` 精确回滚→改 db.ts 硬拦不落 commit)。
 - **挂账**:真实历史 ticket 的 L3 重放(统计更好率/误判率)待历史数据;候选生成本体(模型写 patch)是 agent 行为,台架只执法不生成。
+
+## 48. M20 OTLP 出库：台账/事件/阶段耗时 → 任意 OTel 后端（2026-12-14 落地）
+
+- **定位**：与 audit/ledger 同级的**数据出库面**——住 core（`packages/core/src/otlp.ts`）不进插件（插件不该开台账读口），并列入不可自改清单（出库面同类）。
+- **协议**：OTLP/HTTP JSON（`POST {endpoint}/v1/traces|metrics|logs`），protobuf-JSON 映射手写、fetch 直发——**零新依赖**。
+- **三流语义**：
+  - traces：终态工单一次导出完整 trace（root=ticket span，子 span=stage 段+assignment，属性带 user/channel/stage/cost）；traceId/spanId 由 ticket id 确定性派生（重发幂等）；进行中的工单不出（面板管实时，OTLP 管趋势）；崩溃安全=从库重算无内存态。
+  - metrics：累计口径（cumulative sum）每次全量重算——重启/丢包自愈；`mastrapi.calls/tokens.*/cost`（labels=user×channel×purpose×class×transport）+ `ticket.lead_time_ms` 直方图（explicit bounds，按终态 stage 分列）。
+  - logs：domain_events 增量（行 id 游标）。
+- **可靠性**：各流独立成败——成功的流推进游标，失败的下轮重试（不丢不重）；导出永不拖垮 daemon（tick 全 catch）。
+- **配置**：`<stateDir>/otlp.json`（存在即启用，`enabled:false` 关）；headers 带鉴权；框架级 model 调用 span 另走 `OTEL_EXPORTER_OTLP_ENDPOINT`（AI SDK/Mastra 原生）。
+- 验收：`tools/otlp-test.mjs` 17 断言（trace 形态/时间轴/labels/游标增量/失败不丢+重发幂等）。

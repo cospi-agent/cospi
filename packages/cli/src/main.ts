@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, decideNext, principalOf, type TicketRow } from "@mastrapi/core";
+import { Engine, decideNext, principalOf, OtlpExporter, type OtlpConfig, type TicketRow } from "@mastrapi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@mastrapi/modelgw";
 import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
@@ -463,6 +463,28 @@ async function cmdStart(): Promise<void> {
   const gcN = engine.gcWorkerSessions(Number(process.env.MASTRAPI_GC_DAYS ?? "30"));
   if (gcN > 0) console.log(`gc: 清理 ${gcN} 个超期终态工单会话目录`);
   engine.startLoop();
+  // OTLP 出库(§48):有 <stateDir>/otlp.json 即启用;导出永不拖垮主链,失败下轮重试。
+  try {
+    const otlpCfgPath = join(stateDir, "otlp.json");
+    if (existsSync(otlpCfgPath)) {
+      const otlpCfg = JSON.parse(readFileSync(otlpCfgPath, "utf8")) as OtlpConfig;
+      if (otlpCfg.enabled !== false && otlpCfg.endpoint) {
+        const otlp = new OtlpExporter(engine, stateDir, otlpCfg);
+        const interval = Math.max(10, otlpCfg.interval_s ?? 60) * 1000;
+        const tick = (): void => {
+          void otlp.flush().then((r) => {
+            const bad = [r.traces, r.metrics, r.logs].filter((s) => s.startsWith("error"));
+            if (bad.length) console.error("otlp:", bad.join("; "));
+          }).catch((e) => console.error("otlp:", String(e).slice(0, 120)));
+        };
+        setInterval(tick, interval).unref();
+        tick();
+        console.log(`otlp: exporter → ${otlpCfg.endpoint}(每 ${otlpCfg.interval_s ?? 60}s)`);
+      }
+    }
+  } catch (e) {
+    console.error("otlp: 配置读取失败,跳过导出:", String(e).slice(0, 120));
+  }
   const server = createGwServer({
     config,
     reload: () => {
@@ -1102,6 +1124,7 @@ function cmdDoctor(): void {
     row("tickets", `${c.t} total (${c.active} active)`);
     row("ledger/wiki", `${c.l} rows / ${c.w} pages`);
     row("skills", existsSync(join(stateDir, "skills")) ? "skills/ ✓" : "none");
+    row("otlp", existsSync(join(stateDir, "otlp.json")) ? "otlp.json ✓(出库启用)" : "未配置(OTLP 出库关闭)");
     console.log("\n就绪判据:doctor 无缺项 + `mastrapi ls` 列得出工单。迁移/升级详见 docs/upgrade.md");
   } finally {
     engine.db.close();

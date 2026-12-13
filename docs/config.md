@@ -102,6 +102,21 @@
 
 - 贴进 magpie Library→MCP 或任意 `mcpServers`；env：`MASTRAPI_URL`、`MASTRAPI_TOKEN`、`MASTRAPI_MCP_USER/CHANNEL`（归属分账）。
 
+## otlp.json —— OTLP 出库（可选）
+
+```jsonc
+{
+  "enabled": true,
+  "endpoint": "http://127.0.0.1:4318",   // collector 根地址（自动 POST /v1/traces|metrics|logs）
+  "service_name": "mastrapi",
+  "interval_s": 60,
+  "headers": {}                          // 鉴权（Grafana Cloud 等的 Basic/Bearer）
+}
+```
+
+- 存在即启用（`enabled:false` 关）。三流：traces=终态工单全 trace（stage 段+assignment，确定性 id 重发幂等）、metrics=累计 sum+lead_time 直方图、logs=domain_events 增量；失败游标不前进下轮重试，导出永不拖垮 daemon。
+- 模板 `docs/otlp.example.json`；框架级 model 调用 span 另设 `OTEL_EXPORTER_OTLP_ENDPOINT`（AI SDK/Mastra 原生）。
+
 ## env 变量总表
 
 | 变量 | 默认 | 作用 |

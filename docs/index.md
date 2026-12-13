@@ -12,7 +12,7 @@
 |---|---|---|
 | **核心环** | 工单 submit→worker→report、stage 级耗时、并发 slot、长任务超时、崩溃恢复（重放**恰好一次**） | CLI `submit`/`ls`/`show`、面板 |
 | **Router 对话层** | Vercel AI SDK 对接多 provider（OpenAI 兼容），网关计量归因 `user×channel`，工具调用全量审计入台账 | CLI `chat`、面板聊天、MCP |
-| **计量审计（自建）** | `user × channel × purpose × class × transport` 五维 + `basis` 两本账（`settled`/`reported_external` 分列）：calls/in/out/cache/cost；不依赖任何外部观测系统 | CLI `usage`、面板用量表 |
+| **计量审计（自建）** | `user × channel × purpose × class × transport` 五维 + `basis` 两本账（`settled`/`reported_external` 分列）：calls/in/out/cache/cost；不依赖任何外部观测系统；**OTLP 出库**（traces/metrics/logs 三流→任意 OTel 后端） | CLI `usage`、面板用量表、`otlp.json` |
 | **渠道层** | 标准渠道面（`api.channel` + ChannelManager）：console、QQ 官方 bot、**webapp 默认渠道**（面板即渠道，SSE 收发，报告恰好一次）；Telegram 等按同一面扩展 | `POST /v1/ext/webapp/inbound`、`GET .../events` |
 | **extension v2** | `permissions` 硬闸 + `requires` 拓扑装载 + `provides` 服务注入 + `api.exec`（worker 型算力槽）+ `api.http`（插件自有路由/webhook 入站面） | `docs/extensions.example.json` |
 | **三档算力** | L0 宿主直跑；L1 quicksand VM（真 Alpine 内核，9p 回传产物，**4 并发单工单 5.2s**、成本 ~0.001 元）；Cloudflare Workers 远程算力（`remote_exec` 工具，Code Mode 无 eval） | `submit --sandbox`、`remote_exec` |
@@ -35,7 +35,7 @@
 | **外部数据源** | 外部源落同一索引（source+acl 两维，磁盘清扫不误删外部行）；MCP 复用硬规则（stdio client+delta 契约）；identity 映射归中心未映射 fail-closed；增量游标+delta 删除+权限变更重写 acl；检索统一 `wiki_search(query, source?)` | `extensions/knowledge-sync.ts`、`tools/knowledge-test.mjs` |
 | **开发助手** | 破坏性四档（readonly/artifact/reversible/irreversible）；不可逆档 dry-run 两阶段+人批（**审批超时 fail-closed 按拒绝**）；review 换执行体硬闸（同 alias 拒）；`create_approval` 窄接口宿主校验 | `tools/devassist-test.mjs`、`approval-templates.json` 模式 |
 | **自我进化** | 不可自改清单硬拦（fail-closed）；重放对照纯函数（完成不回退底线）+better 率/误判率批统计；候选=同类第 n 次提名走 trigger 全链；隔离分支单条 revertable commit+人工合并+精确回滚；衰减/上限治理 | `packages/core/src/selfdev.ts`、`tools/selfdev-test.mjs` |
-| **工程质量** | CI 双 job：typecheck + 25 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/selfdev/plugin/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
+| **工程质量** | CI 双 job：typecheck + 26 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/selfdev/plugin/otlp/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
 
 ## 未做（明示）
 
