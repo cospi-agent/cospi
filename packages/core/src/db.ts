@@ -117,4 +117,8 @@ export function migrate(db: DatabaseSync): void {
     db.exec("ALTER TABLE effects ADD COLUMN once_key TEXT");
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_effects_once ON effects(once_key) WHERE once_key IS NOT NULL");
   }
+  // M18 07 单(§46):破坏性四档 + review 换执行体 + dry-run 状态机(plan/awaiting/approved/rejected)。
+  if (!cols.some((c) => c.name === "destructive")) db.exec("ALTER TABLE ticket ADD COLUMN destructive TEXT NOT NULL DEFAULT 'readonly'");
+  if (!cols.some((c) => c.name === "review_of")) db.exec("ALTER TABLE ticket ADD COLUMN review_of TEXT");
+  if (!cols.some((c) => c.name === "dryrun")) db.exec("ALTER TABLE ticket ADD COLUMN dryrun TEXT");
 }

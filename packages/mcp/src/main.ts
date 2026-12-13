@@ -115,16 +115,18 @@ server.registerTool(
   {
     title: "检索项目 wiki",
     description:
-      "Search generated project wikis (deepwiki output over hosted repos) — what a repo does, module responsibilities, architecture, '哪个项目做过 X'. Chinese substrings work. Hit fields include repo+path; read the page via CLI `mastrapi wiki --page repo/path` or GET /v1/wiki/page.",
+      "Search the knowledge index (project wikis + external sources like feishu/notion, fused in one index) — what a repo does, module responsibilities, architecture, '哪个项目做过 X' / '文档里怎么说'. Chinese substrings work. Hit fields include repo+path+source; read the page via CLI `mastrapi wiki --page repo/path` or GET /v1/wiki/page.",
     inputSchema: {
       query: z.string().describe("Keywords (Chinese or English); multi-word = AND"),
-      repo: z.string().optional().describe("Optional repo name filter"),
+      repo: z.string().optional().describe("Optional repo/source name filter"),
+      source: z.string().optional().describe("Filter by source label (e.g. 'deepwiki', 'feishu'); omit for fused results"),
     },
   },
-  async ({ query, repo }) => {
+  async ({ query, repo, source }) => {
     try {
       const qs = new URLSearchParams({ q: query });
       if (repo) qs.set("repo", repo);
+      if (source) qs.set("source", source);
       return ok(await api("/wiki/search?" + qs));
     } catch (e) {
       return err(e);

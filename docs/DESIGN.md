@@ -875,3 +875,33 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **快照脱敏（§33.6 泄漏面收口）**：回归集快照也是出口——`redactPii`（`packages/core/src/l3.ts`）落盘前强制扫：API key/Bearer/口令键值/邮箱/IP/家目录/手机号 → `[REDACTED:*]`，命中计数可审计；canary 负向用例钉死（密钥/IP 不得活过脱敏）。`l3/out/` 不入库。
 - **`resolveEvidence` 归宿主**：报告里的行号不是装饰——引用解析是 L3 判分的硬依据，也是 §36 证据链 schema 的机器可查面。
 - **挂账**：真模型模式的"反问是否贴切"仍需 L4 人验（06 单 L4）；案例集目前是合成故障，真实历史故障待用户提供后替换/扩充（L3 规模目标 20–30 条）。
+
+## 45. M18 外部数据源：同一索引两维、MCP 复用硬规则、增量游标（2026-12-13 落地）
+
+设计单 05 实现刀。输入侧从"只有 deepwiki 本地 wiki"扩到外部源（飞书/Notion/外部维基），**工具面不按源分裂**的铁律兑现为：检索统一 `wiki_search(query, source?)`（即单上的 knowledge_search——名字沿用保 MCP 登记表稳定，受控扩展规则）。
+
+- **接入路径硬规则**：优先复用现成 MCP server（mastrapi 作 MCP client，`extensions/knowledge-sync.ts` 内置极简 stdio JSON-RPC client：initialize→initialized→tools/call）；没有可用 server 才写 adapter。delta 契约：`{docs:[{id,title,body,updated_at,public/persons/readers}], deleted?, next_cursor?}`。
+- **索引策略**：**元数据+正文都进本地索引**（语料=文档级,百级体量,全文入 FTS5 与 deepwiki 同待遇;摘要层留待语料上万再议）;成本口径——同步是宿主进程零模型成本,未来摘要生成记 `purpose=knowledge` 台账（口径先立,未实现）。
+- **同一索引两维**：外部行落 `wiki_meta.source`（文件行=deepwiki 参与磁盘清扫,外部行不参与——stale-sweep 按 source 分界,外部行不会被误删）;`wiki_acl` 沿用 M15 旁表;hit/tree/page 全带 source 标注;`page()` 无文件行走 wiki_doc 回退。
+- **ACL 映射归中心**：源读者 `{provider,external_id}` 经 identity 表映射 person（M14）,未映射 **fail-closed 丢弃并计 dropped**;显式声明但解析为空=仅 admin 可见（坏映射不得变 public,负向用例钉住）;未声明 acl=public（源自证）。
+- **增量同步**：`sync_cursor` 按源一格（重启不丢）;删除=源 delta 报 `deleted`（幂等,ACL 行连带清理）;**权限变更感知=源重发该文档,acl 每次同步重写**（不发明权限 diff 协议）。
+- **日志/数据库窄接口（单 Q6 裁定）**：查询模板放宿主注册表（参数枚举+结果集上限 host 侧校验,fail-closed）,字段级脱敏用 `redactPii` 在宿主边界做——**规则:自由 SQL 不出门,模板即接口**。当前实现=模板注册表与脱敏件已备（redactPii/approval 模式）,日志/DB 的模板工具随场景链按需补（见 06 单已有的窄接口先例）。
+- 验收：`tools/knowledge-test.mjs`（17 断言：外部行清扫免疫/source 过滤/page 回退/映射与 fail-closed/游标推进/delta 删除/权限变更感知）。
+
+## 46. M18 开发助手：破坏性四档、dry-run 两阶段、review 换执行体、窄接口（2026-12-13 落地）
+
+设计单 07 实现刀。地基（repofs worktree + 成功收口）已有,本刀补**破坏性分级与审批形态**。
+
+- **破坏性四档 + Policy 对应**（票面 `destructive`）：
+  | 档 | 语义 | 审批形态 |
+  | --- | --- | --- |
+  | readonly | 只读 | 无 |
+  | artifact | 产出不落地/PR | 无（review 即审批） |
+  | reversible | 可回滚副作用（触发 CI/提审批单） | `create_approval` 窄接口走公司审批 |
+  | irreversible | 不可逆（合并主干/发布/改生产配置） | **dry-run 清单+人批**（下条） |
+- **dry-run 两阶段**：irreversible 提交即 `dryrun=plan`——worker 第一跑只准出计划（prompt 走 PLAN-ONLY,报告即清单:步骤/文件/命令/风险/回滚）;清单落库→`waiting_human` 审批人回合（候选固定「批准执行/拒绝」）;批准=`dryrun=approved` 建第二个执行派遣（prompt 附已批计划）;拒绝=ended 不留尾巴。**审批超时 fail-closed 按拒绝收口**——不可逆动作不许超时自动批准（与反问 assumed 默认相反,负向用例钉住）。
+- **review 换执行体硬闸**：`submit({reviewOf})` 引用被审票,**alias 与被审票相同即拒**（写的人不能审自己的活,引擎层 fail-closed,不可绕过）;`review_of` 落票面供审计。跨模型互审=给 review 票换 alias（配置形态:worker 用 claude、review 用 gpt 之类）。
+- **窄接口 `create_approval(template_id, fields)`**：Router 工具,模板注册表 `<stateDir>/approval-templates.json`（热加载）——字段枚举/必填/未知字段/未知模板全在宿主校验 fail-closed;成功入 effects(kind=create_approval) 由公司集成插件注册 handler 消费+域事件留痕。**参数校验放宿主侧**——模型只递参。
+- **代码检索策略裁定（单 Q3）**：**不建符号索引**——ripgrep+结构约定够用（百级文件语料,符号索引的维护成本>收益）;若未来仓库数×体积上量再评估,触发条件=单查询 p95 超 500ms。
+- **上线效果跟踪归属（单 Q6）**：归 trigger/watchdog 观察源（08 单场景）,开发链只管到"上线动作"为止。
+- 验收：`tools/devassist-test.mjs`（18 断言：review 三情形/dry-run 三路径（拒绝/批准/超时 fail-closed）/四档票面/create_approval 五拒绝一成功）。

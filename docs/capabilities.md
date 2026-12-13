@@ -27,6 +27,26 @@
 | 名册硬闸（M13） | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
 | human 执行体（M13） | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
 
+### 外部数据源（M18，设计单 05 实现）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 同一索引两维 | 外部源落 `wiki_meta.source` + `wiki_acl`（M15 旁表）；磁盘清扫只清文件行（外部行免疫）；hit/tree/page 带 source 标注；`page()` 无文件走 wiki_doc 回退 | `knowledge-test.mjs` §A |
+| MCP 复用硬规则 | 优先复用现成 MCP server（`extensions/knowledge-sync.ts` 内置 stdio JSON-RPC client）；delta 契约 `{docs,deleted?,next_cursor?}`；没有 server 才写 adapter | 同上 §B（假 MCP server 全链） |
+| ACL 映射归中心 | readers `{provider,external_id}` 经 identity 映射 person，未映射 **fail-closed 丢弃计 dropped**；显式声明解析空=仅 admin（坏映射不得变 public） | 同上（负向） |
+| 增量同步 | `sync_cursor` 按源持久；删除=delta 报 deleted（ACL 连带清）；权限变更=源重发即重写 acl | 同上（二轮增量） |
+
+### 开发助手（M18，设计单 07 实现）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 破坏性四档 | 票面 `destructive`：readonly/artifact 无审批；reversible 走 `create_approval`；irreversible 走 dry-run+人批 | `devassist-test.mjs` |
+| dry-run 两阶段 | plan 态 worker 只准出清单（报告即清单）→waiting_human 审批（固定两候选）；批准=建执行派遣（prompt 附已批计划）；拒绝=ended；**审批超时 fail-closed 按拒绝**（不可逆不许超时自动批） | 同上（三路径含负向） |
+| review 换执行体 | `submit({reviewOf})` 同 alias 即拒（写的人不能审自己的活，引擎层不可绕过）；`review_of` 落票面 | 同上（三情形） |
+| create_approval 窄接口 | Router 工具+宿主模板注册表（枚举/必填/未知字段/未知模板 fail-closed）；入 effects 由公司集成插件消费 | 同上（五拒绝一成功） |
+
+> 裁定（07 单 Q3/Q6）：不建符号索引（ripgrep+结构约定，触发条件=单查询 p95>500ms 再议）；上线效果跟踪归 trigger/watchdog 观察源。日志/DB 窄接口=模板注册表+redactPii 边界脱敏，模板工具随场景链补。
+
 ### 排障链 L3 重放基线（M17，设计单 06）
 
 | 能力 | 说明 | 证据 |

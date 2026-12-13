@@ -26,13 +26,24 @@ function gwFilePort(): number | null {
   return existsSync(gwPath) ? readGwPort() : null;
 }
 
-function workerPrompt(brief: string, ticketId: string, kind?: string | null): string {
-  const base = `You are a mastrapi worker for ticket ${ticketId}.
+function workerPrompt(brief: string, ticketId: string, kind?: string | null, dryrun?: string | null, plan?: string | null): string {
+  let base = `You are a mastrapi worker for ticket ${ticketId}.
 
 Task:
 ${brief}
 
 Complete the task autonomously in the current directory. When done, reply with a final report: what was done, which files changed, how you verified it.`;
+  if (dryrun === "plan") {
+    // M18 不可逆档 dry-run(§46):报告即清单——先清单后人批,批了才准动。
+    base += `
+
+【dry-run(不可逆档,只准计划)】只输出"我将会做什么"完整清单:步骤/涉及文件/将执行命令/风险/回滚方式。禁止执行任何改动。清单即交付,人批后另派执行。`;
+  } else if (dryrun === "approved" && plan) {
+    base += `
+
+【已批准的执行计划(按此执行,偏离需说明)】
+${plan}`;
+  }
   if (kind !== "triage") return base;
   return base + `
 
@@ -142,6 +153,8 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       maxTokens: typeof raw.maxTokens === "number" && raw.maxTokens > 0 ? raw.maxTokens : undefined,
       person,
       public: raw.public === true,
+      destructive: raw.destructive === "artifact" || raw.destructive === "reversible" || raw.destructive === "irreversible" ? raw.destructive : undefined,
+      reviewOf: str(raw.reviewOf),
     });
     sendJson(res, 201, { ok: true, ...r });
     return true;
@@ -327,7 +340,8 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
     const wp = principalOf(req);
     const wall = !!wp && (wp.scope === "admin" || wp.legacy === true);
     const repo = url.searchParams.get("repo") ?? undefined;
-    sendJson(res, 200, { query: q, hits: engine.wiki.search(q, { repo, limit: Number(url.searchParams.get("limit") ?? "20"), person: wp?.user, all: wall }) });
+    const src = url.searchParams.get("source") ?? undefined;
+    sendJson(res, 200, { query: q, hits: engine.wiki.search(q, { repo, limit: Number(url.searchParams.get("limit") ?? "20"), person: wp?.user, all: wall, source: src }) });
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/wiki/tree") {
@@ -436,7 +450,7 @@ async function cmdStart(): Promise<void> {
       user: ticket.user,
       channel: ticket.channel,
       alias: ticket.model_alias,
-      prompt: workerPrompt(ticket.brief, ticket.id, ticket.kind),
+      prompt: workerPrompt(ticket.brief, ticket.id, ticket.kind, ticket.dryrun, ticket.report),
       timeoutMs,
       envTier: ticket.env_tier === "l1" ? "l1" : "l0",
       repo: ticket.repo ?? undefined,
@@ -553,7 +567,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined }),
+    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined, destructive: flags.destructive, reviewOf: flags["review-of"] }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -642,7 +656,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
     return;
   }
   const res = await fetch(
-    `http://127.0.0.1:${port}/v1/wiki/search?q=${encodeURIComponent(query)}${flags.repo ? `&repo=${encodeURIComponent(flags.repo)}` : ""}`,
+    `http://127.0.0.1:${port}/v1/wiki/search?q=${encodeURIComponent(query)}${flags.repo ? `&repo=${encodeURIComponent(flags.repo)}` : ""}${flags.source ? `&source=${encodeURIComponent(flags.source)}` : ""}`,
   );
   const body = (await res.json()) as { hits?: { repo: string; path: string; title: string; snippet: string }[]; error?: string };
   if (!res.ok) {

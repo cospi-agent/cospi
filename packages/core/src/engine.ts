@@ -40,6 +40,10 @@ export interface SubmitInput {
   public?: boolean;
   /** M16 外部同步(§43):外部来源引用(如 `github:owner/repo#12`);同一 origin 不重复建票(双来源归并)。 */
   origin?: string;
+  /** M18 破坏性四档(§46):readonly/artifact=无审批;reversible=可回滚副作用;irreversible=不可逆——dry-run 清单+人批后才执行。 */
+  destructive?: "readonly" | "artifact" | "reversible" | "irreversible";
+  /** M18 review 换执行体(§46):被审票 id。硬闸:alias 不得与被审票相同(写的人不能审自己的活,fail-closed)。 */
+  reviewOf?: string;
 }
 
 export interface LedgerRecord {
@@ -92,6 +96,9 @@ export interface TicketRow {
   person: string | null;
   visibility: string;
   origin: string | null;
+  destructive: string;
+  review_of: string | null;
+  dryrun: string | null;
 }
 
 export interface AssignmentRow {
@@ -271,6 +278,12 @@ export class Engine {
     const alias = input.alias ?? "worker";
     const external = input.execHint === "external";
     const humanExec = input.execHint === "human";
+    // M18 review 换执行体硬闸(§46):写的人不能审自己的活——同 alias 即拒,fail-closed。
+    if (input.reviewOf) {
+      const target = this.getTicket(input.reviewOf);
+      if (!target) throw new Error(`reviewOf 不存在: ${input.reviewOf}`);
+      if ((input.alias ?? "worker") === target.model_alias) throw new Error("review 必须换执行体:review alias 与被审票相同");
+    }
     const noLocalWorker = external || humanExec;
     const triggerId = uid("trg");
     const ticketId = uid("tkt");
@@ -280,12 +293,13 @@ export class Engine {
     try {
       this.db.prepare("INSERT INTO trigger_msg(id,ts,source,channel,sender,text) VALUES(?,?,?,?,?,?)")
         .run(triggerId, now(), channel, channel, user, input.text);
-      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens,person,visibility,origin)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens,person,visibility,origin,destructive,review_of,dryrun)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0",
           input.repo ?? null, input.execHint ?? null, input.caps?.length ? JSON.stringify(input.caps) : null,
           input.kind ?? null, input.maxCalls ?? null, input.maxTokens ?? null, input.person ?? null, input.public ? "public" : "owner",
-          input.origin ?? null);
+          input.origin ?? null, input.destructive ?? "readonly", input.reviewOf ?? null,
+          input.destructive === "irreversible" ? "plan" : null);
       this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, "open", now(), null);
       if (!noLocalWorker) {
         this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");
@@ -359,7 +373,17 @@ export class Engine {
     if (!a) return;
     if (ok) {
       this.db.prepare("UPDATE ticket SET report=?, updated_ts=? WHERE id=?").run(data.result ?? "", now(), a.ticket_id);
-      this.setStage(a.ticket_id, "ready");
+      const done = this.getTicket(a.ticket_id);
+      if (done?.dryrun === "plan") {
+        // M18 不可逆档 dry-run(§46):报告即清单,先人批后执行;不批不落地。
+        this.db.prepare("UPDATE ticket SET dryrun='awaiting' WHERE id=?").run(a.ticket_id);
+        this.askHuman(a.ticket_id, {
+          question: "dry-run 清单已生成(报告即清单)。批准执行?", options: ["批准执行", "拒绝"],
+          deadlineHours: 168, role: "approval",
+        });
+      } else {
+        this.setStage(a.ticket_id, "ready");
+      }
       if (this.getTicket(a.ticket_id)?.kind === "triage" && data.result) {
         // 排障票:报告必须过证据链铁律。解析不了=不结构化,留痕不入库。
         try {
@@ -802,15 +826,44 @@ export class Engine {
     return { calls: agg?.calls ?? 0, tokens: agg?.tokens ?? 0 };
   }
 
+  /**
+   * 窄接口(§46):公司审批单创建——模板注册表 <stateDir>/approval-templates.json(host 侧校验,
+   * 字段枚举/必填 fail-closed,越界即拒);成功=入 effects(create_approval,公司集成插件注册
+   * handler 消费)+域事件。模型只递参,不认识字段语义。
+   */
+  approvalCreate(templateId: string, fields: Record<string, string>, who: { user?: string; channel?: string; person?: string }): { ok: boolean; ref?: string; error?: string } {
+    type Tpl = { fields: Record<string, { required?: boolean; enum?: string[] }> };
+    let reg: Record<string, Tpl>;
+    try {
+      reg = JSON.parse(readFileSync(join(this.stateDir, "approval-templates.json"), "utf8")) as Record<string, Tpl>;
+    } catch {
+      return { ok: false, error: "无审批模板注册表(approval-templates.json)" };
+    }
+    const tpl = reg[templateId];
+    if (!tpl) return { ok: false, error: `未知模板: ${templateId}` };
+    for (const [k, spec] of Object.entries(tpl.fields)) {
+      if (spec.required && !(k in fields)) return { ok: false, error: `缺必填字段: ${k}` };
+    }
+    for (const [k, v] of Object.entries(fields)) {
+      const spec = tpl.fields[k];
+      if (!spec) return { ok: false, error: `未知字段: ${k}` };
+      if (spec.enum && !spec.enum.includes(v)) return { ok: false, error: `字段 ${k} 值越界: ${v}` };
+    }
+    const ref = uid("apr");
+    this.addEffect("create_approval", { ref, template_id: templateId, fields, user: who.user ?? null, channel: who.channel ?? null, person: who.person ?? null });
+    this.emit("approval.created", `apr:${ref}`, { template_id: templateId, user: who.user ?? null });
+    return { ok: true, ref };
+  }
+
   /** 人回合(§32.5):反问必须给候选(开放式追问装载即拒),默认=首个候选,超时 assumed。 */
-  askHuman(ticketId: string, q: { question: string; options: string[]; defaultOption?: string; deadlineHours?: number }): { ok: boolean; error?: string } {
+  askHuman(ticketId: string, q: { question: string; options: string[]; defaultOption?: string; deadlineHours?: number; role?: "approval" }): { ok: boolean; error?: string } {
     const t = this.getTicket(ticketId);
     if (!t) return { ok: false, error: "no ticket" };
     const options = q.options.slice(0, 6).map(String);
     if (options.length === 0) return { ok: false, error: "必须给候选选项(不做开放式追问)" };
     const stack = this.humanStack(t);
     stack.push({
-      question: q.question.slice(0, 500), options,
+      question: q.question.slice(0, 500), options, role: q.role,
       default: options.includes(q.defaultOption ?? "") ? q.defaultOption! : options[0]!,
       asked_ts: now(), deadline_ts: new Date(Date.now() + (q.deadlineHours ?? 72) * 3_600_000).toISOString(), answer: null,
     });
@@ -839,7 +892,20 @@ export class Engine {
     item.answer_ts = now();
     this.db.prepare("UPDATE ticket SET human=?, updated_ts=? WHERE id=?").run(JSON.stringify(stack), now(), ticketId);
     this.emit("human.answered", `ticket:${ticketId}`, { choice: choice.slice(0, 200), seq: open + 1 });
-    if (t.exec_hint === "human") {
+    if (item.role === "approval") {
+      // M18 不可逆档人批(§46):批准=建执行派遣重跑(计划随票面);拒绝=收口不留尾巴。
+      if (choice === "批准执行") {
+        this.db.prepare("UPDATE ticket SET dryrun='approved' WHERE id=?").run(ticketId);
+        const aid = uid("asg");
+        this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(aid, ticketId, now(), "pending");
+        this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES(?,?,?,?)")
+          .run("launch_worker", JSON.stringify({ assignmentId: aid, ticketId }), "pending", now());
+        this.setStage(ticketId, "queued", "dry-run approved → 执行");
+      } else {
+        this.db.prepare("UPDATE ticket SET dryrun='rejected' WHERE id=?").run(ticketId);
+        this.setStage(ticketId, "ended", "dry-run rejected");
+      }
+    } else if (t.exec_hint === "human") {
       // 人执行即动作本体:回执=交付,票收口(不经 worker,零模型成本)。
       this.db.prepare("UPDATE ticket SET report=?, updated_ts=? WHERE id=?").run(choice, now(), ticketId);
       this.setStage(ticketId, "ended", "human executor done");
@@ -849,7 +915,7 @@ export class Engine {
     return { ok: true };
   }
 
-  private humanStack(t: TicketRow): { question: string; options: string[] | null; default: string | null; asked_ts: string; deadline_ts: string; answer: string | null; answer_ts?: string; assumed?: boolean }[] {
+  private humanStack(t: TicketRow): { question: string; options: string[] | null; default: string | null; asked_ts: string; deadline_ts: string; answer: string | null; answer_ts?: string; assumed?: boolean; role?: string }[] {
     if (!t.human) return [];
     try {
       const a: unknown = JSON.parse(t.human);
@@ -875,6 +941,18 @@ export class Engine {
         this.db.prepare("UPDATE ticket SET human=?, updated_ts=? WHERE id=?").run(JSON.stringify(stack), now(), t.id);
         this.setStage(t.id, "failed", "human executor 超时无人回执");
         this.emit("human.timeout", `ticket:${t.id}`, { seq: open + 1, unattended: true });
+        n++;
+        continue;
+      }
+      if (item.role === "approval") {
+        // 不可逆动作不允许超时自动批准(fail-closed):按拒绝收口,留 assumed 痕。
+        item.answer = "拒绝";
+        item.assumed = true;
+        item.answer_ts = now();
+        this.db.prepare("UPDATE ticket SET human=?, updated_ts=? WHERE id=?").run(JSON.stringify(stack), now(), t.id);
+        this.db.prepare("UPDATE ticket SET dryrun='rejected' WHERE id=?").run(t.id);
+        this.setStage(t.id, "ended", "dry-run approval timeout → 拒绝(fail-closed)");
+        this.emit("human.timeout", `ticket:${t.id}`, { seq: open + 1, assumed: true });
         n++;
         continue;
       }

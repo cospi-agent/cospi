@@ -42,6 +42,10 @@ jobs:
         run: node tools/trigger-test.mjs
       - name: webapp default channel (SSE inbound/report, exact-once, http gate)
         run: node tools/webapp-channel-test.mjs
+      - name: external knowledge sources (same-index two-dim / MCP reuse / acl mapping)
+        run: node tools/knowledge-test.mjs
+      - name: dev assistant (destructive grades / dry-run approval / review executor swap)
+        run: node tools/devassist-test.mjs
       - name: L3 replay baseline (triage loop form + evidence line-number + snapshot redaction)
         run: node tools/l3-replay.mjs
       - name: external sync (magpie bundle/origin-merge/echo-guard/idempotent writeback)

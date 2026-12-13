@@ -136,5 +136,26 @@
       "user": "github",
       "webhook_secret": "fill-me"
     }
+  },
+  {
+    "_说明": "外部知识源同步:优先复用现成 MCP server(mastrapi 作 MCP client,stdio JSON-RPC)。delta 契约:{docs:[{id,title,body,updated_at,public/persons/readers}],deleted?,next_cursor?};docs 落同一 wiki 索引(source+acl 两维),readers 经 identity 映射 person(未映射 fail-closed 丢弃),权限变更=源重发即重写 acl,游标持久化。检索统一 wiki_search(query, source?)。",
+    "module": "extensions/knowledge-sync.ts",
+    "name": "knowledge-sync",
+    "enabled": false,
+    "permissions": [
+      "knowledge",
+      "cron"
+    ],
+    "config": {
+      "interval_s": 900,
+      "sources": [
+        {
+          "name": "feishu",
+          "command": "npx",
+          "args": ["-y", "@feishu/mcp-server", "--stdio"],
+          "tool": "sync"
+        }
+      ]
+    }
   }
 ]

@@ -16,6 +16,7 @@ export interface WikiPageRef {
   title: string;
   size: number;
   mtime: string;
+  source: string;
 }
 
 export interface WikiPage {
@@ -32,6 +33,7 @@ interface MetaRow {
   title: string;
   size: number;
   mtime: number;
+  source: string;
 }
 
 /** Files above this size are skipped (wiki pages are prose; a runaway file must not stall queries). */
@@ -78,6 +80,11 @@ export class WikiIndex {
         PRIMARY KEY (repo, path)
       );
     `);
+    // M18 外部源(§45):meta.source 区分文件行(deepwiki,参与磁盘清扫)与外部行(不参与);
+    // sync_cursor=各源增量游标,重启不丢。
+    const mc = db.prepare("PRAGMA table_info(wiki_meta)").all() as unknown as { name: string }[];
+    if (!mc.some((c) => c.name === "source")) db.exec("ALTER TABLE wiki_meta ADD COLUMN source TEXT NOT NULL DEFAULT 'deepwiki'");
+    db.exec("CREATE TABLE IF NOT EXISTS sync_cursor(source TEXT PRIMARY KEY, cursor TEXT NOT NULL, ts TEXT NOT NULL)");
   }
 
   /** Bring the index in sync with the files on disk. Cheap when nothing changed. */
@@ -117,7 +124,7 @@ export class WikiIndex {
         }
       }
     }
-    const stale = this.db.prepare("SELECT repo,path FROM wiki_meta").all() as unknown as MetaRow[];
+    const stale = this.db.prepare("SELECT repo,path FROM wiki_meta WHERE source='deepwiki'").all() as unknown as MetaRow[];
     for (const r of stale) {
       if (!seen.has(`${r.repo}\u0000${r.path}`)) {
         this.db.prepare("DELETE FROM wiki_doc WHERE repo=? AND path=?").run(r.repo, r.path);
@@ -133,6 +140,39 @@ export class WikiIndex {
     this.db
       .prepare("INSERT OR REPLACE INTO wiki_acl(repo,path,acl,source) VALUES(?,?,?,?)")
       .run(repo, path, val, source);
+  }
+
+  /**
+   * 外部源落同一索引(§45):repo=源名,path=源内文档 id;无文件行,不参与磁盘清扫。
+   * 入库即 FTS 可搜;acl 每次同步重写(权限变更感知靠源重发该文档)。
+   */
+  upsertPage(input: { repo: string; path: string; title: string; body: string; source: string; acl?: "public" | string[]; mtime?: number }): boolean {
+    const size = Buffer.byteLength(input.body, "utf8");
+    if (size > MAX_BYTES) return false;
+    const mtime = input.mtime ?? Date.now();
+    this.db.prepare("DELETE FROM wiki_doc WHERE repo=? AND path=?").run(input.repo, input.path);
+    this.db.prepare("INSERT INTO wiki_doc(repo,path,title,body) VALUES(?,?,?,?)").run(input.repo, input.path, input.title, input.body);
+    this.db.prepare("INSERT OR REPLACE INTO wiki_meta(repo,path,title,size,mtime,source) VALUES(?,?,?,?,?,?)")
+      .run(input.repo, input.path, input.title, size, mtime, input.source);
+    if (input.acl !== undefined) this.setAcl(input.repo, input.path, input.acl, input.source);
+    return true;
+  }
+
+  /** 外部源删除(delta 契约:源报 deleted 即删;ACL 行连带清理不留僵尸)。 */
+  removePage(repo: string, path: string): void {
+    this.db.prepare("DELETE FROM wiki_doc WHERE repo=? AND path=?").run(repo, path);
+    this.db.prepare("DELETE FROM wiki_meta WHERE repo=? AND path=?").run(repo, path);
+    this.db.prepare("DELETE FROM wiki_acl WHERE repo=? AND path=?").run(repo, path);
+  }
+
+  /** 增量同步游标(§45):按源一格,重启不丢。 */
+  syncCursor(source: string): string | null {
+    const r = this.db.prepare("SELECT cursor FROM sync_cursor WHERE source=?").get(source) as { cursor: string } | undefined;
+    return r?.cursor ?? null;
+  }
+
+  setSyncCursor(source: string, cursor: string): void {
+    this.db.prepare("INSERT OR REPLACE INTO sync_cursor(source,cursor,ts) VALUES(?,?,?)").run(source, cursor, new Date().toISOString());
   }
 
   private aclMap(): Map<string, { acl: string; source: string }> {
@@ -152,14 +192,14 @@ export class WikiIndex {
     }
   }
 
-  search(query: string, opts: { repo?: string; limit?: number; person?: string; all?: boolean } = {}): WikiHit[] {
+  search(query: string, opts: { repo?: string; limit?: number; person?: string; all?: boolean; source?: string } = {}): WikiHit[] {
     this.sync();
     const rawLimit = Number(opts.limit ?? 20);
     const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? rawLimit : 20));
     const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (tokens.length === 0) return [];
     const filter = !opts.all;
-    const acl = filter ? this.aclMap() : new Map<string, { acl: string; source: string }>();
+    const acl = this.aclMap(); // source 标注需全量(all 模式也要);可见性才按 filter 门控
     const visible = (repo: string, path: string): boolean =>
       !filter || WikiIndex.visible(acl.get(`${repo}Ā${path}`), opts.person);
     const sourceOf = (repo: string, path: string): string => acl.get(`${repo}Ā${path}`)?.source ?? "deepwiki";
@@ -176,7 +216,7 @@ export class WikiIndex {
       const params: (string | number)[] = opts.repo ? [match, opts.repo, fetch] : [match, fetch];
       const rows = this.db.prepare(sql).all(...params) as { repo: string; path: string; title: string; sn: string; sc: number }[];
       return rows
-        .filter((r) => visible(r.repo, r.path))
+        .filter((r) => visible(r.repo, r.path) && (!opts.source || sourceOf(r.repo, r.path) === opts.source))
         .slice(0, limit)
         .map((r) => ({ repo: r.repo, path: r.path, title: r.title, snippet: r.sn, score: -r.sc, source: sourceOf(r.repo, r.path) }));
     }
@@ -192,7 +232,7 @@ export class WikiIndex {
     }[];
     const hits: WikiHit[] = [];
     for (const r of cand) {
-      if (!visible(r.repo, r.path)) continue;
+      if (!visible(r.repo, r.path) || (opts.source && sourceOf(r.repo, r.path) !== opts.source)) continue;
       const tl = r.title.toLowerCase();
       const bl = r.body.toLowerCase();
       let score = 0;
@@ -236,7 +276,7 @@ export class WikiIndex {
     const filter = !opts.all;
     const acl = filter ? this.aclMap() : new Map<string, { acl: string; source: string }>();
     const rows = this.db
-      .prepare("SELECT repo,path,title,size,mtime FROM wiki_meta ORDER BY repo,path")
+      .prepare("SELECT repo,path,title,size,mtime,source FROM wiki_meta ORDER BY repo,path")
       .all() as unknown as MetaRow[];
     const visibleRows = rows.filter((r) => !filter || WikiIndex.visible(acl.get(`${r.repo}Ā${r.path}`), opts.person));
     const out: { repo: string; pages: WikiPageRef[] }[] = [];
@@ -247,6 +287,7 @@ export class WikiIndex {
         title: r.title,
         size: r.size,
         mtime: new Date(r.mtime).toISOString(),
+        source: r.source,
       };
       if (last && last.repo === r.repo) last.pages.push(page);
       else out.push({ repo: r.repo, pages: [page] });
@@ -264,7 +305,11 @@ export class WikiIndex {
     try {
       st = statSync(abs);
     } catch {
-      return null;
+      // 外部源行无文件:正文在 wiki_doc(§45 同一索引两维,取页面不按源分裂)。
+      const m = this.db.prepare("SELECT title,mtime FROM wiki_meta WHERE repo=? AND path=?").get(repo, path) as { title: string; mtime: number } | undefined;
+      const d = this.db.prepare("SELECT body FROM wiki_doc WHERE repo=? AND path=?").get(repo, path) as { body: string } | undefined;
+      if (!m || !d) return null;
+      return { repo, path, title: m.title, content: d.body, mtime: new Date(m.mtime).toISOString() };
     }
     if (!st.isFile() || st.size > MAX_BYTES) return null;
     const content = readFileSync(abs, "utf8");

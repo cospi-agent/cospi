@@ -104,24 +104,41 @@ export function createRouterTools(
   const wikiSearch = createTool({
     id: "wiki_search",
     description:
-      "Search the generated project wikis (deepwiki output over hosted repos). Use for ANY question about hosted projects: what a repo does, module responsibilities, architecture, '哪个项目做过 X'. Answers come free — do NOT submit_task for questions this tool can answer.",
+      "Search the knowledge index (project wikis + external sources like feishu/notion, all fused in one index). Use for ANY question about hosted projects or synced docs: what a repo does, module responsibilities, architecture, '哪个项目做过 X' / '文档里怎么说'. Answers come free — do NOT submit_task for questions this tool can answer.",
     inputSchema: z.object({
       query: z.string().describe("Keywords (Chinese or English); multi-word = AND"),
-      repo: z.string().optional().describe("Optional repo name filter"),
+      repo: z.string().optional().describe("Optional repo/source name filter"),
+      source: z.string().optional().describe("Filter by source label (e.g. 'deepwiki', 'feishu'); omit for fused results"),
     }),
-    execute: async ({ query, repo }) => {
-      // 检索期隔离(§33.5):principal 的 person 进谓词,未认人主体只见 public。
-      const result = { hits: engine.wiki.search(query, { repo, limit: 8, person }) };
-      audit.push({ tool: "wiki_search", args: { query, repo }, result });
+    execute: async ({ query, repo, source }) => {
+      // 检索期隔离(§33.5):principal 的 person 进谓词,未认人主体只见 public;source 过滤不按源分裂工具面(§45)。
+      const result = { hits: engine.wiki.search(query, { repo, limit: 8, person, source }) };
+      audit.push({ tool: "wiki_search", args: { query, repo, source }, result });
+      return result;
+    },
+  });
+
+  // M18 窄接口(§46):公司审批单 create_approval——模板/字段枚举/必填校验全在宿主,模型只递参。
+  const createApproval = createTool({
+    id: "create_approval",
+    description:
+      "Create an approval request in the company approval system (narrow interface). template_id and field enums come from the host registry; unknown fields/values are rejected host-side. Use for reversible/irreversible actions that need a sign-off.",
+    inputSchema: z.object({
+      template_id: z.string().describe("Approval template id from the host registry"),
+      fields: z.record(z.string(), z.string()).describe("Field values; keys and values validated against the template"),
+    }),
+    execute: async ({ template_id, fields }) => {
+      const result = engine.approvalCreate(template_id, fields, { user, channel, person });
+      audit.push({ tool: "create_approval", args: { template_id, fields }, result });
       return result;
     },
   });
 
   // 显式两分支:合并成一条会让 remote_exec 带上 undefined 键,mastra ToolsInput 不接受
   if (execs && execs.list().length > 0) {
-    return { submit_task: submitTask, task_status: taskStatus, wiki_search: wikiSearch, remote_exec: buildRemoteExec(execs, audit) };
+    return { submit_task: submitTask, task_status: taskStatus, wiki_search: wikiSearch, create_approval: createApproval, remote_exec: buildRemoteExec(execs, audit) };
   }
-  return { submit_task: submitTask, task_status: taskStatus, wiki_search: wikiSearch };
+  return { submit_task: submitTask, task_status: taskStatus, wiki_search: wikiSearch, create_approval: createApproval };
 }
 
 function buildRemoteExec(execs: ExecToolBus, audit: ToolAuditEntry[]) {

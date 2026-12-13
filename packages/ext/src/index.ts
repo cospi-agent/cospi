@@ -104,6 +104,28 @@ export interface ExtApi {
   /** permission "submit"。外部联动收口:仅未落地的 open/queued 可关单→ended(assignment 一并作废);返回是否生效(§43 冲突优先级)。 */
   closeTicket(ticketId: string, note: string): boolean;
   /**
+   * permission "knowledge"。外部源落同一索引(§45 数据源):repo=源名,path=源内文档 id。
+   * 工具面不按源分裂——检索统一走 wiki_search(query, source?)。
+   * acl 三态:未声明=public(源自证)/ public / 显式列表;external 身份经 identity 映射(归中心),
+   * 未映射 fail-closed 丢弃并计 dropped(审计用);显式声明但解析为空=仅 admin 可见。
+   */
+  knowledge: {
+    upsert(input: {
+      repo: string;
+      path: string;
+      title: string;
+      body: string;
+      source: string;
+      mtime?: number;
+      acl?: { public?: boolean; persons?: string[]; external?: { provider: string; external_id: string }[] };
+    }): { ok: boolean; dropped: number };
+    remove(repo: string, path: string): void;
+    cursor(source: string): string | null;
+    setCursor(source: string, cursor: string): void;
+    /** 源身份 → person(映射归中心);未映射=null。 */
+    resolvePerson(provider: string, external_id: string): string | null;
+  };
+  /**
    * permission "effect"。幂等效果入队:once_key 给定时同一逻辑效果至多一行——失败由引擎退避
    * 重试复用原行,「回写失败重试不重复生效」由此保证。kind 处理器经 onEffect 注册。
    */
@@ -347,6 +369,29 @@ export class ExtensionHost {
       onEvent(fn) {
         if (!granted.has("events")) deny("events");
         host.engine.onEvent(fn);
+      },
+      get knowledge(): ExtApi["knowledge"] {
+        if (!granted.has("knowledge")) deny("knowledge");
+        const wiki = host.engine.wiki;
+        return {
+          upsert(input) {
+            const persons: string[] = [...(input.acl?.persons ?? [])];
+            let dropped = 0;
+            for (const e of input.acl?.external ?? []) {
+              const p = host.engine.resolvePerson(e.provider, e.external_id);
+              if (p) persons.push(p);
+              else dropped++;
+            }
+            // acl 未声明=public(源自证);声明了就照实落——空列表=仅 admin,坏映射不得变 public。
+            const acl = input.acl === undefined ? undefined : input.acl.public ? ("public" as const) : persons;
+            const ok = wiki.upsertPage({ repo: input.repo, path: input.path, title: input.title, body: input.body, source: input.source, mtime: input.mtime, acl });
+            return { ok, dropped };
+          },
+          remove: (repo, path) => wiki.removePage(repo, path),
+          cursor: (source) => wiki.syncCursor(source),
+          setCursor: (source, cursor) => wiki.setSyncCursor(source, cursor),
+          resolvePerson: (provider, external_id) => host.engine.resolvePerson(provider, external_id),
+        };
       },
       trigger(input) {
         if (!granted.has("trigger")) deny("trigger");

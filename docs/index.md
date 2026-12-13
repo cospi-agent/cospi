@@ -31,7 +31,9 @@
 | **主动性（M8）** | Trigger 事件队列 + 两级过滤（规则 ignore 零模型调用 → 廉价模型 YES/NO → Router 复核）+ Watchdog（session mtime 进展证据，停顿免过滤直审）；`triage.json` 声明式配置 | `tools/trigger-test.mjs`、`triage.example.json` |
 | **外部对接（M16）** | magpie 资源分发（providers 两档零代码分支／skills 复制断链独占写／MCP 合并非覆盖）；GitHub issue 双向同步（origin 归并／防回声／HMAC／幂等回写重试不重复／冲突优先级：执行中内部为准）；日对账 ledger vs 网关结算层 | `extensions/magpie-sync.ts`、`extensions/github-sync.ts`、CLI `reconcile` |
 | **排障链 L3 基线（M17）** | 案例集 5 例 + 重放台架：四停止条件/证据行号可解析（假行号判负）/降级铁律/人回合全链/票级硬顶台账执法；真模型模式出趋势表+单例成本；快照脱敏 canary 负向 | `tools/l3-replay.mjs`、`l3/cases/` |
-| **工程质量** | CI 双 job：typecheck + 21 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
+| **外部数据源（M18/05 单）** | 外部源落同一索引（source+acl 两维，磁盘清扫不误删外部行）；MCP 复用硬规则（stdio client+delta 契约）；identity 映射归中心未映射 fail-closed；增量游标+delta 删除+权限变更重写 acl；检索统一 `wiki_search(query, source?)` | `extensions/knowledge-sync.ts`、`tools/knowledge-test.mjs` |
+| **开发助手（M18/07 单）** | 破坏性四档（readonly/artifact/reversible/irreversible）；不可逆档 dry-run 两阶段+人批（**审批超时 fail-closed 按拒绝**）；review 换执行体硬闸（同 alias 拒）；`create_approval` 窄接口宿主校验 | `tools/devassist-test.mjs`、`approval-templates.json` 模式 |
+| **工程质量** | CI 双 job：typecheck + 23 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
 
 ## 未做（明示）
 
