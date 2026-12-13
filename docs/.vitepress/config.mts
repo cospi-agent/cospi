@@ -13,6 +13,7 @@ export default defineConfig({
     nav: [
       { text: "首页", link: "/" },
       { text: "快速上手", link: "/quickstart" },
+      { text: "介绍与推广", link: "/promo" },
       { text: "接入测试", link: "/integration" },
       { text: "迁移与更新", link: "/upgrade" },
       { text: "架构图", link: "/architecture" },
