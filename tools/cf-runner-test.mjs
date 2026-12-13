@@ -29,6 +29,14 @@ const cli = (args) =>
     timeout: 60_000,
   });
 
+// 0) 本地 D1 schema 必须先于 dev server:workerd 与 d1 execute 抢同一个本地 SQLite
+//    (SQLITE_BUSY → workerd 启动崩),顺序固定后消除竞态。
+execFileSync(join(ROOT, "node_modules", ".bin", "wrangler"), ["d1", "execute", "mastrapi-runner", "--local", "--file", "schema.sql", "--yes"], {
+  cwd: CF,
+  encoding: "utf8",
+  timeout: 120_000,
+});
+
 const dev = spawn(join(ROOT, "node_modules", ".bin", "wrangler"), ["dev", "--ip", "127.0.0.1", "--port", String(PORT), "--var", `RUNNER_TOKEN:${TOKEN}`, "--var", "CAP_HOSTS:example.com"], {
   cwd: CF,
   stdio: ["ignore", "pipe", "pipe"],
@@ -39,13 +47,6 @@ dev.stdout.on("data", (c) => (devLog += c));
 dev.stderr.on("data", (c) => (devLog += c));
 
 try {
-  // 1) 本地 D1 schema
-  execFileSync(join(ROOT, "node_modules", ".bin", "wrangler"), ["d1", "execute", "mastrapi-runner", "--local", "--file", "schema.sql", "--yes"], {
-    cwd: CF,
-    encoding: "utf8",
-    timeout: 120_000,
-  });
-
   // 2) 等 dev server
   let up = false;
   for (let i = 0; i < 60; i++) {
