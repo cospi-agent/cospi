@@ -38,6 +38,8 @@ export interface SubmitInput {
   person?: string;
   /** M15 输出侧隔离(§33.5):true=public(群/渠道可发全文);默认 owner=全文只回私聊+面板。 */
   public?: boolean;
+  /** M16 外部同步(§43):外部来源引用(如 `github:owner/repo#12`);同一 origin 不重复建票(双来源归并)。 */
+  origin?: string;
 }
 
 export interface LedgerRecord {
@@ -89,6 +91,7 @@ export interface TicketRow {
   human: string | null;
   person: string | null;
   visibility: string;
+  origin: string | null;
 }
 
 export interface AssignmentRow {
@@ -153,6 +156,7 @@ export class Engine {
   /** Presentation hook: called when a report lands (daemon console/SSE in M3). */
   onReport: ((ticket: TicketRow) => void) | undefined;
   private handlers = new Map<string, Handler>();
+  private listeners: ((e: { ts: string; type: string; subject: string; data: unknown }) => void)[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(stateDir: string) {
@@ -175,9 +179,21 @@ export class Engine {
     this.handlers.set(kind, h);
   }
 
+  /** 域事件订阅(§43 github-sync 出站联动用):每条 emit 落库后同步回调;监听者异常不外溢。 */
+  onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void): void {
+    this.listeners.push(fn);
+  }
+
   emit(type: string, subject: string, data: unknown = {}): void {
-    this.db.prepare("INSERT INTO domain_events(ts,type,subject,data) VALUES(?,?,?,?)")
-      .run(now(), type, subject, JSON.stringify(data));
+    const ts = now();
+    this.db.prepare("INSERT INTO domain_events(ts,type,subject,data) VALUES(?,?,?,?)").run(ts, type, subject, JSON.stringify(data));
+    for (const fn of this.listeners) {
+      try {
+        fn({ ts, type, subject, data });
+      } catch {
+        /* 监听者故障不得影响事件主链 */
+      }
+    }
   }
 
   /**
@@ -208,6 +224,47 @@ export class Engine {
     this.emit("stage.changed", `ticket:${ticketId}`, { stage, note: note ?? null });
   }
 
+  /** 外部来源引用反查(github-sync 归并/回写定位)。 */
+  ticketByOrigin(origin: string): TicketRow | undefined {
+    return typed<TicketRow>(this.db.prepare("SELECT * FROM ticket WHERE origin=? LIMIT 1"), origin) ?? undefined;
+  }
+
+  /**
+   * 幂等效果入队(§43):once_key 给定时全表至多一行(唯一索引兜底,查重给明确返回)。
+   * 出站回写=同一逻辑效果失败重试复用原行,绝不重复生效。
+   */
+  addEffect(kind: string, payload: unknown, onceKey?: string): { effectId: number; deduped: boolean } {
+    if (onceKey) {
+      const dup = typed<{ id: number }>(this.db.prepare("SELECT id FROM effects WHERE once_key=? LIMIT 1"), onceKey);
+      if (dup) return { effectId: dup.id, deduped: true };
+    }
+    const r = this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts,once_key) VALUES(?,?,?,?,?)")
+      .run(kind, JSON.stringify(payload), "pending", now(), onceKey ?? null);
+    return { effectId: Number(r.lastInsertRowid), deduped: false };
+  }
+
+  /**
+   * 外部联动收口(§43 冲突优先级):仅未落地的 open/queued 可被外部关单→ended——
+   * 连 pending assignment 与 launch_worker effect 一并作废(关了单还冒出 worker=事故)。
+   * working/waiting_* 与终态返回 false:内部执行中不许外部改写,由调用方落 verdict。
+   */
+  closeTicket(ticketId: string, note: string): boolean {
+    const t = this.getTicket(ticketId);
+    if (!t || (t.stage !== "open" && t.stage !== "queued")) return false;
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("UPDATE assignment SET status='cancelled' WHERE ticket_id=? AND status='pending'").run(ticketId);
+      this.db.prepare("UPDATE effects SET status='done', last_error=? WHERE kind='launch_worker' AND status='pending' AND payload LIKE ?")
+        .run("cancelled by external close", `%"ticketId":"${ticketId}"%`);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+    this.setStage(ticketId, "ended", note);
+    return true;
+  }
+
   submit(input: SubmitInput): { ticketId: string; triggerId: string; assignmentId: string } {
     const user = input.user ?? "local";
     const channel = input.channel ?? "cli";
@@ -223,11 +280,12 @@ export class Engine {
     try {
       this.db.prepare("INSERT INTO trigger_msg(id,ts,source,channel,sender,text) VALUES(?,?,?,?,?,?)")
         .run(triggerId, now(), channel, channel, user, input.text);
-      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens,person,visibility)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens,person,visibility,origin)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0",
           input.repo ?? null, input.execHint ?? null, input.caps?.length ? JSON.stringify(input.caps) : null,
-          input.kind ?? null, input.maxCalls ?? null, input.maxTokens ?? null, input.person ?? null, input.public ? "public" : "owner");
+          input.kind ?? null, input.maxCalls ?? null, input.maxTokens ?? null, input.person ?? null, input.public ? "public" : "owner",
+          input.origin ?? null);
       this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, "open", now(), null);
       if (!noLocalWorker) {
         this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");

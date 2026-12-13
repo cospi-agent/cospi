@@ -109,4 +109,12 @@ export function migrate(db: DatabaseSync): void {
   if (!cols.some((c) => c.name === "person")) db.exec("ALTER TABLE ticket ADD COLUMN person TEXT");
   // M15:输出侧隔离(§33.5)——默认 owner,群内只发摘要;public 才允许全文外发。
   if (!cols.some((c) => c.name === "visibility")) db.exec("ALTER TABLE ticket ADD COLUMN visibility TEXT NOT NULL DEFAULT 'owner'");
+  // M16 外部同步(§43):origin=外部来源引用(github:owner/repo#N),双来源归并/回写定位用。
+  if (!cols.some((c) => c.name === "origin")) db.exec("ALTER TABLE ticket ADD COLUMN origin TEXT");
+  // effects.once_key=幂等键:出站回写同一逻辑效果至多一行,失败重试复用原行(回写失败重试不重复生效)。
+  const ec = db.prepare("PRAGMA table_info(effects)").all() as unknown as { name: string }[];
+  if (!ec.some((c) => c.name === "once_key")) {
+    db.exec("ALTER TABLE effects ADD COLUMN once_key TEXT");
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_effects_once ON effects(once_key) WHERE once_key IS NOT NULL");
+  }
 }

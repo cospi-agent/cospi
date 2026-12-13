@@ -845,3 +845,21 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **Router 侧**：`wiki_search` 工具带 principal person 进谓词；Router prompt 本就不注入他票（盘点=仓库元信息）——§33.6 该行以结构保证。
 - 泄漏面清单状态：archive 导出=宿主本地文件无 HTTP 出口（不适用）；L3 快照脱敏随 L3 基线一起做（未建成，无泄漏面）；其余六行全部绿负向用例。
 - CLI：`wiki --acl <repo>/<path> <persons|public>` 管 ACL；`submit --public` 显式放开外发。
+
+## 43. M16 外部对接：magpie 资源分发、GitHub 双向同步、日对账（2026-12-13 落地）
+
+设计单 04 实现刀。三块都能被 `tools/sync-test.mjs`（34 断言）钉死，真链无 mock 协议。
+
+- **magpie 资源分发（`extensions/magpie-sync.ts`）**：职责分界=magpie 管"有哪些资源"、mastrapi 管"谁能用"。契约=bundle 目录（`bundle.json` version + 引用文件）放 drop_dir，cron 检 version 变更施加三件事：
+  - **providers 两档**：`providers[tier]` 整档写入——personal=mastrapi→magpie→各家、enterprise=mastrapi→公司网关→各家，**只差配置零代码分支**；magpie 不做公共资源托管（单机网关），对账对象=公司网关。
+  - **skills 目录归属**：**复制断硬链**，mastrapi 独占写入——自进化 write-new+rename 绝不回染 magpie 侧原件（负向用例钉住）；magpie 侧源文件 hash 未变→不覆盖（保自进化改写），hash 变→分发覆盖（更新优先）；version 未变=整体 no-op。
+  - **MCP 配置合并非覆盖**：servers 逐个并入，本地私有 server 与顶层键保留；同名以 bundle 为准（分发更新语义）。
+- **GitHub issue 双向同步（`extensions/github-sync.ts`）**：
+  - **origin 归并**：派单票打 `github:<owner>/<repo>#<n>`；同 origin 再到达（第二来源/重放 webhook）不建票；回写按 origin 锚定同一票。
+  - **防回声**：actor/sender=bot_login 的事件直接吞（核心负向：回写触发的 webhook 不再派单，闭环用例）；入站 HMAC `X-Hub-Signature-256` 验签（timingSafeEqual）。
+  - **冲突优先级（纯函数 `decideConflict`）**：外部 close 只落未落地票（open/queued→ended，pending assignment+launch_worker effect 一并作废）；执行中（working/waiting_*）内部为准；已终态=settled 不动。
+  - **幂等回写**：`stage.changed` 域事件→effects 队列（`once_key` 全表唯一=同一逻辑回写至多一行）；handler 发 `mastrapi:stage:<stage>` 评论；失败退避重试**复用原行**——回写失败重试不重复生效（500→退避→重试成功且评论恰一条，用例钉住）。
+  - ExtApi 受控扩展（§32 登记）：`effect/onEffect`（permission "effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket` + `submit.origin/public`（"submit"）。
+- **日对账（`mastrapi reconcile`）**：ledger=事实层、结算文件（公司网关积分导出）=结算层；points÷rate 折 CNY 逐 user 出 diff，阈值内=口径差放行、超阈值 EXCEED+exit1（不静默改账）。
+- **域事件订阅**：`engine.onEvent`（落库后同步回调，监听者异常不外溢）——出站联动的唯一入口，不改事件主链。
+- **挂账**：接公司网关的 prompt 前缀缓存对照验证是运维动作（上线前跑一次对照：同前缀请求经网关直连 vs 走网关，看 cache_read 命中率），不进代码；GitHub 入站目前只吃 issues 事件，PR 事件按 03 场景链需求再加。

@@ -93,7 +93,25 @@ export class ExtHttpRegistry {
 /** Narrow surface handed to every extension; gated members throw unless declared. */
 export interface ExtApi {
   /** permission "submit" */
-  submit(input: { text: string; user?: string; channel?: string; alias?: string }): { ticketId: string };
+  submit(input: { text: string; user?: string; channel?: string; alias?: string; origin?: string; public?: boolean }): { ticketId: string };
+  /**
+   * permission "submit"。外部来源引用反查(§43 双来源归并):已建过票的 origin 不再重复派单。
+   * 返回 null=无票。
+   */
+  findTicket(origin: string): { id: string; stage: string } | null;
+  /** permission "submit"。按票 id 窄查(回写联动定位 origin 用);无票=null。 */
+  getTicket(ticketId: string): { id: string; stage: string; origin: string | null } | null;
+  /** permission "submit"。外部联动收口:仅未落地的 open/queued 可关单→ended(assignment 一并作废);返回是否生效(§43 冲突优先级)。 */
+  closeTicket(ticketId: string, note: string): boolean;
+  /**
+   * permission "effect"。幂等效果入队:once_key 给定时同一逻辑效果至多一行——失败由引擎退避
+   * 重试复用原行,「回写失败重试不重复生效」由此保证。kind 处理器经 onEffect 注册。
+   */
+  effect(input: { kind: string; payload: unknown; once?: string }): { effectId: number; deduped: boolean };
+  /** permission "effect"。注册效果处理器(与内核 launch_worker 同一队列/退避)。 */
+  onEffect(kind: string, handler: (payload: Record<string, unknown>) => void | Promise<void>): void;
+  /** permission "events"。订阅域事件(落库后同步回调);出站联动(如 stage.changed→回写)入口。 */
+  onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void): void;
   /**
    * permission "trigger". 外部事件入过滤队列(规则→廉价模型→Router),不直接烧大模型:
    * 观察者型插件(仓库变更/群聊监控/CI 回调)的标准入口。key 去重:同 key 在 pending
@@ -299,8 +317,36 @@ export class ExtensionHost {
           user: input.user ?? "cron",
           channel: input.channel ?? `cron:${name}`,
           alias: input.alias,
+          origin: input.origin,
+          public: input.public,
         });
         return { ticketId: r.ticketId };
+      },
+      findTicket(origin) {
+        if (!granted.has("submit")) deny("submit");
+        const t = host.engine.ticketByOrigin(origin);
+        return t ? { id: t.id, stage: t.stage } : null;
+      },
+      getTicket(ticketId) {
+        if (!granted.has("submit")) deny("submit");
+        const t = host.engine.getTicket(ticketId);
+        return t ? { id: t.id, stage: t.stage, origin: t.origin } : null;
+      },
+      closeTicket(ticketId, note) {
+        if (!granted.has("submit")) deny("submit");
+        return host.engine.closeTicket(ticketId, note);
+      },
+      effect(input) {
+        if (!granted.has("effect")) deny("effect");
+        return host.engine.addEffect(input.kind, input.payload, input.once);
+      },
+      onEffect(kind, handler) {
+        if (!granted.has("effect")) deny("effect");
+        host.engine.on(kind, handler as (p: Record<string, unknown>) => void);
+      },
+      onEvent(fn) {
+        if (!granted.has("events")) deny("events");
+        host.engine.onEvent(fn);
       },
       trigger(input) {
         if (!granted.has("trigger")) deny("trigger");

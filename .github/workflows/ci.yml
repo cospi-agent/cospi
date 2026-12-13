@@ -42,6 +42,8 @@ jobs:
         run: node tools/trigger-test.mjs
       - name: webapp default channel (SSE inbound/report, exact-once, http gate)
         run: node tools/webapp-channel-test.mjs
+      - name: external sync (magpie bundle/origin-merge/echo-guard/idempotent writeback)
+        run: node tools/sync-test.mjs
       - name: isolation surface (wiki-acl/group-summary/principal scoping)
         run: node tools/acl-test.mjs
       - name: identity base (jwt/claim-code/oauth gate)

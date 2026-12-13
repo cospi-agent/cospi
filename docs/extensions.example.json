@@ -103,5 +103,38 @@
     "config": {
       "user": "webuser"
     }
+  },
+  {
+    "_说明": "magpie 资源分发:magpie 把 bundle(bundle.json+skills 文件)放进 drop_dir,本插件按 version 变更施加——providers 按 tier 整档写(personal=走 magpie,enterprise=走公司网关,只差配置零代码分支)、skills 复制进 skills 目录(断硬链,mastrapi 独占写)、mcp 配置合并非覆盖。magpie 管有哪些资源,mastrapi 管谁能用。",
+    "module": "extensions/magpie-sync.ts",
+    "name": "magpie-sync",
+    "enabled": false,
+    "permissions": [
+      "cron"
+    ],
+    "config": {
+      "drop_dir": "~/.mastrapi/inbox",
+      "interval_s": 300,
+      "tier": "personal"
+    }
+  },
+  {
+    "_说明": "GitHub issue 双向同步:webhook 入站(/v1/ext/github-sync/webhook;HMAC 校验 X-Hub-Signature-256)——带 dispatch_label 的 issue 建票(origin=github:owner/repo#N,双来源归并),bot 自发事件吞掉(防回声),外部 close 只落未开工票(执行中内部为准);出站 stage.changed→幂等评论回写(once 键,重试不重复)。GitHub 后台 webhook payload_url 指 daemon。",
+    "module": "extensions/github-sync.ts",
+    "name": "github-sync",
+    "enabled": false,
+    "permissions": [
+      "submit",
+      "effect",
+      "events",
+      "http"
+    ],
+    "config": {
+      "token": "fill-me",
+      "bot_login": "fill-me-bot",
+      "dispatch_label": "mastrapi",
+      "user": "github",
+      "webhook_secret": "fill-me"
+    }
   }
 ]

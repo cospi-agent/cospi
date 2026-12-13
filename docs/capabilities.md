@@ -27,6 +27,18 @@
 | 名册硬闸（M13） | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
 | human 执行体（M13） | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
 
+### 外部对接（M16，设计单 04 实现）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| magpie 资源分发 | bundle（version+providers/skills/mcp）放 drop_dir，cron 检 version 施加：providers 按 tier 整档（personal=magpie／enterprise=公司网关，零代码分支）、skills **复制断硬链**（mastrapi 独占写，自进化改写不回染 magpie 侧；源 hash 变才覆盖）、MCP **合并非覆盖**（本地私有 server 保留） | `sync-test.mjs` §A |
+| issue 双向同步 | 带标 issue→建票打 `origin=github:owner/repo#N`（同 origin=归并不重复建票）；bot 自发事件吞（防回声闭环）；HMAC 验签；外部 close 只落未落地票（执行中内部为准，assignment+launch_worker 一并作废） | 同上 §B（活体 webhook） |
+| 幂等回写 | `stage.changed`→effects 队列 `once_key` 全表唯一（同一逻辑回写至多一行）；评论带 `mastrapi:stage:` 锚点；失败退避重试**复用原行**——重试不重复生效 | 同上 §B（500→重试→评论恰一条） |
+| 日对账 | `reconcile --settlement <file> --rate <pts/CNY>`：ledger=事实层 vs 网关结算层，逐 user diff；阈值内放行、超阈值 EXCEED+exit1（不静默改账） | 同上 §C |
+| ExtApi 受控扩展 | `effect/onEffect`（"effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket`+`submit.origin/public`（"submit"）——§32 登记清单扩五件 | `extensions.example.json` 两新条目 |
+
+> 边界（M16）：入站只吃 issues 事件（PR 事件按需加）；接公司网关的 prompt 前缀缓存对照是上线前运维动作（cache_read 命中率对照），不进代码；对账对象=公司网关非 magpie（裁定不变）。
+
 ### 隔离面（M15，设计单 03 收口）
 
 | 能力 | 说明 | 证据 |

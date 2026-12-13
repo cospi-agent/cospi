@@ -911,6 +911,54 @@ function cmdUsage(): void {
   engine.db.close();
 }
 
+/**
+ * 日对账(§43 / 04 单):ledger=事实层,结算文件=结算层(公司网关积分导出
+ * [{user,points}])。points÷rate 折 CNY,逐 user 出 diff;|diff|>tol 记 EXCEED 并 exit 1。
+ * 阈值内=口径差忽略,不静默改账。
+ */
+function cmdReconcile(flags: Record<string, string>): void {
+  const day = flags.day ?? new Date().toISOString().slice(0, 10);
+  const file = flags.settlement;
+  const rate = Number(flags.rate ?? 0); // points per CNY
+  const tol = Number(flags.tol ?? 0.5);
+  if (!file || !(rate > 0)) {
+    console.error("用法: mastrapi reconcile --settlement <file.json> --rate <points/CNY> [--day YYYY-MM-DD] [--tol CNY]");
+    process.exitCode = 1;
+    return;
+  }
+  let settlement: { user: string; points: number }[];
+  try {
+    settlement = JSON.parse(readFileSync(file, "utf8")) as { user: string; points: number }[];
+  } catch (e) {
+    console.error(`结算文件读取失败: ${e}`);
+    process.exitCode = 1;
+    return;
+  }
+  const engine = new Engine(stateDir);
+  try {
+    const rows = engine.db
+      .prepare("SELECT user, SUM(cost) AS cost FROM usage_ledger WHERE ts LIKE ? AND user IS NOT NULL GROUP BY user")
+      .all(`${day}%`) as unknown as { user: string; cost: number }[];
+    const ledger = new Map(rows.map((r) => [r.user, r.cost]));
+    const settle = new Map<string, number>();
+    for (const s of settlement) settle.set(s.user, (settle.get(s.user) ?? 0) + s.points / rate);
+    const users = [...new Set([...ledger.keys(), ...settle.keys()])].sort();
+    let exceeded = 0;
+    console.log(`reconcile ${day} (rate=${rate} pts/CNY, tol=${tol})`);
+    for (const u of users) {
+      const l = ledger.get(u) ?? 0;
+      const s = settle.get(u) ?? 0;
+      const diff = s - l;
+      const bad = Math.abs(diff) > tol;
+      if (bad) exceeded++;
+      console.log(`  ${bad ? "EXCEED" : "  ok  "} ${u.padEnd(10)} ledger=${l.toFixed(4)} settled=${s.toFixed(4)} diff=${diff >= 0 ? "+" : ""}${diff.toFixed(4)}`);
+    }
+    if (exceeded) process.exitCode = 1;
+  } finally {
+    engine.db.close();
+  }
+}
+
 function cmdTriage(args: string[], flags: Record<string, string>): void {
   const sub = args[0] ?? "";
   if (sub === "decide") {
@@ -1043,7 +1091,10 @@ switch (cmd) {
   case "identity":
     cmdIdentity(positional);
     break;
+  case "reconcile":
+    cmdReconcile(flags);
+    break;
   default:
-    console.log("usage: mastrapi <start|stop|submit [--exec external|human] [--caps a,b]|chat|trigger|ls|show|usage|wiki|repo|integrate|cf health|status|get|identity list>");
+    console.log("usage: mastrapi <start|stop|submit [--exec external|human] [--caps a,b]|chat|trigger|ls|show|usage|reconcile --settlement f --rate r|wiki|repo|integrate|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
