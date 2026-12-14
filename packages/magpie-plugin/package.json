@@ -8,6 +8,18 @@
     "index.ts",
     "README.md"
   ],
+  "engines": {
+    "node": ">=23.6"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mizuka-wu/cospi.git",
+    "directory": "packages/magpie-plugin"
+  },
+  "homepage": "https://github.com/mizuka-wu/cospi/tree/main/packages/magpie-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/mizuka-wu/cospi/issues"
+  },
   "keywords": [
     "cospi",
     "plugin",

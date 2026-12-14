@@ -1,0 +1,41 @@
+name: publish
+
+# 发包(magpie-plugin):推 v* 标签或手动触发;版本已在 npm 则幂等跳过。
+# 前置:仓库 Settings → Secrets 配 NPM_TOKEN(automation 权限);版本号在 packages/<pkg>/package.json 手工递增。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - run: npx tsc --noEmit
+      - name: pack check (what ships)
+        run: pnpm pack --dry-run
+        working-directory: packages/magpie-plugin
+      - name: publish unless already on npm
+        working-directory: packages/magpie-plugin
+        run: |
+          PKG=$(node -p "require('./package.json').name")
+          VER=$(node -p "require('./package.json').version")
+          CUR=$(npm view "$PKG@$VER" version 2>/dev/null || true)
+          if [ "$CUR" = "$VER" ]; then
+            echo "$PKG@$VER already on npm, skipping"
+          else
+            npm publish --provenance --access public
+          fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
