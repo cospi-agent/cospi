@@ -11,7 +11,7 @@ import { buildState } from "./state.ts";
 export type PanelRouter = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 
 /** Vite 构建产物(pnpm --filter @cospi/webview build);未构建时给 503 提示而不是空页。 */
-const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url));
+const DIST_DIR = fileURLToPath(new URL("../web", import.meta.url));
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",

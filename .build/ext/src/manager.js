@@ -1,0 +1,168 @@
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+/** 插件名:普通名或 `@scope/name` 命名空间(官方前缀 `@cospi/`);文件名一律去 scope。 */
+const NAME_RE = /^(@[a-z0-9][a-z0-9._-]{0,31}\/)?[a-z0-9][a-z0-9._-]{0,31}$/;
+function readEntries(stateDir) {
+    try {
+        return JSON.parse(readFileSync(join(stateDir, "extensions.json"), "utf8"));
+    }
+    catch {
+        return [];
+    }
+}
+function writeEntries(stateDir, entries) {
+    mkdirSync(stateDir, { recursive: true });
+    const tmp = join(stateDir, "extensions.json.tmp");
+    writeFileSync(tmp, JSON.stringify(entries, null, 2));
+    renameSync(tmp, join(stateDir, "extensions.json"));
+}
+/**
+ * 插件文件的登记路径:相对 state 目录父级的 `<basename>/plugins/<file>`。
+ * ExtensionHost 按 `resolve(stateDir, "..", module)` 解析——跟着 state 目录走,
+ * 备份还原/换机迁移后仍然装载得出来(目录名须保持一致,restore 有同名校验)。
+ */
+function modulePathFor(stateDir, file) {
+    return join(basename(stateDir), "plugins", file);
+}
+/** 插件文件名=去 scope 的名字(`@cospi/foo` → `foo.ts`);路径永远不含 `/`。 */
+function fileOf(name) {
+    return name.replace(/^@[^/]+\//, "");
+}
+export function listPlugins(stateDir) {
+    return readEntries(stateDir).map((e) => ({ ...e, installed: existsSync(join(stateDir, "plugins", basename(e.module))) }));
+}
+export function setEnabled(stateDir, name, enabled) {
+    const entries = readEntries(stateDir);
+    const hit = entries.find((e) => e.name === name);
+    if (!hit)
+        return false;
+    hit.enabled = enabled;
+    writeEntries(stateDir, entries);
+    return true;
+}
+/** 卸载:登记移除;文件只删 `<stateDir>/plugins/` 下的(仓库内置插件的文件永不动)。 */
+export function removePlugin(stateDir, name) {
+    const entries = readEntries(stateDir);
+    const idx = entries.findIndex((e) => e.name === name);
+    if (idx < 0)
+        return { removed: false, fileRemoved: false };
+    const [gone] = entries.splice(idx, 1);
+    writeEntries(stateDir, entries);
+    const file = join(stateDir, "plugins", basename(gone.module));
+    let fileRemoved = false;
+    if (existsSync(file)) {
+        rmSync(file);
+        fileRemoved = true;
+    }
+    return { removed: true, fileRemoved };
+}
+function upsertEntry(stateDir, entry) {
+    const entries = readEntries(stateDir).filter((e) => e.name !== entry.name);
+    entries.push(entry);
+    writeEntries(stateDir, entries);
+}
+function installFile(stateDir, name, srcPath, content, permissions, source) {
+    if (!NAME_RE.test(name))
+        throw new Error(`非法插件名: ${name}`);
+    if (!permissions.length)
+        console.warn(`cospi: 插件 ${name} permissions 为空=全部能力默认拒绝(防呆);需要 api.trigger/api.wiki 等请手编 .cospi/extensions.json 该条目(issue#9 P3)`);
+    const dir = join(stateDir, "plugins");
+    mkdirSync(dir, { recursive: true });
+    const dest = join(dir, `${fileOf(name)}.ts`);
+    const tmp = `${dest}.tmp`;
+    writeFileSync(tmp, content);
+    renameSync(tmp, dest);
+    const entry = {
+        module: modulePathFor(stateDir, `${fileOf(name)}.ts`),
+        name,
+        enabled: true,
+        permissions: [...permissions],
+        source: { ...source, ref: source.ref || srcPath },
+    };
+    upsertEntry(stateDir, entry);
+    return entry;
+}
+async function fetchBytes(url) {
+    const res = await fetch(url);
+    if (!res.ok)
+        throw new Error(`拉取失败 ${res.status}: ${url}`);
+    return Buffer.from(await res.arrayBuffer());
+}
+/**
+ * 安装:spec=本地 .ts 文件 / 本地目录(批量) / 市场插件名(配 from=marketplace.json URL)。
+ * 市场条目带 sha256 时校验;重装同名=升级覆盖。
+ */
+export async function installPlugin(opts) {
+    const { stateDir, spec, from } = opts;
+    const out = [];
+    const warnings = [];
+    // ① 本地文件/目录
+    if (existsSync(spec)) {
+        const { statSync, readdirSync } = await import("node:fs");
+        if (!statSync(spec).isDirectory()) {
+            const name = basename(spec).replace(/\.ts$/, "");
+            const entry = installFile(stateDir, name, spec, readFileSync(spec), [], { kind: "local", ref: spec });
+            out.push({ entry, path: join(stateDir, "plugins", `${name}.ts`), warnings });
+            return out;
+        }
+        const files = readdirSync(spec).filter((f) => f.endsWith(".ts"));
+        if (!files.length)
+            throw new Error(`目录里没有 .ts 插件: ${spec}`);
+        for (const f of files) {
+            const name = f.replace(/\.ts$/, "");
+            const entry = installFile(stateDir, name, join(spec, f), readFileSync(join(spec, f)), [], { kind: "local", ref: join(spec, f) });
+            out.push({ entry, path: join(stateDir, "plugins", `${name}.ts`), warnings });
+        }
+        return out;
+    }
+    // ② 市场:from 必须是 marketplace.json URL
+    if (!from)
+        throw new Error(`本地路径不存在:${spec};市场安装需要 --from <marketplace.json URL>`);
+    const index = JSON.parse((await fetchBytes(from)).toString("utf8"));
+    const hit = index.plugins?.find((p) => p.name === spec);
+    if (!hit)
+        throw new Error(`市场 ${index.name ?? from} 里没有插件: ${spec}(有:${(index.plugins ?? []).map((p) => p.name).join(", ") || "空"})`);
+    const fileUrl = hit.entry ?? (hit.file ? new URL(hit.file, from).href : undefined);
+    if (!fileUrl)
+        throw new Error(`市场条目缺 entry/file: ${spec}`);
+    const bytes = await fetchBytes(fileUrl);
+    if (hit.sha256) {
+        const got = createHash("sha256").update(bytes).digest("hex");
+        if (got !== hit.sha256)
+            throw new Error(`sha256 不匹配:期望 ${hit.sha256.slice(0, 12)}…,实得 ${got.slice(0, 12)}…(拒绝安装)`);
+        warnings.push("sha256 校验通过");
+    }
+    else {
+        warnings.push("市场条目无 sha256:未做完整性校验");
+    }
+    const entry = installFile(stateDir, hit.name, fileUrl, bytes, hit.permissions ?? [], {
+        kind: "marketplace",
+        ref: from,
+        version: hit.version,
+    });
+    if (hit.description)
+        warnings.push(`${hit.name} ${hit.version ?? ""}: ${hit.description}`);
+    out.push({ entry, path: join(stateDir, "plugins", `${hit.name}.ts`), warnings });
+    return out;
+}
+/** 只看不装:市场条目或本地文件的元信息(权限/版本/来源)。 */
+export async function inspectPlugin(opts) {
+    const { spec, from } = opts;
+    if (existsSync(spec)) {
+        const text = readFileSync(spec, "utf8");
+        const perms = /permissions\s*:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? "";
+        return {
+            name: basename(spec).replace(/\.ts$/, ""),
+            permissions: perms.split(",").map((s) => s.trim().replace(/['"]/g, "")).filter(Boolean),
+            source: `local: ${spec}`,
+        };
+    }
+    if (!from)
+        throw new Error(`本地路径不存在:${spec};市场查询需要 --from <marketplace.json URL>`);
+    const index = JSON.parse((await fetchBytes(from)).toString("utf8"));
+    const hit = index.plugins?.find((p) => p.name === spec);
+    if (!hit)
+        throw new Error(`市场里没有插件: ${spec}`);
+    return { name: hit.name, version: hit.version, description: hit.description, permissions: hit.permissions ?? [], source: `marketplace: ${from}` };
+}

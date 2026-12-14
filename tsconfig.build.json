@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "packages",
+    "outDir": ".build",
+    "declaration": true,
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["packages/*/src/**/*.ts", "packages/magpie-plugin/index.ts"]
+}

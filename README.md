@@ -105,7 +105,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 2. cospi init                  # 初始化目录:.cospi/ 骨架 + gw.json 模板 + 内置插件拷到 extensions/
 3. 编辑 .cospi/gw.json 填 OpenAI 兼容端点与 API key（providers 一 key 一归属分账；tiers.router=对话主模型，tiers.aux=廉价小模型）
    密钥推荐:cospi env set GITHUB_TOKEN <值>,gw.json/插件配置里写 "env:GITHUB_TOKEN" 引用(缺失 fail-closed)
-4. cospi start
+4. cospi service start        # 后台起 daemon(status/logs/stop/restart 同族;cospi start 为前台运行)
 5. cospi doctor                # 自检,全部就绪再继续
 6. cospi submit "测试任务：整理仓库结构并写一页摘要" --user me --channel cli
 7. cospi ls && cospi show <ticket>   # 验证全链
@@ -115,6 +115,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
   .cospi/principals.json 给每人发令牌（模板 docs/principals.example.json，scope/日预算）
 - 插件（飞书/QQ/知识源/GitHub 同步/归档等）：init 已拷内置插件到 extensions/，编辑
   .cospi/extensions.json 按需 enabled（自装插件 npm i 后写包名）
+- 进程管理：`cospi service start|stop|restart|status|logs [-n N]`（daemon.pid 管理，日志 .cospi/daemon.log）；开机自启 `cospi service install`（macOS LaunchAgent / Linux systemd user unit），移除 `cospi service uninstall`
 - hooks：stateDir/hooks/<name>/ 放 HOOK.md + handler（从 OpenClaw 迁移目录原样拷入即用）
 - 升级：npm i -g cospi@latest（schema 开机自动迁移，只增不改）
 - 备份/换机：cospi backup → 目标机 cospi restore（state 目录一个整包）

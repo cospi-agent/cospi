@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, HooksRunner, type HooksConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
@@ -501,9 +502,13 @@ function panelBudgets(engine: Engine, principals: () => Record<string, Principal
   return rows;
 }
 
-async function cmdStart(): Promise<void> {
+async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   const engine = new Engine(stateDir);
   let config: GwConfig = ensureGwConfig(gwPath);
+  if (flags["gw-port"]) {
+    config.port = Number(flags["gw-port"]);
+    writeFileSync(gwPath, JSON.stringify(config, null, 2)); // 端口覆写落盘:submit/ls/doctor 都从 gwPath 读 base,不落盘就会打到别的 daemon
+  }
   // 双启动守卫(高危#10):先查活再生成 secret——重复 start 覆盖 daemon.secret 会让运行中 daemon 内部调用全体 401。
   const alivePid = daemonAlive();
   if (alivePid) {
@@ -652,6 +657,13 @@ async function cmdStart(): Promise<void> {
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       panelRouter(req, res, url) || (await extHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url),
+  });
+  server.on("error", (e: NodeJS.ErrnoException) => {
+    if (e.code === "EADDRINUSE") {
+      console.error(`cospi daemon: 端口 ${config.port} 被占用(--gw-port 可换端口),退出。`);
+      process.exit(1);
+    }
+    throw e;
   });
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));
@@ -1260,6 +1272,126 @@ for (let i = 0; i < rest.length; i++) {
   }
 }
 
+/** 进程管理(service):后台起停/状态/日志/开机自启——安装版的运维面,不让使用者自己 nohup。 */
+function cmdService(args: string[], flags: Record<string, string>): void {
+  const sub = args[0] ?? "status";
+  const logPath = join(stateDir, "daemon.log");
+  const spawnDaemon = (): void => {
+    mkdirSync(stateDir, { recursive: true });
+    const fd = openSync(logPath, "a");
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "start", ...(flags["gw-port"] ? ["--gw-port", flags["gw-port"]] : [])], {
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      env: process.env,
+    });
+    child.unref();
+    closeSync(fd);
+  };
+  const waitReady = (): void => {
+    for (let i = 0; i < 30 && !daemonAlive(); i++) execFileSync(process.execPath, ["-e", "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,150)"]);
+  };
+  switch (sub) {
+    case "start": {
+      const alive = daemonAlive();
+      if (alive) return void console.log(`cospi daemon 已在运行(pid ${alive})`);
+      spawnDaemon();
+      waitReady();
+      const pid = daemonAlive();
+      console.log(pid ? `cospi daemon 已后台启动 · pid ${pid} · port ${readGwPort()} · 日志 ${logPath}` : `cospi daemon 启动中(尚未见 pid),稍后 \`cospi service status\` 复核;日志 ${logPath}`);
+      break;
+    }
+    case "stop":
+      cmdStop();
+      break;
+    case "restart": {
+      cmdStop();
+      spawnDaemon();
+      waitReady();
+      const pid = daemonAlive();
+      console.log(pid ? `cospi daemon 已重启 · pid ${pid} · port ${readGwPort()}` : `cospi daemon 重启中,稍后 \`cospi service status\` 复核;日志 ${logPath}`);
+      break;
+    }
+    case "status": {
+      const alive = daemonAlive();
+      console.log(alive ? `running · pid ${alive} · port ${readGwPort()} · log ${logPath}` : `stopped · 启动:\`cospi service start\` · 日志 ${logPath}`);
+      break;
+    }
+    case "logs": {
+      const n = Number(flags.n ?? "40");
+      if (!existsSync(logPath)) return void console.log(`无日志:${logPath}`);
+      console.log(readFileSync(logPath, "utf8").split("\n").slice(-n).join("\n"));
+      break;
+    }
+    case "install": {
+      const mainJs = fileURLToPath(import.meta.url);
+      const home = homedir();
+      if (process.platform === "darwin") {
+        const plist = join(home, "Library", "LaunchAgents", "com.cospi.daemon.plist");
+        writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.cospi.daemon</string>
+  <key>ProgramArguments</key><array><string>${process.execPath}</string><string>${mainJs}</string><string>start</string></array>
+  <key>WorkingDirectory</key><string>${process.cwd()}</string>
+  <key>EnvironmentVariables</key><dict><key>COSPI_HOME</key><string>${resolve(stateDir)}</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>${logPath}</string>
+  <key>StandardErrorPath</key><string>${logPath}</string>
+</dict></plist>`);
+        try {
+          execFileSync("launchctl", ["bootstrap", `gui/${process.getuid?.() ?? 501}`, plist]);
+        } catch {
+          console.log(`plist 已写 ${plist};launchctl bootstrap 未生效,可手动:launchctl load ${plist}`);
+        }
+        console.log(`开机自启已装(LaunchAgent):${plist}`);
+      } else {
+        const unitDir = join(home, ".config", "systemd", "user");
+        mkdirSync(unitDir, { recursive: true });
+        const unit = join(unitDir, "cospi.service");
+        writeFileSync(unit, `[Unit]\nDescription=cospi daemon\n\n[Service]\nWorkingDirectory=${process.cwd()}\nEnvironment=COSPI_HOME=${resolve(stateDir)}\nExecStart=${process.execPath} ${mainJs} start\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n`);
+        try {
+          execFileSync("systemctl", ["--user", "daemon-reload"]);
+          execFileSync("systemctl", ["--user", "enable", "--now", "cospi.service"]);
+        } catch {
+          console.log(`unit 已写 ${unit};systemctl 未生效,可手动:systemctl --user enable --now cospi`);
+        }
+        console.log(`开机自启已装(systemd user):${unit}`);
+      }
+      break;
+    }
+    case "uninstall": {
+      const home = homedir();
+      if (process.platform === "darwin") {
+        const plist = join(home, "Library", "LaunchAgents", "com.cospi.daemon.plist");
+        try {
+          execFileSync("launchctl", ["bootout", `gui/${process.getuid?.() ?? 501}`, plist]);
+        } catch {
+          /* 未装载则忽略 */
+        }
+        rmSync(plist, { force: true });
+        console.log(`已移除 LaunchAgent:${plist}`);
+      } else {
+        const unit = join(home, ".config", "systemd", "user", "cospi.service");
+        try {
+          execFileSync("systemctl", ["--user", "disable", "--now", "cospi.service"]);
+        } catch {
+          /* 未装载则忽略 */
+        }
+        rmSync(unit, { force: true });
+        try {
+          execFileSync("systemctl", ["--user", "daemon-reload"]);
+        } catch {
+          /* 忽略 */
+        }
+        console.log(`已移除 systemd unit:${unit}`);
+      }
+      break;
+    }
+    default:
+      console.log("usage: cospi service start|stop|restart|status|logs [-n N]|install|uninstall");
+  }
+}
+
 function daemonAlive(): number | null {
   // 存活 daemon 的 pid;null=没在跑。doctor/backup/restore 共用。
   try {
@@ -1274,6 +1406,10 @@ function daemonAlive(): number | null {
 
 /** 接入/升级自检:只读报告 state 目录/配置/进程/库状态——迁移与接入的第一道验证。 */
 function cmdDoctor(): void {
+  if (!existsSync(join(stateDir, "cospi.db"))) {
+    console.log(`doctor: ${join(stateDir, "cospi.db")} 不存在——先 \`cospi start\` 建库(迁移在 daemon 启动时执行),再回来体检。`);
+    process.exit(1);
+  }
   const engine = new Engine(stateDir, { readOnly: true }); // 只读自检(低危#10):迁移归 daemon 启动,doctor 不再旁路写
   try {
     const alive = daemonAlive();
@@ -1439,7 +1575,7 @@ switch (cmd) {
     cmdInit();
     break;
   case "start":
-    await cmdStart();
+    await cmdStart(flags);
     break;
   case "stop":
     cmdStop();
@@ -1489,6 +1625,9 @@ switch (cmd) {
   case "reconcile":
     cmdReconcile(flags);
     break;
+  case "service":
+    cmdService(positional, flags);
+    break;
   case "doctor":
     cmdDoctor();
     break;
@@ -1502,7 +1641,7 @@ switch (cmd) {
     await cmdPlugin(positional, flags);
     break;
   default:
-    console.log("usage: cospi init|start|stop|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
+    console.log("usage: cospi init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
 

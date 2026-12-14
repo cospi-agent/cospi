@@ -10,7 +10,7 @@ export default defineConfig({
   base: "/panel/",
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": here("./src") } },
-  build: { outDir: here("../dist"), emptyOutDir: true },
+  build: { outDir: here("../web"), emptyOutDir: true },
   server: {
     // dev 时直连 daemon 数据面(prod 由 daemon 同源托管,无需代理)
     proxy: {
