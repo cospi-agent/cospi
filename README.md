@@ -124,4 +124,4 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 
 ## License
 
-未定（个人项目）。
+MIT — 见 [LICENSE](LICENSE)。

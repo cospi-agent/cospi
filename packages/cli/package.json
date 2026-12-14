@@ -2,7 +2,9 @@
   "name": "@cospi/cli",
   "version": "0.1.0",
   "type": "module",
-  "bin": { "cospi": "./src/main.ts" },
+  "bin": {
+    "cospi": "./src/main.ts"
+  },
   "dependencies": {
     "@cospi/core": "workspace:*",
     "@cospi/channel": "workspace:*",
@@ -12,5 +14,6 @@
     "@cospi/kernel": "workspace:*",
     "@cospi/router": "workspace:*",
     "@cospi/webview": "workspace:*"
-  }
+  },
+  "license": "MIT"
 }

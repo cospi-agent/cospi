@@ -10,5 +10,6 @@
     "@ai-sdk/openai-compatible": "^3.0.100",
     "@cospi/core": "workspace:*",
     "ai": "^7.1.1"
-  }
+  },
+  "license": "MIT"
 }

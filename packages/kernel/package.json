@@ -2,10 +2,13 @@
   "name": "@cospi/kernel",
   "version": "0.1.0",
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "dependencies": {
     "@cospi/core": "workspace:*",
     "@cospi/repofs": "workspace:*",
     "@earendil-works/pi-coding-agent": "1.8.0"
-  }
+  },
+  "license": "MIT"
 }

@@ -2,8 +2,11 @@
   "name": "@cospi/channel",
   "version": "0.1.0",
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "dependencies": {
     "@cospi/core": "workspace:*"
-  }
+  },
+  "license": "MIT"
 }

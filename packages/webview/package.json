@@ -2,6 +2,11 @@
   "name": "@cospi/webview",
   "version": "0.1.0",
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@cospi/core": "workspace:*" }
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cospi/core": "workspace:*"
+  },
+  "license": "MIT"
 }

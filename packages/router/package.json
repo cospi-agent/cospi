@@ -2,12 +2,15 @@
   "name": "@cospi/router",
   "version": "0.1.0",
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.100",
     "@mastra/core": "^1.87.0",
     "@cospi/core": "workspace:*",
     "ai": "^7.1.1",
     "zod": "^4.1.13"
-  }
+  },
+  "license": "MIT"
 }
