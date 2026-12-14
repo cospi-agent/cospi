@@ -143,7 +143,7 @@ export class Supervisor {
         provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...processEnvTyped(), PI_CODING_AGENT_DIR: this.agentDir, COSPI_ATTR: attribution },
+        env: { ...pickWorkerEnv(processEnvTyped()), PI_CODING_AGENT_DIR: this.agentDir, COSPI_ATTR: attribution },
       });
     }
     this.running.set(spec.assignmentId, client);
@@ -232,4 +232,12 @@ export class Supervisor {
       this.running.delete(spec.assignmentId);
     }
   }
+}
+
+/** worker 环境白名单(issue#9 P3):全量继承会把宿主凭据(GITHUB_TOKEN 等)漏进执行体;PI_* 保留给 pi 自身配置。 */
+const WORKER_ENV_ALLOW = new Set(["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "SHELL", "TERM", "USER", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"]);
+function pickWorkerEnv(src: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(src)) if (WORKER_ENV_ALLOW.has(k) || k.startsWith("PI_")) out[k] = v;
+  return out;
 }

@@ -64,10 +64,20 @@ ${plan}`;
    人选默认或超时按默认继续并在报告标 assumed=true。`;
 }
 
+const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8MiB(issue#9 P3):与 modelgw 同限
 function readReqBody(req: IncomingMessage): Promise<Buffer> {
   const { promise, resolve: done, reject } = Promise.withResolvers<Buffer>();
   const chunks: Buffer[] = [];
-  req.on("data", (c: Buffer) => chunks.push(c));
+  let size = 0;
+  req.on("data", (c: Buffer) => {
+    size += c.length;
+    if (size > MAX_BODY_BYTES) {
+      req.destroy();
+      reject(new Error("body too large"));
+      return;
+    }
+    chunks.push(c);
+  });
   req.on("end", () => done(Buffer.concat(chunks)));
   req.on("error", reject);
   return promise;

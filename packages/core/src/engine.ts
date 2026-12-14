@@ -724,26 +724,35 @@ export class Engine {
       this.emit("exec.late_report", `ticket:${l?.ticket_id ?? "unknown"}`, { lease: leaseId, reason: l ? l.status : "unknown_lease" });
       return { ok: false, rejected: "late" };
     }
-    this.db.prepare("UPDATE exec_leases SET status='consumed' WHERE id=?").run(leaseId);
-    if (l.assignment_id) {
-      this.finishAssignment(l.assignment_id, ok, {
-        result: data.result,
-        error: data.error,
-        tokensIn: data.usage?.tokens_in ?? 0,
-        tokensOut: data.usage?.tokens_out ?? 0,
-        cost: data.usage?.cost ?? 0,
-      });
-    }
+    // 原子收口(issue#9 P3):先落终态与台账、最后置 consumed——中途抛错整体回滚,租约仍在,
+    // 由 watchdog 回收路径一致接手;绝不留「票卡 working 且无租约」的半态。
     const t = this.getTicket(l.ticket_id);
-    if (data.usage) {
-      this.recordLedger({
-        gw_request_id: leaseId, ts: now(), user: t?.user ?? null, channel: "exec", purpose: "exec.external",
-        ticket: l.ticket_id, assignment: l.assignment_id, provider: l.executor, model_id: null, model_class: null,
-        tokens_in: data.usage.tokens_in ?? 0, tokens_out: data.usage.tokens_out ?? 0, cache_read: 0, reasoning: 0,
-        transport: "external", status: ok ? "ok" : "error",
-        latency_ms: Math.max(0, Date.now() - Date.parse(l.created_ts)), http_status: null, cost: data.usage.cost ?? 0,
-        basis: "reported_external",
-      });
+    this.db.exec("BEGIN");
+    try {
+      if (l.assignment_id) {
+        this.finishAssignment(l.assignment_id, ok, {
+          result: data.result,
+          error: data.error,
+          tokensIn: data.usage?.tokens_in ?? 0,
+          tokensOut: data.usage?.tokens_out ?? 0,
+          cost: data.usage?.cost ?? 0,
+        });
+      }
+      if (data.usage) {
+        this.recordLedger({
+          gw_request_id: leaseId, ts: now(), user: t?.user ?? null, channel: "exec", purpose: "exec.external",
+          ticket: l.ticket_id, assignment: l.assignment_id, provider: l.executor, model_id: null, model_class: null,
+          tokens_in: data.usage.tokens_in ?? 0, tokens_out: data.usage.tokens_out ?? 0, cache_read: 0, reasoning: 0,
+          transport: "external", status: ok ? "ok" : "error",
+          latency_ms: Math.max(0, Date.now() - Date.parse(l.created_ts)), http_status: null, cost: data.usage.cost ?? 0,
+          basis: "reported_external",
+        });
+      }
+      this.db.prepare("UPDATE exec_leases SET status='consumed' WHERE id=?").run(leaseId);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
     }
     this.emit("exec.reported", `ticket:${l.ticket_id}`, { executor: l.executor, ok, basis: data.usage ? "reported_external" : "none" });
     return { ok: true };
@@ -1036,7 +1045,7 @@ export class Engine {
     return { ok: true };
   }
 
-  /** 认领码:一次性、10 分钟;重发即废旧码——同一身份同时至多一个有效码。 */
+  /** 认领码:一次性、10 分钟;重发即废旧码——同一身份同时至多一个有效码。8 hex=32bit:10 分钟窗+单码在效,暴力余地有限;放宽有效期需同步加宽位数(issue#9 P3)。 */
   claimIssue(provider: string, externalId: string): { code: string; expiresTs: string } {
     this.db.prepare("DELETE FROM claim_code WHERE provider=? AND external_id=? AND used_ts IS NULL").run(provider, externalId);
     const code = randomBytes(4).toString("hex").toUpperCase();

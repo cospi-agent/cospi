@@ -89,7 +89,10 @@ export default function setup(api: ExtApi, config: QqbotConfig): void {
         if (inb !== undefined && passive) body.msg_id = inb.msgId;
         await post(path, body);
       }
-      if (passive) msgSeq.set(target, baseSeq + chunks.length);
+      if (passive) {
+        msgSeq.set(target, baseSeq + chunks.length);
+        if (msgSeq.size > 512) msgSeq.delete(msgSeq.keys().next().value as string); // issue#9 P3:Map 上限
+      }
     },
   });
 
@@ -191,6 +194,7 @@ export default function setup(api: ExtApi, config: QqbotConfig): void {
     const target = kind === "GROUP_AT_MESSAGE_CREATE" ? `group:${String(d?.group_openid ?? "")}` : `c2c:${openid}`;
     if (target.endsWith(":")) return; // 群事件缺 group_openid:无法回复,丢弃
     lastInbound.set(target, { msgId: String(d?.id ?? ""), at: Date.now() });
+    if (lastInbound.size > 512) lastInbound.delete(lastInbound.keys().next().value as string); // issue#9 P3:Map 上限
     msgSeq.delete(target); // 新被动上下文
     const user = config.users?.[openid] ?? config.default_user ?? "qq-user";
     await ingest({ target, user, text, raw: { openid } }).catch((e) => console.error("qqbot ingest:", e));

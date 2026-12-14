@@ -21,10 +21,20 @@ export interface GwDeps {
   auth?: AuthGate;
 }
 
+const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8MiB(issue#9 P3):超限即断,防同机野进程用大 body 撑爆内存
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
   const chunks: Buffer[] = [];
-  req.on("data", (c: Buffer) => chunks.push(c));
+  let size = 0;
+  req.on("data", (c: Buffer) => {
+    size += c.length;
+    if (size > MAX_BODY_BYTES) {
+      req.destroy();
+      reject(new Error("body too large"));
+      return;
+    }
+    chunks.push(c);
+  });
   req.on("end", () => resolve(Buffer.concat(chunks)));
   req.on("error", reject);
   return promise;

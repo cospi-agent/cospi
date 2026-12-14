@@ -59,6 +59,7 @@ export default function setup(api: ExtApi, config: FeishuConfig): void {
     text = text.replace(/@_user_\d+/g, "").trim();
     if (!text) return;
     lastMsg.set(msg.chat_id, msg.message_id);
+    if (lastMsg.size > 512) lastMsg.delete(lastMsg.keys().next().value as string); // issue#9 P3:Map 上限
     const openId = data.sender.sender_id?.open_id ?? "";
     const user = config.users?.[openId] ?? config.default_user ?? "im-user";
     await ingest({ target: msg.chat_id, user, text });

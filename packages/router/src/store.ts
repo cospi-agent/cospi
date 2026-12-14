@@ -23,6 +23,7 @@ export class RouterStore {
   }
 
   append(sessionId: string, role: RouterMessage["role"], content: string): void {
+    // seq=MAX+1 的前提(§49/issue#9 P3):单写者(daemon 唯一写入方、SQLite 单连接串行)——多写者并发前必须换序列生成。
     const next = (this.db
       .prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM router_message WHERE session_id = ?")
       .get(sessionId) as { n: number }).n;

@@ -116,6 +116,7 @@ function upsertEntry(stateDir: string, entry: PluginEntry): void {
 
 function installFile(stateDir: string, name: string, srcPath: string, content: Buffer, permissions: string[], source: PluginSource): PluginEntry {
   if (!NAME_RE.test(name)) throw new Error(`非法插件名: ${name}`);
+  if (!permissions.length) console.warn(`cospi: 插件 ${name} permissions 为空=全部能力默认拒绝(防呆);需要 api.trigger/api.wiki 等请手编 .cospi/extensions.json 该条目(issue#9 P3)`);
   const dir = join(stateDir, "plugins");
   mkdirSync(dir, { recursive: true });
   const dest = join(dir, `${fileOf(name)}.ts`);
