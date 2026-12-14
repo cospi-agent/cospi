@@ -10,6 +10,7 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    environment: NPM_TOKEN # token 装在 Environment 里(job 必须声明才可见)
     permissions:
       contents: read
       id-token: write # npm provenance
@@ -33,7 +34,7 @@ jobs:
             exit 1
           fi
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
       - name: publish unless already on npm
         working-directory: packages/magpie-plugin
         run: |
@@ -46,4 +47,4 @@ jobs:
             npm publish --provenance --access public
           fi
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
