@@ -44,7 +44,7 @@ const bundle = (version, skillText) => {
 const engines = [];
 let hosts = [];
 async function boot(extra = {}) {
-  const entries = [{ module: "magpie-plugin", name: "magpie-plugin", enabled: true, permissions: ["cron"], config: { drop_dir: drop, interval_s: 999999, ...extra } }];
+  const entries = [{ module: "@cospi/magpie-plugin", name: "magpie-plugin", enabled: true, permissions: ["cron"], config: { drop_dir: drop, interval_s: 999999, ...extra } }];
   writeFileSync(join(state1, "extensions.json"), JSON.stringify(entries));
   const engine = engines[0] ?? new Engine(state1);
   engines[0] = engine;
