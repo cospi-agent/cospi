@@ -50,6 +50,16 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
       - name: deprecate old unscoped name
         continue-on-error: true
-        run: npm deprecate 'magpie-plugin@*' 'renamed to cospi scoped package' || true
+        run: |
+          node --input-type=module - <<'EOF'
+          const reg = "https://registry.npmjs.org";
+          const tok = process.env.NODE_AUTH_TOKEN;
+          const h = { authorization: `Bearer ${tok}`, accept: "application/json" };
+          const doc = await (await fetch(`${reg}/magpie-plugin`, { headers: h })).json();
+          for (const v of Object.keys(doc.versions ?? {})) doc.versions[v].deprecated = "renamed to @cospi/magpie-plugin";
+          const r = await fetch(`${reg}/magpie-plugin`, { method: "PUT", headers: { ...h, "content-type": "application/json" }, body: JSON.stringify(doc) });
+          console.log("deprecate PUT", r.status);
+          if (!r.ok) console.log((await r.text()).slice(0, 300));
+          EOF
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
