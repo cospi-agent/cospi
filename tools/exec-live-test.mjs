@@ -38,15 +38,17 @@ gw.port = port;
 writeFileSync(join(home, "gw.json"), JSON.stringify(gw, null, 2));
 
 const env = { ...process.env, COSPI_HOME: home };
+let daemonSecret = "";
+const secret = () => daemonSecret || (daemonSecret = readFileSync(join(home, "daemon.secret"), "utf8").trim());
 const cli = (args) =>
   execFileSync(process.execPath, ["packages/cli/src/main.ts", ...args], { cwd: ROOT, env, encoding: "utf8", timeout: 60_000 });
 const demo = (args) =>
-  run(process.execPath, ["tools/external-agent-demo.mjs", "--url", BASE, ...args], { cwd: ROOT, env, encoding: "utf8", timeout: 60_000 });
+  run(process.execPath, ["tools/external-agent-demo.mjs", "--url", BASE, "--token", secret(), ...args], { cwd: ROOT, env, encoding: "utf8", timeout: 60_000 });
 
 async function api(method, path, body) {
   const res = await fetch(BASE + path, {
     method,
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    headers: { authorization: `Bearer ${secret()}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();

@@ -58,4 +58,21 @@ const serve = async (token) => {
   ok(chk2.ok === true, "check 带 cookie 应 ok");
   s.close();
 }
+// —— 本地密钥(§49):无共享票也必验——同机任意进程不再裸进
+{
+  const s = createGwServer({
+    config: structuredClone(CFG),
+    reload: () => structuredClone(CFG),
+    recordLedger: () => {},
+    auth: makeAuthGate(undefined, undefined, undefined, "localsecret-xyz"),
+    admin: (_req, res) => (res.writeHead(200, { "content-type": "text/plain" }), res.end(ADMIN_MARKER), true),
+  });
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${s.address().port}`;
+  ok((await (await fetch(base + "/marker")).status) === 401, "无凭据=401(本地密钥在场闸必开)");
+  ok((await (await fetch(base + "/marker", { headers: { authorization: "Bearer localsecret-xyz" } })).text()) === ADMIN_MARKER, "本地密钥 Bearer 放行(admin 语义)");
+  const chk = await (await fetch(base + "/v1/auth/check")).json();
+  ok(chk.required === true && chk.ok === false, "check 报告 required/未登录");
+  s.close();
+}
 console.log("auth-test: 全部通过");

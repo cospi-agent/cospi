@@ -183,7 +183,9 @@ export class Engine {
     });
   }
 
+  /** 每个 kind 只许一个处理器:重复注册=劫持/误配,直接抛错(§49)。 */
   on(kind: string, h: Handler): void {
+    if (this.handlers.has(kind)) throw new Error(`effect handler 重复注册: ${kind}(一个 kind 只能有一个处理器)`);
     this.handlers.set(kind, h);
   }
 
@@ -869,7 +871,9 @@ export class Engine {
       if (spec.enum && !spec.enum.includes(v)) return { ok: false, error: `字段 ${k} 值越界: ${v}` };
     }
     const ref = uid("apr");
-    this.addEffect("create_approval", { ref, template_id: templateId, fields, user: who.user ?? null, channel: who.channel ?? null, person: who.person ?? null });
+    // once_key=同一请求者+模板+字段的逻辑审批只入队一次(重放/重试不重复开单)。
+    this.addEffect("create_approval", { ref, template_id: templateId, fields, user: who.user ?? null, channel: who.channel ?? null, person: who.person ?? null },
+      `create_approval:${templateId}:${createHash("sha256").update(JSON.stringify({ fields, user: who.user ?? null })).digest("hex").slice(0, 16)}`);
     this.emit("approval.created", `apr:${ref}`, { template_id: templateId, user: who.user ?? null });
     return { ok: true, ref };
   }

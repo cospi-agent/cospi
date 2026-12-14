@@ -91,6 +91,18 @@ export class ExtHttpRegistry {
   }
 }
 
+/**
+ * 效果命名空间(§49):插件产出/消费的 kind 一律前缀 `<插件名>:`——跨插件与内核互不可见,
+ * onEffect 无法劫持他人效果。保留字=内核调度面(launch_worker/deliver_report)直接抛错;
+ * 全局字=create_approval(公司集成消费钩子,core 产出、任意插件可接)不加前缀。
+ */
+const RESERVED_EFFECTS: Record<string, true> = { launch_worker: true, deliver_report: true };
+const GLOBAL_EFFECTS: Record<string, true> = { create_approval: true };
+function effectKind(plugin: string, kind: string): string {
+  if (RESERVED_EFFECTS[kind]) throw new Error(`effect kind "${kind}" 是内核保留字(调度面),插件不可注册或投递`);
+  return GLOBAL_EFFECTS[kind] ? kind : `${plugin}:${kind}`;
+}
+
 /** Narrow surface handed to every extension; gated members throw unless declared. */
 export interface ExtApi {
   /** permission "submit" */
@@ -370,11 +382,11 @@ export class ExtensionHost {
       },
       effect(input) {
         if (!granted.has("effect")) deny("effect");
-        return host.engine.addEffect(input.kind, input.payload, input.once);
+        return host.engine.addEffect(effectKind(name, input.kind), input.payload, input.once);
       },
       onEffect(kind, handler) {
         if (!granted.has("effect")) deny("effect");
-        host.engine.on(kind, handler as (p: Record<string, unknown>) => void);
+        host.engine.on(effectKind(name, kind), handler as (p: Record<string, unknown>) => void);
       },
       onEvent(fn) {
         if (!granted.has("events")) deny("events");

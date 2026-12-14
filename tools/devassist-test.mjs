@@ -92,6 +92,10 @@ const ap = (template_id, fields) => tools.create_approval.execute({ template_id,
 const good = await ap("deploy", { env: "staging", reason: "hotfix-42" });
 ok(good.ok === true && String(good.ref).startsWith("apr_"), "合法审批单→ref");
 ok(engine.db.prepare("SELECT COUNT(*) c FROM effects WHERE kind='create_approval'").get().c === 1, "入 effects 队列(公司集成插件消费)");
+// once_key 幂等:同请求者+模板+字段的逻辑审批只入队一次(重放/重试不重复开单)
+await ap("deploy", { env: "staging", reason: "hotfix-42" });
+await ap("deploy", { env: "staging", reason: "hotfix-42" });
+ok(engine.db.prepare("SELECT COUNT(*) c FROM effects WHERE kind='create_approval'").get().c === 1, "once_key:同模板+字段重复提交只入队一次");
 ok((await ap("deploy", { env: "prod" })).ok === false, "缺必填字段=拒");
 ok((await ap("deploy", { env: "dev", reason: "x" })).error?.includes("越界"), "枚举越界=拒");
 ok((await ap("deploy", { env: "staging", reason: "x", extra: "y" })).error?.includes("未知字段"), "未知字段=拒");

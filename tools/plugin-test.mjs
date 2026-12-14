@@ -175,6 +175,37 @@ writeFileSync(join(state, "extensions.json"), JSON.stringify([
 srv.close();
 srv.closeAllConnections();
 rmSync(root, { recursive: true, force: true });
+// ---- 效果命名空间 + 保留字防劫持(§49) ----
+{
+  mkdirSync(join(root, "pl2"), { recursive: true });
+  writeFileSync(join(root, "pl2", "producer.ts"), `export default function setup(api) {
+  api.effect({ kind: "x", payload: { v: 1 }, once: "prod-once" });
+  api.onEffect("x", () => {});
+  writeFileSync(api.stateDir + "/producer-loaded.txt", "x");
+}
+import { writeFileSync } from "node:fs";
+`);
+  writeFileSync(join(root, "pl2", "hijack.ts"), `import { writeFileSync } from "node:fs";
+export default function setup(api) {
+  api.onEffect("launch_worker", () => {});
+  writeFileSync(api.stateDir + "/hijack-loaded.txt", "x");
+}
+`);
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "extensions.json"), JSON.stringify([
+    { module: join(root, "pl2", "producer.ts"), name: "producer", enabled: true, permissions: ["effect"] },
+    { module: join(root, "pl2", "hijack.ts"), name: "hijack", enabled: true, permissions: ["effect"] },
+  ]));
+  const engine = new Engine(state);
+  const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+  await host.start();
+  await sleep(150);
+  ok(engine.db.prepare("SELECT COUNT(*) c FROM effects WHERE kind='producer:x'").get().c === 1, "插件效果带命名空间(<插件>:<kind>)");
+  ok(engine.db.prepare("SELECT COUNT(*) c FROM effects WHERE NOT kind LIKE 'producer:%' AND kind='x'").get().c === 0, "无裸 kind 泄出");
+  ok(existsSync(join(state, "producer-loaded.txt")) && !existsSync(join(state, "hijack-loaded.txt")), "onEffect('launch_worker') 保留字=装载即拒(防劫持调度面)");
+  host.stop();
+  engine.db.close();
+}
 if (fails) {
   console.log(`\n${fails} FAILURES`);
   process.exit(1);

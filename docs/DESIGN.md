@@ -932,3 +932,10 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **可靠性**：各流独立成败——成功的流推进游标，失败的下轮重试（不丢不重）；导出永不拖垮 daemon（tick 全 catch）。
 - **配置**：`<stateDir>/otlp.json`（存在即启用，`enabled:false` 关）；headers 带鉴权；框架级 model 调用 span 另走 `OTEL_EXPORTER_OTLP_ENDPOINT`（AI SDK/Mastra 原生）。
 - 验收：`tools/otlp-test.mjs` 17 断言（trace 形态/时间轴/labels/游标增量/失败不丢+重发幂等）。
+
+## 49. M21 修复批：本地凭据闸、审批幂等、效果命名空间（2026-12-14，用户改进意见）
+
+- **同机任意进程可 submit（本地凭据闸）**：原「未设 COSPI_TOKEN=完全关闭」留洞——loopback 全员可达,任何本机进程可派单烧 token。修复:`daemon.secret`(0600,**每启生成**,daemon 启动即写)=本地凭据,闸**必开**(有本地密钥即 required);CLI/MCP 自动携带(`cliToken()`/MCP fallback),面板登录填该文件内容。同机其他 UID 进程读不到 0600 文件→401;同 UID 本就拥有数据(信任边界)。显式构造 makeAuthGate 且无任何凭据才保留开放(测试/嵌入方自担)。绑定本就是 127.0.0.1。
+- **create_approval 缺 once_key**：审批效果入队补幂等键 `create_approval:<template>:<hash(fields+user)>`——同请求者+模板+字段的逻辑审批只入队一次,重放/重试不重复开单(与出站回写同一套 once_key 机制)。
+- **onEffect 劫持调度面**：插件注册 `onEffect("launch_worker")` 可顶掉 supervisor 派活处理器=劫持。三层修复:**效果命名空间**(`api.effect`/`api.onEffect` 的 kind 自动前缀 `<插件名>:`,跨插件/内核互不可见);**保留字报错**(`launch_worker`/`deliver_report` 内核调度面,插件注册或投递即抛);**重复注册报错**(`engine.on` 一个 kind 只许一个处理器,重复=劫持/误配直接抛)。全局字例外:`create_approval`=公司集成消费钩子(core 产出、任意插件可接,不加前缀)。
+- 验收:auth-test(本地密钥 401/放行/check required)、devassist-test(once_key 重复提交只入队一次)、plugin-test(命名空间落库/裸 kind 不泄/保留字装载即拒)——27/27 回归全绿。

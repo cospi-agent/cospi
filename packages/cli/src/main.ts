@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
@@ -486,6 +487,12 @@ async function cmdStart(): Promise<void> {
   } catch (e) {
     console.error("otlp: 配置读取失败,跳过导出:", String(e).slice(0, 120));
   }
+  // 本地凭据(§49):每启生成 daemon.secret(0600)——同机其他用户进程读不到;CLI/MCP 自动携带,闸必开。
+  const secretPath = join(stateDir, "daemon.secret");
+  const localSecret = randomBytes(32).toString("hex");
+  writeFileSync(secretPath, localSecret, { mode: 0o600 });
+  chmodSync(secretPath, 0o600);
+
   const server = createGwServer({
     config,
     reload: () => {
@@ -507,7 +514,7 @@ async function cmdStart(): Promise<void> {
     auth: makeAuthGate(process.env.COSPI_TOKEN, principals, {
       config: () => loadOauth(stateDir),
       identityOf: (sub, auto) => engine.oauthPerson(sub, auto),
-    }),
+    }, localSecret),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       panelRouter(req, res, url) || (await extHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url),
@@ -515,7 +522,7 @@ async function cmdStart(): Promise<void> {
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));
   console.log(`cospi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
-  if (process.env.COSPI_TOKEN) console.log("auth: COSPI_TOKEN 生效(除 /admin/health 外全部路由需 Bearer/cookie)");
+  console.log(`auth: 本地密钥 daemon.secret 生效(0600;CLI 自动携带,面板登录填该文件内容)${process.env.COSPI_TOKEN ? " · COSPI_TOKEN 共享票并行" : ""}`);
   {
     const defs = principals();
     const n = Object.keys(defs).length;
@@ -558,6 +565,16 @@ async function cmdStart(): Promise<void> {
   process.on("SIGTERM", shutdown);
 }
 
+/** daemon 凭据(§49):COSPI_TOKEN 优先,否则读本机 daemon.secret(0600,CLI 自动携带)。 */
+function cliToken(): string {
+  if (process.env.COSPI_TOKEN) return process.env.COSPI_TOKEN;
+  try {
+    return readFileSync(join(stateDir, "daemon.secret"), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 async function cmdChat(text: string, flags: Record<string, string>): Promise<void> {
   if (!text) {
     console.error('usage: cospi chat <message> [--session s] [--user u] [--channel c]');
@@ -567,7 +584,7 @@ async function cmdChat(text: string, flags: Record<string, string>): Promise<voi
   const port = gwFilePort() ?? readGwPort();
   const res = await fetch(`http://127.0.0.1:${port}/v1/chat`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
     body: JSON.stringify({
       message: text,
       session: flags.session ?? "default",
@@ -590,7 +607,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   const port = gwFilePort() ?? readGwPort();
   const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
     body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined, destructive: flags.destructive, reviewOf: flags["review-of"] }),
   });
   const body = (await res.json()) as Record<string, unknown>;
@@ -616,7 +633,7 @@ async function cmdTrigger(args: string[], flags: Record<string, string>): Promis
   const port = gwFilePort() ?? readGwPort();
   const res = await fetch(`http://127.0.0.1:${port}/v1/trigger`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
     body: JSON.stringify({ text, kind: flags.kind ?? "manual", source: flags.source ?? "cli", key: flags.key }),
   });
   const body = (await res.json()) as Record<string, unknown>;
@@ -664,6 +681,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
     }
     const res = await fetch(
       `http://127.0.0.1:${port}/v1/wiki/page?repo=${encodeURIComponent(flags.page.slice(0, slash))}&path=${encodeURIComponent(flags.page.slice(slash + 1))}`,
+      { headers: { authorization: `Bearer ${cliToken()}` } },
     );
     const body = (await res.json()) as { content?: string; error?: string };
     if (!res.ok) {
@@ -681,6 +699,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
   }
   const res = await fetch(
     `http://127.0.0.1:${port}/v1/wiki/search?q=${encodeURIComponent(query)}${flags.repo ? `&repo=${encodeURIComponent(flags.repo)}` : ""}${flags.source ? `&source=${encodeURIComponent(flags.source)}` : ""}`,
+    { headers: { authorization: `Bearer ${cliToken()}` } },
   );
   const body = (await res.json()) as { hits?: { repo: string; path: string; title: string; snippet: string }[]; error?: string };
   if (!res.ok) {
@@ -1036,7 +1055,7 @@ function cmdTriage(args: string[], flags: Record<string, string>): void {
   }
   if (sub === "ask" || sub === "reply") {
     const port = gwFilePort() ?? readGwPort();
-    const token = process.env.COSPI_TOKEN ?? "";
+    const token = cliToken();
     const body = sub === "ask"
       ? { ticket_id: flags.ticket, question: flags.question, options: (flags.options ?? "").split(",").map((s) => s.trim()).filter(Boolean), default_option: flags.default }
       : { ticket_id: flags.ticket, choice: flags.choice };
@@ -1116,6 +1135,7 @@ function cmdDoctor(): void {
       }
     }
     row("gateway", existsSync(gwPath) ? `gw.json ✓ (port ${readGwPort()})${gwNote}` : "缺 gw.json → cp docs/gw.example.json .cospi/gw.json");
+    row("local-secret", existsSync(join(stateDir, "daemon.secret")) ? "daemon.secret ✓ (CLI 自动;面板登录填其内容)" : "缺(启动 daemon 生成)");
     row("principals", existsSync(join(stateDir, "principals.json")) ? "principals.json ✓" : "未配置(开放模式)");
     row("oauth", existsSync(join(stateDir, "oauth.json")) ? "oauth.json ✓" : "未配置");
     row("approval", existsSync(join(stateDir, "approval-templates.json")) ? "approval-templates.json ✓" : "未配置(create_approval 会拒单)");

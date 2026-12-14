@@ -2,6 +2,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 /**
  * cospi MCP 门面(stdio)。工具面瘦身原则:只开少量门面工具——
@@ -14,7 +16,14 @@ const BASE = (process.env.COSPI_URL ?? "http://127.0.0.1:3470/v1").replace(/\/+$
 const DEFAULT_USER = process.env.COSPI_MCP_USER ?? "mcp";
 const DEFAULT_CHANNEL = process.env.COSPI_MCP_CHANNEL ?? "mcp";
 
-const TOKEN = process.env.COSPI_TOKEN ?? "";
+const TOKEN = process.env.COSPI_TOKEN || (() => {
+  // 本地优先回退 daemon.secret(§49):cospi MCP 门面跑在本机,自动携带本地凭据。
+  try {
+    return readFileSync(join(resolve(process.env.COSPI_HOME ?? ".cospi"), "daemon.secret"), "utf8").trim();
+  } catch {
+    return "";
+  }
+})();
 
 async function api(pathname: string, init?: RequestInit): Promise<unknown> {
   if (TOKEN) init = { ...init, headers: { ...(init?.headers ?? {}), authorization: `Bearer ${TOKEN}` } };

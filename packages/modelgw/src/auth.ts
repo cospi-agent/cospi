@@ -45,6 +45,8 @@ export function makeAuthGate(
     config: () => OAuthConfig | undefined;
     identityOf: (sub: string, autoProject: boolean) => { user: string; scope: "chat" | "admin" } | null;
   } = { config: () => undefined, identityOf: () => null },
+  /** 本地凭据(daemon.secret,每启生成 0600):同机其他用户进程读不到——闸必开的根基(§49)。 */
+  localSecret?: string,
 ): AuthGate {
   const cookieName = "cospi_token=";
   const present = (req: IncomingMessage): string | undefined => {
@@ -56,6 +58,7 @@ export function makeAuthGate(
   const resolve = (t: string | undefined): Principal | undefined => {
     if (!t) return undefined;
     if (token && t === token) return { user: "local", scope: "admin", legacy: true };
+    if (localSecret && t === localSecret) return { user: "local", scope: "admin", legacy: true };
     const def = principals()[t];
     if (def) return { user: def.user, scope: def.scope ?? "chat", hardCny: def.hard_cny, softCny: def.soft_cny };
     const cfg = oauth.config();
@@ -75,7 +78,8 @@ export function makeAuthGate(
   return {
     get required() {
       const cfg = oauth.config();
-      return (token !== undefined && token !== "") || Object.keys(principals()).length > 0 || (!!cfg && !!(cfg.secret || cfg.public_key_pem));
+      // 有本地密钥即必验:同机任意进程不再裸进(§49);显式构造无任何凭据才保持开放(测试/嵌入方自担)。
+      return (localSecret !== undefined && localSecret !== "") || (token !== undefined && token !== "") || Object.keys(principals()).length > 0 || (!!cfg && !!(cfg.secret || cfg.public_key_pem));
     },
     handle(req, res, url): boolean {
       const p = resolve(present(req));

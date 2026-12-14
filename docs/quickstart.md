@@ -27,7 +27,7 @@ node packages/cli/src/main.ts doctor    # 自检：一行行确认就绪
 - **第一条任务**：`node packages/cli/src/main.ts submit "整理这个仓库的结构并写一页摘要" --user me --channel cli`
 - **看结果**：`node packages/cli/src/main.ts ls` → `cospi show <ticket>`（时间线/归属/台账/报告）
 
-> 要给别人访问：启动前 `export COSPI_TOKEN=<token>`，全路由即刻要 Bearer；给具体的人发令牌走 `principals.json`（见 [配置手册](./config#principalsjson-令牌与预算可选)）。
+> 鉴权默认即开：CLI 自动携带本机 `daemon.secret`（0600，启动即生成），同机其他进程拿不到——面板登录填该文件内容。对外服务/共享：启动前 `export COSPI_TOKEN=<token>`（共享票）；给具体的人发令牌走 `principals.json`（见 [配置手册](./config#principalsjson-令牌与预算可选)）。
 
 ## 3. 常用命令（30 秒）
 
