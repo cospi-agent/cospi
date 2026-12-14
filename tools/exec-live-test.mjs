@@ -171,9 +171,11 @@ try {
   const row = usage.data.rows.find((r) => r.transport === "external" && r.purpose === "exec.external");
   ok(row?.basis === "reported_external" && row.calls === 1 && row.cost === 0.42, "GET /v1/usage 汇总按 basis 分列");
 
-  const page = await (await fetch(BASE + "/panel")).text();
-  ok(page.includes("<th>basis</th>"), "面板用量表带 basis 列(静态壳)");
-  ok(page.includes(".st-waiting_exec"), "面板支持 waiting_exec 阶段样式");
+  // 面板是 SPA(shadcn 看板):静态壳不再内嵌表格/样式,标记看渲染源码(wire 契约在 api.ts,渲染在 App.tsx)。
+  const appSrc = readFileSync(new URL("../packages/webview/ui/src/App.tsx", import.meta.url), "utf8");
+  const apiSrc = readFileSync(new URL("../packages/webview/ui/src/api.ts", import.meta.url), "utf8");
+  ok(apiSrc.includes("basis") && appSrc.includes("basis"), "面板用量表带 basis 列(渲染层)");
+  ok(apiSrc.includes("waiting_exec") && appSrc.includes("waiting_exec"), "面板支持 waiting_exec 阶段(渲染层)");
 
   // ---- 1b) 真外跑：--cmd 在“外部机器”上执行真实命令,stdout 进报告
   const cmdBrief = "外跑:在外部环境数一遍行数";
