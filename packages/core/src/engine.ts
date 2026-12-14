@@ -162,7 +162,7 @@ export class Engine {
   /** Search index over deepwiki output (<stateDir>/wiki); lazily re-syncs on every query. */
   wiki: WikiIndex;
   /** Presentation hook: called when a report lands (daemon console/SSE in M3). */
-  onReport: ((ticket: TicketRow) => void) | undefined;
+  onReport: ((ticket: TicketRow, assignmentId: string | null) => void | Promise<void>) | undefined;
   private handlers = new Map<string, Handler>();
   private listeners: ((e: { ts: string; type: string; subject: string; data: unknown }) => void)[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -174,12 +174,13 @@ export class Engine {
     mkdirSync(this.workersDir, { recursive: true });
     this.db = openDb(join(stateDir, "cospi.db"));
     this.wiki = new WikiIndex(this.db, join(stateDir, "wiki"));
-    this.on("deliver_report", (p) => {
+    this.on("deliver_report", async (p) => {
       const ticketId = String(p.ticketId);
       this.db.prepare("UPDATE ticket SET report_ts=?, updated_ts=? WHERE id=?").run(now(), now(), ticketId);
       this.emit("report.delivered", `ticket:${ticketId}`, p);
       const ticket = this.getTicket(ticketId);
-      if (ticket) this.onReport?.(ticket);
+      // onReport 抛错=effects 队列退避重试(中危#10):IM 报告不再丢——排期由退避承担,attempts 留痕。
+      if (ticket) await this.onReport?.(ticket, typeof p.assignmentId === "string" ? p.assignmentId : null);
     });
   }
 
@@ -455,31 +456,58 @@ export class Engine {
    * are re-queued so their side effects replay exactly once more.
    */
   recoverOnBoot(): number {
-    const revived = this.db.prepare("UPDATE effects SET status='pending', next_ts=? WHERE status='running'").run(now());
-    // 修复:external 票的崩溃恢复归 recoverExecLeases(租约过期回收/attempt++),本地重放绝不掺和——
-    // 否则外部执行体还在跑,daemon 又排 launch_worker=同一票双重执行。human 票本无派遣,一并排除。
-    const stale = typedAll<{ id: string; ticket_id: string }>(
-      this.db.prepare(`SELECT a.id, a.ticket_id FROM assignment a JOIN ticket t ON t.id = a.ticket_id
-        WHERE a.status IN ('running','pending') AND (t.exec_hint IS NULL OR t.exec_hint NOT IN ('external','human'))`),
-    );
-    // 自愈:旧库(含修复前的恢复记录)可能已给 external 派遣排过 launch_worker——见到即作废。
+    this.db.prepare("UPDATE effects SET status='pending', next_ts=? WHERE status='running'").run(now());
+    // 修复:external 票的崩溃恢复归 recoverExecLeases(租约过期回收/attempt++),本地重放绝不掺和。
+    // 自愈:旧库可能给 external 派遣排过 launch_worker——见到即作废。
     this.db.prepare(`UPDATE effects SET status='done', last_error='cancelled: external ticket' WHERE kind='launch_worker' AND status IN ('pending','running')
       AND json_extract(payload,'$.assignmentId') IN (SELECT a.id FROM assignment a JOIN ticket t ON t.id=a.ticket_id WHERE t.exec_hint='external')`).run();
+    return this.recoverLocalAssignments();
+  }
+
+  /** 会话目录热度:最新文件 mtime 在 60s 内=可能有孤儿 pi 还在写(中危#10)——冷却后再重派,避免双进程写同一 session。 */
+  private sessionHot(sessionDir: string | null): boolean {
+    if (!sessionDir) return false;
+    try {
+      let newest = 0;
+      for (const name of readdirSync(sessionDir)) {
+        const m = statSync(join(sessionDir, name)).mtimeMs;
+        if (m > newest) newest = m;
+      }
+      return newest > 0 && Date.now() - newest < 60_000;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 本地派遣恢复(boot 与 tick 共用,幂等):running 孤儿冷却后转 pending 重派;pending 缺 launch 补队。 */
+  recoverLocalAssignments(): number {
+    const stale = typedAll<{ id: string; ticket_id: string; status: string; session_dir: string | null }>(
+      this.db.prepare(`SELECT a.id, a.ticket_id, a.status, a.session_dir FROM assignment a JOIN ticket t ON t.id = a.ticket_id
+        WHERE a.status IN ('running','pending') AND (t.exec_hint IS NULL OR t.exec_hint NOT IN ('external','human'))`),
+    );
+    let n = 0;
     for (const a of stale) {
-      this.db.prepare("UPDATE assignment SET status='pending', error=COALESCE(error,'')||? WHERE id=?")
-        .run(" [recovered after restart]", a.id);
+      if (a.status === "running" && this.sessionHot(a.session_dir)) continue; // 孤儿还热:等冷却,下轮 tick 再来(不计回收)
+      n++; // 口径=本地滞留派遣数(与旧 recoverOnBoot 返回值一致)
       const due = typed<{ id: number }>(
         this.db.prepare(`SELECT id FROM effects WHERE kind='launch_worker' AND status IN ('pending','running') AND json_extract(payload,'$.assignmentId')=?`),
         a.id,
       );
+      if (a.status === "running") {
+        this.db.prepare("UPDATE assignment SET status='pending', error=COALESCE(error,'')||? WHERE id=?")
+          .run(" [recovered after restart]", a.id);
+      } else if (due) {
+        continue; // pending 且 launch 已在队:不重复动作(tick 幂等的关键)
+      }
       if (!due) this.addEffect("launch_worker", { assignmentId: a.id, ticketId: a.ticket_id });
       this.emit("assignment.recovered", `assignment:${a.id}`, {});
     }
-    return stale.length;
+    return n;
   }
 
   tick(): void {
     this.recoverExecLeases();
+    this.recoverLocalAssignments();
     this.recoverHumanTimeouts();
     const due = typedAll<EffectRow>(
       this.db.prepare("SELECT id,kind,payload,attempts FROM effects WHERE status='pending' AND next_ts<=? ORDER BY id LIMIT 8"),

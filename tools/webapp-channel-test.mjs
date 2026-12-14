@@ -114,10 +114,14 @@ assert(reply.text === "pong:hi", `SSE 收到路由回复:${reply.text}`);
 assert(chats.length === 1 && chats[0].session === "web:tab1" && chats[0].user === "webuser" && chats[0].channel === "web:tab1", `ingest 归属:${JSON.stringify(chats[0])}`);
 
 // ③ 任务报告经 notify 恰好一次回推同一通道
-channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "done", title: "跑个数", report: "结果是 42" });
+await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "done", title: "跑个数", report: "结果是 42" });
 const rep = await next("message");
 assert(rep.text.includes("[任务 tkt_9 done]") && rep.text.includes("结果是 42"), `报告帧:${rep.text}`);
-channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "done", title: "跑个数", report: "重复" });
+// 幂等键=(票,派遣)(中危#10):dry-run 重跑=新派遣=第二份报告必须照发
+await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "done", title: "跑个数", report: "重跑后的最终结果 43" }, "asg_2");
+const rerun = await next("message");
+assert(rerun.text.includes("重跑后的最终结果 43"), `重跑二次投递:${rerun.text}`);
+await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "done", title: "跑个数", report: "重复" });
 let leaked = false;
 try {
   await next("message", 400);

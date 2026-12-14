@@ -46,11 +46,11 @@ const mk = (channel, pub) => {
   engine.db.prepare("UPDATE ticket SET report='TOP-SECRET-REPORT', stage='ready' WHERE id=?").run(r.ticketId);
   return engine.getTicket(r.ticketId);
 };
-mgr.notify(mk("qqbot:group:g1", false));
+await mgr.notify(mk("qqbot:group:g1", false));
 ok(sent.length === 1 && !sent[0].text.includes("TOP-SECRET-REPORT") && sent[0].text.includes("完整报告见面板"), "群票(owner 可见域)群内只发状态摘要");
-mgr.notify(mk("qqbot:group:g2", true));
+await mgr.notify(mk("qqbot:group:g2", true));
 ok(sent[1].text.includes("TOP-SECRET-REPORT"), "显式 public 群票发全文");
-mgr.notify(mk("qqbot:c2c:u9", false));
+await mgr.notify(mk("qqbot:c2c:u9", false));
 ok(sent[2].text.includes("TOP-SECRET-REPORT"), "私聊票全文照发");
 
 // ---- 3) buildState scope:chat 主体只见本人 ----

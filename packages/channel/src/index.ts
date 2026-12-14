@@ -43,14 +43,14 @@ export class ChannelManager implements ChannelBus {
 
   constructor(opts: { baseUrl: string; db: DatabaseSync; token?: string }) {
     this.baseUrl = opts.baseUrl;
-    this.token = opts.token;
     this.db = opts.db;
-    // im_notify v2(issue#9 P3):sent_ts NULL=在途占位、claim_ts=占位时刻;旧版(sent_ts NOT NULL)整表重建——声明式缓存,最多多发一条,可接受。
+    this.token = opts.token;
+    // im_notify v3(中危#10):PK=(ticket_id,assignment_id)——dry-run 重跑=新派遣=第二份报告照发;同派遣重试不重发。
     try {
       const cols = this.db.prepare("PRAGMA table_info(im_notify)").all() as { name: string }[];
-      if (cols.length && !cols.some((c) => c.name === "claim_ts")) this.db.exec("DROP TABLE im_notify");
+      if (cols.length && !cols.some((c) => c.name === "assignment_id")) this.db.exec("DROP TABLE im_notify");
     } catch { /* 表不存在 */ }
-    this.db.exec(`CREATE TABLE IF NOT EXISTS im_notify(ticket_id TEXT PRIMARY KEY, sent_ts TEXT, claim_ts TEXT)`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS im_notify(ticket_id TEXT NOT NULL, assignment_id TEXT NOT NULL, sent_ts TEXT, claim_ts TEXT, PRIMARY KEY(ticket_id, assignment_id))`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS tool_history(assignment_id TEXT NOT NULL, seq INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER, ts TEXT NOT NULL)`);
   }
 
@@ -85,7 +85,7 @@ export class ChannelManager implements ChannelBus {
    * failed sends release the claim so a later event retries. 有 sendCard 发卡,否则纯文本零回归。
    * §33.5 输出侧隔离:群(kind=group)且非 public 票只发一句状态摘要,全文留在面板。
    */
-  notify(ticket: TicketRow): void {
+  async notify(ticket: TicketRow, assignmentId = "-"): Promise<void> {
     const sep = ticket.channel.indexOf(":");
     if (sep <= 0) return;
     const adapterName = ticket.channel.slice(0, sep);
@@ -97,34 +97,34 @@ export class ChannelManager implements ChannelBus {
     const text = redacted
       ? `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`
       : `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title}\n${ticket.report ?? ""}`.trim();
-    const nowIso = new Date().toISOString();
+    // 幂等=每(票,派遣)一次:同派遣重试不重发;sent_ts NULL=上次失败,交由 effects 退避重试节奏再试。
     const claim = this.db
-      .prepare("INSERT OR IGNORE INTO im_notify(ticket_id,sent_ts,claim_ts) VALUES(?,NULL,?)")
-      .run(ticket.id, nowIso);
+      .prepare("INSERT OR IGNORE INTO im_notify(ticket_id,assignment_id,sent_ts,claim_ts) VALUES(?,?,NULL,?)")
+      .run(ticket.id, assignmentId, new Date().toISOString());
     if (Number(claim.changes) === 0) {
-      const row = this.db.prepare("SELECT sent_ts, claim_ts FROM im_notify WHERE ticket_id=?").get(ticket.id) as { sent_ts: string | null; claim_ts: string | null } | undefined;
+      const row = this.db.prepare("SELECT sent_ts FROM im_notify WHERE ticket_id=? AND assignment_id=?").get(ticket.id, assignmentId) as { sent_ts: string | null } | undefined;
       if (row?.sent_ts) return; // 已送达
-      if (!row?.claim_ts || Date.now() - Date.parse(row.claim_ts) <= 120_000) return; // 在途,别抢
-      this.db.prepare("UPDATE im_notify SET claim_ts=? WHERE ticket_id=?").run(nowIso, ticket.id);
     }
     const confirm = (): void => {
-      this.db.prepare("UPDATE im_notify SET sent_ts=? WHERE ticket_id=?").run(new Date().toISOString(), ticket.id);
+      this.db.prepare("UPDATE im_notify SET sent_ts=? WHERE ticket_id=? AND assignment_id=?").run(new Date().toISOString(), ticket.id, assignmentId);
     };
-    const release = (e: unknown): void => {
-      console.error(`channel ${adapterName} notify:`, e);
-      this.db.prepare("DELETE FROM im_notify WHERE ticket_id=?").run(ticket.id); // release for a later retry
-    };
-    if (adapter.sendCard) {
-      const card = this.cardOf(ticket);
-      if (redacted) {
-        // 群隔离(中危#10):progressLines 带 stage note(错误全文/人批问题)、toolTrace 带工具名——整卡降级单行摘要。
-        card.body = `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`;
-        card.progressLines = [];
-        card.toolTrace = [];
+    try {
+      if (adapter.sendCard) {
+        const card = this.cardOf(ticket);
+        if (redacted) {
+          // 群隔离(中危#10):progressLines 带 stage note(错误全文/人批问题)、toolTrace 带工具名——整卡降级单行摘要。
+          card.body = `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`;
+          card.progressLines = [];
+          card.toolTrace = [];
+        }
+        await adapter.sendCard(target, card);
+      } else {
+        await adapter.send(target, text);
       }
-      void adapter.sendCard(target, card).then(confirm).catch(release);
-    } else {
-      void adapter.send(target, text).then(confirm).catch(release);
+      confirm();
+    } catch (e) {
+      this.db.prepare("DELETE FROM im_notify WHERE ticket_id=? AND assignment_id=?").run(ticket.id, assignmentId); // release
+      throw e; // 抛给 effects 队列:退避重试(中危#10)——终态票报告不再永久丢失
     }
   }
 

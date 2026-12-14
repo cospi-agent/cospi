@@ -517,9 +517,9 @@ async function cmdStart(): Promise<void> {
   setInterval(sweepAssets, 86_400_000).unref();
   const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels, execs, http: extHttp });
 
-  engine.onReport = (t) => {
+  engine.onReport = async (t, assignmentId) => {
     printReport(t);
-    channels.notify(t);
+    await channels.notify(t, assignmentId ?? undefined); // 抛错=effects 退避重试(中危#10)
   };
   engine.on("launch_worker", async (p) => {
     const assignment = engine.getAssignment(String(p.assignmentId));
