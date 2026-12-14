@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { chmodSync, existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -28,6 +28,30 @@ function gwFilePort(): number | null {
   return existsSync(gwPath) ? readGwPort() : null;
 }
 
+/** 技能清单段(内核 v8):stateDir/skills 的 name+description 起步即见,按需 read 全文;与 pi <available_skills> 互为保险。 */
+function skillsInventory(): string {
+  const dir = join(stateDir, "skills");
+  const lines: string[] = [];
+  try {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const file = e.isDirectory() ? join(dir, e.name, "SKILL.md") : e.name.endsWith(".md") ? join(dir, e.name) : null;
+      if (!file) continue;
+      let head: string;
+      try {
+        head = readFileSync(file, "utf8").slice(0, 2000);
+      } catch {
+        continue;
+      }
+      const pick = (k: string): string => head.match(new RegExp(`^${k}:\\s*(.+)$`, "m"))?.[1]?.replace(/^["']|["']$/g, "").trim() ?? "";
+      const name = pick("name") || (e.isDirectory() ? e.name : e.name.replace(/\.md$/, ""));
+      const desc = pick("description");
+      lines.push(`- ${name}${desc ? `: ${desc}` : ""}（读 ${file}）`);
+    }
+  } catch { /* 无技能目录 */ }
+  if (!lines.length) return "";
+  return `\n\n【可用技能(任务匹配先 read 其 SKILL.md 全文再动手;工具调用用绝对路径)】\n${lines.join("\n")}`;
+}
+
 function workerPrompt(brief: string, ticketId: string, kind?: string | null, dryrun?: string | null, plan?: string | null): string {
   let base = `You are a cospi worker for ticket ${ticketId}.
 
@@ -35,6 +59,7 @@ Task:
 ${brief}
 
 Complete the task autonomously in the current directory. When done, reply with a final report: what was done, which files changed, how you verified it.`;
+  base += skillsInventory();
   if (dryrun === "plan") {
     // M18 不可逆档 dry-run(§46):报告即清单——先清单后人批,批了才准动。
     base += `

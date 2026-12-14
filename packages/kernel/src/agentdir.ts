@@ -8,11 +8,12 @@ import { join } from "node:path";
  */
 export function materializeAgentDir(stateDir: string, gwPort: number, aliases: string[], apiKey: string): string {
   const dir = join(stateDir, "pi-agent");
-  writeAgentDir(dir, "127.0.0.1", gwPort, aliases, apiKey);
-  // skills→worker 消费链(内核 v8):pi 原生扫 <agentDir>/skills(system prompt 只注名+描述,按需 read)——
-  // 软链到 magpie 分发面 stateDir/skills,分发改写实时生效零拷贝零 prompt 账单;L1 VM 不跟随软链,启用前需挂载/复制。
   const skillsSrc = join(stateDir, "skills");
-  if (existsSync(skillsSrc)) {
+  const hasSkills = existsSync(skillsSrc);
+  writeAgentDir(dir, "127.0.0.1", gwPort, aliases, apiKey, hasSkills ? skillsSrc : undefined);
+  // skills→worker 消费链(内核 v8,真机制):pi 的 loadSkills 只吃 settings.skills 显式路径(includeDefaults=false,
+  // 默认目录根本不扫)——settings.json 已注入;软链留作工具层兜底(工作区里也摸得到 skills/)。
+  if (hasSkills) {
     const link = join(dir, "skills");
     try { rmSync(link, { recursive: true, force: true }); } catch { /* 无旧链 */ }
     symlinkSync(skillsSrc, link, "dir");
@@ -21,7 +22,7 @@ export function materializeAgentDir(stateDir: string, gwPort: number, aliases: s
 }
 
 /** Writes agent dir files for the given gateway host (127.0.0.1 host workers, 10.0.2.101 sandbox VMs). */
-export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, aliases: string[], apiKey: string): void {
+export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, aliases: string[], apiKey: string, skillsDir?: string): void {
   mkdirSync(dir, { recursive: true });
   const models = {
     $schema: "https://pi.dev/schemas/models.schema.json",
@@ -47,6 +48,8 @@ export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, 
   const settings = {
     defaultProvider: "cospi",
     defaultModel: aliases.includes("worker") ? "worker" : (aliases[0] ?? "worker"),
+    // settings.skills 显式列技能目录(pi settings-schema: skills: string[])——worker 起步即进 <available_skills>。
+    ...(skillsDir ? { skills: [skillsDir] } : {}),
   };
   writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2));
 }
