@@ -169,15 +169,15 @@ importers:
       '@cospi/ext':
         specifier: workspace:*
         version: link:packages/ext
+      '@cospi/magpie-plugin':
+        specifier: workspace:*
+        version: link:packages/magpie-plugin
       '@larksuiteoapi/node-sdk':
         specifier: ^1.50.0
         version: 1.77.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
-      magpie-plugin:
-        specifier: workspace:*
-        version: link:packages/magpie-plugin
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
