@@ -315,6 +315,27 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
     sendJson(res, r.ok ? 200 : 400, r);
     return true;
   }
+  if (req.method === "POST" && url.pathname === "/v1/admin/wiki-acl") {
+    // CLI wiki --acl 的单写者入口(issue#9 P1):CLI 不再直写 SQLite。
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const target = String(raw.target ?? "");
+    const slash = target.indexOf("/");
+    const aclRaw = raw.acl;
+    const acl = aclRaw === "public" ? ("public" as const) : Array.isArray(aclRaw) ? aclRaw.map(String).filter(Boolean) : [];
+    if (slash <= 0 || (acl !== "public" && !acl.length)) {
+      sendJson(res, 400, { error: "target 需为 <repo>/<path.md>,acl 需为 public 或非空名单" });
+      return true;
+    }
+    engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
+    sendJson(res, 200, { ok: true, target, acl });
+    return true;
+  }
   if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
     const stage = url.searchParams.get("stage") ?? undefined;
     const tp = principalOf(req);
@@ -648,7 +669,7 @@ async function cmdTrigger(args: string[], flags: Record<string, string>): Promis
 
 async function cmdWiki(query: string, flags: Record<string, string>): Promise<void> {
   if (flags.acl !== undefined) {
-    // 页级 ACL 直改(engine 本地写,daemon 检索即时生效):--acl repo/path alice,bob | --acl repo/path public
+    // 页级 ACL(issue#9 P1 单写者):daemon 在跑走 HTTP;不可达才离线直写(此时库无其他写者,语义安全)。
     const target = flags.acl;
     const slash = target.indexOf("/");
     const persons = query.trim();
@@ -657,16 +678,34 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
       process.exitCode = 1;
       return;
     }
-    const engine = new Engine(stateDir);
+    const acl = persons === "public" ? ("public" as const) : persons.split(",").map((s) => s.trim()).filter(Boolean);
+    if (acl !== "public" && !acl.length) {
+      console.error("person 列表为空");
+      process.exitCode = 1;
+      return;
+    }
+    const port = gwFilePort() ?? readGwPort();
+    const token = cliToken();
     try {
-      const acl = persons === "public" ? ("public" as const) : persons.split(",").map((s) => s.trim()).filter(Boolean);
-      if (acl !== "public" && !acl.length) {
-        console.error("person 列表为空");
-        process.exitCode = 1;
+      const r = await fetch(`http://127.0.0.1:${port}/v1/admin/wiki-acl`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ target, acl }),
+      });
+      if (r.ok) {
+        console.log(`acl ${target} → ${acl === "public" ? "public" : acl.join(",")} (via daemon)`);
         return;
       }
+      console.error(`daemon 拒绝: ${await r.text()}`);
+      process.exitCode = 1;
+      return;
+    } catch {
+      // daemon 不可达 → 离线直写
+    }
+    const engine = new Engine(stateDir);
+    try {
       engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
-      console.log(`acl ${target} → ${acl === "public" ? "public" : acl.join(",")}`);
+      console.log(`acl ${target} → ${acl === "public" ? "public" : acl.join(",")} (offline)`);
     } finally {
       engine.db.close();
     }
