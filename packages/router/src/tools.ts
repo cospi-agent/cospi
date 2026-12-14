@@ -108,7 +108,7 @@ export function createRouterTools(
     inputSchema: z.object({
       query: z.string().describe("Keywords (Chinese or English); multi-word = AND"),
       repo: z.string().optional().describe("Optional repo/source name filter"),
-      source: z.string().optional().describe("Filter by source label (e.g. 'deepwiki', 'feishu'); omit for fused results"),
+      source: z.string().optional().describe("Filter by source label (e.g. 'feishu', 'workspace'); omit for fused results"),
     }),
     execute: async ({ query, repo, source }) => {
       // 检索期隔离(§33.5):principal 的 person 进谓词,未认人主体只见 public;source 过滤不按源分裂工具面(§45)。

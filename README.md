@@ -78,7 +78,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] MCP 门面：stdio 四工具（submit_task/task_status/wiki_search/usage_query），magpie 等任意 MCP 客户端直配
 
 **检索与知识**
-- [x] wiki 检索：wiki/ 产物 FTS5（生成侧 deepwiki 为可选插件（不随包））（中文子串可查）+ Router 盘点注入（零 token 直答）
+- [x] wiki 检索：wiki/ 产物 FTS5（中文子串可查；生成侧待插件）+ Router 盘点注入（零 token 直答）
 - [x] 外部知识源：飞书/Notion 等经 MCP 复用接入，同一索引（source+acl 两维）、增量游标、权限变更感知、检索统一 `wiki_search(query, source?)`
 - [x] 多 agent 代码协调：托管仓库 worktree（`cospi/<ticket>` 分支）、git stack / GitButler 集成
 

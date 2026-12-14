@@ -30,7 +30,7 @@ cospi doctor
 
 **预期**：`wiki_search` 返回命中（带 `repo/path/source`）；`submit_task` 返回 `ticket_id`；`usage_query` 只见你自己的账（chat scope）。
 
-**排查**：401 → token 没透传；工具名对不上 → 服务端是四工具窄门（`submit_task/task_status/wiki_search/usage_query`）；`wiki_search` 空 → 还没同步过 wiki（跑 `cospi wiki` 或等 deepwiki cron）。
+**排查**：401 → token 没透传；工具名对不上 → 服务端是四工具窄门（`submit_task/task_status/wiki_search/usage_query`）；`wiki_search` 空 → 还没同步过 wiki（跑 `cospi wiki`（生成侧待插件））。
 
 ## 3. 知识源（飞书/Notion，MCP 复用）
 

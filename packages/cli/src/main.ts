@@ -907,7 +907,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
   }
   const hits = body.hits ?? [];
   if (hits.length === 0) {
-    console.log("(无命中——wiki 目录为空或关键词不匹配;生成侧 deepwiki 为可选扩展,不随包:源 plugins/deepwiki.ts,plugins.json 启用或 cospi plugin install 装)");
+    console.log("(无命中——wiki 目录为空或关键词不匹配;生成侧暂缺——后续可装插件提供)");
     return;
   }
   for (const h of hits) {

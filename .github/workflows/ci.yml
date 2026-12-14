@@ -23,8 +23,6 @@ jobs:
         run: node tools/mcp-smoke-test.mjs
       - name: repofs git-only loopback (worktree/stack/conflict)
         run: node tools/repofs-test.mjs
-      - name: deepwiki sha-gate (skip dispatch when HEAD unchanged)
-        run: node tools/deepwiki-gate-test.mjs
       - name: auth gate (COSPI_TOKEN bearer/cookie surface)
         run: node tools/auth-test.mjs
       - name: ext v2 permissions/DI/exec (in-process + stub CF runner)

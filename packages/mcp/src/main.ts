@@ -128,7 +128,7 @@ server.registerTool(
     inputSchema: {
       query: z.string().describe("Keywords (Chinese or English); multi-word = AND"),
       repo: z.string().optional().describe("Optional repo/source name filter"),
-      source: z.string().optional().describe("Filter by source label (e.g. 'deepwiki', 'feishu'); omit for fused results"),
+      source: z.string().optional().describe("Filter by source label (e.g. 'feishu', 'workspace'); omit for fused results"),
     },
   },
   async ({ query, repo, source }) => {

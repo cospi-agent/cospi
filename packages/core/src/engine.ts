@@ -161,7 +161,7 @@ export class Engine {
   db: Db;
   stateDir: string;
   workersDir: string;
-  /** Search index over deepwiki output (<stateDir>/wiki); lazily re-syncs on every query. */
+  /** Search index over wiki/ output (<stateDir>/wiki); lazily re-syncs on every query. */
   wiki: WikiIndex;
   /** Presentation hook: called when a report lands (daemon console/SSE in M3). */
   onReport: ((ticket: TicketRow, assignmentId: string | null) => void | Promise<void>) | undefined;

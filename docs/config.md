@@ -60,7 +60,6 @@
 ]
 ```
 
-- 可选插件（不随包默认拷贝）：`deepwiki`（cron+git 拼装，源 plugins/deepwiki.ts）
 - 内置插件：`webapp`（面板渠道）、`console`、`feishu`、`qqbot`、`cfworker`（远程算力）、`archive`（审计归档）、`@cospi/magpie-plugin`（资源分发，独立发包）、`github-sync`（issue 双向）、`knowledge-sync`（知识源）。
 - 生效：启动时装载（`enabled=false` 即卸）；装载失败只影响该插件。完整样例 `docs/extensions.example.json`；**自己写插件见 [插件开发指南](./plugin-dev)**。
 

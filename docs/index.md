@@ -20,7 +20,7 @@
 | **排障链 P0** | `decideNext` 宿主纯函数判四停止条件（预算≥顶/收口/置信转人），台账权威计数不信模型自报；票级硬顶网关预检 429；证据链铁律（无 evidence 的 claim 写库处机械降级）；人回合候选反问/回执/超时 assumed | CLI `triage decide\|report\|ask\|reply`、面板候选按钮 |
 | **身份基座** | identity↔person 多对一 + 一次性认领码 + 解绑留痕；OAuth2 纯资源服务器（HS256/RS256 验签，未认人降权可对话无委托人）；渠道契约 `resolveSender/resolveTarget`（翻译归插件、映射归中心）；票面 `person`；**隔离面**：wiki ACL 检索期过滤、群票默认只发摘要、panel/audit/wiki/票路由按 principal 收窄 | CLI `identity`/`wiki --acl`、`oauth.example.json` |
 | **多 agent 代码协调** | `repo add` 托管仓库 → 绑仓工单自动 `cospi/<ticket>` worktree（session/.agentdir 永不入库）；集成双通道：git-only stack 或 GitButler `but merge` 逐条 land | CLI `repo`/`integrate [--but] [--push]` |
-| **托管仓库 + wiki** | deepwiki 插件 = cron + git 原语拼出：定期 clone/pull → wiki 生成派单 → FTS5 检索（`wiki_search`），**Router 盘点注入**（"有哪些项目"零 token 零工具直答） | CLI `wiki`、面板 wiki 页、`wiki_search` 工具 |
+| **托管仓库 + wiki** | repo 管理 + wiki/ 入库 FTS5 检索（`wiki_search`），**Router 盘点注入**；生成侧待插件（"有哪些项目"零 token 零工具直答） | CLI `wiki`、面板 wiki 页、`wiki_search` 工具 |
 | **会话版本管理** | agent-git 归档插件：worker 会话 JSONL 树按工单入归档仓 | `plugins/archive.ts` |
 | **控制面** | 内置面板：任务流转/stage 耗时/token 台账/工单详情回放/wiki 目录/聊天；崩溃恢复状态 `recovered N` | `http://127.0.0.1:3470` |
 | **MCP 门面** | stdio MCP 服务器（submit_task/task_status/wiki_search/usage_query 四工具纯翻译层，受控插件），magpie 等任何 MCP 客户端直配 | `docs/mcp.example.json` |
@@ -38,7 +38,7 @@
 | **外部数据源** | 外部源落同一索引（source+acl 两维，磁盘清扫不误删外部行）；MCP 复用硬规则（stdio client+delta 契约）；identity 映射归中心未映射 fail-closed；增量游标+delta 删除+权限变更重写 acl；检索统一 `wiki_search(query, source?)` | `plugins/knowledge-sync.ts`、`tools/knowledge-test.mjs` |
 | **开发助手** | 破坏性四档（readonly/artifact/reversible/irreversible）；不可逆档 dry-run 两阶段+人批（**审批超时 fail-closed 按拒绝**）；review 换执行体硬闸（同 alias 拒）；`create_approval` 窄接口宿主校验 | `tools/devassist-test.mjs`、`approval-templates.json` 模式 |
 | **自我进化** | 不可自改清单硬拦（fail-closed）；重放对照纯函数（完成不回退底线）+better 率/误判率批统计；候选=同类第 n 次提名走 trigger 全链；隔离分支单条 revertable commit+人工合并+精确回滚；衰减/上限治理 | `packages/core/src/selfdev.ts`、`tools/selfdev-test.mjs` |
-| **工程质量** | CI 双 job：typecheck + 29 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/selfdev/plugin/otlp/assets/skill-wiring/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
+| **工程质量** | CI 双 job：typecheck + 28 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/selfdev/plugin/otlp/assets/skill-wiring/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
 
 ## 未做（明示）
 
@@ -57,7 +57,7 @@ Worker   pi agent 会话 × L0 宿主 / L1 quicksand VM      Cloudflare Worker(C
    │ 产物/报告(恰好一次)                      │
 核心环   工单状态机 · 并发 slot · 崩溃恢复 · stage 耗时 · 五维台账
 仓库面   repos/<name> 全量 clone · worktrees/<repo>/<ticket> · cospi/<ticket> 分支
-        integrate: git stack / GitButler but merge     deepwiki 插件: cron+git 拼装
+        integrate: git stack / GitButler but merge     wiki 生成:待插件(cron+git 拼装点)
 ```
 
 ## 进度

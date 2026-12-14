@@ -53,7 +53,7 @@ function countOcc(hay: string, needle: string): number {
 }
 
 /**
- * Search index over deepwiki output (.md files under <stateDir>/wiki/<repo>/).
+ * Search index over wiki/ output (.md files under <stateDir>/wiki/<repo>/).
  * FTS5 trigram tokenizer → 中文子串可查;1-2 字短词走 LIKE 退路(语料小,代价可忽略)。
  * 增量:每次查询前 stat 扫描,只有 mtime/size 变化的文件才重读重索引——无需 cron,插件写完即搜得到。
  */

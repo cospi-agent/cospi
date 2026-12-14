@@ -173,7 +173,6 @@
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
 | Extension Host v2 | 权限显式声明、依赖拓扑、崩溃隔离、原语 submit/cron/channel/http/exec/state/log | `plugin-v2-test.mjs` |
-| deepwiki 链（可选插件） | cron 拉托管仓库 → sha 门（无新 commit 不重生成）→ FTS 三元组检索 → Router 盘点直答 | `deepwiki-gate-test.mjs` |
 | agent-git 会话归档 | 会话树增量导出 git commit 归档仓 | 装载面 + 活体 |
 | repofs 虚拟分支 | GitButler 同构 headless 集成面 | `repofs-test.mjs` |
 | 面板 | 任务流转/用量汇总/wiki 检索/SSE 实时事件/token 弹层/预算水位/成本趋势/阶段瀑布/审计包导出 | 浏览器实测 |

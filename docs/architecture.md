@@ -76,13 +76,13 @@
   <path class="a" d="M708,402 H736"/>
 
   <!-- Extension host -->
-  <text x="40" y="476" class="t">④ Extension Host v2（DSH 同构：deepwiki 即 primitives 拼装）</text>
+  <text x="40" y="476" class="t">④ Extension Host v2（DSH 同构：插件即 primitives 拼装）</text>
   <rect x="40" y="486" width="1040" height="88" class="box"/>
   <text x="54" y="508" class="s" font-weight="600">原语：submit · trigger（过滤队列入队）· cron（持久排期）· channel · http（插件自有路由/webhook）· exec provider · state · log　｜　权限显式声明 + 依赖拓扑加载 + 周期隔离</text>
   <rect x="54"  y="522" width="130" height="36" class="box"/><text x="66"  y="544" class="s">qqbot</text>
   <rect x="196" y="522" width="130" height="36" class="box"/><text x="208" y="544" class="s">feishu</text>
   <rect x="338" y="522" width="130" height="36" class="box"/><text x="350" y="544" class="s">webapp 渠道</text>
-  <rect x="480" y="522" width="130" height="36" class="box"/><text x="492" y="544" class="s">deepwiki 插件（可选；cron×git×生成）</text>
+  <rect x="480" y="522" width="130" height="36" class="box"/><text x="492" y="544" class="s">生成插件位（可选，待补）</text>
   <rect x="622" y="522" width="130" height="36" class="box"/><text x="634" y="544" class="s">archive（agent-git）</text>
   <rect x="764" y="522" width="130" height="36" class="box"/><text x="776" y="544" class="s">cfworker（L2 provider）</text>
   <rect x="906" y="522" width="150" height="36" class="box"/><text x="918" y="544" class="s">console · 自定义…</text> 
@@ -90,7 +90,7 @@
   <!-- 自动化资产 -->
   <text x="40" y="606" class="t">⑤ 自动化资产层（全部由 ②③④ 原语拼出）</text>
   <rect x="40" y="616" width="500" height="64" class="box"/>
-  <text x="54" y="638" class="s" font-weight="600">托管仓库 → cron git 更新 → deepwiki 生成（sha 门：无新 commit 不烧 token）</text>
+  <text x="54" y="638" class="s" font-weight="600">托管仓库 → cron git 更新 → 生成插件（sha 门：无新 commit 不烧 token）</text>
   <text x="54" y="656" class="s">→ FTS 三元组/vec 检索 → Router wiki_search/盘点 ——「哪个项目做过 X」直答</text>
   <rect x="560" y="616" width="256" height="64" class="box"/>
   <text x="574" y="638" class="s" font-weight="600">会话版本管理（agent-git）</text>
@@ -115,7 +115,6 @@
 | L0/L1/L2 三档算力 | `packages/kernel`（qemu+9p）、`cf/runner`、`plugins/cfworker.ts` | `cf-runner-test.mjs`、L1 压测（DESIGN §25） |
 | ModelGW + ledger | `packages/modelgw` | `auth-test.mjs` + 核心环断言 |
 | Extension Host v2 | `packages/ext` | `plugin-v2-test.mjs`（含权限闸/依赖环/异步 exec） |
-| deepwiki 链 | `plugins/deepwiki.ts`（可选插件，不随包） + `packages/kernel` wiki 检索 | `deepwiki-gate-test.mjs` |
 | agent-git 归档 | `plugins/archive.ts` | `plugin-v2-test.mjs` 装载面 |
 | repofs 虚拟分支 | `packages/repofs` | `repofs-test.mjs` |
 | MCP 门面 | `packages/mcp` | `mcp-smoke-test.mjs` |

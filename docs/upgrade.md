@@ -20,7 +20,7 @@ state/
 ├── otlp.json            # OTLP 出库配置（可选；otlp.cursor.json=出库游标，随迁移走）
 ├── skills/              # 技能文件（magpie 分发/自进化写入）
 ├── plugins/             # 用户插件（本地/市场安装，随 state 迁移）
-├── wiki/                # deepwiki 产出（文件行）
+├── wiki/                # wiki 文件行（生成侧待插件）
 ├── workers/<ticket>/    # 每票工作目录 + session JSONL（超期自动回收）
 └── magpie/              # magpie 分发的应用状态（providers/mcp/applied）
 ```
