@@ -1,20 +1,20 @@
-# magpie-plugin
+# @cospi/magpie-plugin
 
 cospi 插件：**magpie 资源分发**——magpie 把资源 bundle（providers / skills / MCP 配置）放进 drop 目录，本插件按 version 变更施加到 cospi。职责分界：magpie 管「有哪些资源」，cospi 管「谁能用」。
 
-独立发包：`npm i magpie-plugin`（零运行时依赖，TypeScript 直跑，Node ≥ 23.6）。
+独立发包：`npm i @cospi/magpie-plugin`（零运行时依赖，TypeScript 直跑，Node ≥ 23.6）。
 
 ## 安装与注册
 
 ```bash
-npm i magpie-plugin        # 或 pnpm add magpie-plugin
+npm i @cospi/magpie-plugin   # 或 pnpm add @cospi/magpie-plugin
 ```
 
 `<stateDir>/extensions.json` 加一条：
 
 ```json
 {
-  "module": "magpie-plugin",
+  "module": "@cospi/magpie-plugin",
   "name": "magpie-plugin",
   "enabled": true,
   "permissions": ["cron"],
@@ -56,4 +56,4 @@ npm i magpie-plugin        # 或 pnpm add magpie-plugin
 
 ## License
 
-UNLICENSED（随 cospi 项目）。
+MIT — 见 cospi 仓库 LICENSE。

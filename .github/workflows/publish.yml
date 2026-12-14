@@ -1,6 +1,6 @@
 name: publish
 
-# 发包(magpie-plugin):推 v* 标签或手动触发;版本已在 npm 则幂等跳过。
+# 发包(magpie-plugin):推 v* 标签或手动触发;版本已在 npm 则幂等跳过。旧无前缀名 magpie-plugin 每次顺手弃用(指向新名)。
 # 前置:仓库 Settings → Secrets 配 NPM_TOKEN(automation 权限);版本号在 packages/<pkg>/package.json 手工递增。
 on:
   push:
@@ -46,5 +46,10 @@ jobs:
           else
             npm publish --provenance --access public
           fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
+      - name: deprecate old unscoped name
+        continue-on-error: true
+        run: npm deprecate magpie-plugin "renamed to @cospi/magpie-plugin" --registry https://registry.npmjs.org || true
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
