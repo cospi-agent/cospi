@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import type { IncomingMessage } from "node:http";
-import type { ExtApi } from "../packages/ext/src/index.ts";
+import type { ExtApi } from "@cospi/ext";
 
 /**
  * GitHub issue 双向同步(§43 / 设计单 04)。

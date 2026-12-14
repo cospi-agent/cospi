@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ExtApi } from "../packages/ext/src/index.ts";
+import type { ExtApi } from "@cospi/ext";
 
 /**
  * magpie 资源分发(§43 / 设计单 04):magpie 管"有哪些资源",cospi 管"谁能用"。

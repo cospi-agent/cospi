@@ -1,7 +1,7 @@
 [
   {
     "_说明": "复制为 <stateDir>/extensions.json。module 相对仓库根;enabled=false 时不加载。v2 声明:permissions=能力白名单(缺省=submit/cron/channel,v1 兼容)、requires=依赖插件名(拓扑装载,依赖方 provides 注入 api.deps)。",
-    "module": "extensions/deepwiki.ts",
+    "module": "@cospi/deepwiki",
     "name": "deepwiki",
     "enabled": false,
     "permissions": [
@@ -21,7 +21,7 @@
   },
   {
     "_说明": "agent-git 会话归档:审计流(ticket/对话/事件/用量/会话树)增量导出 + git 提交;remote_url 可选推送。",
-    "module": "extensions/archive.ts",
+    "module": "@cospi/archive",
     "name": "archive",
     "enabled": false,
     "permissions": [
@@ -34,7 +34,7 @@
   },
   {
     "_说明": "console 渠道:出站报告打 daemon stdout(验证用,无入站)。渠道即插件——适配器不再进内核。",
-    "module": "extensions/console.ts",
+    "module": "@cospi/console",
     "name": "console",
     "enabled": false,
     "permissions": [
@@ -43,7 +43,7 @@
   },
   {
     "_说明": "飞书渠道(WebSocket 长连接,无需公网回调)。应用后台:事件订阅=长连接,订阅 im.message.receive_v1,开 im:message + im:message:send_as_bot。users 为 open_id→审计用户名映射。",
-    "module": "extensions/feishu.ts",
+    "module": "@cospi/feishu",
     "name": "feishu",
     "enabled": false,
     "permissions": [
@@ -60,7 +60,7 @@
   },
   {
     "_说明": "QQ 机器人渠道(OpenAPI v2 私聊+群@,网关 WebSocket)。QQ 开放平台建机器人拿 app_id/app_secret;sandbox=true 走沙箱域名;api_base/ws_url/token_url 可指本地 mock(CI 协议测试)。users 为 user_openid→审计用户名映射。",
-    "module": "extensions/qqbot.ts",
+    "module": "@cospi/qqbot",
     "name": "qqbot",
     "enabled": false,
     "permissions": [
@@ -78,7 +78,7 @@
   },
   {
     "_说明": "worker 型算力插件:把 cf/runner(Cloudflare Code Mode)经 api.exec 注册成远程算力,Router 出现 remote_exec 工具(便宜计算不派 worker)。base=runner 地址,token=RUNNER_TOKEN。",
-    "module": "extensions/cfworker.ts",
+    "module": "@cospi/cfworker",
     "name": "cfworker",
     "enabled": false,
     "permissions": [
@@ -93,7 +93,7 @@
   },
   {
     "_说明": "默认 webapp 渠道:控制页即渠道(api.channel 'web'+api.http 两条路由)。页面 EventSource+inbound 走标准渠道面,插件禁用时页面自动回退 /v1/chat 直连。",
-    "module": "extensions/webapp.ts",
+    "module": "@cospi/webapp",
     "name": "webapp",
     "enabled": false,
     "permissions": [
@@ -106,7 +106,7 @@
   },
   {
     "_说明": "magpie 资源分发:magpie 把 bundle(bundle.json+skills 文件)放进 drop_dir,本插件按 version 变更施加——providers 按 tier 整档写(personal=走 magpie,enterprise=走公司网关,只差配置零代码分支)、skills 复制进 skills 目录(断硬链,cospi 独占写)、mcp 配置合并非覆盖。magpie 管有哪些资源,cospi 管谁能用。",
-    "module": "extensions/magpie-sync.ts",
+    "module": "@cospi/magpie-sync",
     "name": "magpie-sync",
     "enabled": false,
     "permissions": [
@@ -120,7 +120,7 @@
   },
   {
     "_说明": "GitHub issue 双向同步:webhook 入站(/v1/ext/github-sync/webhook;HMAC 校验 X-Hub-Signature-256)——带 dispatch_label 的 issue 建票(origin=github:owner/repo#N,双来源归并),bot 自发事件吞掉(防回声),外部 close 只落未开工票(执行中内部为准);出站 stage.changed→幂等评论回写(once 键,重试不重复)。GitHub 后台 webhook payload_url 指 daemon。",
-    "module": "extensions/github-sync.ts",
+    "module": "@cospi/github-sync",
     "name": "github-sync",
     "enabled": false,
     "permissions": [
@@ -139,7 +139,7 @@
   },
   {
     "_说明": "外部知识源同步:优先复用现成 MCP server(cospi 作 MCP client,stdio JSON-RPC)。delta 契约:{docs:[{id,title,body,updated_at,public/persons/readers}],deleted?,next_cursor?};docs 落同一 wiki 索引(source+acl 两维),readers 经 identity 映射 person(未映射 fail-closed 丢弃),权限变更=源重发即重写 acl,游标持久化。检索统一 wiki_search(query, source?)。",
-    "module": "extensions/knowledge-sync.ts",
+    "module": "@cospi/knowledge-sync",
     "name": "knowledge-sync",
     "enabled": false,
     "permissions": [

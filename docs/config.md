@@ -50,7 +50,7 @@
 ```jsonc
 [
   {
-    "module": "extensions/webapp.ts",     // 相对仓库根或绝对路径
+    "module": "@cospi/webapp",            // @cospi/<name>=官方命名空间(解析到仓库 extensions/<name>.ts);也支持路径(相对 state 父级/绝对)
     "name": "webapp",
     "enabled": true,
     "permissions": ["channel", "http"],   // 能力白名单：submit/trigger/cron/channel/exec/http/effect/events/knowledge

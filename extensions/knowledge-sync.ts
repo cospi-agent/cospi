@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ExtApi } from "../packages/ext/src/index.ts";
+import type { ExtApi } from "@cospi/ext";
 
 /**
  * 外部知识源同步(§45 / 设计单 05):接入路径硬规则=**优先复用现成 MCP server**,

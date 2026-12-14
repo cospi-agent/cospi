@@ -7,7 +7,7 @@ cospi 的能力全部是插件：内核里没有一件专属代码，你自己�
 一个插件 = 一个 TS 文件 + 一个 default export：
 
 ```ts
-import type { ExtApi } from "../packages/ext/src/index.ts";
+import type { ExtApi } from "@cospi/ext";
 
 export default function setup(api: ExtApi, config: unknown): void {
   // 装载即执行;能力没声明就用 = 抛错(fail-closed)
@@ -18,7 +18,7 @@ export default function setup(api: ExtApi, config: unknown): void {
 
 ```json
 {
-  "module": "extensions/my-plugin.ts",
+  "module": "@cospi/my-plugin",
   "name": "my-plugin",
   "enabled": true,
   "permissions": ["submit", "cron"],

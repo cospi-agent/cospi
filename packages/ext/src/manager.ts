@@ -47,7 +47,8 @@ export interface MarketplaceIndex {
   plugins: MarketplacePlugin[];
 }
 
-const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+/** 插件名:普通名或 `@scope/name` 命名空间(官方前缀 `@cospi/`);文件名一律去 scope。 */
+const NAME_RE = /^(@[a-z0-9][a-z0-9._-]{0,31}\/)?[a-z0-9][a-z0-9._-]{0,31}$/;
 
 function readEntries(stateDir: string): PluginEntry[] {
   try {
@@ -71,6 +72,11 @@ function writeEntries(stateDir: string, entries: PluginEntry[]): void {
  */
 function modulePathFor(stateDir: string, file: string): string {
   return join(basename(stateDir), "plugins", file);
+}
+
+/** 插件文件名=去 scope 的名字(`@cospi/foo` → `foo.ts`);路径永远不含 `/`。 */
+function fileOf(name: string): string {
+  return name.replace(/^@[^/]+\//, "");
 }
 
 export function listPlugins(stateDir: string): (PluginEntry & { installed: boolean })[] {
@@ -112,12 +118,12 @@ function installFile(stateDir: string, name: string, srcPath: string, content: B
   if (!NAME_RE.test(name)) throw new Error(`非法插件名: ${name}`);
   const dir = join(stateDir, "plugins");
   mkdirSync(dir, { recursive: true });
-  const dest = join(dir, `${name}.ts`);
+  const dest = join(dir, `${fileOf(name)}.ts`);
   const tmp = `${dest}.tmp`;
   writeFileSync(tmp, content);
   renameSync(tmp, dest);
   const entry: PluginEntry = {
-    module: modulePathFor(stateDir, `${name}.ts`),
+    module: modulePathFor(stateDir, `${fileOf(name)}.ts`),
     name,
     enabled: true,
     permissions: [...permissions],

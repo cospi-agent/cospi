@@ -302,7 +302,11 @@ export class ExtensionHost {
 
   private async loadOne(name: string, entry: ExtEntry): Promise<void> {
     // Plugin loading from a runtime registry: specifier comes from extensions.json, static import impossible.
-    const mod = (await import(pathToFileURL(resolve(this.stateDir, "..", entry.module)).href)) as {
+    // `@cospi/<name>`=官方插件命名空间(解析到仓库 extensions/<name>.ts);其余按路径(state 父级相对/绝对)。
+    const spec = entry.module.startsWith("@cospi/")
+      ? resolve(this.stateDir, "..", "extensions", `${entry.module.slice("@cospi/".length).replace(/\.ts$/, "")}.ts`)
+      : resolve(this.stateDir, "..", entry.module);
+    const mod = (await import(pathToFileURL(spec).href)) as {
       default?: ExtSetup;
       provides?: ExtProvides;
     };

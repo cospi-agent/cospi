@@ -138,6 +138,40 @@ try {
 }
 ok(missErr.includes("没有插件"), "市场缺件=明确报错");
 
+// ---- @cospi/ 命名空间:scoped 名安装 + 官方模块解析 ----
+{
+  const scopedBody = "export default function setup() {}\n";
+  const srv2 = createServer((req, res) => {
+    if (req.url === "/marketplace.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ name: "scoped-market", plugins: [{ name: "@cospi/scoped-demo", version: "2.0.0", permissions: ["cron"], file: "scoped.ts", sha256: sha(scopedBody) }] }));
+    } else {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(scopedBody);
+    }
+  });
+  await new Promise((r) => srv2.listen(0, "127.0.0.1", r));
+  const r5 = await installPlugin({ stateDir: state, spec: "@cospi/scoped-demo", from: `http://127.0.0.1:${srv2.address().port}/marketplace.json` });
+  ok(r5[0].entry.name === "@cospi/scoped-demo" && existsSync(join(state, "plugins", "scoped-demo.ts")) && r5[0].entry.module.endsWith(join("plugins", "scoped-demo.ts")), "scoped 名安装:登记带 @cospi/ 前缀,文件名去 scope");
+  srv2.close();
+  srv2.closeAllConnections();
+}
+// 官方模块解析:@cospi/<name> → <state 父级>/extensions/<name>.ts
+mkdirSync(join(root, "extensions"), { recursive: true });
+writeFileSync(join(root, "extensions", "official.ts"), `import { writeFileSync } from "node:fs";\nexport default function setup(api) { writeFileSync(api.stateDir + "/official-loaded.txt", "yes"); }\n`);
+writeFileSync(join(state, "extensions.json"), JSON.stringify([
+  ...listPlugins(state),
+  { module: "@cospi/official", name: "official", enabled: true, permissions: [] },
+]));
+{
+  const engine = new Engine(state);
+  const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+  await host.start();
+  await sleep(150);
+  ok(readFileSync(join(state, "official-loaded.txt"), "utf8") === "yes", "@cospi/ 模块解析到仓库 extensions/(官方命名空间)");
+  host.stop();
+  engine.db.close();
+}
 srv.close();
 srv.closeAllConnections();
 rmSync(root, { recursive: true, force: true });
