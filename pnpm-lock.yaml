@@ -166,12 +166,12 @@ importers:
 
   .:
     devDependencies:
-      '@cospi/ext':
-        specifier: workspace:*
-        version: link:packages/ext
       '@cospi/magpie-plugin':
         specifier: workspace:*
         version: link:packages/magpie-plugin
+      '@cospi/plugin':
+        specifier: workspace:*
+        version: link:packages/plugin
       '@larksuiteoapi/node-sdk':
         specifier: ^1.50.0
         version: 1.77.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
@@ -202,15 +202,15 @@ importers:
       '@cospi/core':
         specifier: workspace:*
         version: link:../core
-      '@cospi/ext':
-        specifier: workspace:*
-        version: link:../ext
       '@cospi/kernel':
         specifier: workspace:*
         version: link:../kernel
       '@cospi/modelgw':
         specifier: workspace:*
         version: link:../modelgw
+      '@cospi/plugin':
+        specifier: workspace:*
+        version: link:../plugin
       '@cospi/repofs':
         specifier: workspace:*
         version: link:../repofs
@@ -227,12 +227,6 @@ importers:
         specifier: 1.0.0-beta.22
         version: 1.0.0-beta.22(@cloudflare/workers-types@5.20261207.1)(typebox@1.3.27)(zod@4.6.7)
 
-  packages/ext:
-    dependencies:
-      '@cospi/core':
-        specifier: workspace:*
-        version: link:../core
-
   packages/kernel:
     dependencies:
       '@cospi/core':
@@ -247,9 +241,9 @@ importers:
 
   packages/magpie-plugin:
     devDependencies:
-      '@cospi/ext':
+      '@cospi/plugin':
         specifier: workspace:*
-        version: link:../ext
+        version: link:../plugin
 
   packages/mcp:
     dependencies:
@@ -274,6 +268,12 @@ importers:
       ai:
         specifier: ^7.1.1
         version: 7.1.1(zod@4.6.7)
+
+  packages/plugin:
+    dependencies:
+      '@cospi/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/repofs: {}
 
