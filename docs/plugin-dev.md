@@ -166,3 +166,5 @@ cospi plugin remove greeter                                # 卸载（登记+文
 - 信任模型：插件=受信代码（宿主进程内无沙箱）；市场解决**分发**，`permissions` 是授予清单（装载时硬闸执法）。装前用 `inspect` 看清楚。
 
 样例：[docs/marketplace.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/marketplace.example.json)。
+
+官方插件市场：[cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)——一个 GitHub 仓库=一个市场，根 `marketplace.json` 即插件列表：`cospi plugin install <name> --from https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json`；写插件/上架用它的 [`templates/plugin`](https://github.com/cospi-agent/marketplace/tree/main/templates/plugin) 起步。
