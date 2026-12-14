@@ -689,6 +689,12 @@ export class Engine {
         return { ok: false, conflict: "caps" };
       }
       const def = this.executors().find((e) => e.id === executor);
+      // fail-closed(中危#10):名册非空且自报名字不在册=非法执行体直接拒——否则 owner/禁用/并发硬闸全被绕过。
+      const allExecs = this.executors();
+      if (allExecs.length && !allExecs.some((e) => e.id === executor)) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, conflict: "disabled" };
+      }
       if (def && def.enabled === false) {
         this.db.exec("ROLLBACK");
         return { ok: false, conflict: "disabled" };

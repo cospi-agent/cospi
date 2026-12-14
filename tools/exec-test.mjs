@@ -156,7 +156,9 @@ ok(engine.getTicket(t2.ticketId).stage === "failed", "human 票超时不代答�
 
 // ---- §10 recoverOnBoot 不碰 external:崩溃恢复归租约回收(recoverExecLeases),本地重放绝不掺和 ----
 {
+  writeFileSync(join(state, "executors.json"), JSON.stringify([{ id: "worker-x", caps: ["net"] }])); // 中危#10:名册非空后只认在册执行体
   const ext = engine.submit({ text: "外跑:租约恢复语义", user: "bob", execHint: "external", caps: ["net"] });
+  ok(engine.execClaim("not-registered", ext.ticketId, ["net"]).conflict === "disabled", "名册非空+不在册→disabled(fail-closed,中危#10)");
   const cl = engine.execClaim("worker-x", ext.ticketId, ["net"]);
   ok(cl.ok, "external claim 建租约+派遣");
   const extAsg = engine.db.prepare("SELECT id FROM assignment WHERE ticket_id=?").get(ext.ticketId).id;

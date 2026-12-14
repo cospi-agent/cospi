@@ -116,7 +116,12 @@ export class ChannelManager implements ChannelBus {
     };
     if (adapter.sendCard) {
       const card = this.cardOf(ticket);
-      if (redacted) card.body = `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`;
+      if (redacted) {
+        // 群隔离(中危#10):progressLines 带 stage note(错误全文/人批问题)、toolTrace 带工具名——整卡降级单行摘要。
+        card.body = `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`;
+        card.progressLines = [];
+        card.toolTrace = [];
+      }
       void adapter.sendCard(target, card).then(confirm).catch(release);
     } else {
       void adapter.send(target, text).then(confirm).catch(release);

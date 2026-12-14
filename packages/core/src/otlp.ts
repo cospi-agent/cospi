@@ -86,6 +86,7 @@ export class OtlpExporter {
   private async post(path: string, body: unknown): Promise<void> {
     const res = await fetch(`${this.cfg.endpoint.replace(/\/$/, "")}/v1/${path}`, {
       method: "POST",
+      signal: AbortSignal.timeout(30_000),
       headers: { "content-type": "application/json", ...(this.cfg.headers ?? {}) },
       body: JSON.stringify(body),
     });
@@ -96,7 +97,13 @@ export class OtlpExporter {
    * 导出一轮。各流独立成败:成功的流推进游标,失败的下轮重试。
    * 返回各流结果;调用方(仅 daemon)catch 住一切,导出永不影响主链。
    */
+  private flushing = false;
+
+  /** 互斥(中危#10):上一轮未完跳过本轮——否则并发读同一游标全量重复导出、游标回退成无限重复循环。 */
   async flush(): Promise<{ traces: string; metrics: string; logs: string }> {
+    if (this.flushing) return { traces: "busy", metrics: "busy", logs: "busy" };
+    this.flushing = true;
+    try {
     const out = { traces: "skipped", metrics: "skipped", logs: "skipped" };
     const cur = this.readCursor();
     const next: Cursor = { ...cur };
@@ -289,5 +296,8 @@ export class OtlpExporter {
 
     this.writeCursor(next);
     return out;
+    } finally {
+      this.flushing = false;
+    }
   }
 }
