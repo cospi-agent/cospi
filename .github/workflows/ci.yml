@@ -90,12 +90,16 @@ jobs:
           node packages/cli/src/main.ts start > daemon.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3470/admin/health >/dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:3470/admin/health
-          curl -sf http://127.0.0.1:3470/v1/models
-          curl -sf http://127.0.0.1:3470/panel/state
-          curl -sf http://127.0.0.1:3470/panel -o /dev/null
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/admin/submit -H 'content-type: application/json' -d '{}')
+          SECRET=$(cat .cospi/daemon.secret)
+          # 鉴权闸(§49):无凭据=401(同机裸进已关,smoke 即哨兵)
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3470/v1/models)
+          test "$code" = "401" || { echo "unauth expected 401 got $code"; exit 1; }
+          curl -sf -H "authorization: Bearer $SECRET" http://127.0.0.1:3470/v1/models
+          curl -sf -H "authorization: Bearer $SECRET" http://127.0.0.1:3470/panel/state
+          curl -sf http://127.0.0.1:3470/panel -o /dev/null   # HTML 壳豁免(登录层承载)
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/admin/submit -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{}')
           test "$code" = "400" || { echo "bad body expected 400 got $code"; exit 1; }
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/chat -H 'content-type: application/json' -d '{}')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/chat -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{}')
           test "$code" = "400" || { echo "chat bad body expected 400 got $code"; exit 1; }
           curl -sf http://127.0.0.1:3470/admin/health > /dev/null   # daemon survived bad input
           echo SMOKE-OK
