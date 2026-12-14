@@ -44,6 +44,8 @@ export interface RouterOptions {
   historyLimit?: number;
   /** exec providers registered by worker-type ext plugins; remote_exec tool appears only when non-empty */
   execs?: ExecToolBus;
+  /** 内部凭据(daemon.secret):Router 模型调用走自家网关,闸必开后必须携带(§49)。 */
+  apiKey?: string;
 }
 
 /**
@@ -77,7 +79,7 @@ export class Router {
     const provider = createOpenAICompatible({
       name: "cospi-gw",
       baseURL: this.opts.gwBaseUrl,
-      apiKey: "cospi-router",
+      apiKey: this.opts.apiKey ?? "cospi-router",
       headers: {
         "x-mastrap-attribution": JSON.stringify({ user: ctx.user, channel: ctx.channel, purpose: "router" }),
       },

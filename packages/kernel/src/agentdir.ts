@@ -6,14 +6,14 @@ import { join } from "node:path";
  * Attribution rides on the request header; the per-worker child resolves
  * $COSPI_ATTR from its own process env (set by the Supervisor).
  */
-export function materializeAgentDir(stateDir: string, gwPort: number, aliases: string[]): string {
+export function materializeAgentDir(stateDir: string, gwPort: number, aliases: string[], apiKey: string): string {
   const dir = join(stateDir, "pi-agent");
-  writeAgentDir(dir, "127.0.0.1", gwPort, aliases);
+  writeAgentDir(dir, "127.0.0.1", gwPort, aliases, apiKey);
   return dir;
 }
 
 /** Writes agent dir files for the given gateway host (127.0.0.1 host workers, 10.0.2.101 sandbox VMs). */
-export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, aliases: string[]): void {
+export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, aliases: string[], apiKey: string): void {
   mkdirSync(dir, { recursive: true });
   const models = {
     $schema: "https://pi.dev/schemas/models.schema.json",
@@ -21,7 +21,7 @@ export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, 
       cospi: {
         baseUrl: `http://${baseUrlHost}:${gwPort}/v1`,
         api: "openai-completions",
-        apiKey: "cospi",
+        apiKey,
         headers: { "X-Mastrap-Attribution": "$COSPI_ATTR" },
         models: aliases.map((id) => ({
           id,

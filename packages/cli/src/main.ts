@@ -408,7 +408,12 @@ function panelBudgets(engine: Engine, principals: () => Record<string, Principal
 async function cmdStart(): Promise<void> {
   const engine = new Engine(stateDir);
   let config: GwConfig = ensureGwConfig(gwPath);
-  const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases));
+  // 本地/内部凭据(§49,issue#9 P0):每启生成 daemon.secret(0600)——注入全部内部调用方(worker models.json / Router / MCP / CLI),闸必开后内部调用不再 401。
+  const secretPath = join(stateDir, "daemon.secret");
+  const localSecret = randomBytes(32).toString("hex");
+  writeFileSync(secretPath, localSecret, { mode: 0o600 });
+  chmodSync(secretPath, 0o600);
+  const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases), localSecret);
   const sandbox = process.env.COSPI_SANDBOX
     ? {
         venvPy: process.env.COSPI_QS_PY ?? join(homedir(), ".local/share/cospi/qs-venv/bin/python"),
@@ -421,6 +426,7 @@ async function cmdStart(): Promise<void> {
     sandbox,
     aliases: Object.keys(config.aliases),
     memFloorMb: Number(process.env.COSPI_MEM_FLOOR_MB ?? "2048"),
+    internalToken: localSecret,
   });
   // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
   const execs = new ExecRegistry();
@@ -430,7 +436,7 @@ async function cmdStart(): Promise<void> {
   const principals = () => loadPrincipals(stateDir);
   const panelRouter = mountPanel(engine, { budgets: () => panelBudgets(engine, principals) });
   const router = config.aliases.router
-    ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs })
+    ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs, apiKey: localSecret })
     : undefined;
   const timeoutMs = Number(process.env.COSPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   // 渠道即插件:kernel 只提供总线,具体协议由 extensions/*.ts 经 api.channel 注册。
@@ -487,11 +493,6 @@ async function cmdStart(): Promise<void> {
   } catch (e) {
     console.error("otlp: 配置读取失败,跳过导出:", String(e).slice(0, 120));
   }
-  // 本地凭据(§49):每启生成 daemon.secret(0600)——同机其他用户进程读不到;CLI/MCP 自动携带,闸必开。
-  const secretPath = join(stateDir, "daemon.secret");
-  const localSecret = randomBytes(32).toString("hex");
-  writeFileSync(secretPath, localSecret, { mode: 0o600 });
-  chmodSync(secretPath, 0o600);
 
   const server = createGwServer({
     config,

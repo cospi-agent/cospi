@@ -60,12 +60,13 @@ export class Supervisor {
   private running = new Map<string, RpcClient>();
   private freeMem: () => number;
   private memFloor: number;
+  private internalToken: string;
 
   constructor(
     engine: Engine,
     agentDir: string,
     maxSlots = 4,
-    opts: { sandbox?: SandboxConfig; aliases?: string[]; memFloorMb?: number; freeMem?: () => number } = {},
+    opts: { sandbox?: SandboxConfig; aliases?: string[]; memFloorMb?: number; freeMem?: () => number; internalToken?: string } = {},
   ) {
     this.engine = engine;
     this.agentDir = agentDir;
@@ -73,6 +74,7 @@ export class Supervisor {
     this.sandbox = opts.sandbox;
     this.aliases = opts.aliases ?? ["worker"];
     this.memFloor = (opts.memFloorMb ?? 2048) * 1048576;
+    this.internalToken = opts.internalToken ?? "";
     this.freeMem = opts.freeMem ?? ((): number => freemem());
   }
 
@@ -125,7 +127,7 @@ export class Supervisor {
       if (this.freeMem() < this.memFloor) {
         throw new BusyError(`host free memory ${(this.freeMem() / 1048576) | 0}MB < floor ${(this.memFloor / 1048576) | 0}MB, L1 deferred`);
       }
-      writeAgentDir(join(cwd, ".agentdir"), "10.0.2.101", this.sandbox.gwPort, this.aliases);
+      writeAgentDir(join(cwd, ".agentdir"), "10.0.2.101", this.sandbox.gwPort, this.aliases, this.internalToken);
       client = new RpcClient({
         cliPath: sandboxLauncherPath(),
         cwd,
