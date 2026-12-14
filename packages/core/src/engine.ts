@@ -415,9 +415,15 @@ export class Engine {
    */
   recoverOnBoot(): number {
     const revived = this.db.prepare("UPDATE effects SET status='pending', next_ts=? WHERE status='running'").run(now());
+    // 修复:external 票的崩溃恢复归 recoverExecLeases(租约过期回收/attempt++),本地重放绝不掺和——
+    // 否则外部执行体还在跑,daemon 又排 launch_worker=同一票双重执行。human 票本无派遣,一并排除。
     const stale = typedAll<{ id: string; ticket_id: string }>(
-      this.db.prepare("SELECT id, ticket_id FROM assignment WHERE status IN ('running','pending')"),
+      this.db.prepare(`SELECT a.id, a.ticket_id FROM assignment a JOIN ticket t ON t.id = a.ticket_id
+        WHERE a.status IN ('running','pending') AND (t.exec_hint IS NULL OR t.exec_hint NOT IN ('external','human'))`),
     );
+    // 自愈:旧库(含修复前的恢复记录)可能已给 external 派遣排过 launch_worker——见到即作废。
+    this.db.prepare(`UPDATE effects SET status='done', last_error='cancelled: external ticket' WHERE kind='launch_worker' AND status IN ('pending','running')
+      AND EXISTS (SELECT 1 FROM assignment a JOIN ticket t ON t.id=a.ticket_id WHERE t.exec_hint='external' AND effects.payload LIKE '%"' || a.id || '"%')`).run();
     for (const a of stale) {
       this.db.prepare("UPDATE assignment SET status='pending', error=COALESCE(error,'')||? WHERE id=?")
         .run(" [recovered after restart]", a.id);

@@ -154,6 +154,29 @@ engine.db.prepare("UPDATE ticket SET human=? WHERE id=?").run(JSON.stringify(hs)
 ok(engine.recoverHumanTimeouts() >= 1, "human 票超时被回收");
 ok(engine.getTicket(t2.ticketId).stage === "failed", "human 票超时不代答→failed 升级");
 
+// ---- §10 recoverOnBoot 不碰 external:崩溃恢复归租约回收(recoverExecLeases),本地重放绝不掺和 ----
+{
+  const ext = engine.submit({ text: "外跑:租约恢复语义", user: "bob", execHint: "external", caps: ["net"] });
+  const cl = engine.execClaim("worker-x", ext.ticketId, ["net"]);
+  ok(cl.ok, "external claim 建租约+派遣");
+  const extAsg = engine.db.prepare("SELECT id FROM assignment WHERE ticket_id=?").get(ext.ticketId).id;
+  // 模拟旧库孤儿:external 派遣曾被排过 launch_worker(修复前的恢复路径留下的)
+  engine.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES('launch_worker',?,'pending',datetime('now'))")
+    .run(JSON.stringify({ assignmentId: extAsg, ticketId: ext.ticketId }));
+  // 对照组:本地 running 派遣(崩溃时 worker 正在跑)——应照常重放
+  const loc = engine.submit({ text: "本地:崩溃恢复对照", user: "bob" });
+  const locAsg = engine.db.prepare("SELECT id FROM assignment WHERE ticket_id=?").get(loc.ticketId).id;
+  engine.markAssignmentStarted(locAsg, "/tmp/x", "/tmp/x/s", 12345);
+  const preLocal = engine.db.prepare("SELECT COUNT(*) n FROM assignment a JOIN ticket t ON t.id=a.ticket_id WHERE a.status IN ('running','pending') AND (t.exec_hint IS NULL OR t.exec_hint NOT IN ('external','human'))").get().n;
+  const n = engine.recoverOnBoot();
+  ok(n === preLocal, `recoverOnBoot 只收非 external 派遣(误收 external 会 +1),回收数=${n} 期望=${preLocal}`);
+  const extRow = engine.db.prepare("SELECT status,error FROM assignment WHERE id=?").get(extAsg);
+  ok(extRow.status === "running" && !String(extRow.error ?? "").includes("recovered"), "external 派遣不被重置(租约归 recoverExecLeases)");
+  ok(engine.db.prepare("SELECT COUNT(*) n FROM effects WHERE kind='launch_worker' AND status IN ('pending','running') AND payload LIKE ?").get(`%"${extAsg}"%`).n === 0, "external 派遣无 launch_worker(孤儿即作废,防双重执行)");
+  ok(engine.db.prepare("SELECT COUNT(*) n FROM effects WHERE kind='launch_worker' AND status='pending' AND payload LIKE ?").get(`%"${locAsg}"%`).n === 1, "本地 running 派遣照常恰好重放一次");
+  ok(engine.db.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='assignment.recovered' AND subject=?").get(`assignment:${extAsg}`).n === 0, "external 不发 assignment.recovered 留痕");
+}
+
 engine.db.close();
 rmSync(state, { recursive: true, force: true });
 if (fails) { console.log(`\n${fails} FAILURES`); process.exit(1); }

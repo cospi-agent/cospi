@@ -445,6 +445,7 @@ async function cmdStart(): Promise<void> {
     if (!assignment) return;
     const ticket = engine.getTicket(assignment.ticket_id);
     if (!ticket) return;
+    if (ticket.exec_hint === "external" || ticket.exec_hint === "human") return; // 防御:外部/人执行体绝不起本地 worker
     await supervisor.launch({
       assignmentId: assignment.id,
       ticketId: ticket.id,
