@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,8 @@ import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
 import { ExecRegistry, PluginHttpRegistry, PluginHost, DEFAULT_MARKETPLACE_URL, installPlugin, inspectPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
 import { buildManifest, readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单)归 cli:core 不点名用户目录
+import { askPm, detectPm, isPm, scaffoldRepo } from "./scaffold.ts";
+import { createRequire } from "node:module";
 
 const stateDir = resolve(process.env.COSPI_HOME ?? ".cospi");
 const gwPath = join(stateDir, "gw.json");
@@ -1781,7 +1783,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
 switch (cmd) {
   case "create":
   case "init": // 旧名兼容:唯一创建入口是 create(收窄),init 只是别名。
-    cmdCreate();
+    await cmdCreate(flags, positional);
     break;
   case "start":
     await cmdStart(flags);
@@ -1862,7 +1864,7 @@ switch (cmd) {
     await cmdPlugin(positional, flags);
     break;
   default:
-    console.log("usage: cospi init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
+    console.log("usage: cospi create [dir] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
 
@@ -1979,48 +1981,22 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
   }
 }
 
-function cmdCreate(): void {
-  // issue#13 唯一创建入口:标准目录 manifest + 两棵树(assets=git 仓 / runtime 不进 git)+ 写边界三区。
-  if (readManifest(stateDir)) {
-    console.error(`cospi create: ${stateDir} 已初始化(${MANIFEST_NAME} 在),拒绝重复创建`);
+/** cospi create:唯一的仓库创建入口——问包管理器 → 生成工程(依赖 @cospi/core,scripts 走 @cospi/cli)→ 资产标准树 + runtime 三区 + git。 */
+async function cmdCreate(flags: Record<string, string>, positional: string[]): Promise<void> {
+  const target = resolve(positional[0] ?? stateDir);
+  if (readManifest(target)) {
+    console.error(`cospi create: ${target} 已初始化(${MANIFEST_NAME} 在),拒绝重复创建`);
     process.exit(1);
   }
-  mkdirSync(stateDir, { recursive: true });
-  ensureGwConfig(gwPath);
-  for (const d of TOP_LEVEL_WHITELIST) mkdirSync(join(stateDir, d), { recursive: true });
-  mkdirSync(join(stateDir, "workspaces", "_shared"), { recursive: true });
-  for (const d of ["assets", "workers"]) mkdirSync(join(stateDir, d), { recursive: true }); // 兼容:daemon 现行约定
-  const runtimeRoot = process.env.COSPI_RUNTIME ?? join(stateDir, "runtime");
-  const guard = new PathGuard({ home: stateDir, runtime: runtimeRoot });
-  ensureRuntime(guard); // runtime 三区:常驻(sessions/logs/cache/wiki)· worktrees/ · tmp/(0700)
-  writeAtomic(join(stateDir, MANIFEST_NAME), JSON.stringify(buildManifest("runtime"), null, 2) + "\n");
-  writeFileSync(join(stateDir, ".gitignore"), ["runtime/", "workers/", "assets/", "*.secret", "daemon.pid", "daemon.secret", "cospi.db", "cospi.db-*", "sessions/", "logs/"].join("\n") + "\n");
-  // 内置插件随包携带 → 标准树 plugins/(白名单);宿主解析树内优先。
-  const builtin = join(import.meta.dirname, "..", "builtin");
-  let copied = 0;
-  if (existsSync(builtin)) {
-    const dest = join(stateDir, "plugins");
-    mkdirSync(dest, { recursive: true });
-    for (const f of readdirSync(builtin)) {
-      if (!f.endsWith(".ts")) continue;
-      copyFileSync(join(builtin, f), join(dest, f));
-      copied++;
-    }
-  }
-  // git 化:assets root 即 git 仓;写后 commit = 配置版本 CAS 起点。
-  let gitned = false;
-  try {
-    execFileSync("git", ["init", "-q"], { cwd: stateDir });
-    execFileSync("git", ["add", "-A"], { cwd: stateDir });
-    execFileSync("git", ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-q", "-m", "cospi create: 标准目录初始提交"], { cwd: stateDir });
-    gitned = true;
-  } catch {
-    console.log("  git init/commit 未完成(无 git),目录照常就绪");
-  }
-  console.log(`cospi create → ${stateDir}`);
-  console.log(`  manifest: ${MANIFEST_NAME} · 顶层白名单 [${TOP_LEVEL_WHITELIST.join(", ")}] · runtime 不进 git`);
-  console.log("  runtime 三区:常驻(sessions/logs/cache/wiki) · worktrees/ · tmp/(0700)");
-  if (copied) console.log(`  内置插件 ${copied} 个 → ${join(stateDir, "plugins")}`);
-  if (gitned) console.log(`  git 仓就绪,资产版本 ${assetVersion(stateDir).sha}`);
-  console.log("下一步:cospi service start 起 daemon → cospi doctor 自检");
+  const req = createRequire(import.meta.url);
+  const coreVersion = (JSON.parse(readFileSync(join(dirname(req.resolve("@cospi/core")), "..", "package.json"), "utf8")) as { version: string }).version;
+  const cliVersion = (JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")) as { version: string }).version;
+  // 包管理器:--pm 指定;TTY 问一句;非 TTY(detectPm)默认不安装——脚本/CI 可 --install。
+  const pm = isPm(flags.pm) ? flags.pm : ((await askPm()) ?? detectPm());
+  const install = flags.install !== undefined ? true : flags["no-install"] !== undefined ? false : process.stdin.isTTY === true;
+  const { next } = scaffoldRepo(target, { pm, install, coreVersion, cliVersion });
+  console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@^${coreVersion})`);
+  console.log(`  标准树:${MANIFEST_NAME} + 顶层[${TOP_LEVEL_WHITELIST.join(", ")}] + runtime 三区(不进 git)`);
+  for (const n of next) console.log(`  · ${n}`);
+  if (positional[0]) console.log(`  进仓库:cd ${positional[0]} && ${pm} install && cospi start`);
 }
