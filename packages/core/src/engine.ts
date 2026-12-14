@@ -231,7 +231,34 @@ export class Engine {
   setStage(ticketId: string, stage: Stage, note?: string): void {
     this.db.prepare("UPDATE ticket SET stage=?, updated_ts=? WHERE id=?").run(stage, now(), ticketId);
     this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, stage, now(), note ?? null);
-    this.emit("stage.changed", `ticket:${ticketId}`, { stage, note: note ?? null });
+    // sendCard 数据面(issue#9 P2):事件自带卡片要素(title/channel/durationMs/stageSeq),消费方零补查。
+    const t = this.getTicket(ticketId);
+    const seq = typed<{ n: number }>(this.db.prepare("SELECT COUNT(*) AS n FROM stage_history WHERE ticket_id=?"), ticketId)?.n ?? 0;
+    this.emit("stage.changed", `ticket:${ticketId}`, {
+      stage,
+      note: note ?? null,
+      title: t?.title ?? null,
+      channel: t?.channel ?? null,
+      durationMs: t ? Math.max(0, Date.now() - Date.parse(t.created_ts)) : null,
+      stageSeq: seq,
+    });
+  }
+
+  /** 逐工具轨迹(issue#9 P2):卡片 toolTrace 与复盘共用;seq=作业内工具序号(从 1 起)。 */
+  private toolHistoryReady = false;
+  logTool(assignmentId: string, seq: number, tool: string, ok: boolean, durationMs: number): void {
+    if (!this.toolHistoryReady) {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS tool_history(assignment_id TEXT NOT NULL, seq INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER, ts TEXT NOT NULL)`);
+      this.toolHistoryReady = true;
+    }
+    this.db.prepare("INSERT INTO tool_history(assignment_id,seq,tool,ok,duration_ms,ts) VALUES(?,?,?,?,?,?)")
+      .run(assignmentId, seq, tool, ok ? 1 : 0, Math.max(0, durationMs), now());
+  }
+
+  toolHistory(assignmentId: string, limit = 20): { seq: number; tool: string; ok: boolean; durationMs: number }[] {
+    const rows = typedAll<{ seq: number; tool: string; ok: number; duration_ms: number }>(
+      this.db.prepare("SELECT seq,tool,ok,duration_ms FROM tool_history WHERE assignment_id=? ORDER BY seq DESC LIMIT ?"), assignmentId, limit);
+    return rows.reverse().map((r) => ({ seq: r.seq, tool: r.tool, ok: r.ok === 1, durationMs: r.duration_ms }));
   }
 
   /** 外部来源引用反查(github-sync 归并/回写定位)。 */

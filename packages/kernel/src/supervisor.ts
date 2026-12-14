@@ -152,10 +152,21 @@ export class Supervisor {
     let tokensOut = 0;
     let finalText = "";
     let toolCalls = 0;
+    const toolStarts = new Map<string, { seq: number; ts: number }>(); // toolCallId → (seq,起始时刻),sendCard toolTrace(issue#9 P2)
     let agentError: string | null = null;
     const unsubscribe = client.onEvent((event: JsonAgentSessionEvent) => {
       if (event.type === "tool_execution_start") {
         toolCalls++;
+        toolStarts.set(event.toolCallId, { seq: toolCalls, ts: Date.now() });
+        this.engine.emit("assignment.tool_started", `assignment:${spec.assignmentId}`, { tool: event.toolName, seq: toolCalls });
+      }
+      if (event.type === "tool_execution_end") {
+        const s = toolStarts.get(event.toolCallId);
+        toolStarts.delete(event.toolCallId);
+        const durationMs = s ? Date.now() - s.ts : 0;
+        const seq = s?.seq ?? ++toolCalls;
+        this.engine.logTool(spec.assignmentId, seq, event.toolName, !event.isError, durationMs);
+        this.engine.emit("assignment.tool_finished", `assignment:${spec.assignmentId}`, { tool: event.toolName, seq, ok: !event.isError, durationMs });
       }
       if (event.type === "message_end" && event.message.role === "assistant") {
         tokensIn += event.message.usage.input ?? 0;

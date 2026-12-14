@@ -28,6 +28,10 @@ export default function setup(api: ExtApi, config: FeishuConfig): void {
 
   const ingest = api.channel({
     name: "feishu",
+    resolveSender: (e) => {
+      const id = (e.raw as { open_id?: string } | undefined)?.open_id;
+      return id ? { provider: "feishu", external_id: id } : null;
+    },
     async send(target, text) {
       const content = JSON.stringify({ text: text.slice(0, 8000) });
       const mid = lastMsg.get(target);
@@ -62,7 +66,7 @@ export default function setup(api: ExtApi, config: FeishuConfig): void {
     if (lastMsg.size > 512) lastMsg.delete(lastMsg.keys().next().value as string); // issue#9 P3:Map 上限
     const openId = data.sender.sender_id?.open_id ?? "";
     const user = config.users?.[openId] ?? config.default_user ?? "im-user";
-    await ingest({ target: msg.chat_id, user, text });
+    await ingest({ target: msg.chat_id, user, text, raw: { open_id: openId } });
   }
 
   const dispatcher = new lark.EventDispatcher({}).register({
