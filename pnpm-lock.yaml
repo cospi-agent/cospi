@@ -275,7 +275,11 @@ importers:
         specifier: workspace:*
         version: link:../core
 
-  packages/repofs: {}
+  packages/repofs:
+    dependencies:
+      '@cospi/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/router:
     dependencies:

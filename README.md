@@ -71,7 +71,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] 三档算力：L0 本机 worktree / L1 quicksand VM（pi-in-VM、9p 产物、内存预检）/ L2 Cloudflare Worker（Code Mode，sync/async）
 - [x] 执行体接入：拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）、caps 硬闸 fail-closed、租约回收、两本账（settled/reported_external 分列）、名册 owner/stale 硬闸、human 执行体（回执即交付，超时不代答）
 - [x] 破坏性四档：readonly/artifact/reversible/irreversible；不可逆档 dry-run 两阶段+人批（审批超时 fail-closed 按拒绝）；review 换执行体硬闸；`create_approval` 窄接口
-- [x] 运维面：`cospi create` 标准树（manifest + 写后 commit=CAS + runtime 三区 + 写边界 + 按票分区）+ dirty 闸（票面记资产 SHA）+ `cospi service` 进程管理与开机自启
+- [x] 运维面：`cospi create` 仓库脚手架（问包管理器 → 工程装 @cospi/core → @cospi/cli 起服务；manifest + 写后 commit=CAS + runtime 三区 + 写边界 + 按票分区）+ dirty 闸（票面记资产 SHA）+ `cospi service` 进程管理与开机自启
 
 **对话与渠道**
 - [x] Router 对话层：Vercel AI SDK 多 provider、工具调用全量审计、会话折叠（prompt 硬上界）、eval 集守决策形态
@@ -105,8 +105,8 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 ```text
 请部署 cospi（个人数字员工平台；Node ≥ 23.6，npm 直装、免 clone，TypeScript 零构建直跑）：
 
-1. npm i -g cospi              # 全局安装,得到 cospi 命令
-2. cospi create                # 标准树:manifest + git(写后 commit=CAS) + runtime 三区 + gw.json 模板 + 内置插件到 plugins/
+1. npm i -g @cospi/cli       # 全局安装,得到 cospi 命令
+2. cospi create my-workspace # 生成仓库:问包管理器 → package.json 装 @cospi/core → 标准树 + runtime 三区 + git
 3. 编辑 .cospi/gw.json 填 OpenAI 兼容端点与 API key（providers 一 key 一归属分账；tiers.router=对话主模型，tiers.aux=廉价小模型）
    密钥推荐:cospi env set GITHUB_TOKEN <值>,gw.json/插件配置里写 "env:GITHUB_TOKEN" 引用(缺失 fail-closed)
 4. cospi service start        # 后台起 daemon(status/logs/stop/restart 同族;cospi start 为前台运行)
@@ -121,7 +121,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
   .cospi/plugins.json 按需 enabled（自装插件 npm i 后写包名）
 - 进程管理：`cospi service start|stop|restart|status|logs [-n N]`（daemon.pid 管理，日志 .cospi/daemon.log）；开机自启 `cospi service install`（macOS LaunchAgent / Linux systemd user unit），移除 `cospi service uninstall`
 - hooks：stateDir/hooks/<name>/ 放 HOOK.md + handler（从 OpenClaw 迁移目录原样拷入即用）
-- 升级：npm i -g cospi@latest（schema 开机自动迁移，只增不改）
+- 升级：npm i -g @cospi/cli@latest（schema 开机自动迁移，只增不改）
 - 备份/换机：cospi backup → 目标机 cospi restore（state 目录一个整包）
 
 文档：docs/quickstart.md（上手）· docs/integration.md（接入测试）· docs/upgrade.md（迁移与更新）
