@@ -241,15 +241,28 @@ export class Engine {
 
   /**
    * 幂等效果入队(§43):once_key 给定时全表至多一行(唯一索引兜底,查重给明确返回)。
+   * 内部 kind 强制确定性键(issue#9 P1):launch=<launch:assignmentId>、create_approval=<create_approval:模板:hash12(字段+人)>,
+   * 缺键要素即抛(fail-fast);崩溃重放/恢复自动去重,「恰好一次」名实相符。
    * 出站回写=同一逻辑效果失败重试复用原行,绝不重复生效。
    */
   addEffect(kind: string, payload: unknown, onceKey?: string): { effectId: number; deduped: boolean } {
-    if (onceKey) {
-      const dup = typed<{ id: number }>(this.db.prepare("SELECT id FROM effects WHERE once_key=? LIMIT 1"), onceKey);
+    let key = onceKey;
+    if (!key && kind === "launch_worker") {
+      const p = payload as { assignmentId?: string };
+      key = p.assignmentId ? `launch:${p.assignmentId}` : undefined;
+    } else if (!key && kind === "create_approval") {
+      const p = payload as { template_id?: string; fields?: unknown; user?: unknown };
+      key = p.template_id
+        ? `create_approval:${p.template_id}:${createHash("sha256").update(JSON.stringify([p.fields ?? null, p.user ?? null])).digest("hex").slice(0, 16)}`
+        : undefined;
+    }
+    if ((kind === "launch_worker" || kind === "create_approval") && !key) throw new Error(`effect ${kind}: 缺少确定性键要素,拒绝入队`);
+    if (key) {
+      const dup = typed<{ id: number }>(this.db.prepare("SELECT id FROM effects WHERE once_key=? LIMIT 1"), key);
       if (dup) return { effectId: dup.id, deduped: true };
     }
     const r = this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts,once_key) VALUES(?,?,?,?,?)")
-      .run(kind, JSON.stringify(payload), "pending", now(), onceKey ?? null);
+      .run(kind, JSON.stringify(payload), "pending", now(), key ?? null);
     return { effectId: Number(r.lastInsertRowid), deduped: false };
   }
 
@@ -264,8 +277,8 @@ export class Engine {
     this.db.exec("BEGIN");
     try {
       this.db.prepare("UPDATE assignment SET status='cancelled' WHERE ticket_id=? AND status='pending'").run(ticketId);
-      this.db.prepare("UPDATE effects SET status='done', last_error=? WHERE kind='launch_worker' AND status='pending' AND payload LIKE ?")
-        .run("cancelled by external close", `%"ticketId":"${ticketId}"%`);
+      this.db.prepare(`UPDATE effects SET status='done', last_error=? WHERE kind='launch_worker' AND status='pending' AND json_extract(payload,'$.ticketId')=?`)
+        .run("cancelled by external close", ticketId);
       this.db.exec("COMMIT");
     } catch (e) {
       this.db.exec("ROLLBACK");
@@ -306,8 +319,7 @@ export class Engine {
       this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, "open", now(), null);
       if (!noLocalWorker) {
         this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");
-        this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES(?,?,?,?)")
-          .run("launch_worker", JSON.stringify({ assignmentId, ticketId }), "pending", now());
+        this.addEffect("launch_worker", { assignmentId, ticketId });
       }
       this.db.exec("COMMIT");
     } catch (e) {
@@ -425,18 +437,15 @@ export class Engine {
     );
     // 自愈:旧库(含修复前的恢复记录)可能已给 external 派遣排过 launch_worker——见到即作废。
     this.db.prepare(`UPDATE effects SET status='done', last_error='cancelled: external ticket' WHERE kind='launch_worker' AND status IN ('pending','running')
-      AND EXISTS (SELECT 1 FROM assignment a JOIN ticket t ON t.id=a.ticket_id WHERE t.exec_hint='external' AND effects.payload LIKE '%"' || a.id || '"%')`).run();
+      AND json_extract(payload,'$.assignmentId') IN (SELECT a.id FROM assignment a JOIN ticket t ON t.id=a.ticket_id WHERE t.exec_hint='external')`).run();
     for (const a of stale) {
       this.db.prepare("UPDATE assignment SET status='pending', error=COALESCE(error,'')||? WHERE id=?")
         .run(" [recovered after restart]", a.id);
       const due = typed<{ id: number }>(
-        this.db.prepare("SELECT id FROM effects WHERE kind='launch_worker' AND status IN ('pending','running') AND payload LIKE ?"),
-        `%"${a.id}"%`,
+        this.db.prepare(`SELECT id FROM effects WHERE kind='launch_worker' AND status IN ('pending','running') AND json_extract(payload,'$.assignmentId')=?`),
+        a.id,
       );
-      if (!due) {
-        this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES(?,?,?,?)")
-          .run("launch_worker", JSON.stringify({ assignmentId: a.id, ticketId: a.ticket_id }), "pending", now());
-      }
+      if (!due) this.addEffect("launch_worker", { assignmentId: a.id, ticketId: a.ticket_id });
       this.emit("assignment.recovered", `assignment:${a.id}`, {});
     }
     return stale.length;
@@ -871,9 +880,8 @@ export class Engine {
       if (spec.enum && !spec.enum.includes(v)) return { ok: false, error: `字段 ${k} 值越界: ${v}` };
     }
     const ref = uid("apr");
-    // once_key=同一请求者+模板+字段的逻辑审批只入队一次(重放/重试不重复开单)。
-    this.addEffect("create_approval", { ref, template_id: templateId, fields, user: who.user ?? null, channel: who.channel ?? null, person: who.person ?? null },
-      `create_approval:${templateId}:${createHash("sha256").update(JSON.stringify({ fields, user: who.user ?? null })).digest("hex").slice(0, 16)}`);
+    // 确定性键由 addEffect 统一派生(create_approval:<模板>:hash12(字段+人))——重放/重试不重复开单。
+    this.addEffect("create_approval", { ref, template_id: templateId, fields, user: who.user ?? null, channel: who.channel ?? null, person: who.person ?? null });
     this.emit("approval.created", `apr:${ref}`, { template_id: templateId, user: who.user ?? null });
     return { ok: true, ref };
   }
@@ -921,8 +929,7 @@ export class Engine {
         this.db.prepare("UPDATE ticket SET dryrun='approved' WHERE id=?").run(ticketId);
         const aid = uid("asg");
         this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(aid, ticketId, now(), "pending");
-        this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES(?,?,?,?)")
-          .run("launch_worker", JSON.stringify({ assignmentId: aid, ticketId }), "pending", now());
+        this.addEffect("launch_worker", { assignmentId: aid, ticketId });
         this.setStage(ticketId, "queued", "dry-run approved → 执行");
       } else {
         this.db.prepare("UPDATE ticket SET dryrun='rejected' WHERE id=?").run(ticketId);
