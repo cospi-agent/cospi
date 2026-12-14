@@ -38,10 +38,12 @@ export interface ChannelBus {
 export class ChannelManager implements ChannelBus {
   private readonly adapters = new Map<string, ChannelAdapter>();
   private readonly baseUrl: string;
+  private readonly token?: string; // 内部凭据(daemon.secret):/v1/chat 闸必开,ingest 必须携带(issue#9 P0)
   private readonly db: DatabaseSync;
 
-  constructor(opts: { baseUrl: string; db: DatabaseSync }) {
+  constructor(opts: { baseUrl: string; db: DatabaseSync; token?: string }) {
     this.baseUrl = opts.baseUrl;
+    this.token = opts.token;
     this.db = opts.db;
     // im_notify v2(issue#9 P3):sent_ts NULL=在途占位、claim_ts=占位时刻;旧版(sent_ts NOT NULL)整表重建——声明式缓存,最多多发一条,可接受。
     try {
@@ -65,7 +67,7 @@ export class ChannelManager implements ChannelBus {
     try {
       const res = await fetch(`${this.baseUrl}/chat`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) },
         body: JSON.stringify({ message: text, session: channel, user, channel, ...(identity ? { identity } : {}) }),
       });
       const data = (await res.json()) as { reply?: string; error?: string | { message?: string } };

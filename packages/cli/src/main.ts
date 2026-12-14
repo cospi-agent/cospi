@@ -471,7 +471,7 @@ async function cmdStart(): Promise<void> {
     : undefined;
   const timeoutMs = Number(process.env.COSPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   // 渠道即插件:kernel 只提供总线,具体协议由 extensions/*.ts 经 api.channel 注册。
-  const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db });
+  const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db, token: localSecret });
   const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels, execs, http: extHttp });
 
   engine.onReport = (t) => {
@@ -572,6 +572,7 @@ async function cmdStart(): Promise<void> {
   })();
   const triage = new Triage(engine, router, {
     gwBaseUrl: `http://127.0.0.1:${config.port}/v1`,
+    token: localSecret,
     filterAlias: triageCfg.filter_alias,
     rules: triageCfg.rules as never,
     pollMs: triageCfg.poll_ms ?? 5000,

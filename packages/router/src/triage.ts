@@ -14,6 +14,8 @@ export interface TriageRule {
 export interface TriageOptions {
   /** 过滤调用走自家网关(计量入 ledger,purpose=filter) */
   gwBaseUrl: string;
+  /** 内部凭据(daemon.secret):chat/completions 闸必开,过滤调用必须携带(issue#9 P0) */
+  token?: string;
   /** 廉价过滤模型 alias;不设=只有规则层,review 直接进 Router */
   filterAlias?: string;
   rules?: TriageRule[];
@@ -151,6 +153,7 @@ export class Triage {
         method: "POST",
         headers: {
           "content-type": "application/json",
+          ...(this.opts.token ? { authorization: `Bearer ${this.opts.token}` } : {}),
           "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "filter" }),
         },
         body: JSON.stringify({
