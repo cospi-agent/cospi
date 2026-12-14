@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { TicketRow } from "@mastrapi/core";
+import type { TicketRow } from "@cospi/core";
 
 /** One IM surface's outbound contract. Target ids are adapter-scoped (e.g. Feishu chat_id). */
 export interface ChannelAdapter {

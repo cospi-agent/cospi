@@ -50,7 +50,7 @@ const srv = createServer((req, res) => {
   });
 });
 await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-const exporter = new OtlpExporter(engine, state, { endpoint: `http://127.0.0.1:${srv.address().port}`, service_name: "mastrapi-test" });
+const exporter = new OtlpExporter(engine, state, { endpoint: `http://127.0.0.1:${srv.address().port}`, service_name: "cospi-test" });
 
 // ---- traces ----
 const r1 = await exporter.flush();
@@ -58,7 +58,7 @@ ok(r1.traces.includes("sent 2"), "终态工单→2 条 trace");
 const spans = got.traces[0].resourceSpans.flatMap((rs) => rs.scopeSpans.flatMap((ss) => ss.spans));
 const aliceRoot = spans.find((s) => s.name === `ticket ${tAlice}`);
 ok(aliceRoot && /^[0-9a-f]{32}$/.test(aliceRoot.traceId) && /^[0-9a-f]{16}$/.test(aliceRoot.spanId), "root span+id 形态(32/16 hex)");
-ok(aliceRoot.attributes.some((a) => a.key === "mastrapi.user" && a.value.stringValue === "alice"), "属性带归属");
+ok(aliceRoot.attributes.some((a) => a.key === "cospi.user" && a.value.stringValue === "alice"), "属性带归属");
 const aliceChildren = spans.filter((s) => s.parentSpanId === aliceRoot.spanId);
 ok(aliceChildren.some((s) => s.name.startsWith("stage:")) && aliceChildren.some((s) => s.name.startsWith("assignment ")), "子 span=stage 段+assignment");
 ok(aliceChildren.every((s) => s.traceId === aliceRoot.traceId), "子 span 同 traceId");
@@ -68,13 +68,13 @@ ok(stageSpans.length >= 2 && BigInt(stageSpans[0].endTimeUnixNano) <= BigInt(sta
 
 // ---- metrics ----
 const metrics = got.metrics[0].resourceMetrics[0].scopeMetrics[0].metrics;
-const cost = metrics.find((m) => m.name === "mastrapi.cost");
+const cost = metrics.find((m) => m.name === "cospi.cost");
 const alicePoint = cost.sum.dataPoints.find((p) => p.attributes.some((a) => a.key === "user" && a.value.stringValue === "alice"));
 ok(alicePoint && alicePoint.asDouble === 0.02, "cost 累计按 user 分列");
-ok(metrics.find((m) => m.name === "mastrapi.calls").sum.aggregationTemporality === 2, "累计口径(cumulative)");
-const hist = metrics.find((m) => m.name === "mastrapi.ticket.lead_time_ms");
+ok(metrics.find((m) => m.name === "cospi.calls").sum.aggregationTemporality === 2, "累计口径(cumulative)");
+const hist = metrics.find((m) => m.name === "cospi.ticket.lead_time_ms");
 ok(hist && hist.histogram.dataPoints.every((p) => p.bucketCounts.length === p.explicitBounds.length + 1), "lead_time 直方图桶形合法");
-ok(got.metrics[0].resourceMetrics[0].resource.attributes[0].value.stringValue === "mastrapi-test", "resource=service.name");
+ok(got.metrics[0].resourceMetrics[0].resource.attributes[0].value.stringValue === "cospi-test", "resource=service.name");
 
 // ---- logs ----
 const logs = got.logs[0].resourceLogs[0].scopeLogs[0].logRecords;

@@ -1,4 +1,4 @@
-# mastrapi 完整设计 v0.1
+# cospi 完整设计 v0.1
 
 日期：2026-12-06 · 前置阅读：[RESEARCH.md](RESEARCH.md)
 本设计在调研结论（方案 C）基础上，纳入四项新增能力与两条用户裁定：
@@ -35,7 +35,7 @@ flowchart TB
     WG["wiki-gen（deepwiki 插件）"]
     WD["watchdog"]
   end
-  subgraph CORE["mastrapi daemon（Bun 常驻，launchd）"]
+  subgraph CORE["cospi daemon（Bun 常驻，launchd）"]
     ENG["Engine 域状态机<br/>Trigger→Eval→Decision→Ticket→Assignment<br/>stage timing / Effects / Outbox / Policy"]
     SCH["调度器：passes 事件循环 + cron<br/>+ 心跳 + 预算检查"]
     KRN["pi 会话内核：Router 常驻会话 +<br/>Worker 会话池（并发槽/租约/空闲回收）"]
@@ -83,7 +83,7 @@ flowchart TB
 ### 1.2 代码布局（Bun monorepo）
 
 ```
-mastrapi/
+cospi/
   packages/
     core/        # Engine：域表、状态机、Policy、Effects、Outbox、事件流
     kernel/      # pi 会话内核（createAgentSession、事件→域、passes、cron）
@@ -187,7 +187,7 @@ mastrapi/
 | --- | --- | --- | --- | --- |
 | L0 本地 | 每 Ticket 一目录（git worktree） | 自己的日常任务（信任） | 目录边界 + 工具白名单 | pi filesystem 限定 cwd；命令黑名单（DSH prepare/blocked commands 思路） |
 | L1 本地 VM | **quicksand**（QEMU microVM，MIT） | 半信任：他人代跑、实验性命令、装包构建 | VM 级隔离；默认 `MOUNTS_ONLY`，可 `FULL`；9p 挂载 worktree；checkpoint/revert | **Python API**→`sandboxd` sidecar（uv 管理，JSON-RPC）：`create/exec(流式)/mount/snapshot/destroy`；预置镜像 `AgentSandbox`（python/uv/build-essential）；macOS Apple Silicon 用捆绑 QEMU；并发 VM 数受内存约束（512M~2G/台），内核侧再做一层 VM 池排队 |
-| L2 远端 | **Cloudflare**：Containers/Sandbox SDK + Dynamic Worker/Code Mode | 不受信代码、重构建、突发并发、面向公网的 webhook 端点 | Container=microVM 级 Linux；Dynamic Worker=V8 隔离+方法级能力注入（不继承绑定凭据，可 `globalOutbound:null` 断网） | Workers 上部署 `mastrapi-runner`：任务队列（R2 制品+D1 状态）；Code Mode 让模型写 JS 只调注入方法（如 `listPRs()`），token 不出宿主 Worker；产物回传走 R2；审计冷存也归档到 R2 |
+| L2 远端 | **Cloudflare**：Containers/Sandbox SDK + Dynamic Worker/Code Mode | 不受信代码、重构建、突发并发、面向公网的 webhook 端点 | Container=microVM 级 Linux；Dynamic Worker=V8 隔离+方法级能力注入（不继承绑定凭据，可 `globalOutbound:null` 断网） | Workers 上部署 `cospi-runner`：任务队列（R2 制品+D1 状态）；Code Mode 让模型写 JS 只调注入方法（如 `listPRs()`），token 不出宿主 Worker；产物回传走 R2；审计冷存也归档到 R2 |
 
 Worker 环境选择在 Assignment spec 里 `env: l0|l1|l2` + 资源声明（image/mem/net），Policy 校验上限（谁能用 L1/L2、每月 CF 预算）。Worker 会话本体（pi AgentSession）永远跑在 daemon 内；L1/L2 改变的是**工具执行落点**——给 pi 注入 `sandbox_exec/sandbox_files` 工具替代本地 bash/read/write，会话状态与计量不受影响。
 
@@ -238,7 +238,7 @@ schedule.cron("17 3 * * *", async () => {
 
 1. **并发执行仍用 worktree**：多 Worker 同时在同仓库写代码，物理隔离（每 Assignment 一 worktree，DSH 已验证）不可少——虚拟分支是**单工作目录**的逻辑机制，不能当并发隔离用。
 2. **GitButler 用在集成面**：
-   - 每个 Ticket 的 worktree 分支命名 `mastrapi/<ticket>/<slug>`；完成后由 **integrator worker**（或人）在主工作区用 gitbutler 把这些虚拟分支堆叠、互验（stack 依赖：B 基于 A 时先叠 A）、逐个出 PR/合并——解决"多 agent 产出如何有序落地"而不是"如何并行写"。
+   - 每个 Ticket 的 worktree 分支命名 `cospi/<ticket>/<slug>`；完成后由 **integrator worker**（或人）在主工作区用 gitbutler 把这些虚拟分支堆叠、互验（stack 依赖：B 基于 A 时先叠 A）、逐个出 PR/合并——解决"多 agent 产出如何有序落地"而不是"如何并行写"。
    - Worker 侧也提供 `gb` CLI 工具（面板/Router 可指示"把这个改动挪到分支 X、拆分支"），符合用户"不同 agent 的代码用虚拟分支管理"的意图：逻辑归属由 GB 分支承载，物理并发由 worktree 承载。
 3. **实现形态**：`repofs` 封装 `but` CLI（`--json` 输出优先）；daemon 串行包裹同仓库操作，读面统一 `but status --json`。
 4. **已验证（M0）**：0.23.0+ 起 but 可在任意 git 仓库直接工作（无 setup、单分支时不碰 workspace ref）；无 TTY 全流程通过（§13）。残余风险仅多进程并发锁，由串行化消解。
@@ -252,7 +252,7 @@ schedule.cron("17 3 * * *", async () => {
 1. **session-vault（自持主干）**：内核把 pi 会话 JSONL（本就是 entries 树：id+parentId）镜像进一个 git 仓库：
    - 布局：`sessions/<session-id>/` 每 checkpoint 一次 commit（消息树文件 + `meta.json`：ticket/user/channel/head-entry）；分支=会话线，fork=树分叉的分支导出；
    - 触发：assignment 关键节点（report 提交、blocked、终态）+ `schedule.heartbeat` 兜底；git 历史本身即审计（谁在何时把会话推进到哪），与域事件表互相引用；
-   - 回放：`mastrapi replay <ticket>` 重建任意 checkpoint 的会话上下文（pi 原生支持从 JSONL 载入）。
+   - 回放：`cospi replay <ticket>` 重建任意 checkpoint 的会话上下文（pi 原生支持从 JSONL 载入）。
 2. **agit 前置为主轴（M0 已验 pi 原生）**：`agit import <id> --from pi` 直接采纳；`agit setup`+`agit on` 给内核 Worker 目录开自动捕获（turn commit 进 `~/.agit/store`，本地自持）；`agit commit/push/share` 承担版本与分享，发布前跑 agit 自带密钥扫描。**session-vault 降级为可选项**：仅当需要完全脱离 hub 的 git 镜像审计时启用（heartbeat 定期把 JSONL 快照进 git，实现同 §1）。
 3. 姿态：R10 语义（可版本、可恢复、可分享）由 agit 直接供给且捕获数据先落本地 store，不依赖 magpie/第三方模型服务；hub 仅承担版本库与分享的云端角色，可后置登录。
 
@@ -347,7 +347,7 @@ ModelGW 增加 `transport=local`：llama.cpp / MLX / LM Studio / Ollama / PolySt
 | --- | --- | --- |
 | 后台活（memory/wiki/embedding/摘要）一律 one-shot generate，不建常驻会话上下文 | linger background calls | wiki-gen/watchdog |
 | 闲置会话触发 pi compaction（最低优先级、有新工即取消） | linger compaction 档 | kernel |
-| **工具面瘦身：CLI 优于 MCP schema**——平台能力主要经 `mastrapi` CLI（分层 --help 按需学习、单一定义生成 help/--schema/权限清单），MCP 只留 submit/query/search 三个门面工具；省每轮注入的 schema token（linger teamhub 155 命令模式；GitButler 亦称 -80% tool calls） | linger CLI 层 | kernel/扩展 |
+| **工具面瘦身：CLI 优于 MCP schema**——平台能力主要经 `cospi` CLI（分层 --help 按需学习、单一定义生成 help/--schema/权限清单），MCP 只留 submit/query/search 三个门面工具；省每轮注入的 schema token（linger teamhub 155 命令模式；GitButler 亦称 -80% tool calls） | linger CLI 层 | kernel/扩展 |
 | 写操作带 operation id，重试返回已存结果（不重复副作用，也省重试 token） | teamhub retries | Effects |
 | 事件先落库后发送、重连重放（= 我们的 Effects/Outbox，语义一致，互证） | linger event ledger | core |
 | Worker 工作区只读分区：`memory/`、`wiki/` 挂载只读（防误写+防上下文污染） | linger workspace | repofs 挂载 |
@@ -381,7 +381,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 - R9 升 ✅：`but` headless 可用，GitButler 从"虚拟分支集成层候选"转为确定件；残余风险=同仓库多 but 进程并发（daemon 串行包裹）。
 - R10 重排：**agit 前置为主轴**（原生捕获 pi 会话、`agit on` 目录级自动存、turn commit/branch/fork/share 语义即 §7 想要的），session-vault 降级为"不依赖 hub 的 git 镜像"可选项；`~/.agit/store` 本地在纸面审计前始终自持。
-- §12.3 CLI 优先再添一证：but 的 skill 注入模式可作为 mastrapi CLI 的 agent-facing 形态参照。
+- §12.3 CLI 优先再添一证：but 的 skill 注入模式可作为 cospi CLI 的 agent-facing 形态参照。
 - quicksand 11s boot 意味着 L1 可"按 Ticket 冷启动"而不必常驻 VM 池；VM 池退化为性能优化项。
 - §12 tier 成本模型实锤：router/eval/aux 走本地 1.5B 后单次决策 ~0.15s、0 token 成本，"两级过滤的模型评估"这一最频繁环节直接归零；4 并发实测证实 §12.2 单槽探测+优先级队列是必须而非可选。
 - M0 工件保留在 `.m0/`（pi-test 工程、bench、qs_test、模型文件），M1 直接复用。
@@ -394,7 +394,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **模型回路**：Router 的模型 = `createOpenAICompatible(baseURL=自家网关/v1)` + alias `router`。对话自身消耗与 worker 消耗在同一台账同口径计量（`purpose=router`），"省 token"目标可全程对账。
 - **版本事实**：`@mastra/core@1.87` peer 为 `ai@7`，网关同款大版本 → provider 实例直接传 `new Agent({ model })`，无适配层。内置 posthog 遥测默认开启，须经 `disable-telemetry.ts` 副作用模块（先于 `@mastra/core` 求值）关闭。
 - **状态**：会话历史 `router_message(session_id,seq,role,content,ts)` 与域表同库同事务面——审计与未来 agent-git 归档是同一份数据；崩溃后历史天然存活（daemon 无状态于内存）。
-- **入口**：`POST /v1/chat {session?,message,user?,channel?}`；CLI `mastrapi chat`；panel 聊天框。IM 渠道适配（M3b）即在此入口后挂协议转换器，Router 零改动。
+- **入口**：`POST /v1/chat {session?,message,user?,channel?}`；CLI `cospi chat`；panel 聊天框。IM 渠道适配（M3b）即在此入口后挂协议转换器，Router 零改动。
 
 ---
 
@@ -428,7 +428,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **形态**:L0=宿主直跑(现状,可信任务);L1=quicksand VM(不可信任务)。`ticket.env_tier` 已有字段变路由键,supervisor 一处分支。
 - **协议零复刻**:pi `RpcClient` 固定 `spawn("node",[cliPath,...args])`——把 `cliPath` 指向 `sandbox-launcher.mjs` 透明 stdio 包装器,launcher 再 spawn python 驱动,JSONL RPC 直进 VM 内 `rpc-entry`。宿主侧 onEvent/promptAndWait/set_model 全部原样可用,崩溃续跑(`--session`)同样穿过。
 - **VM 姿势**:`NetworkPolicy.deny_all()`(默认)+ `Forward(Guest(3470),Host(3470))`——worker 唯一网络出口是自家 ModelGW(计量的唯一收口保持成立);工单目录 9p 挂 `/work`,session/`.agentdir`/产物都在其中,宿主侧 resume 与 agent-git 归档零改动。guest agentdir 由同一生成器写 `10.0.2.101` baseUrl 变体。
-- **镜像即依赖锁定**:node:23-slim + `npm i -g pi@<与宿主同版本>` + git → quicksand `save`(如 `mastrapi-worker-v3`);运行期 VM 永不装包,升级=重建 save。
+- **镜像即依赖锁定**:node:23-slim + `npm i -g pi@<与宿主同版本>` + git → quicksand `save`(如 `cospi-worker-v3`);运行期 VM 永不装包,升级=重建 save。
 - **生命周期**:driver SIGTERM→cancel→`finally sandbox.stop()`,launcher 转发信号;daemon shutdown 经 RpcClient.stop 杀 launcher,链路无孤儿(实测 pgrep qemu 空)。
 - **上游坑**:`NetworkPolicy.public()` 在 macOS(quick-sandbox 0.17.0/net 0.1.0)下被自家 fake-IP 拦(`blocked private/reserved IP`)——建像期临时用 `Egress.allow(domains, cidrs=["198.18.0.0/15","PUBLIC"])` 绕过;运行期 deny_all 不受影响。
 - **边界**:L1 无 pi RPC 之外的入站;VM 内存/CPU 配额来自 config;9p IO 略慢于本地(virtio 级,可接受);`sessions` 归档对 VM 产物同样有效(文件本就落宿主)。
@@ -440,7 +440,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **动机**：deepwiki 插件只会"生成"，产物没人查就是死档案。M4 补"查找"半边：`哪个项目做过 X` 这类问题应当**零 token 成本**回答，而不是动辄派 worker 重读仓库。
 - **索引（core/WikiIndex）**：`wiki_meta(repo,path PK,title,size,mtime)` + FTS5 `wiki_doc(tokenize='trigram')`。三元组分词让**中文子串**可 MATCH；1-2 字短词自动切 LIKE 打分退路（title×3+body 封顶，语料百级文件代价可忽略）。增量按 mtime+size、**每次查询前 stat 扫描**——插件写完文件立刻可搜，无需 cron 也无需通知，索引即查即得。
 - **知识面**：一切经 `<stateDir>/wiki/` 目录约定——deepwiki 是第一个生产者，任何插件/人往里丢 .md 都自动进索引。目录=接口。
-- **三面消费**：HTTP `GET /v1/wiki/search|tree|page`（page 做仓库根收敛防 `../` 穿越）；CLI `mastrapi wiki <q> [--repo]` / `--page repo/path.md`；**Router 工具 `wiki_search`**——INSTRUCTIONS 明令"托管项目问题走 wiki_search，wiki 能答就不许 submit_task"。实测问"哪个项目做过登录限流"：模型先英文 AND 查空→自动换中文短词重试→命中 demo 并主动排除关键词撞车的 quicksand，`tickets=[]`。
+- **三面消费**：HTTP `GET /v1/wiki/search|tree|page`（page 做仓库根收敛防 `../` 穿越）；CLI `cospi wiki <q> [--repo]` / `--page repo/path.md`；**Router 工具 `wiki_search`**——INSTRUCTIONS 明令"托管项目问题走 wiki_search，wiki 能答就不许 submit_task"。实测问"哪个项目做过登录限流"：模型先英文 AND 查空→自动换中文短词重试→命中 demo 并主动排除关键词撞车的 quicksand，`tickets=[]`。
 - **面板 Wiki Tab**：搜索框+命中列表（FTS `[]` 高亮）+点击阅读原页面；启动即显示已收录仓库与页数。
 - **取舍**：bm25 短文档占优（quicksand 一句"与登录限流无关"也会命中——正确行为，相关性≠重要性，交给 Router 判读）；search 索引常驻主库（同进程写、CLI 走 HTTP 只读，无多写者竞态）；MCP 门面工具（M6）届时直接复用 engine.wiki。
 
@@ -449,7 +449,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 ## 20. MCP 门面（2026-12-10 落地）
 
 - **形态**：`packages/mcp/src/main.ts` = stdio MCP 服务器（`@modelcontextprotocol/sdk`+zod4，Node 原生跑 .ts 零构建）。纯翻译层：工具全部转发 daemon HTTP——不 import 内核，daemon 挂了报 isError 而非崩客户端。
-- **瘦面裁定**（§12.3）：最初恰好三个门面工具 `submit_task`/`task_status`/`wiki_search`，平台其余能力一律走 `mastrapi` CLI（分层 --help 按需学习，不占每轮 schema token）。§32.1 改为**受控扩展 + 登记清单**：现已加 `usage_query`（只读，chat scope 只见本人），加件须同步 §32.1 表。
+- **瘦面裁定**（§12.3）：最初恰好三个门面工具 `submit_task`/`task_status`/`wiki_search`，平台其余能力一律走 `cospi` CLI（分层 --help 按需学习，不占每轮 schema token）。§32.1 改为**受控扩展 + 登记清单**：现已加 `usage_query`（只读，chat scope 只见本人），加件须同步 §32.1 表。
 - **归属**：默认 `user=mcp, channel=mcp`，args 可逐次覆盖（审计上 MCP 来客与 IM/CLI 同一套归属体系，无需特判）；`sandbox:true`→`envTier=l1`。
 - **验收**：`tools/mcp-smoke-test.mjs` 回环 mock daemon + 真 spawn，走完整 JSON-RPC（initialize→tools/list→三工具 call：中文查询透传、默认归属、sandbox 映射、透传覆盖）。CI 常跑。
 - **接入**：`docs/mcp.example.json` 片段，magpie Library→MCP 直配。
@@ -458,12 +458,12 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 21. R9 落地：repofs + GitButler 集成面（2026-12-10）
 
-- **裁定兑现**（§6）：物理并发=worktree,逻辑归属=分支,集成面双通道。`ticket.repo`(ALTER 迁移)→ supervisor 一处分支:绑仓工单 cwd=`worktrees/<repo>/<ticket>`,分支 `mastrapi/<ticket>`;成功收口 `add -A -- . :(exclude)session :(exclude).agentdir`(运行时目录永不入库,info/exclude 对 linked worktree 跨版本不可靠,改 pathspec 硬排除);失败路径**故意留脏**供续跑/人检查。
-- **仓库拓扑**:`repo add` 全量 clone 至 `repos/<name>`(兼 but 工作区,仓库级身份 `mastrapi@mastrapi.local` 入 local config——but merge 的 merge commit 吃这份);`repos.json` 注册表。worktree 重入=复用(macOS tmpdir 软链让 porcelain 路径比对失配,改 `rev-parse --is-inside-work-tree` 探本体+prune 重试)。
-- **git-only stack**(CI/默认):`mastrapi/stack-<repo>` 按序 `merge --no-ff`;冲突→`merge --abort` 该条,栈停在最后成功点,如实报 `conflict`;`--push` 才动 origin。
+- **裁定兑现**（§6）：物理并发=worktree,逻辑归属=分支,集成面双通道。`ticket.repo`(ALTER 迁移)→ supervisor 一处分支:绑仓工单 cwd=`worktrees/<repo>/<ticket>`,分支 `cospi/<ticket>`;成功收口 `add -A -- . :(exclude)session :(exclude).agentdir`(运行时目录永不入库,info/exclude 对 linked worktree 跨版本不可靠,改 pathspec 硬排除);失败路径**故意留脏**供续跑/人检查。
+- **仓库拓扑**:`repo add` 全量 clone 至 `repos/<name>`(兼 but 工作区,仓库级身份 `cospi@cospi.local` 入 local config——but merge 的 merge commit 吃这份);`repos.json` 注册表。worktree 重入=复用(macOS tmpdir 软链让 porcelain 路径比对失配,改 `rev-parse --is-inside-work-tree` 探本体+prune 重试)。
+- **git-only stack**(CI/默认):`cospi/stack-<repo>` 按序 `merge --no-ff`;冲突→`merge --abort` 该条,栈停在最后成功点,如实报 `conflict`;`--push` 才动 origin。
 - **but 桥**(实测 0.23.5):`but apply <branch>`→`but merge <branch> --yes` 逐条 land 主干并推 origin——人逐条放行语义,失败即停不回滚(已推不可逆,输出里给出 revert 指引)。`but merge` 语法注意:目标是 base 分支,无 `--to`。
 - **验收**:`tools/repofs-test.mjs`(临时 origin 回环:add/收口/重入/exclude/stack/push/冲突停留/未注册报错,CI 常跑);but 桥本地实测双工单 `origin/main` 含两 feat。
-- **边界**:worktree GC 未做(工单量小,`git worktree prune` 手动);stack 冲突自动解决(ours/theirs 策略)不做——集成是人/Router 的决策点;PR 流程走 `but pr new`/`gh`,mastrapi 只把分支摆好。
+- **边界**:worktree GC 未做(工单量小,`git worktree prune` 手动);stack 冲突自动解决(ours/theirs 策略)不做——集成是人/Router 的决策点;PR 流程走 `but pr new`/`gh`,cospi 只把分支摆好。
 
 ---
 
@@ -471,7 +471,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 - **形态**(CF 官方 Code Mode,2026-12 稳定 API):主 Worker=loader,导出 `Runner extends WorkerEntrypoint` capability 类(`fetchAllowed`/`store`,props 携 taskId/capHosts,沙箱永不可见);每任务 `env.LOADER.load({env:{CAPS:stub}, globalOutbound:null, limits:{cpuMs:5000}})` 起一次性 Dynamic Worker,模型代码=模块内 `class Code extends WorkerEntrypoint` 的 run 体。无字符串 eval:workerd 编译模块(主 Worker eval 被禁,`new Function` 路线已毙)。
 - **能力面=RPC 回调**:沙箱 `caps.fetchAllowed/store` 每次调用回到 loader 执行——host 清单、UA 补丁(GitHub 拒 workerd 默认 UA)、R2 前缀写、尺寸上限全在主机侧;制品 `tasks/<id>/<name>`,HTTP GET 回读。D1 `task` 行:running→done/failed,logs/result JSON。
-- **API**:POST /tasks(同步执行返回全量)/GET /tasks/:id(含 artifacts 清单)/GET …/artifacts/:name/GET /health;Bearer 定长比较。CLI `mastrapi cf health|submit|status|get`。
+- **API**:POST /tasks(同步执行返回全量)/GET /tasks/:id(含 artifacts 清单)/GET …/artifacts/:name/GET /health;Bearer 定长比较。CLI `cospi cf health|submit|status|get`。
 - **坑**:①模块只许导出 class/Handler 命名入口(导出 const 直接启动失败);②R2 `list()` 新 runtime 返回 `objects[].key`(旧 `keys[].name` 废);③wrangler dev 沙箱错误页是 HTML,客户端按 JSON 解析会怪——测试以 CLI 子命令断言。
 - **验收**:`tools/cf-runner-test.mjs`(wrangler dev + CLI 真进程,7 断言,CI 常跑;example.com 探针实测可达,GitHub 对数据中心 IP 间歇 403 故探针不用它)。
 - **未做**:异步队列(DO 排队,免费额度下同步够用,优先级最低)、R2→沙箱输入面。~~pi-in-VM~~ **已实现**——§18 的 L1 VM 内跑的就是完整 pi agent(rpc-entry),与 CF runner(纯代码算力)互补。消费面已按 §23 裁定插件化:`extensions/cfworker.ts`。
@@ -480,7 +480,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 23. ext v2：声明式拓展面 + worker 型算力（2026-12-10 落地）
 
-- **裁定（用户）**：Cloudflare runner 不进内核路由层——它就是一种沙箱/算力能力，与 L1 平级，**降为 worker 型插件**。内核里 CF 专属代码清零（`mastrapi cf` 子命令保留为纯调试面，直连 runner URL，不经 daemon）；机器消费路径唯一：`extensions/cfworker.ts` 经 `api.exec` 注册 provider → Router `remote_exec` 工具。
+- **裁定（用户）**：Cloudflare runner 不进内核路由层——它就是一种沙箱/算力能力，与 L1 平级，**降为 worker 型插件**。内核里 CF 专属代码清零（`cospi cf` 子命令保留为纯调试面，直连 runner URL，不经 daemon）；机器消费路径唯一：`extensions/cfworker.ts` 经 `api.exec` 注册 provider → Router `remote_exec` 工具。
 - **permissions（硬闸）**：entry 上 `permissions: [...]` 白名单；闸住 `submit/cron/channel/exec` 四个面，越权调用直接抛 `permission "x" not declared`（setup 期抛出=该插件装载失败）。**缺省=v1 三件套**（submit/cron/channel），存量 extensions.json 零改动可跑；`exec` 属新面必须显式声明。`log/stateDir/onStop/deps` 不闸。
 - **requires + provides（DI）**：entry `requires: [name]` 决定拓扑装载序；插件可导出 `provides()`，宿主在装载成功后存入服务表，依赖方经 `api.deps.<name>` 取用。失败语义按子树收敛：缺依赖/依赖成环/自身抛错→仅该 entry 及其下游失败，其余照常装载（daemon 不因插件炸）。
 - **execProvider**：`ExecRegistry`（内核侧只有这本账——register/get/list，无名 get=首个注册者作默认）。Router 侧 `createRouterTools(...,execs)` 仅在注册表非空时挂出 `remote_exec` 工具（INSTRUCTIONS 同步追加"便宜计算走 remote_exec 不派 worker"一条）；结果统一映射 `{output(JSON string)|logs|error}`，服务端差异（CF 的 `{id,status,logs,result}`）封死在插件里。
@@ -508,17 +508,17 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 27. 审核队列 B–E+G 落地（2026-12-11 第二轮）
 
-- **B 鉴权面**：`MASTRAPI_TOKEN`（未设=完全关闭，存量零变化）。`makeAuthGate` 挂在 createGwServer 最外层——**模型端点同闸**（网关裸奔=白嫖烧钱），仅 `/admin/health` 与**面板零数据 HTML**（`/panel*`，token 弹层的宿主）豁免；一切数据 API/SSE 均在闸内（否则弹层永不开）。Bearer 头（CLI/MCP/程序）或 `POST /v1/auth` 换 httpOnly SameSite=Strict cookie（面板与 SSE：EventSource 不能带 header，cookie 是唯一同形通路）。页面 bootstrap `/v1/auth/check`+401 弹层输 token。MCP 门面透传 `MASTRAPI_TOKEN`。验收 `tools/auth-test.mjs`（闸关放行/闸开全拦/Bearer/cookie/模型端点/health 与面板 HTML 豁免，CI）+ 活体（隔离实例 curl 六连+浏览器弹层）。注意：**归因(user×channel)是责任，鉴权(token)是访问**，两层正交。
+- **B 鉴权面**：`COSPI_TOKEN`（未设=完全关闭，存量零变化）。`makeAuthGate` 挂在 createGwServer 最外层——**模型端点同闸**（网关裸奔=白嫖烧钱），仅 `/admin/health` 与**面板零数据 HTML**（`/panel*`，token 弹层的宿主）豁免；一切数据 API/SSE 均在闸内（否则弹层永不开）。Bearer 头（CLI/MCP/程序）或 `POST /v1/auth` 换 httpOnly SameSite=Strict cookie（面板与 SSE：EventSource 不能带 header，cookie 是唯一同形通路）。页面 bootstrap `/v1/auth/check`+401 弹层输 token。MCP 门面透传 `COSPI_TOKEN`。验收 `tools/auth-test.mjs`（闸关放行/闸开全拦/Bearer/cookie/模型端点/health 与面板 HTML 豁免，CI）+ 活体（隔离实例 curl 六连+浏览器弹层）。注意：**归因(user×channel)是责任，鉴权(token)是访问**，两层正交。
 - **C Router 会话折叠**：`foldHistory`——最近 12 条逐字，更早折成一条确定性纪要（角色+前 60 字，总长 1400 保近舍远），零模型调用；窗口 30→60 而 prompt 规模有硬上界。验收 `tools/router-fold-test.mjs`（纯函数边界+假 gw 全链断言 system 居首/纪要在二/老消息无原文）。
 - **D Router eval 集**：`tools/router-eval-test.mjs`——假 gw 按脚本回答，4 场景断言决策形态：派单（tool_call→真落单→回执轮）、模糊输入（零工具澄清）、remote_exec（provider 收到 code/args、不产生工单）、盘点直答（system 含目录注入、零工具）。改 INSTRUCTIONS 不再是盲飞。
-- **E 长跑治理**：`engine.gcWorkerSessions(days)` 启动时清终态(ready/failed/ended)超期 `workers/<id>/session`（会话已由 archive 入仓，产物保留；`MASTRAPI_GC_DAYS` 默认 30，0=关）；Supervisor L1 **内存预检**（宿主 free < floor(`MASTRAPI_MEM_FLOOR_MB`=2048) → BusyError 排队，语义同 slot 满，绝不 OOM 起 VM）。验收 `tools/gc-mem-test.mjs`。
+- **E 长跑治理**：`engine.gcWorkerSessions(days)` 启动时清终态(ready/failed/ended)超期 `workers/<id>/session`（会话已由 archive 入仓，产物保留；`COSPI_GC_DAYS` 默认 30，0=关）；Supervisor L1 **内存预检**（宿主 free < floor(`COSPI_MEM_FLOOR_MB`=2048) → BusyError 排队，语义同 slot 满，绝不 OOM 起 VM）。验收 `tools/gc-mem-test.mjs`。
 - **G CF 异步任务**：runner `POST /tasks?async=1` →202 `{id,status:running}`，执行续在 `ctx.waitUntil`（状态本持久于 D1）；cfworker 插件 `mode:"async"` 轮询 `GET /tasks/:id`（D1 串列映射回 output/logs；预算 `poll_timeout_s`∧`timeoutMs+30s`）。长任务不再吊 HTTP 连接。stub runner 双态进 ext-v2 验收。**未做**：R2→沙箱输入面（无消费者，继续挂账）。
 
 ## 28. M8 主动性：Trigger 两级过滤 + Watchdog（2026-12-12 落地）
 
 DSH 语义的最后一块移植：**没人交代时它也在干活，且 ignore 一条不花大模型钱**。
 
-- **trigger_queue（Engine 域表）**：外部事件唯一入口。`api.trigger`（ext 原语，permission `trigger`，观察者型插件标准入口）/ `POST /v1/trigger` / CLI `mastrapi trigger`。key 去重两义：同 key 尚在 pending → 吞；`sameSince` 之后已处置 → 吞（=watchdog"同一进展点只报一次"）。瞬时失败 `next_ts` 退避回 pending，**事件不丢**。
+- **trigger_queue（Engine 域表）**：外部事件唯一入口。`api.trigger`（ext 原语，permission `trigger`，观察者型插件标准入口）/ `POST /v1/trigger` / CLI `cospi trigger`。key 去重两义：同 key 尚在 pending → 吞；`sameSince` 之后已处置 → 吞（=watchdog"同一进展点只报一次"）。瞬时失败 `next_ts` 退避回 pending，**事件不丢**。
 - **两级过滤（Triage，packages/router）**：规则层（source/kind 精确 + 文本正则，首条命中即裁）→ 廉价模型层（`filter_alias` 走自家网关，`purpose=filter` 入 ledger，max_tokens=6 YES/NO）→ Router 复核（session `triggers`）。**规则 ignore = 零模型调用**（测试硬断言 captured==0）。无 filter_alias 时退化为规则层+Router 复核，永远可用。配置 `<stateDir>/triage.json`（见 docs/triage.example.json），默认开。
 - **Watchdog**：同轮巡检 `stalledAssignments`——running 工单以 **session JSONL mtime 为进展证据**（agent 每轮写会话树，停更=可疑），阈值 `stall_minutes`（默认 20）。事件 kind=watchdog **免过滤直审**（卡死告警不允许被过滤器吞），Router 拿 task_status 判断诊断/等待/问人。
 - 面板新增 Trigger 事件流表：处置/判决者/省账统计（"ignore N 次零 Router token"），主动性第一次可见可审计。
@@ -528,7 +528,7 @@ DSH 语义的最后一块移植：**没人交代时它也在干活，且 ignore 
 
 多人开放的两块前置地基：**归因从申报值变验证值**、**花钱从有账到能拦**。
 
-- **principals.json（stateDir）**：`{ "<token>": {user, scope?, hard_cny?, soft_cny?} }`。key 即令牌;与 `MASTRAPI_TOKEN` 共存（legacy 共享票=user local/admin/**不覆盖自报归因**,存量零变化）。每请求现读=改票不重启。
+- **principals.json（stateDir）**：`{ "<token>": {user, scope?, hard_cny?, soft_cny?} }`。key 即令牌;与 `COSPI_TOKEN` 共存（legacy 共享票=user local/admin/**不覆盖自报归因**,存量零变化）。每请求现读=改票不重启。
 - **已验证归因**：具名票过闸后 `Principal` 挂 request;模型端点归因、chat/submit 的 user、webapp 入站归属全部**以票面为准**，自报 header 作废。审计上第一次可以说"这条账就是这个人的"。
 - **scope 卡访问面**：panel(1)<chat(2)<admin(3)，路径分面板类/其余;只读访客票碰模型端点=403,一分钱都烧不出。
 - **hard 预算（执法）**：网关转发**前**预检 `dayCost(user) >= hard_cny` → 429（OpenAI 错误形态,不进 ledger=零模型流量）。预检语义=达顶后拒下一笔,进行中的一笔不可撤销,最多越顶一笔——明确写死,不装"实时熔断"。
@@ -646,7 +646,7 @@ stage 序列扩为 `open → queued → working → waiting_exec | waiting_human
 
 ### 32.6 活体演示：外跑任务全链（2026-12-12 落地）
 
-两层验收：`tools/exec-test.mjs` 是 engine 级状态机（CAS/心跳/回收/attempt/两本账），`tools/exec-live-test.mjs` 是**活体**——真 daemon（临时 `MASTRAPI_HOME` + 随机端口）+ 真 CLI + 真外部执行体进程，全程走 HTTP `/v1/exec/*`。
+两层验收：`tools/exec-test.mjs` 是 engine 级状态机（CAS/心跳/回收/attempt/两本账），`tools/exec-live-test.mjs` 是**活体**——真 daemon（临时 `COSPI_HOME` + 随机端口）+ 真 CLI + 真外部执行体进程，全程走 HTTP `/v1/exec/*`。
 
 三步演示（可照抄）：
 
@@ -668,7 +668,7 @@ node packages/cli/src/main.ts show tkt_xxx
 ### 33.1 认证（只做认证不做授权）
 
 - 接公司 IdP：authorization_code + PKCE，本平台**纯资源服务器**；不自建授权服务器（结论：否）。
-- `MASTRAPI_TOKEN`（机器票，principals）与 OAuth session（人票）并存，各服务一类主体；人的请求一律走 session，机器走票。票面 user 与 OAuth `sub` 映射到同一 person（见下）。
+- `COSPI_TOKEN`（机器票，principals）与 OAuth session（人票）并存，各服务一类主体；人的请求一律走 session，机器走票。票面 user 与 OAuth `sub` 映射到同一 person（见下）。
 
 ### 33.2 统一身份表（identity ↔ person 多对一）
 
@@ -712,20 +712,20 @@ identity(provider, external_id, person_id,     -- provider: oauth|feishu|github|
 
 ### 34.1 magpie 插件三件事与职责分界
 
-magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json alias 段）② 落 skills ③ 合并 MCP 配置（**合并非覆盖**：按 name 键 upsert，未知条目保留）。mastrapi 管「**谁能用**」（permissions/policy，不进 magpie 配置面）。
+magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json alias 段）② 落 skills ③ 合并 MCP 配置（**合并非覆盖**：按 name 键 upsert，未知条目保留）。cospi 管「**谁能用**」（permissions/policy，不进 magpie 配置面）。
 
-**skills 目录归属（裁定）**：mastrapi 独占写入；自进化改文件用**写新文件+rename**（硬链接必断，不做原地写）——因此 magpie 侧不得硬链接引用可变 skills，改经 MCP 查询或只读快照目录（下发时 copy，mastrapi 改写后由插件重新下发）。真相源=mastrapi 仓（ADR-05 私有 registry），magpie 永远是从属副本。
+**skills 目录归属（裁定）**：cospi 独占写入；自进化改文件用**写新文件+rename**（硬链接必断，不做原地写）——因此 magpie 侧不得硬链接引用可变 skills，改经 MCP 查询或只读快照目录（下发时 copy，cospi 改写后由插件重新下发）。真相源=cospi 仓（ADR-05 私有 registry），magpie 永远是从属副本。
 
 ### 34.2 模型出口拓扑（两档=两份配置）
 
-个人档 `mastrapi → magpie → 各家`，企业档 `mastrapi → 公司 AI Gateway → 各家`。差异只在 gw.json alias 的 base/headers，**代码零判断**；magpie 不做公共资源托管（单机网关定位不变）。
+个人档 `cospi → magpie → 各家`，企业档 `cospi → 公司 AI Gateway → 各家`。差异只在 gw.json alias 的 base/headers，**代码零判断**；magpie 不做公共资源托管（单机网关定位不变）。
 
 ### 34.3 对账与缓存风险
 
 - 对账对象=公司网关积分（结算层），ledger 为事实层：日 cron 出 diff 报表（per user×day），|diff|<阈值(默认 2%) 忽略只留痕，超阈出 `recon.diff` 域事件。裁定 A 语义不变（ledger 是审计基准）。
 - **缓存风险验证（一次性专项）**：同一带缓存 provider 双路（直连 vs 经网关）各发同前缀请求 ≥5 次，比对 `cache_read` 列——命中率跌零即网关改写请求体（注入 system/字段归一化），要求上游透传或换出口。`cache_read` 已在 ledger，脚本即可判。
 
-### 34.4 issue 双向同步（真相源=外部，mastrapi 是消费者+回写者）
+### 34.4 issue 双向同步（真相源=外部，cospi 是消费者+回写者）
 
 字段映射（GitHub 例）：`issue.number↔ticket.mirror_id`、`title↔brief`、`labels↔tags`、`assignee↔principal`、`closed↔ready/failed`。
 
@@ -735,7 +735,7 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 
 ## 35. 场景链一：数据源（设计单 05，2026-12-12）
 
-- **接入路径硬规则**：有现成 MCP server 的源一律 mastrapi 作 MCP client 接入；无可用 server 才写 adapter（进 extensions）。索引与执行解耦：adapter 只产页，不碰检索。
+- **接入路径硬规则**：有现成 MCP server 的源一律 cospi 作 MCP client 接入；无可用 server 才写 adapter（进 extensions）。索引与执行解耦：adapter 只产页，不碰检索。
 - **索引策略**：`wiki_pages` 加 `source` 列（与 §33.5 `acl` 同批迁移），外部源落同一 FTS 索引——`wiki/` 目录即接口口径不变。元数据+摘要进索引，正文按需经源 MCP 拉。**摘要由廉价模型生成，purpose=`index.summary`**（基础设施账，不计入发起人个人水位，单独列示）。
 - **统一工具面**：`knowledge_search(query, source?)`（现 `wiki_search` 平滑改名，结果带 `source`+`acl` 标注）。融合排序=源内 bm25 → **RRF 倒数排名融合**跨源，防单源刷屏（每源 cap 5）。
 - **ACL 映射表**：飞书可见范围（dept/user id 列表）→ acl person ids（identity 表翻译）；Notion 分享页 → `public` 或 space 成员列表；日志/DB 源 → acl=模板属主组（见下窄接口）。未映射到的主体一律不可见（fail-closed）。
@@ -771,7 +771,7 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 | 档 | 例 | 审批形态 |
 | --- | --- | --- |
 | R0 只读 | 检索、读配置 | 直接执行 |
-| R1 产出不落地 | 写码（worktree）、发 PR 分支 | 免审批；产物在 `mastrapi/` 分支，人看 diff 合并 |
+| R1 产出不落地 | 写码（worktree）、发 PR 分支 | 免审批；产物在 `cospi/` 分支，人看 diff 合并 |
 | R2 外部副作用可回滚 | 触发 CI、提审批单、push 分支 | **先斩后奏**：执行+即时通知（域事件+IM），通知含撤回入口 |
 | R3 不可逆 | 合并主干、发布、改生产配置 | **dry-run 强制**：出清单 → `waiting_human` 人确认 → 执行 |
 
@@ -807,7 +807,7 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 
 设计单 06 的实现收口。**判定者不是模型**是本节的全部要义。
 
-- **`decideNext` 纯函数**（`packages/core/src/triage.ts`）：四停止条件按优先级 预算≥顶 → 收口完成 → 置信<阈值转人 → 继续。`confidence = 0.6×症状覆盖 + 0.4×排他完成`（确定性加权，非自评）。经 `mastrapi triage decide` 暴露给 worker——**calls/tokens 一律取台账权威值**，模型自报不参与判定。
+- **`decideNext` 纯函数**（`packages/core/src/triage.ts`）：四停止条件按优先级 预算≥顶 → 收口完成 → 置信<阈值转人 → 继续。`confidence = 0.6×症状覆盖 + 0.4×排他完成`（确定性加权，非自评）。经 `cospi triage decide` 暴露给 worker——**calls/tokens 一律取台账权威值**，模型自报不参与判定。
 - **票级硬顶**：`submit --max-calls/--max-tokens` → 网关转发前预检（chat.ts，与 M9 人级预算同一位置），达顶拒下一笔 429。`ticketUsage` 按票聚合（settled+外报都算，花掉的钱就是钱）。
 - **证据链铁律在写库处执行**：`reportJsonSet` → `sanitizeReport` 机械降级——evidence 必须 `type+ref` 齐备才进 findings，否则挪进 `pending_hypotheses` 并出 `triage.demoted` 事件。排障票报告非 JSON → `triage.report_unstructured` 留痕，不硬凑。
 - **人回合 `askHuman/replyHuman`**：反问**必须给候选**（空候选装载即拒，对应设计单「不做开放式追问」）；回执必须 ∈ 候选；`deadline`（默认 72h）超时按默认选项继续并标 `assumed`（tick 周期回收，`human.timeout` 事件）。堆栈存 `ticket.human`（多轮反问的完整问答史，审计可查）。面板票详情渲染问答+候选按钮（cookie 鉴权直接回执）。
@@ -831,7 +831,7 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **person id 白名单** `/^[a-z0-9][a-z0-9._-]{0,31}$/`：auto-project 的 sub 先 sanitize 再拼 `oid-<slug>-<sha1₈>`，注入面在入库前掐死。
 - **OAuth 只做认证（§33.1）**：`verifyJwt`（HS256/RS256，exp/nbf 60s 容差，iss/aud 可选，alg=none 与未列算法拒）；闸内三源顺序=共享票→具名票→JWT，**像 JWT 但验不过不回落票面**。sub→person 交中心 `oauthPerson`；未认人 → `oauth:<sub>` chat 级——已验签未认人：可对话、无委托人、面板 admin 面全关。`auto_project_person` 默认 false：先认证后认人。
 - **渠道契约扩展（§33.4）**：`api.channel` 加 `resolveSender/resolveTarget/capabilities`，插件只做无状态翻译，映射归中心。webapp：session→`webapp`；qqbot：`author.user_openid`→`qq`（c2c/群同一人）+ target→dm/group。身份翻译结果经 ChannelManager 透传 `/v1/chat|/admin/submit`，未知身份 `identityNote` 落账进 pending；命中映射才 person 顶替 IM 自报 user（票面/OAuth 已验证身份优先级更高）。
-- **票面 person**：`ticket.person` 列；`/v1/admin/identity`（list/issue/bind/revoke）admin/legacy 专属——chat/降权票连认领码都发不了。CLI `mastrapi identity <list|issue|bind|revoke>`。
+- **票面 person**：`ticket.person` 列；`/v1/admin/identity`（list/issue/bind/revoke）admin/legacy 专属——chat/降权票连认领码都发不了。CLI `cospi identity <list|issue|bind|revoke>`。
 - 验收 `tools/identity-test.mjs`（CI）：L1 验签全分支（错密钥/过期/none/无sub/iss/改payload/RS256 不回落 HS）；L2 认领码全周期、解绑留痕、票面 person、闸上未认人降权与 admin 角色升级。
 - **M15 剩余**：wiki acl 检索期过滤+跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤、人回合 IM 推送。
 
@@ -850,17 +850,17 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 
 设计单 04 实现刀。三块都能被 `tools/sync-test.mjs`（34 断言）钉死，真链无 mock 协议。
 
-- **magpie 资源分发（`extensions/magpie-sync.ts`）**：职责分界=magpie 管"有哪些资源"、mastrapi 管"谁能用"。契约=bundle 目录（`bundle.json` version + 引用文件）放 drop_dir，cron 检 version 变更施加三件事：
-  - **providers 两档**：`providers[tier]` 整档写入——personal=mastrapi→magpie→各家、enterprise=mastrapi→公司网关→各家，**只差配置零代码分支**；magpie 不做公共资源托管（单机网关），对账对象=公司网关。
-  - **skills 目录归属**：**复制断硬链**，mastrapi 独占写入——自进化 write-new+rename 绝不回染 magpie 侧原件（负向用例钉住）；magpie 侧源文件 hash 未变→不覆盖（保自进化改写），hash 变→分发覆盖（更新优先）；version 未变=整体 no-op。
+- **magpie 资源分发（`extensions/magpie-sync.ts`）**：职责分界=magpie 管"有哪些资源"、cospi 管"谁能用"。契约=bundle 目录（`bundle.json` version + 引用文件）放 drop_dir，cron 检 version 变更施加三件事：
+  - **providers 两档**：`providers[tier]` 整档写入——personal=cospi→magpie→各家、enterprise=cospi→公司网关→各家，**只差配置零代码分支**；magpie 不做公共资源托管（单机网关），对账对象=公司网关。
+  - **skills 目录归属**：**复制断硬链**，cospi 独占写入——自进化 write-new+rename 绝不回染 magpie 侧原件（负向用例钉住）；magpie 侧源文件 hash 未变→不覆盖（保自进化改写），hash 变→分发覆盖（更新优先）；version 未变=整体 no-op。
   - **MCP 配置合并非覆盖**：servers 逐个并入，本地私有 server 与顶层键保留；同名以 bundle 为准（分发更新语义）。
 - **GitHub issue 双向同步（`extensions/github-sync.ts`）**：
   - **origin 归并**：派单票打 `github:<owner>/<repo>#<n>`；同 origin 再到达（第二来源/重放 webhook）不建票；回写按 origin 锚定同一票。
   - **防回声**：actor/sender=bot_login 的事件直接吞（核心负向：回写触发的 webhook 不再派单，闭环用例）；入站 HMAC `X-Hub-Signature-256` 验签（timingSafeEqual）。
   - **冲突优先级（纯函数 `decideConflict`）**：外部 close 只落未落地票（open/queued→ended，pending assignment+launch_worker effect 一并作废）；执行中（working/waiting_*）内部为准；已终态=settled 不动。
-  - **幂等回写**：`stage.changed` 域事件→effects 队列（`once_key` 全表唯一=同一逻辑回写至多一行）；handler 发 `mastrapi:stage:<stage>` 评论；失败退避重试**复用原行**——回写失败重试不重复生效（500→退避→重试成功且评论恰一条，用例钉住）。
+  - **幂等回写**：`stage.changed` 域事件→effects 队列（`once_key` 全表唯一=同一逻辑回写至多一行）；handler 发 `cospi:stage:<stage>` 评论；失败退避重试**复用原行**——回写失败重试不重复生效（500→退避→重试成功且评论恰一条，用例钉住）。
   - ExtApi 受控扩展（§32 登记）：`effect/onEffect`（permission "effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket` + `submit.origin/public`（"submit"）。
-- **日对账（`mastrapi reconcile`）**：ledger=事实层、结算文件（公司网关积分导出）=结算层；points÷rate 折 CNY 逐 user 出 diff，阈值内=口径差放行、超阈值 EXCEED+exit1（不静默改账）。
+- **日对账（`cospi reconcile`）**：ledger=事实层、结算文件（公司网关积分导出）=结算层；points÷rate 折 CNY 逐 user 出 diff，阈值内=口径差放行、超阈值 EXCEED+exit1（不静默改账）。
 - **域事件订阅**：`engine.onEvent`（落库后同步回调，监听者异常不外溢）——出站联动的唯一入口，不改事件主链。
 - **挂账**：接公司网关的 prompt 前缀缓存对照验证是运维动作（上线前跑一次对照：同前缀请求经网关直连 vs 走网关，看 cache_read 命中率），不进代码；GitHub 入站目前只吃 issues 事件，PR 事件按 03 场景链需求再加。
 
@@ -871,7 +871,7 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **案例集 `l3/cases/`**（5 例，可扩）：每例=症状+日志/代码语料+脚本化轮次+期望（收口形态/降级数/未解析数/人回合形态）。形态覆盖：正常收口（complete）、预算硬顶（budget，台账权威计数执法）、低置信→候选反问→回执收口、反问超时→默认继续并标 assumed、证据铁律（无证据 claim 降级 + 假行号揭穿）。
 - **台架 `tools/l3-replay.mjs`**：
   - **离线模式（CI 常跑）**：重放轮次到真 Engine（triage 票+票级硬顶+reportJsonSet 铁律+人回合全链），断言 decideNext 四停止条件、`resolveEvidence` 证据行号真实可解析（`file:行` 指向语料真实行区间，解析失败=假证据判负）、降级落 pending_hypotheses、超时 assumed 显式标注、`ticketOverBudget` 台账执法。
-  - **真模型模式（`MASTRAPI_URL`+`L3_MODEL` 开）**：真网关生成报告跑同一组断言，出趋势表（通过率/未解析数/单例 token 成本/耗时）；L3 不阻塞默认 exit 0（`L3_STRICT=1` 才按通过率判负）——看趋势不看单次红绿。
+  - **真模型模式（`COSPI_URL`+`L3_MODEL` 开）**：真网关生成报告跑同一组断言，出趋势表（通过率/未解析数/单例 token 成本/耗时）；L3 不阻塞默认 exit 0（`L3_STRICT=1` 才按通过率判负）——看趋势不看单次红绿。
 - **快照脱敏（§33.6 泄漏面收口）**：回归集快照也是出口——`redactPii`（`packages/core/src/l3.ts`）落盘前强制扫：API key/Bearer/口令键值/邮箱/IP/家目录/手机号 → `[REDACTED:*]`，命中计数可审计；canary 负向用例钉死（密钥/IP 不得活过脱敏）。`l3/out/` 不入库。
 - **`resolveEvidence` 归宿主**：报告里的行号不是装饰——引用解析是 L3 判分的硬依据，也是 §36 证据链 schema 的机器可查面。
 - **挂账**：真模型模式的"反问是否贴切"仍需 L4 人验（06 单 L4）；案例集目前是合成故障，真实历史故障待用户提供后替换/扩充（L3 规模目标 20–30 条）。
@@ -880,7 +880,7 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 
 设计单 05 实现刀。输入侧从"只有 deepwiki 本地 wiki"扩到外部源（飞书/Notion/外部维基），**工具面不按源分裂**的铁律兑现为：检索统一 `wiki_search(query, source?)`（即单上的 knowledge_search——名字沿用保 MCP 登记表稳定，受控扩展规则）。
 
-- **接入路径硬规则**：优先复用现成 MCP server（mastrapi 作 MCP client，`extensions/knowledge-sync.ts` 内置极简 stdio JSON-RPC client：initialize→initialized→tools/call）；没有可用 server 才写 adapter。delta 契约：`{docs:[{id,title,body,updated_at,public/persons/readers}], deleted?, next_cursor?}`。
+- **接入路径硬规则**：优先复用现成 MCP server（cospi 作 MCP client，`extensions/knowledge-sync.ts` 内置极简 stdio JSON-RPC client：initialize→initialized→tools/call）；没有可用 server 才写 adapter。delta 契约：`{docs:[{id,title,body,updated_at,public/persons/readers}], deleted?, next_cursor?}`。
 - **索引策略**：**元数据+正文都进本地索引**（语料=文档级,百级体量,全文入 FTS5 与 deepwiki 同待遇;摘要层留待语料上万再议）;成本口径——同步是宿主进程零模型成本,未来摘要生成记 `purpose=knowledge` 台账（口径先立,未实现）。
 - **同一索引两维**：外部行落 `wiki_meta.source`（文件行=deepwiki 参与磁盘清扫,外部行不参与——stale-sweep 按 source 分界,外部行不会被误删）;`wiki_acl` 沿用 M15 旁表;hit/tree/page 全带 source 标注;`page()` 无文件行走 wiki_doc 回退。
 - **ACL 映射归中心**：源读者 `{provider,external_id}` 经 identity 表映射 person（M14）,未映射 **fail-closed 丢弃并计 dropped**;显式声明但解析为空=仅 admin 可见（坏映射不得变 public,负向用例钉住）;未声明 acl=public（源自证）。
@@ -915,9 +915,9 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 3. **重放验证**:`replayCompare(old,new)` 纯函数判定式——**完成不回退是底线**(旧完成新没完成一票否决=误判防线)∧ (质量严格升 ∨ (质量持平 ∧ 成本降≥5%)) ∧ 成本≤1.5×(暴涨一票否决)。对照组防"只挑好样本":批统计 `replayStats` 同时报 better 率与**误判率**(说 better 而真值更差的比例),L3 批量重放全部历史不筛选(真实历史待提供,挂账)。
 4. **三层次不混**:事实→记忆(archive 会话/台账)、流程→skill(skills 目录)、**禁忌→Policy/checklist 断言**(DENY_PATHS 代码+测试)。禁忌不能只写文本:文本无执行力,必须是 `checkPatchPaths` 硬拦+断言钉死(§47.1 即样例)。
 5. **审批形态**:diff + 回放对照(旧/新结果与成本差)三件套一次人批(复用人回合/`create_approval`);**每个候选=隔离分支上一条可单独 revert 的 commit,禁止批量**——专项用例验证 revert 精确回滚到原状。
-6. **自修改执行档**:最保守档(VM 沙箱 + 人工合并)。"这是它自己"反而要更严:自我修改的错误会污染后续所有判断的基座(递归风险),所以四道闸=deny 硬拦 → 隔离分支 `mastrapi/selfdev/<id>` → 全量回归 → 人工合并;出错单条 revert 即回滚。
+6. **自修改执行档**:最保守档(VM 沙箱 + 人工合并)。"这是它自己"反而要更严:自我修改的错误会污染后续所有判断的基座(递归风险),所以四道闸=deny 硬拦 → 隔离分支 `cospi/selfdev/<id>` → 全量回归 → 人工合并;出错单条 revert 即回滚。
 7. **膨胀与失效**:`decaySkills`(TTL 内不命中自动归档)+`capSkills`(规模上限只留高命中)——Router 按命中率选择而不是被淹没;失效技能归档后不再进 prompt。
-- **git 布局(与 ADR-05 私有 registry 对齐)**:候选=分支 `mastrapi/selfdev/<id>` 上单条 commit(消息 `selfdev: <改动>`);合并=人 merge --no-ff(保留候选 sha 供 revert);技能库=state 的 skills 目录(magpie 分发走 M16 复制语义),候选与技能的变更史就是 registry 本体,不另立账本。
+- **git 布局(与 ADR-05 私有 registry 对齐)**:候选=分支 `cospi/selfdev/<id>` 上单条 commit(消息 `selfdev: <改动>`);合并=人 merge --no-ff(保留候选 sha 供 revert);技能库=state 的 skills 目录(magpie 分发走 M16 复制语义),候选与技能的变更史就是 registry 本体,不另立账本。
 - **验收**:`tools/selfdev-test.mjs` 32 断言——L1 判定式全分支+批统计+deny 九路径硬拦+衰减/上限;L2 候选走 trigger 全链(第 3/6 次提名恰好各一条);专项=真 git 全链(隔离分支→单条 commit→回归→人工合并→`revert HEAD^2` 精确回滚→改 db.ts 硬拦不落 commit)。
 - **挂账**:真实历史 ticket 的 L3 重放(统计更好率/误判率)待历史数据;候选生成本体(模型写 patch)是 agent 行为,台架只执法不生成。
 
@@ -927,7 +927,7 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **协议**：OTLP/HTTP JSON（`POST {endpoint}/v1/traces|metrics|logs`），protobuf-JSON 映射手写、fetch 直发——**零新依赖**。
 - **三流语义**：
   - traces：终态工单一次导出完整 trace（root=ticket span，子 span=stage 段+assignment，属性带 user/channel/stage/cost）；traceId/spanId 由 ticket id 确定性派生（重发幂等）；进行中的工单不出（面板管实时，OTLP 管趋势）；崩溃安全=从库重算无内存态。
-  - metrics：累计口径（cumulative sum）每次全量重算——重启/丢包自愈；`mastrapi.calls/tokens.*/cost`（labels=user×channel×purpose×class×transport）+ `ticket.lead_time_ms` 直方图（explicit bounds，按终态 stage 分列）。
+  - metrics：累计口径（cumulative sum）每次全量重算——重启/丢包自愈；`cospi.calls/tokens.*/cost`（labels=user×channel×purpose×class×transport）+ `ticket.lead_time_ms` 直方图（explicit bounds，按终态 stage 分列）。
   - logs：domain_events 增量（行 id 游标）。
 - **可靠性**：各流独立成败——成功的流推进游标，失败的下轮重试（不丢不重）；导出永不拖垮 daemon（tick 全 catch）。
 - **配置**：`<stateDir>/otlp.json`（存在即启用，`enabled:false` 关）；headers 带鉴权；框架级 model 调用 span 另走 `OTEL_EXPORTER_OTLP_ENDPOINT`（AI SDK/Mastra 原生）。

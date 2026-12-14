@@ -1,6 +1,6 @@
 # 插件开发指南
 
-mastrapi 的能力全部是插件：内核里没有一件专属代码，你自己写的插件和内置插件（webapp/qqbot/knowledge-sync/github-sync…）走完全相同的面。本文讲**怎么写一个自己的插件**。
+cospi 的能力全部是插件：内核里没有一件专属代码，你自己写的插件和内置插件（webapp/qqbot/knowledge-sync/github-sync…）走完全相同的面。本文讲**怎么写一个自己的插件**。
 
 ## 0. 模型总览
 
@@ -26,7 +26,7 @@ export default function setup(api: ExtApi, config: unknown): void {
 }
 ```
 
-重启 daemon（`mastrapi stop && mastrapi start`）→ 日志出现 `ext my-plugin: loaded` 即装载成功。装载失败只影响该插件，其余照跑。
+重启 daemon（`cospi stop && cospi start`）→ 日志出现 `ext my-plugin: loaded` 即装载成功。装载失败只影响该插件，其余照跑。
 
 ## 1. ExtApi 能力面（按权限声明）
 
@@ -124,16 +124,16 @@ host.stop();
 
 ## 7. 安装与分发（本地 + 插件市场）
 
-插件**留在本地**：用户插件住 `<stateDir>/plugins/`，随 state 目录一起备份/迁移（`mastrapi backup` 整包带走）；仓库里的 `extensions/` 是内置参照，用户插件不进仓库。
+插件**留在本地**：用户插件住 `<stateDir>/plugins/`，随 state 目录一起备份/迁移（`cospi backup` 整包带走）；仓库里的 `extensions/` 是内置参照，用户插件不进仓库。
 
 ```bash
-mastrapi plugin install ./my-plugin.ts                        # 本地单文件
-mastrapi plugin install ./my-plugins-dir/                     # 本地目录=批量装 *.ts
-mastrapi plugin install greeter --from https://…/marketplace.json   # 插件市场
-mastrapi plugin inspect greeter --from https://…/marketplace.json   # 只看不装（权限/版本/来源）
-mastrapi plugin list                                          # 已装：启停态/权限/来源/版本
-mastrapi plugin disable greeter | enable greeter              # 启停（重启 daemon 生效）
-mastrapi plugin remove greeter                                # 卸载（登记+文件）
+cospi plugin install ./my-plugin.ts                        # 本地单文件
+cospi plugin install ./my-plugins-dir/                     # 本地目录=批量装 *.ts
+cospi plugin install greeter --from https://…/marketplace.json   # 插件市场
+cospi plugin inspect greeter --from https://…/marketplace.json   # 只看不装（权限/版本/来源）
+cospi plugin list                                          # 已装：启停态/权限/来源/版本
+cospi plugin disable greeter | enable greeter              # 启停（重启 daemon 生效）
+cospi plugin remove greeter                                # 卸载（登记+文件）
 ```
 
 - **升级=重装同名**（文件覆盖 + 版本更新，不产生重复登记）。
@@ -165,4 +165,4 @@ mastrapi plugin remove greeter                                # 卸载（登记+
 - **sha256 建议带上**：不匹配=拒绝安装（fail-closed）；不带则安装时提示"未做完整性校验"。
 - 信任模型：插件=受信代码（宿主进程内无沙箱）；市场解决**分发**，`permissions` 是授予清单（装载时硬闸执法）。装前用 `inspect` 看清楚。
 
-样例：[docs/marketplace.example.json](https://github.com/mizuka-wu/mastrapi/blob/main/docs/marketplace.example.json)。
+样例：[docs/marketplace.example.json](https://github.com/mizuka-wu/cospi/blob/main/docs/marketplace.example.json)。

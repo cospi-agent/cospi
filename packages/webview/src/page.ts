@@ -4,7 +4,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>mastrapi 控制台</title>
+<title>cospi 控制台</title>
 <style>
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
@@ -61,7 +61,7 @@ a { color: #8ab4ff; }
 </head>
 <body>
 <header>
-  <h1>mastrapi 控制台</h1>
+  <h1>cospi 控制台</h1>
   <div id="stats">载入中…</div>
 </header>
 <main>
@@ -101,14 +101,14 @@ a { color: #8ab4ff; }
 </main>
 <script>
 var $ = function (id) { return document.getElementById(id); };
-// 静态 Bearer 面:服务端设了 MASTRAPI_TOKEN 时,任何 401 弹层收 token,POST /v1/auth 换 cookie 后刷新
+// 静态 Bearer 面:服务端设了 COSPI_TOKEN 时,任何 401 弹层收 token,POST /v1/auth 换 cookie 后刷新
 function showAuth() {
   if (document.getElementById("authbox")) return;
   var d = document.createElement("div");
   d.id = "authbox";
   d.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:999";
   d.innerHTML = '<div style="background:#161b22;color:#ddd;padding:24px;border-radius:8px;min-width:300px">' +
-    '<div style="margin-bottom:10px">需要访问令牌（服务端 MASTRAPI_TOKEN）</div>' +
+    '<div style="margin-bottom:10px">需要访问令牌（服务端 COSPI_TOKEN）</div>' +
     '<input id="authin" type="password" style="width:100%;padding:6px;box-sizing:border-box" placeholder="Bearer token">' +
     '<div id="autherr" style="color:#e66;height:18px;margin-top:6px"></div>' +
     '<button id="authgo" style="margin-top:8px;padding:6px 14px">进入</button></div>';
@@ -411,8 +411,8 @@ function refresh() {
 }
 var chatBusy = false;
 var webAlive = false;
-var tabId = sessionStorage.getItem("mastrapiTab");
-if (!tabId) { tabId = "w" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36); sessionStorage.setItem("mastrapiTab", tabId); }
+var tabId = sessionStorage.getItem("cospiTab");
+if (!tabId) { tabId = "w" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36); sessionStorage.setItem("cospiTab", tabId); }
 function chatLine(cls, txt) {
   var d = document.createElement("div");
   d.className = cls;

@@ -31,7 +31,7 @@ const cli = (args) =>
 
 // 0) 本地 D1 schema 必须先于 dev server:workerd 与 d1 execute 抢同一个本地 SQLite
 //    (SQLITE_BUSY → workerd 启动崩),顺序固定后消除竞态。
-execFileSync(join(ROOT, "node_modules", ".bin", "wrangler"), ["d1", "execute", "mastrapi-runner", "--local", "--file", "schema.sql", "--yes"], {
+execFileSync(join(ROOT, "node_modules", ".bin", "wrangler"), ["d1", "execute", "cospi-runner", "--local", "--file", "schema.sql", "--yes"], {
   cwd: CF,
   encoding: "utf8",
   timeout: 120_000,

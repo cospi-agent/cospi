@@ -1,19 +1,19 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "mastrapi-runner",
+  "name": "cospi-runner",
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "mastrapi-runner",
+      "database_name": "cospi-runner",
       "database_id": "00000000-0000-0000-0000-000000000000"
     }
   ],
   "r2_buckets": [
     {
       "binding": "ARTIFACTS",
-      "bucket_name": "mastrapi-runner-artifacts"
+      "bucket_name": "cospi-runner-artifacts"
     }
   ],
   "worker_loaders": [

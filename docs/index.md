@@ -1,8 +1,8 @@
-# mastrapi
+# cospi
 
 **省 token 的"数字员工"**：个人/小团队的多用户 agent 助手。Router/Worker 双层架构（DeepSeek Harness super-agent 同构），计量与审计**全自建**（用户 × 渠道 × 用途 × 模型分类 × 传输），能力全部走 extension 协议拼装——内核里没有一件专属代码。
 
-- 代码：[github.com/mizuka-wu/mastrapi](https://github.com/mizuka-wu/mastrapi)（Node ≥ 23.6，pnpm，TypeScript 零构建直跑）
+- 代码：[github.com/mizuka-wu/cospi](https://github.com/mizuka-wu/cospi)（Node ≥ 23.6，pnpm，TypeScript 零构建直跑）
 - **上手**：[快速上手（5 分钟）](quickstart.md) · **接入**：[接入测试指南（8 个接入点）](integration.md) · **运维**：[数据迁移与更新](upgrade.md)
 - **参考**：[CLI 参考](cli.md) · [配置手册](config.md) · 原理：[完整设计](DESIGN.md) · 选型：[调研报告](RESEARCH.md)
 
@@ -19,15 +19,15 @@
 | **执行体接入** | 拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）；caps 硬闸 fail-closed；租约过期回收/`attempt++`/3 次弃单/迟到 report 409 留痕；两本账 `settled` vs `reported_external` 分列；名册硬闸：`owner` 归属（`forbidden`）+ `stale_after_s` 健康降级；**human 执行体** `submit --exec human`（waiting_human→自由回执即交付，超时不代答 failed 升级） | CLI `submit --exec external\|human`、`executors.example.json`、`tools/external-agent-demo.mjs` |
 | **排障链 P0** | `decideNext` 宿主纯函数判四停止条件（预算≥顶/收口/置信转人），台账权威计数不信模型自报；票级硬顶网关预检 429；证据链铁律（无 evidence 的 claim 写库处机械降级）；人回合候选反问/回执/超时 assumed | CLI `triage decide\|report\|ask\|reply`、面板候选按钮 |
 | **身份基座** | identity↔person 多对一 + 一次性认领码 + 解绑留痕；OAuth2 纯资源服务器（HS256/RS256 验签，未认人降权可对话无委托人）；渠道契约 `resolveSender/resolveTarget`（翻译归插件、映射归中心）；票面 `person`；**隔离面**：wiki ACL 检索期过滤、群票默认只发摘要、panel/audit/wiki/票路由按 principal 收窄 | CLI `identity`/`wiki --acl`、`oauth.example.json` |
-| **多 agent 代码协调** | `repo add` 托管仓库 → 绑仓工单自动 `mastrapi/<ticket>` worktree（session/.agentdir 永不入库）；集成双通道：git-only stack 或 GitButler `but merge` 逐条 land | CLI `repo`/`integrate [--but] [--push]` |
+| **多 agent 代码协调** | `repo add` 托管仓库 → 绑仓工单自动 `cospi/<ticket>` worktree（session/.agentdir 永不入库）；集成双通道：git-only stack 或 GitButler `but merge` 逐条 land | CLI `repo`/`integrate [--but] [--push]` |
 | **托管仓库 + wiki** | deepwiki 插件 = cron + git 原语拼出：定期 clone/pull → wiki 生成派单 → FTS5 检索（`wiki_search`），**Router 盘点注入**（"有哪些项目"零 token 零工具直答） | CLI `wiki`、面板 wiki 页、`wiki_search` 工具 |
 | **会话版本管理** | agent-git 归档插件：worker 会话 JSONL 树按工单入归档仓 | `extensions/archive.ts` |
 | **控制面** | 内置面板：任务流转/stage 耗时/token 台账/工单详情回放/wiki 目录/聊天；崩溃恢复状态 `recovered N` | `http://127.0.0.1:3470` |
 | **MCP 门面** | stdio MCP 服务器（submit_task/task_status/wiki_search/usage_query 四工具纯翻译层，受控扩展），magpie 等任何 MCP 客户端直配 | `docs/mcp.example.json` |
 | **省 token 设计** | 小模型分层（router/aux tier）、prompt cache 命中入账（实测 87%）、盘点注入、便宜计算走 `remote_exec` 不派 worker、prompt 前缀稳定化 | 全局 |
-| **安全面** | `MASTRAPI_TOKEN` 单闸覆盖全部路由（**模型端点同闸**，裸网关=烧钱口）；Bearer 供 CLI/MCP，面板/SSE 走 `POST /v1/auth` 换 httpOnly cookie（401 自动弹层）；零数据入口 HTML 豁免以承载弹层 | `tools/auth-test.mjs` |
+| **安全面** | `COSPI_TOKEN` 单闸覆盖全部路由（**模型端点同闸**，裸网关=烧钱口）；Bearer 供 CLI/MCP，面板/SSE 走 `POST /v1/auth` 换 httpOnly cookie（401 自动弹层）；零数据入口 HTML 豁免以承载弹层 | `tools/auth-test.mjs` |
 | **多人自控** | `principals.json` 具名票：token→**已验证 user**（自报归因作废）、scope panel/chat/admin、日预算 hard 预检 429 + soft 每日报警、面板水位条 | `tools/quota-test.mjs`、`principals.example.json` |
-| **长跑治理** | 终态工单会话目录按 `MASTRAPI_GC_DAYS`（默认 30）回收（产物保留）；L1 起 VM 前内存预检，不足排队不 OOM | `tools/gc-mem-test.mjs` |
+| **长跑治理** | 终态工单会话目录按 `COSPI_GC_DAYS`（默认 30）回收（产物保留）；L1 起 VM 前内存预检，不足排队不 OOM | `tools/gc-mem-test.mjs` |
 | **质量回归** | Router 会话折叠（纪要+最近 12 条，零模型成本、prompt 硬上界）+ eval 集：假 gw 脚本化 4 场景守决策形态（派单/澄清/远程算力/盘点直答） | `tools/router-fold-test.mjs`、`tools/router-eval-test.mjs` |
 | **主动性** | Trigger 事件队列 + 两级过滤（规则 ignore 零模型调用 → 廉价模型 YES/NO → Router 复核）+ Watchdog（session mtime 进展证据，停顿免过滤直审）；`triage.json` 声明式配置 | `tools/trigger-test.mjs`、`triage.example.json` |
 | **外部对接** | magpie 资源分发（providers 两档零代码分支／skills 复制断链独占写／MCP 合并非覆盖）；GitHub issue 双向同步（origin 归并／防回声／HMAC／幂等回写重试不重复／冲突优先级：执行中内部为准）；日对账 ledger vs 网关结算层 | `extensions/magpie-sync.ts`、`extensions/github-sync.ts`、CLI `reconcile` |
@@ -53,12 +53,12 @@ Router   AI SDK 多 provider · 网关计量 · 工具审计 · wiki 盘点注�
 Worker   pi agent 会话 × L0 宿主 / L1 quicksand VM      Cloudflare Worker(Code Mode)
    │ 产物/报告(恰好一次)                      │
 核心环   工单状态机 · 并发 slot · 崩溃恢复 · stage 耗时 · 五维台账
-仓库面   repos/<name> 全量 clone · worktrees/<repo>/<ticket> · mastrapi/<ticket> 分支
+仓库面   repos/<name> 全量 clone · worktrees/<repo>/<ticket> · cospi/<ticket> 分支
         integrate: git stack / GitButler but merge     deepwiki 插件: cron+git 拼装
 ```
 
 ## 进度
 
-全部能力域落地（核心环/对话/渠道/插件/算力/检索/计量/身份隔离/排障/开发/进化），测试 24 组真链全绿（CI）。明细见 [README 功能清单](https://github.com/mizuka-wu/mastrapi#功能清单)。
+全部能力域落地（核心环/对话/渠道/插件/算力/检索/计量/身份隔离/排障/开发/进化），测试 24 组真链全绿（CI）。明细见 [README 功能清单](https://github.com/mizuka-wu/cospi#功能清单)。
 
-**测试者入口**：[接入测试指南](integration.md) 逐点验证 → 发现问题按指南末尾模板开 issue。升级/换机先看 [数据迁移与更新](upgrade.md)（`mastrapi backup` 一条命令）。
+**测试者入口**：[接入测试指南](integration.md) 逐点验证 → 发现问题按指南末尾模板开 issue。升级/换机先看 [数据迁移与更新](upgrade.md)（`cospi backup` 一条命令）。

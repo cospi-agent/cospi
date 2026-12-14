@@ -63,7 +63,7 @@
   <text x="40" y="350" class="t">③ 模型流量单点（省 token 与审计的根）</text>
   <rect x="40" y="360" width="668" height="84" class="gw"/>
   <text x="54" y="382" class="t">ModelGW —— OpenAI 兼容网关（同 server 承载全部 HTTP 面）</text>
-  <text x="54" y="402" class="s">· alias→provider，class 模型分类 · MASTRAPI_TOKEN 一闸盖住所有路由（模型端点同闸）</text>
+  <text x="54" y="402" class="s">· alias→provider，class 模型分类 · COSPI_TOKEN 一闸盖住所有路由（模型端点同闸）</text>
   <text x="54" y="420" class="s">· principals.json 具名票=已验证归因 + scope + hard 预算预检 429　· purpose 标注：router / worker / filter…</text>
   <text x="54" y="436" class="s">· 不经网关的调用 = 计量盲区（须收口）　packages/modelgw + cf/runner</text>
   <rect x="736" y="360" width="340" height="84" class="gw"/>
@@ -101,7 +101,7 @@
   <path class="a" d="M290,616 V592 H210 V574"/>
   <text x="296" y="598" class="lbl">检索/盘点回流 Router</text>
 
-  <text x="40" y="712" class="lbl">鉴权：MASTRAPI_TOKEN 覆盖图中除 health 与零数据面板 HTML 外的一切；治理：GC 回收、L1 内存底线排队、slot 上限。</text>
+  <text x="40" y="712" class="lbl">鉴权：COSPI_TOKEN 覆盖图中除 health 与零数据面板 HTML 外的一切；治理：GC 回收、L1 内存底线排队、slot 上限。</text>
 </svg>
 
 ## 组件 ↔ 代码对照

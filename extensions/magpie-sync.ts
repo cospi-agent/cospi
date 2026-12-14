@@ -4,13 +4,13 @@ import { dirname, join } from "node:path";
 import type { ExtApi } from "../packages/ext/src/index.ts";
 
 /**
- * magpie 资源分发(§43 / 设计单 04):magpie 管"有哪些资源",mastrapi 管"谁能用"。
+ * magpie 资源分发(§43 / 设计单 04):magpie 管"有哪些资源",cospi 管"谁能用"。
  *
  * 契约:magpie 把 bundle 目录放进 drop_dir(约定 bundle.json+引用文件),本插件按 cron
  * 检查 version 变更后施加三件事——
  *   providers: bundle.providers[tier] 整档写入 providers_path(个人/企业两档只差这份配置,
- *              代码零分支:personal=mastrapi→magpie→各家,enterprise=mastrapi→公司网关→各家);
- *   skills:    复制进 skills_dir/<name>/SKILL.md(复制断硬链——mastrapi 独占写入,
+ *              代码零分支:personal=cospi→magpie→各家,enterprise=cospi→公司网关→各家);
+ *   skills:    复制进 skills_dir/<name>/SKILL.md(复制断硬链——cospi 独占写入,
  *              自进化改写 write-new+rename 绝不回染 magpie 侧原件);
  *   mcp:       servers 逐个合并进 mcp_path(合并非覆盖:本地私有 server 保留,同名以 bundle 为准)。
  *

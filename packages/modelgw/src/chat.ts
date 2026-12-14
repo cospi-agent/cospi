@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { APICallError, generateText, streamText, type LanguageModel } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { principalOf, type LedgerRecord } from "@mastrapi/core";
+import { principalOf, type LedgerRecord } from "@cospi/core";
 import type { AliasConfig, GwConfig } from "./config.ts";
 import { mapFinishReason, toModelMessages, toOpenAiUsage, toToolChoice, toToolSet, type OpenAiUsageJson } from "./translate.ts";
 

@@ -1,8 +1,8 @@
 # 介绍与推广
 
-mastrapi 的一页自我介绍——文字版在 [快速上手](./quickstart)，下面这套社交卡可以直接拿去发小红书 / 公众号 / 社区帖（3:4，1080×1440）。
+cospi 的一页自我介绍——文字版在 [快速上手](./quickstart)，下面这套社交卡可以直接拿去发小红书 / 公众号 / 社区帖（3:4，1080×1440）。
 
-## 一分钟认识 mastrapi
+## 一分钟认识 cospi
 
 **省 token 的个人数字员工平台**：接活（渠道/webhook/cron/观察源）→ 派单（Router 只分派不执行）→ 执行（本机/VM/远程/人，三档算力）→ 审计（五维台账 + OTLP 出库）。全程可查、可管、可迁移。
 
@@ -10,7 +10,7 @@ mastrapi 的一页自我介绍——文字版在 [快速上手](./quickstart)，
 
 1. **计量审计全自建**——谁（user）、从哪（channel）、干了什么（ticket/session 树）、花了多少（token 台账）、耗时多久（stage 时间线），一行不漏；OTLP 三流出数到任意后端。
 2. **安全分级到每一个动作**——破坏性四档、dry-run 先清单后人批、review 必须换执行体；不可逆动作不许超时自动批。
-3. **迁移只要一条命令**——`mastrapi backup`/`restore` 整包带走，schema 开机自动迁移，数据永远是一个目录的事。
+3. **迁移只要一条命令**——`cospi backup`/`restore` 整包带走，schema 开机自动迁移，数据永远是一个目录的事。
 
 ## 推广卡（3:4 · 1080×1440 · 可直接发布）
 
@@ -33,11 +33,11 @@ mastrapi 的一页自我介绍——文字版在 [快速上手](./quickstart)，
 > · 插件自己写、市场装、随数据整包迁移
 >
 > 部署只要把 README 里的 Prompt 丢给任意 agent。
-> github.com/mizuka-wu/mastrapi
+> github.com/mizuka-wu/cospi
 
 ## 接下来
 
 - 跑通它：[快速上手（5 分钟）](./quickstart)
 - 接入测试：[接入测试指南](./integration)
 - 自己写插件：[插件开发指南](./plugin-dev)
-- 部署 Prompt：[README](https://github.com/mizuka-wu/mastrapi#部署-prompt复制给任意-agent-即可部署)
+- 部署 Prompt：[README](https://github.com/mizuka-wu/cospi#部署-prompt复制给任意-agent-即可部署)

@@ -1,4 +1,4 @@
-import type { ExecProvider, ExecRunInput, ExecRunResult, ExtApi } from "@mastrapi/ext";
+import type { ExecProvider, ExecRunInput, ExecRunResult, ExtApi } from "@cospi/ext";
 
 interface CfWorkerConfig {
   /** cf/runner (Code Mode) base url */

@@ -2,10 +2,10 @@ import { freemem } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { RepoFs, ticketBranch } from "@mastrapi/repofs";
+import { RepoFs, ticketBranch } from "@cospi/repofs";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { BusyError, type Engine } from "@mastrapi/core";
+import { BusyError, type Engine } from "@cospi/core";
 import { writeAgentDir } from "./agentdir.ts";
 import { sandboxLauncherPath, sandboxSpec, type SandboxConfig } from "./sandbox.ts";
 
@@ -43,13 +43,13 @@ export interface WorkerSpec {
   timeoutMs: number;
   /** l1 = run inside a quicksand VM (needs sandbox config); anything else runs on host. */
   envTier?: "l0" | "l1";
-  /** 托管仓库名:worker cwd 改为该仓库的 mastrapi/<ticket> worktree,结束后脏改动自动收口提交。 */
+  /** 托管仓库名:worker cwd 改为该仓库的 cospi/<ticket> worktree,结束后脏改动自动收口提交。 */
   repo?: string;
 }
 
 /**
  * One pi RPC child process per assignment: cwd, session dir, and the
- * MASTRAPI_ATTR attribution env are isolated per worker (DESIGN §1/§3.1).
+ * COSPI_ATTR attribution env are isolated per worker (DESIGN §1/§3.1).
  */
 export class Supervisor {
   private engine: Engine;
@@ -120,7 +120,7 @@ export class Supervisor {
     const guestArgs = resumeFrom ? ["--session-dir", sessionDir, "--session", resumeFrom] : ["--session-dir", sessionDir];
     let client: RpcClient;
     if (spec.envTier === "l1") {
-      if (!this.sandbox) throw new BusyError(`ticket ${spec.ticketId} asks for L1 sandbox but none configured (set MASTRAPI_SANDBOX=1)`);
+      if (!this.sandbox) throw new BusyError(`ticket ${spec.ticketId} asks for L1 sandbox but none configured (set COSPI_SANDBOX=1)`);
       // 内存预检:VM 起步 ~1.5G,宿主余量不足就排队不启动(BusyError=留在队列,语义同 slot 满)
       if (this.freeMem() < this.memFloor) {
         throw new BusyError(`host free memory ${(this.freeMem() / 1048576) | 0}MB < floor ${(this.memFloor / 1048576) | 0}MB, L1 deferred`);
@@ -129,19 +129,19 @@ export class Supervisor {
       client = new RpcClient({
         cliPath: sandboxLauncherPath(),
         cwd,
-        provider: "mastrapi",
+        provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...processEnvTyped(), MASTRAPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) },
+        env: { ...processEnvTyped(), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) },
       });
     } else {
       client = new RpcClient({
         cliPath: piCliPath(),
         cwd,
-        provider: "mastrapi",
+        provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...processEnvTyped(), PI_CODING_AGENT_DIR: this.agentDir, MASTRAPI_ATTR: attribution },
+        env: { ...processEnvTyped(), PI_CODING_AGENT_DIR: this.agentDir, COSPI_ATTR: attribution },
       });
     }
     this.running.set(spec.assignmentId, client);
@@ -188,10 +188,10 @@ export class Supervisor {
             tokensOut,
           });
         } else {
-          // 成功即收口:脏改动全部提交到 mastrapi/<ticket> 分支;失败路径故意留脏供续跑/人工检查。
+          // 成功即收口:脏改动全部提交到 cospi/<ticket> 分支;失败路径故意留脏供续跑/人工检查。
           if (spec.repo) {
             try {
-              const oid = new RepoFs(this.engine.stateDir).commitAll(spec.repo, spec.ticketId, `mastrapi: ${spec.ticketId}`);
+              const oid = new RepoFs(this.engine.stateDir).commitAll(spec.repo, spec.ticketId, `cospi: ${spec.ticketId}`);
               if (oid) {
                 this.engine.emit("assignment.worktree_committed", `assignment:${spec.assignmentId}`, {
                   repo: spec.repo,

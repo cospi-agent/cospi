@@ -1,6 +1,6 @@
-# mastrapi
+# cospi
 
-[![ci](https://github.com/mizuka-wu/mastrapi/actions/workflows/ci.yml/badge.svg)](https://github.com/mizuka-wu/mastrapi/actions/workflows/ci.yml)
+[![ci](https://github.com/mizuka-wu/cospi/actions/workflows/ci.yml/badge.svg)](https://github.com/mizuka-wu/cospi/actions/workflows/ci.yml)
 
 个人数字员工 / super-agent 底座：**pi**（worker 执行内核）+ **Mastra**（Router 对话层）+ 自建 **ModelGW**（token 计量与路由），参考 DeepSeek Harness 的 Super-agent 双层架构（Router/Worker + 事件驱动 + Effects 持久副作用 + 看门狗）。
 
@@ -35,13 +35,13 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/router`：Router 对话层（**Mastra Agent** + tools 分派 Engine；会话历史存 `router_message` 表；`@mastra/core` posthog 遥测默认关闭）
 - `packages/ext`：extension 装载体系（`extensions.json` 注册表 + 运行时动态装载；插件只拿窄接口 `ExtApi`——`submit` 派单/`every` 崩溃安全 cron/`channel` 渠道注册/`exec` worker 算力注册/`http` 自有路由(`/v1/ext/<插件>/…`，webhook 型渠道的入站面)/`onStop` 关停钩子/`log`；**v2 声明面**：`permissions` 能力白名单硬闸（未声明即抛，缺省=v1 三件套兼容）、`requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）、依赖缺失/成环只失败受影响子树；内置插件（含渠道）：`extensions/deepwiki.ts`（cron+git：定期 clone/pull → worker 生成中文 wiki）、`extensions/archive.ts`（agent-git 会话归档：ticket/Router 对话/域事件/用量/pi 会话树按游标增量导出，git commit 成审计历史，可配 remote 推送）、`extensions/console.ts`/`feishu.ts`/`qqbot.ts`（渠道插件，见下）、`extensions/webapp.ts`（默认 webapp 渠道，见下）、`extensions/cfworker.ts`（worker 型算力，见下））
 - `packages/channel`：IM 渠道内核 = 纯总线（适配器注册表 + 回推路由；渠道即插件——console/飞书/QQ 机器人等协议全在 `extensions/*.ts` 经 `api.channel` 注册；ticket 渠道形如 `<adapter>:<target>`，完成报告经 `im_notify` 恰好一次回推原会话）
-- `packages/cli`：`mastrapi start|stop|submit [--sandbox|--repo|--exec external]|chat|ls|show|usage|wiki`
+- `packages/cli`：`cospi start|stop|submit [--sandbox|--repo|--exec external]|chat|ls|show|usage|wiki`
 - `packages/mcp`：MCP 门面（stdio）——瘦面四工具 `submit_task`/`task_status`/`wiki_search`/`usage_query`，全部转发 daemon HTTP；其余能力走 CLI（工具面瘦身，省每轮 schema token）
-- `packages/repofs`：git 原语（R9）——托管仓库注册表 + 每工单 `mastrapi/<ticket>` worktree（物理并发）+ 双通道集成：git-only stack（`integrate`，冲突如实停留）/ GitButler 桥接（`--but`：`but apply`+`but merge` 逐条 land 主干）
+- `packages/repofs`：git 原语（R9）——托管仓库注册表 + 每工单 `cospi/<ticket>` worktree（物理并发）+ 双通道集成：git-only stack（`integrate`，冲突如实停留）/ GitButler 桥接（`--but`：`but apply`+`but merge` 逐条 land 主干）
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
-- `cf/runner`：Cloudflare runner（L2 轻量算力，选配）——模型写的 JS 进一次性 Dynamic Worker 沙箱（零网络），`caps.fetchAllowed/store` RPC 回 loader 执行（host 清单 + R2 制品），D1 任务状态；`mastrapi cf` 直连
+- `cf/runner`：Cloudflare runner（L2 轻量算力，选配）——模型写的 JS 进一次性 Dynamic Worker 沙箱（零网络），`caps.fetchAllowed/store` RPC 回 loader 执行（host 清单 + R2 制品），D1 任务状态；`cospi cf` 直连
 
-文档站：[mizuka-wu.github.io/mastrapi](https://mizuka-wu.github.io/mastrapi/)（能力矩阵 + 快速接入）· 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
+文档站：[mizuka-wu.github.io/cospi](https://mizuka-wu.github.io/cospi/)（能力矩阵 + 快速接入）· 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
 
 ## 快速开始
 
@@ -49,12 +49,12 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 
 ```bash
 pnpm install
-mkdir -p .mastrapi && cp docs/gw.example.json .mastrapi/gw.json   # 按需改成你的上游
+mkdir -p .cospi && cp docs/gw.example.json .cospi/gw.json   # 按需改成你的上游
 node packages/cli/src/main.ts start        # daemon：网关 :3470 + Engine + Supervisor
 # 另开终端
 node packages/cli/src/main.ts chat "帮我写一个带类型注解的 LRU 缓存，要有测试" --session s1   # Router 对话→自动分派任务
 node packages/cli/src/main.ts submit "写一个带类型注解的 LRU 缓存并自测" --user me --channel cli --alias worker
-node packages/cli/src/main.ts submit "不可信任务：跑这段脚本" --user me --channel cli --sandbox   # L1：quicksand 硬件隔离 VM（需 MASTRAPI_SANDBOX=1）
+node packages/cli/src/main.ts submit "不可信任务：跑这段脚本" --user me --channel cli --sandbox   # L1：quicksand 硬件隔离 VM（需 COSPI_SANDBOX=1）
 node packages/cli/src/main.ts submit "外跑：整理 CSV 并出图" --user me --channel cli --exec external --caps model.remote,net
 node tools/external-agent-demo.mjs --caps model.remote,net   # 另一终端＝外部执行体,自己 poll/claim/心跳/回写
 node packages/cli/src/main.ts ls
@@ -80,11 +80,11 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 **检索与知识**
 - [x] wiki 检索：deepwiki 产物 FTS5（中文子串可查）+ Router 盘点注入（零 token 直答）
 - [x] 外部知识源：飞书/Notion 等经 MCP 复用接入，同一索引（source+acl 两维）、增量游标、权限变更感知、检索统一 `wiki_search(query, source?)`
-- [x] 多 agent 代码协调：托管仓库 worktree（`mastrapi/<ticket>` 分支）、git stack / GitButler 集成
+- [x] 多 agent 代码协调：托管仓库 worktree（`cospi/<ticket>` 分支）、git stack / GitButler 集成
 
 **计量审计与安全（全自建）**
 - [x] 五维台账：user × channel × purpose × class × transport + 两本账；日对账 `reconcile`（超阈值 exit 1）
-- [x] 预算与凭证：`principals.json` 具名票（已验证归因、scope、日预算 hard 429/soft 每日提醒）；`MASTRAPI_TOKEN` 一闸盖全路由
+- [x] 预算与凭证：`principals.json` 具名票（已验证归因、scope、日预算 hard 429/soft 每日提醒）；`COSPI_TOKEN` 一闸盖全路由
 - [x] 身份与隔离：identity↔person 多对一+认领码、OAuth2 资源服务器、渠道身份翻译、wiki ACL 检索期过滤、群票输出摘要、审计包导出（JSON/JSONL）
 
 **主动与进化**
@@ -99,11 +99,11 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 把下面整段发给有 shell 的 coding agent（或人照着跑）：
 
 ```text
-请部署 mastrapi（个人数字员工平台；Node ≥ 23.6 + pnpm，TypeScript 零构建直跑）：
+请部署 cospi（个人数字员工平台；Node ≥ 23.6 + pnpm，TypeScript 零构建直跑）：
 
-1. git clone https://github.com/mizuka-wu/mastrapi && cd mastrapi
+1. git clone https://github.com/mizuka-wu/cospi && cd cospi
 2. corepack enable && pnpm install
-3. mkdir -p .mastrapi && cp docs/gw.example.json .mastrapi/gw.json
+3. mkdir -p .cospi && cp docs/gw.example.json .cospi/gw.json
    在 gw.json 填 OpenAI 兼容端点与 API key（providers 一 key 一归属分账；tiers.router=对话主模型，tiers.aux=廉价小模型）
 4. node packages/cli/src/main.ts start
 5. node packages/cli/src/main.ts doctor      # 自检，全部就绪再继续
@@ -111,11 +111,11 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 7. node packages/cli/src/main.ts ls && node packages/cli/src/main.ts show <ticket>   # 验证全链
 
 可选（按需）：
-- 对外服务：启动前 export MASTRAPI_TOKEN=<随机令牌>（全路由要 Bearer/cookie）；多人使用编辑
-  .mastrapi/principals.json 给每人发令牌（模板 docs/principals.example.json，scope/日预算）
-- 插件（飞书/QQ/知识源/GitHub 同步/归档等）：cp docs/extensions.example.json .mastrapi/extensions.json，按需 enabled
+- 对外服务：启动前 export COSPI_TOKEN=<随机令牌>（全路由要 Bearer/cookie）；多人使用编辑
+  .cospi/principals.json 给每人发令牌（模板 docs/principals.example.json，scope/日预算）
+- 插件（飞书/QQ/知识源/GitHub 同步/归档等）：cp docs/extensions.example.json .cospi/extensions.json，按需 enabled
 - 升级：stop → git pull → pnpm install → start（schema 开机自动迁移，只增不改）
-- 备份/换机：mastrapi backup → 目标机 mastrapi restore（state 目录一个整包）
+- 备份/换机：cospi backup → 目标机 cospi restore（state 目录一个整包）
 
 文档：docs/quickstart.md（上手）· docs/integration.md（接入测试）· docs/upgrade.md（迁移与更新）
       docs/config.md（配置）· docs/cli.md（命令）

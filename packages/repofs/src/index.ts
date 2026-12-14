@@ -27,7 +27,7 @@ export interface StackResult {
 function git(dir: string, ...args: string[]): string {
   return execFileSync(
     "git",
-    ["-C", dir, "-c", "user.name=mastrapi", "-c", "user.email=mastrapi@mastrapi.local", ...args],
+    ["-C", dir, "-c", "user.name=cospi", "-c", "user.email=cospi@cospi.local", ...args],
     { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] },
   ).trim();
 }
@@ -41,11 +41,11 @@ function gitOk(dir: string, ...args: string[]): boolean {
   }
 }
 
-export const ticketBranch = (ticketId: string): string => `mastrapi/${ticketId}`;
+export const ticketBranch = (ticketId: string): string => `cospi/${ticketId}`;
 
 /**
  * git 原语层(R9):托管仓库 = <stateDir>/repos/<name> 全量 clone(兼作 but 工作区);
- * 每个 Assignment 一个 worktree + `mastrapi/<ticket>` 分支(物理并发);
+ * 每个 Assignment 一个 worktree + `cospi/<ticket>` 分支(物理并发);
  * 集成面两条路:git-only stack(CI/默认)或 but 桥接(land 直进主干,人逐条放行)。
  */
 export class RepoFs {
@@ -60,7 +60,7 @@ export class RepoFs {
     this.reposDir = join(stateDir, "repos");
     this.worktreesDir = join(stateDir, "worktrees");
     this.metaFile = join(stateDir, "repos.json");
-    this.butBin = opts.butPath ?? process.env.MASTRAPI_BUT ?? "but";
+    this.butBin = opts.butPath ?? process.env.COSPI_BUT ?? "but";
   }
 
   // —— 注册表 ——
@@ -74,7 +74,7 @@ export class RepoFs {
   }
   private meta(name: string): RepoMeta {
     const m = this.list()[name];
-    if (!m) throw new Error(`仓库未注册: ${name}(mastrapi repo add <name> <url>)`);
+    if (!m) throw new Error(`仓库未注册: ${name}(cospi repo add <name> <url>)`);
     return m;
   }
   /** 集成/提交用的主干引用:优先 origin/<default>。 */
@@ -92,8 +92,8 @@ export class RepoFs {
     mkdirSync(this.reposDir, { recursive: true });
     execFileSync("git", ["clone", url, dir], { timeout: 300_000, stdio: ["ignore", "pipe", "pipe"] });
     // 仓库级身份:but merge 的 merge commit 也吃这份(config 而非 -c,才能被外部工具继承)
-    git(dir, "config", "user.name", "mastrapi");
-    git(dir, "config", "user.email", "mastrapi@mastrapi.local");
+    git(dir, "config", "user.name", "cospi");
+    git(dir, "config", "user.email", "cospi@cospi.local");
     let def = "HEAD";
     try {
       def = git(dir, "symbolic-ref", "--short", "HEAD");
@@ -151,7 +151,7 @@ export class RepoFs {
       dir,
       "for-each-ref",
       "--format=%(refname:short)%00%(objectname:short)%00%(committerdate:iso)%00%(subject)",
-      "refs/heads/mastrapi/",
+      "refs/heads/cospi/",
     );
     return out
       .split("\n")
@@ -169,7 +169,7 @@ export class RepoFs {
   integrate(name: string, tickets: string[], opts: { push?: boolean } = {}): StackResult {
     const m = this.meta(name);
     const dir = join(this.reposDir, name);
-    const stack = `mastrapi/stack-${name}`;
+    const stack = `cospi/stack-${name}`;
     const merged: string[] = [];
     git(dir, "checkout", "-B", stack, this.baseRef(dir, m));
     for (const t of tickets) {
@@ -178,7 +178,7 @@ export class RepoFs {
         return { ok: false, stack, merged, conflict: `${t}(分支不存在)` };
       }
       try {
-        git(dir, "merge", "--no-ff", "-m", `mastrapi: integrate ${branch}`, branch);
+        git(dir, "merge", "--no-ff", "-m", `cospi: integrate ${branch}`, branch);
         merged.push(t);
       } catch {
         gitOk(dir, "merge", "--abort");

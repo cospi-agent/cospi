@@ -1,4 +1,4 @@
-import type { ExtApi } from "@mastrapi/ext";
+import type { ExtApi } from "@cospi/ext";
 
 /**
  * QQ 机器人渠道插件(官方 OpenAPI v2)。

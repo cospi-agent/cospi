@@ -1,7 +1,7 @@
 {
-  "_说明": "复制为 <stateDir>/oauth.json。OAuth2 纯资源服务器:只验 JWT 不发 token。HS256=共享 secret;RS256=把 jwt 换成 {\"alg\":\"RS256\",\"publicKeyPem\":\"-----BEGIN PUBLIC KEY-----...\"}(IdP 公钥)。验签失败不回落票面;未认领身份=oauth:<sub> chat 级降权(可对话无委托人)。auto_project_person=false=先认证后认人(推荐;true=未认领自动建 person)。认领走 CLI: mastrapi identity issue/bind。",
+  "_说明": "复制为 <stateDir>/oauth.json。OAuth2 纯资源服务器:只验 JWT 不发 token。HS256=共享 secret;RS256=把 jwt 换成 {\"alg\":\"RS256\",\"publicKeyPem\":\"-----BEGIN PUBLIC KEY-----...\"}(IdP 公钥)。验签失败不回落票面;未认领身份=oauth:<sub> chat 级降权(可对话无委托人)。auto_project_person=false=先认证后认人(推荐;true=未认领自动建 person)。认领走 CLI: cospi identity issue/bind。",
   "jwt": { "alg": "HS256", "secret": "fill-me-long-random" },
   "issuer": "https://your-idp.example.com/",
-  "audience": "mastrapi",
+  "audience": "cospi",
   "auto_project_person": false
 }

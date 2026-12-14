@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtApi } from "@mastrapi/ext";
+import type { ExtApi } from "@cospi/ext";
 
 interface RepoSpec {
   name: string;

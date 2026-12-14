@@ -1,4 +1,4 @@
-import type { AssignmentRow, Engine, Stage, TicketRow } from "@mastrapi/core";
+import type { AssignmentRow, Engine, Stage, TicketRow } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
 
 export interface StageStep {

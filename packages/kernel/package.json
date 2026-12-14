@@ -1,11 +1,11 @@
 {
-  "name": "@mastrapi/kernel",
+  "name": "@cospi/kernel",
   "version": "0.1.0",
   "type": "module",
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
-    "@mastrapi/core": "workspace:*",
-    "@mastrapi/repofs": "workspace:*",
+    "@cospi/core": "workspace:*",
+    "@cospi/repofs": "workspace:*",
     "@earendil-works/pi-coding-agent": "1.8.0"
   }
 }

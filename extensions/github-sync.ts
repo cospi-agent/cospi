@@ -7,7 +7,7 @@ import type { ExtApi } from "../packages/ext/src/index.ts";
  * GitHub issue 双向同步(§43 / 设计单 04)。
  *
  * 入站(webhook → /v1/ext/github-sync/webhook):
- *   - 派单:带 dispatch_label(默认 `mastrapi`)的 issue opened/reopened/labeled → 建票,
+ *   - 派单:带 dispatch_label(默认 `cospi`)的 issue opened/reopened/labeled → 建票,
  *     origin=`github:<owner>/<repo>#<n>`;同 origin 已有票=归并(第二来源不再建票)。
  *   - 防回声:actor/sender=bot_login 的事件直接吞(我们自己的回写触发的 webhook 不派单);
  *     HMAC(secret) 校验 X-Hub-Signature-256(未配 secret 则跳过,只用于测试/内网)。
@@ -16,7 +16,7 @@ import type { ExtApi } from "../packages/ext/src/index.ts";
  *
  * 出站(stage.changed 事件 → effects 队列):
  *   github 来源票每次 stage 变化入队一条幂等回写(once=`gh:<ticket>:<stage>`),
- *   handler 发 issue 评论 `mastrapi:stage:<stage>`;失败退避重试复用原行——重试不重复生效。
+ *   handler 发 issue 评论 `cospi:stage:<stage>`;失败退避重试复用原行——重试不重复生效。
  */
 
 export interface GhConfig {
@@ -49,7 +49,7 @@ export function classifyInbound(
   if (login && login === cfg.bot_login) return { kind: "ignore", why: "echo(bot 自发事件)" };
   if (event !== "issues" || !p.repository?.full_name || !p.issue?.number) return { kind: "ignore", why: "非 issue 事件" };
   const origin = `github:${p.repository.full_name}#${p.issue.number}`;
-  const label = cfg.dispatch_label ?? "mastrapi";
+  const label = cfg.dispatch_label ?? "cospi";
   const labeled = (p.issue.labels ?? []).some((l) => l.name === label);
   if (p.action === "closed") return { kind: "close", origin };
   if (labeled && (p.action === "opened" || p.action === "reopened" || p.action === "labeled")) {
@@ -94,7 +94,7 @@ export default function setup(api: ExtApi, cfg: GhConfig): void {
     if (!m) return;
     api.effect({
       kind: "gh_writeback",
-      payload: { repo: m[1], issue: Number(m[2]), body: `mastrapi:stage:${stage} ticket=${ticketId}` },
+      payload: { repo: m[1], issue: Number(m[2]), body: `cospi:stage:${stage} ticket=${ticketId}` },
       once: `gh:${ticketId}:${stage}`,
     });
   });

@@ -24,7 +24,7 @@ export interface SandboxLaunchInput {
 }
 
 /**
- * Spec handed to sandbox-launcher.mjs through env MASTRAPI_QS. Guest view:
+ * Spec handed to sandbox-launcher.mjs through env COSPI_QS. Guest view:
  * ticket dir at /work (session + .agentdir inside), gateway on 10.0.2.101.
  */
 export function sandboxSpec(cfg: SandboxConfig, input: SandboxLaunchInput): Record<string, unknown> {
@@ -41,7 +41,7 @@ export function sandboxSpec(cfg: SandboxConfig, input: SandboxLaunchInput): Reco
     mounts: [[input.hostTicketDir, "/work"]],
     env: {
       PI_CODING_AGENT_DIR: "/work/.agentdir",
-      MASTRAPI_ATTR: input.attribution,
+      COSPI_ATTR: input.attribution,
     },
   };
 }

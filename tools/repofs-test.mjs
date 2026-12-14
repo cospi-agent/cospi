@@ -40,7 +40,7 @@ try {
   assert(m.default_branch === "main", "默认分支不是 main");
   const wtA = rfs.worktree("demo", "tkt_A");
   writeFileSync(join(wtA, "featA.txt"), "A\n");
-  assert(rfs.commitAll("demo", "tkt_A", "mastrapi: tkt_A") !== null, "A 无提交(应脏→提交)");
+  assert(rfs.commitAll("demo", "tkt_A", "cospi: tkt_A") !== null, "A 无提交(应脏→提交)");
   assert(rfs.commitAll("demo", "tkt_A", "dup") === null, "重复提交应为 null");
 
   // 重入复用(续跑):同 ticket 第二次返回同路径且不报错
@@ -49,10 +49,10 @@ try {
 
   const wtB = rfs.worktree("demo", "tkt_B");
   writeFileSync(join(wtB, "featB.txt"), "B\n");
-  rfs.commitAll("demo", "tkt_B", "mastrapi: tkt_B");
+  rfs.commitAll("demo", "tkt_B", "cospi: tkt_B");
 
   const brs = rfs.branches("demo").map((b) => b.branch).sort();
-  assert(JSON.stringify(brs) === JSON.stringify(["mastrapi/tkt_A", "mastrapi/tkt_B"]), "branches: " + brs);
+  assert(JSON.stringify(brs) === JSON.stringify(["cospi/tkt_A", "cospi/tkt_B"]), "branches: " + brs);
 
   // session/.agentdir 不进 git(exclude 生效)
   writeFileSync(join(wtA, "session-probe.txt"), "x");
@@ -69,22 +69,22 @@ try {
   const res = rfs.integrate("demo", ["tkt_A", "tkt_B"], { push: true });
   assert(res.ok && res.merged.length === 2, "integrate: " + JSON.stringify(res));
   const remote = sh(T, "git", ["ls-remote", "--heads", origin]);
-  assert(remote.includes("refs/heads/mastrapi/stack-demo"), "origin 无 stack 分支: " + remote);
-  const stackTree = sh(ws, "git", ["ls-tree", "--name-only", "-r", "mastrapi/stack-demo"]);
+  assert(remote.includes("refs/heads/cospi/stack-demo"), "origin 无 stack 分支: " + remote);
+  const stackTree = sh(ws, "git", ["ls-tree", "--name-only", "-r", "cospi/stack-demo"]);
   assert(stackTree.includes("featA.txt") && stackTree.includes("featB.txt"), "stack 内容缺文件: " + stackTree);
   assert(sh(ws, "git", ["rev-parse", "--abbrev-ref", "HEAD"]) === "main", "集成后未回主干");
 
   // —— 冲突场景:同文件同行不同内容 ——
   const wtC = rfs.worktree("demo", "tkt_C");
   writeFileSync(join(wtC, "a.txt"), "C-side\n");
-  rfs.commitAll("demo", "tkt_C", "mastrapi: tkt_C");
+  rfs.commitAll("demo", "tkt_C", "cospi: tkt_C");
   const wtD = rfs.worktree("demo", "tkt_D");
   writeFileSync(join(wtD, "a.txt"), "D-side\n");
-  rfs.commitAll("demo", "tkt_D", "mastrapi: tkt_D");
+  rfs.commitAll("demo", "tkt_D", "cospi: tkt_D");
   const bad = rfs.integrate("demo", ["tkt_C", "tkt_D"]);
   assert(!bad.ok && bad.conflict === "tkt_D", "冲突未如实报告: " + JSON.stringify(bad));
   assert(bad.merged.length === 1 && bad.merged[0] === "tkt_C", "栈未停在最后成功点: " + bad.merged);
-  assert(sh(ws, "git", ["show", "mastrapi/stack-demo:a.txt"]).trim() === "C-side", "栈内容不对");
+  assert(sh(ws, "git", ["show", "cospi/stack-demo:a.txt"]).trim() === "C-side", "栈内容不对");
 
   // 未注册仓库→明确报错
   let threw = "";

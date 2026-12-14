@@ -12,13 +12,13 @@ export interface Principal {
   hardCny?: number;
   /** 日软告警(元):越过当日报警一次(domain event `budget.soft`) */
   softCny?: number;
-  /** true=MASTRAPI_TOKEN 共享票:有权但不覆盖自报归因(存量零变化) */
+  /** true=COSPI_TOKEN 共享票:有权但不覆盖自报归因(存量零变化) */
   legacy?: boolean;
   /** 访问面用途:panel=可看;chat=可对话/派单;admin=可改配置 */
   scope: "panel" | "chat" | "admin";
 }
 
-const SYM = "__mastrapiPrincipal";
+const SYM = "__cospiPrincipal";
 
 export function setPrincipal(req: IncomingMessage, p: Principal): void {
   (req as IncomingMessage & { [SYM]?: Principal })[SYM] = p;

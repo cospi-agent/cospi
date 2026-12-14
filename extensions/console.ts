@@ -1,4 +1,4 @@
-import type { ExtApi } from "@mastrapi/ext";
+import type { ExtApi } from "@cospi/ext";
 
 /**
  * Console 渠道插件:出站报告打到 daemon stdout(验证/开发用),无入站传输。

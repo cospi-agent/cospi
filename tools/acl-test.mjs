@@ -78,7 +78,7 @@ const boot = new Engine(home);
 boot.wiki.setAcl("demo", "priv.md", ["alice"]);
 const tAl2 = boot.submit({ text: "alice 活体票", user: "alice" });
 boot.db.close();
-const proc = spawn(process.execPath, ["packages/cli/src/main.ts", "start"], { cwd: ROOT, env: { ...process.env, MASTRAPI_HOME: home, MASTRAPI_TOKEN: "root-tok" }, stdio: "ignore" });
+const proc = spawn(process.execPath, ["packages/cli/src/main.ts", "start"], { cwd: ROOT, env: { ...process.env, COSPI_HOME: home, COSPI_TOKEN: "root-tok" }, stdio: "ignore" });
 const BASE = `http://127.0.0.1:${gw.port}`;
 const hdr = (t) => ({ authorization: `Bearer ${t}`, "content-type": "application/json" });
 let up = false;

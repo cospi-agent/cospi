@@ -5,11 +5,11 @@
 ## 1. 安装与配置（2 分钟）
 
 ```bash
-git clone https://github.com/mizuka-wu/mastrapi && cd mastrapi
+git clone https://github.com/mizuka-wu/cospi && cd cospi
 corepack enable && pnpm install
 
-mkdir -p .mastrapi
-cp docs/gw.example.json .mastrapi/gw.json   # 填你的 OpenAI 兼容端点 + key
+mkdir -p .cospi
+cp docs/gw.example.json .cospi/gw.json   # 填你的 OpenAI 兼容端点 + key
 ```
 
 `gw.json` 三件事：`port`（默认 3470）、`providers`（端点+key，一个 key 一个归属分账）、`tiers`（router=对话主模型，aux=廉价判别模型）。字段详解见 [配置手册](./config#gwjson-模型网关必需)。
@@ -25,17 +25,17 @@ node packages/cli/src/main.ts doctor    # 自检：一行行确认就绪
 
 - **面板**：浏览器开 `http://127.0.0.1:3470`——任务流转、stage 耗时、token 台账、wiki、聊天一页看全
 - **第一条任务**：`node packages/cli/src/main.ts submit "整理这个仓库的结构并写一页摘要" --user me --channel cli`
-- **看结果**：`node packages/cli/src/main.ts ls` → `mastrapi show <ticket>`（时间线/归属/台账/报告）
+- **看结果**：`node packages/cli/src/main.ts ls` → `cospi show <ticket>`（时间线/归属/台账/报告）
 
-> 要给别人访问：启动前 `export MASTRAPI_TOKEN=<token>`，全路由即刻要 Bearer；给具体的人发令牌走 `principals.json`（见 [配置手册](./config#principalsjson-令牌与预算可选)）。
+> 要给别人访问：启动前 `export COSPI_TOKEN=<token>`，全路由即刻要 Bearer；给具体的人发令牌走 `principals.json`（见 [配置手册](./config#principalsjson-令牌与预算可选)）。
 
 ## 3. 常用命令（30 秒）
 
 ```bash
-mastrapi chat "现在有什么工单？"          # Router 对话（可直接派单）
-mastrapi usage                           # 台账：user×channel×purpose×class×transport
-mastrapi wiki "架构"                     # 检索（wiki + 外部知识源同索引）
-mastrapi stop                            # 停
+cospi chat "现在有什么工单？"          # Router 对话（可直接派单）
+cospi usage                           # 台账：user×channel×purpose×class×transport
+cospi wiki "架构"                     # 检索（wiki + 外部知识源同索引）
+cospi stop                            # 停
 ```
 
 完整命令表见 [CLI 参考](./cli)。
@@ -53,6 +53,6 @@ mastrapi stop                            # 停
 
 ## 5. 测试与反馈
 
-接入测试按 [接入指南](./integration) 逐点验证；发现问题开 issue（模板在指南末尾）——带 `mastrapi doctor` 输出 + 复现命令 + `mastrapi show <ticket>` 时间线最快定位。
+接入测试按 [接入指南](./integration) 逐点验证；发现问题开 issue（模板在指南末尾）——带 `cospi doctor` 输出 + 复现命令 + `cospi show <ticket>` 时间线最快定位。
 
-**升级很简单**：`stop → git pull → pnpm install → start`，schema 开机自动迁移（只增不改）；保险起见先 `mastrapi backup`。详见 [数据迁移与更新](./upgrade)。
+**升级很简单**：`stop → git pull → pnpm install → start`，schema 开机自动迁移（只增不改）；保险起见先 `cospi backup`。详见 [数据迁移与更新](./upgrade)。

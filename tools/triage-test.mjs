@@ -82,7 +82,7 @@ const stack2 = JSON.parse(engine.getTicket(tk2.ticketId).human);
 ok(stack2[0].answer === "否" && stack2[0].assumed === true && engine.getTicket(tk2.ticketId).stage === "working", "超时按默认选项继续并标 assumed");
 
 // ---- CLI:triage decide 用票面预算 + 台账权威计数 ----
-const cli = spawnSync(process.execPath, ["packages/cli/src/main.ts", "triage", "decide", "--ticket", tk.ticketId, "--json", JSON.stringify({ symptoms_total: 2, symptoms_covered: 2, retained: 1, excluded: 3, excluded_evidenced: 3 })], { env: { ...process.env, MASTRAPI_HOME: state }, encoding: "utf8" });
+const cli = spawnSync(process.execPath, ["packages/cli/src/main.ts", "triage", "decide", "--ticket", tk.ticketId, "--json", JSON.stringify({ symptoms_total: 2, symptoms_covered: 2, retained: 1, excluded: 3, excluded_evidenced: 3 })], { env: { ...process.env, COSPI_HOME: state }, encoding: "utf8" });
 const cliOut = JSON.parse(cli.stdout.trim().split("\n").pop());
 ok(cliOut.used.calls === 2 && cliOut.budget.calls === 2, "CLI decide 台账 calls=2、票面预算 calls=2(被拒次不记账)");
 ok(cliOut.reason === "budget" || cliOut.action === "conclude", "CLI decide 判超限收口(台账不信任模型自报)");

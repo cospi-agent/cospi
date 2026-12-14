@@ -1,4 +1,4 @@
-# mastrapi-runner(Cloudflare Worker)
+# cospi-runner(Cloudflare Worker)
 
 L2 轻量算力面:模型写的 JS 在一次性 **Dynamic Worker** 沙箱里跑(独立隔离、零网络、零 env),
 唯一能力面 `caps` 每次调用 RPC 回 loader 执行——宿主凭据永不进沙箱。D1 存任务状态,R2 存制品。
@@ -22,24 +22,24 @@ const caps = {
 
 ```sh
 npx wrangler login
-npx wrangler d1 create mastrapi-runner          # 输出的 database_id 填回 wrangler.jsonc
-npx wrangler r2 bucket create mastrapi-runner-artifacts
+npx wrangler d1 create cospi-runner          # 输出的 database_id 填回 wrangler.jsonc
+npx wrangler r2 bucket create cospi-runner-artifacts
 cd cf/runner
 npx wrangler secret put RUNNER_TOKEN            # 生成强随机串
 # 编辑 wrangler.jsonc vars.CAP_HOSTS(逗号分隔清单,默认 api.github.com)
-npx wrangler d1 execute mastrapi-runner --remote --file schema.sql
+npx wrangler d1 execute cospi-runner --remote --file schema.sql
 npx wrangler deploy
 ```
 
 ## 主机侧使用
 
 ```sh
-export MASTRAPI_CF_URL=https://mastrapi-runner.<you>.workers.dev
-export MASTRAPI_CF_TOKEN=<secret>
-mastrapi cf health
-mastrapi cf submit --file job.js --args '{"repo":"x"}'
-mastrapi cf status <task-id>
-mastrapi cf get <task-id> zen.txt
+export COSPI_CF_URL=https://cospi-runner.<you>.workers.dev
+export COSPI_CF_TOKEN=<secret>
+cospi cf health
+cospi cf submit --file job.js --args '{"repo":"x"}'
+cospi cf status <task-id>
+cospi cf get <task-id> zen.txt
 ```
 
 ## 本地(测试同款)

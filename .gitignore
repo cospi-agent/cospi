@@ -1,5 +1,5 @@
 node_modules/
-.mastrapi/
+.cospi/
 .m0/
 *.log
 .DS_Store

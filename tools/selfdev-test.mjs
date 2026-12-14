@@ -83,7 +83,7 @@ ok(cap.kept.join() === "b,a" && cap.archived.join() === "c", "库规模上限:�
   git("commit", "-qm", "baseline");
 
   // ① 隔离分支上的候选:单条 commit
-  git("checkout", "-qb", "mastrapi/selfdev/one");
+  git("checkout", "-qb", "cospi/selfdev/one");
   writeFileSync(join(repo, "extensions/foo.ts"), "export const foo = 2; // evolved\n");
   const guard1 = checkPatchPaths(["extensions/foo.ts"]);
   ok(guard1.ok, "候选 patch 过守卫(允许路径)");
@@ -93,13 +93,13 @@ ok(cap.kept.join() === "b,a" && cap.archived.join() === "c", "库规模上限:�
   const regression = checkPatchPaths(["extensions/foo.ts"]).ok && readFileSync(join(repo, "extensions/foo.ts"), "utf8").includes("evolved");
   ok(regression, "合并前回归通过");
   git("checkout", "-q", "main");
-  git("merge", "-q", "--no-ff", "mastrapi/selfdev/one", "-m", "human merge");
+  git("merge", "-q", "--no-ff", "cospi/selfdev/one", "-m", "human merge");
   ok(readFileSync(join(repo, "extensions/foo.ts"), "utf8").includes("evolved"), "人工合并落主干");
   // ③ 单条 revert 可回滚
   git("revert", "--no-edit", "HEAD^2"); // 回滚对象=候选那条 commit(merge 的第二父;合并提交不动)
   ok(readFileSync(join(repo, "extensions/foo.ts"), "utf8") === "export const foo = 1;\n", "单条 revert 精确回滚");
   // ④ 不可自改清单硬拦:db.ts 候选直接拒,不进分支
-  git("checkout", "-qb", "mastrapi/selfdev/two");
+  git("checkout", "-qb", "cospi/selfdev/two");
   writeFileSync(join(repo, "packages/core/src/db.ts"), "// schema: 被偷改\n");
   const guard2 = checkPatchPaths(["packages/core/src/db.ts"]);
   ok(!guard2.ok && guard2.violations.join() === "packages/core/src/db.ts", "改不可自改清单内文件→硬拦(fail-closed)");

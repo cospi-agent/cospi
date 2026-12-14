@@ -113,7 +113,7 @@ const chat = (auth, attrUser) =>
   const a = await fetch(`${base}/v1/auth`, { method: "POST", body: JSON.stringify({ token: "bob-tok" }) });
   ok(a.status === 200, "bob cookie 换取");
   const cookie = (a.headers.getSetCookie?.()[0] ?? a.headers.get("set-cookie") ?? "").split(";")[0];
-  ok(cookie.startsWith("mastrapi_token=bob-tok"), `cookie 携带具名票: ${cookie}`);
+  ok(cookie.startsWith("cospi_token=bob-tok"), `cookie 携带具名票: ${cookie}`);
   ok((await (await fetch(`${base}/panel/state`, { headers: { cookie } })).status) === 200, "cookie 看面板");
   const c = await (await fetch(`${base}/v1/auth/check`, { headers: { authorization: "Bearer eye-tok" } })).json();
   ok(c.ok && c.user === "viewer", `check 回显票面 user: ${JSON.stringify(c)}`);

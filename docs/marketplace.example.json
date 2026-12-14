@@ -1,6 +1,6 @@
 {
-  "_说明": "插件市场索引样例:任何静态托管(GitHub raw/对象存储/自建站)都可作为市场;mastrapi plugin install <name> --from <本文件 URL>。file 相对本文件解析,也可用绝对 entry URL;sha256 强烈建议(不匹配=拒装);permissions=授予清单(装载时硬闸执法)。",
-  "name": "mastrapi community",
+  "_说明": "插件市场索引样例:任何静态托管(GitHub raw/对象存储/自建站)都可作为市场;cospi plugin install <name> --from <本文件 URL>。file 相对本文件解析,也可用绝对 entry URL;sha256 强烈建议(不匹配=拒装);permissions=授予清单(装载时硬闸执法)。",
+  "name": "cospi community",
   "updated": "2026-12-14",
   "plugins": [
     {

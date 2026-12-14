@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Engine } from "@mastrapi/core";
+import type { Engine } from "@cospi/core";
 
 /** One `domain_events` row, with `data` decoded from its JSON column. */
 export interface EventRow {

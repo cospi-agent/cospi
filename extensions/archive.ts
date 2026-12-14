@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { ExtApi } from "@mastrapi/ext";
+import type { ExtApi } from "@cospi/ext";
 
 interface ArchiveConfig {
   interval_s?: number;
@@ -56,14 +56,14 @@ export default function setup(api: ExtApi, config: ArchiveConfig): void {
     if (!existsSync(join(dir, ".git"))) {
       mkdirSync(dir, { recursive: true });
       git(dir, "init", "-q", "-b", "main");
-      git(dir, "config", "user.name", "mastrapi-archive");
-      git(dir, "config", "user.email", "archive@mastrapi.local");
+      git(dir, "config", "user.name", "cospi-archive");
+      git(dir, "config", "user.email", "archive@cospi.local");
       if (config.remote_url) git(dir, "remote", "add", "origin", config.remote_url);
     }
     const cursor: Cursor = existsSync(cursorFile)
       ? (JSON.parse(readFileSync(cursorFile, "utf8")) as Cursor)
       : { event_rowid: 0, usage_rowid: 0, ts: "1970-01-01T00:00:00.000Z" };
-    const db = new DatabaseSync(join(api.stateDir, "mastrapi.db"), { readOnly: true });
+    const db = new DatabaseSync(join(api.stateDir, "cospi.db"), { readOnly: true });
     let touched = 0;
     try {
       // tickets: full snapshot (row + stage timeline), rewritten when updated

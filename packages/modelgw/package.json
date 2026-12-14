@@ -1,5 +1,5 @@
 {
-  "name": "@mastrapi/modelgw",
+  "name": "@cospi/modelgw",
   "version": "0.1.0",
   "type": "module",
   "exports": {
@@ -8,7 +8,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.115",
     "@ai-sdk/openai-compatible": "^3.0.100",
-    "@mastrapi/core": "workspace:*",
+    "@cospi/core": "workspace:*",
     "ai": "^7.1.1"
   }
 }

@@ -81,7 +81,7 @@ bundle("v2");
 await reboot();
 await sleep(50);
 ok(readJson(join(state1, "magpie", "providers.json"))?.gw === "magpie", "version 变更→重新施加");
-ok(readFileSync(join(state1, "skills", "greet", "SKILL.md"), "utf8") === "EVOLVED", "skill 源未更新→自进化改写保留(mastrapi 独占写)");
+ok(readFileSync(join(state1, "skills", "greet", "SKILL.md"), "utf8") === "EVOLVED", "skill 源未更新→自进化改写保留(cospi 独占写)");
 ok(readFileSync(join(drop, "files", "greet-sidecar.md"), "utf8").trim() === "GREET v1", "magpie 侧硬链读数正确(复制断链,改写不回染)");
 // version 变、skill 源也变:magpie 更新为准
 bundle("v3", "GREET v3\n");
@@ -135,7 +135,7 @@ await new Promise((r) => front.listen(0, "127.0.0.1", r));
 const port2 = front.address().port;
 
 writeFileSync(join(state2, "extensions.json"), JSON.stringify([
-  { module: join(process.cwd(), "extensions/github-sync.ts"), name: "github-sync", enabled: true, permissions: ["submit", "effect", "events", "http"], config: { base: ghBase, token: "t", bot_login: "bot", webhook_secret: "s3cr3t", user: "gh-user", dispatch_label: "mastrapi" } },
+  { module: join(process.cwd(), "extensions/github-sync.ts"), name: "github-sync", enabled: true, permissions: ["submit", "effect", "events", "http"], config: { base: ghBase, token: "t", bot_login: "bot", webhook_secret: "s3cr3t", user: "gh-user", dispatch_label: "cospi" } },
 ]));
 const host2 = ExtensionHost.fromConfig({ stateDir: state2, engine: engine2, http: reg2 });
 await host2.start();
@@ -154,7 +154,7 @@ const issueEv = (n, action, login = "human") => ({
   action,
   repository: { full_name: "acme/app" },
   actor: { login },
-  issue: { number: n, title: `issue ${n}`, body: "细节在此", labels: [{ name: "mastrapi" }] },
+  issue: { number: n, title: `issue ${n}`, body: "细节在此", labels: [{ name: "cospi" }] },
 });
 const tickUntil = async (pred, rounds = 8) => {
   for (let i = 0; i < rounds; i++) {
@@ -168,7 +168,7 @@ const effectsOf = (once) => engine2.db.prepare("SELECT * FROM effects WHERE once
 
 // L1 纯函数
 ok(decideConflict(undefined) === "ignore" && decideConflict("queued") === "close" && decideConflict("working") === "hold_internal" && decideConflict("ready") === "settled", "decideConflict 三情形");
-ok(classifyInbound({ bot_login: "bot", dispatch_label: "mastrapi" }, "issues", issueEv(9, "opened", "bot")).why.startsWith("echo"), "classify:bot 事件=回声吞(核心负向)");
+ok(classifyInbound({ bot_login: "bot", dispatch_label: "cospi" }, "issues", issueEv(9, "opened", "bot")).why.startsWith("echo"), "classify:bot 事件=回声吞(核心负向)");
 ok(classifyInbound({ bot_login: "bot" }, "issue_comment", { sender: { login: "bot" } }).why.startsWith("echo"), "classify:bot 评论事件=回声吞");
 ok(classifyInbound({ bot_login: "bot" }, "issues", { action: "edited", repository: { full_name: "a/b" }, issue: { number: 1, title: "t", labels: [] }, actor: { login: "x" } }).kind === "ignore", "classify:无标记=忽略");
 
@@ -188,7 +188,7 @@ ok(engine2.ticketByOrigin("github:acme/app#2") === undefined, "防回声后无�
 
 // 出站幂等回写:dispatch 即 queued → 评论
 ok(await tickUntil(() => comments.length === 1), "stage.changed→回写评论落 GH");
-ok(comments[0].startsWith(`mastrapi:stage:queued ticket=${t1}`), "评论带 mastrapi:stage 标记(服务端幂等锚点)");
+ok(comments[0].startsWith(`cospi:stage:queued ticket=${t1}`), "评论带 cospi:stage 标记(服务端幂等锚点)");
 // 失败→退避重试→成功且不重复
 engine2.setStage(t1, "working");
 failMode = true;
@@ -230,7 +230,7 @@ const { execFileSync } = await import("node:child_process");
 const cli = join(process.cwd(), "packages/cli/src/main.ts");
 const runRecon = (home, settlePath, tol) => {
   try {
-    const out = execFileSync(process.execPath, [cli, "reconcile", "--settlement", settlePath, "--rate", "1000", "--tol", String(tol)], { env: { ...process.env, MASTRAPI_HOME: home }, encoding: "utf8" });
+    const out = execFileSync(process.execPath, [cli, "reconcile", "--settlement", settlePath, "--rate", "1000", "--tol", String(tol)], { env: { ...process.env, COSPI_HOME: home }, encoding: "utf8" });
     return { code: 0, out };
   } catch (e) {
     return { code: e.status ?? 1, out: String(e.stdout ?? "") };

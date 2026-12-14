@@ -4,17 +4,17 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 /**
- * mastrapi MCP 门面(stdio)。工具面瘦身原则:只开少量门面工具——
+ * cospi MCP 门面(stdio)。工具面瘦身原则:只开少量门面工具——
  * 派单 submit_task / 查询 task_status / 项目检索 wiki_search / 只读台账 usage_query,
  * 全部转发给 daemon HTTP(§32.1 受控扩展:加件须同步登记表)。
- * 平台的其余能力走 `mastrapi` CLI(零 schema token);这里只给 MCP 系客户端一个窄门。
- * daemon 地址:MASTRAPI_URL(默认 http://127.0.0.1:3470/v1);归属:MASTRAPI_MCP_USER/CHANNEL。
+ * 平台的其余能力走 `cospi` CLI(零 schema token);这里只给 MCP 系客户端一个窄门。
+ * daemon 地址:COSPI_URL(默认 http://127.0.0.1:3470/v1);归属:COSPI_MCP_USER/CHANNEL。
  */
-const BASE = (process.env.MASTRAPI_URL ?? "http://127.0.0.1:3470/v1").replace(/\/+$/, "");
-const DEFAULT_USER = process.env.MASTRAPI_MCP_USER ?? "mcp";
-const DEFAULT_CHANNEL = process.env.MASTRAPI_MCP_CHANNEL ?? "mcp";
+const BASE = (process.env.COSPI_URL ?? "http://127.0.0.1:3470/v1").replace(/\/+$/, "");
+const DEFAULT_USER = process.env.COSPI_MCP_USER ?? "mcp";
+const DEFAULT_CHANNEL = process.env.COSPI_MCP_CHANNEL ?? "mcp";
 
-const TOKEN = process.env.MASTRAPI_TOKEN ?? "";
+const TOKEN = process.env.COSPI_TOKEN ?? "";
 
 async function api(pathname: string, init?: RequestInit): Promise<unknown> {
   if (TOKEN) init = { ...init, headers: { ...(init?.headers ?? {}), authorization: `Bearer ${TOKEN}` } };
@@ -35,14 +35,14 @@ const err = (e: unknown) => ({
   isError: true,
 });
 
-const server = new McpServer({ name: "mastrapi", version: "0.1.0" });
+const server = new McpServer({ name: "cospi", version: "0.1.0" });
 
 server.registerTool(
   "submit_task",
   {
     title: "提交任务",
     description:
-      "Submit a real work task to a mastrapi background worker (isolated dir, metered, auditable). The worker sees ONLY this brief — make it self-contained. Returns ticket id.",
+      "Submit a real work task to a cospi background worker (isolated dir, metered, auditable). The worker sees ONLY this brief — make it self-contained. Returns ticket id.",
     inputSchema: {
       text: z.string().describe("Self-contained task brief"),
       user: z.string().optional().describe(`Audit user (default ${DEFAULT_USER})`),
@@ -115,7 +115,7 @@ server.registerTool(
   {
     title: "检索项目 wiki",
     description:
-      "Search the knowledge index (project wikis + external sources like feishu/notion, fused in one index) — what a repo does, module responsibilities, architecture, '哪个项目做过 X' / '文档里怎么说'. Chinese substrings work. Hit fields include repo+path+source; read the page via CLI `mastrapi wiki --page repo/path` or GET /v1/wiki/page.",
+      "Search the knowledge index (project wikis + external sources like feishu/notion, fused in one index) — what a repo does, module responsibilities, architecture, '哪个项目做过 X' / '文档里怎么说'. Chinese substrings work. Hit fields include repo+path+source; read the page via CLI `cospi wiki --page repo/path` or GET /v1/wiki/page.",
     inputSchema: {
       query: z.string().describe("Keywords (Chinese or English); multi-word = AND"),
       repo: z.string().optional().describe("Optional repo/source name filter"),

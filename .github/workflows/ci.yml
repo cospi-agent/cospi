@@ -24,7 +24,7 @@ jobs:
         run: node tools/repofs-test.mjs
       - name: deepwiki sha-gate (skip dispatch when HEAD unchanged)
         run: node tools/deepwiki-gate-test.mjs
-      - name: auth gate (MASTRAPI_TOKEN bearer/cookie surface)
+      - name: auth gate (COSPI_TOKEN bearer/cookie surface)
         run: node tools/auth-test.mjs
       - name: ext v2 permissions/DI/exec (in-process + stub CF runner)
         run: node tools/ext-v2-test.mjs
@@ -82,9 +82,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: boot daemon, probe routes (no upstream needed)
         run: |
-          mkdir -p .mastrapi
-          cp docs/gw.example.json .mastrapi/gw.json
-          cp docs/extensions.example.json .mastrapi/extensions.json   # 全禁用:验证扩展/渠道装载路径
+          mkdir -p .cospi
+          cp docs/gw.example.json .cospi/gw.json
+          cp docs/extensions.example.json .cospi/extensions.json   # 全禁用:验证扩展/渠道装载路径
           node packages/cli/src/main.ts start > daemon.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3470/admin/health >/dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:3470/admin/health

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { principalOf, setPrincipal, type Principal } from "@mastrapi/core";
+import { principalOf, setPrincipal, type Principal } from "@cospi/core";
 import { verifyJwt, type OAuthConfig } from "./oauth.ts";
 
 /** principals.json 的票面:`{ "<token>": { user, scope?, hard_cny?, soft_cny? } }`。传函数=热改不重启。 */
@@ -29,7 +29,7 @@ function rankOfPath(path: string): number {
 
 /**
  * Bearer/cookie 鉴权闸(M9 起为多票面):
- * - `MASTRAPI_TOKEN` 共享票 → legacy Principal(user=local,有全部访问、**不覆盖自报归因**,存量零变化)
+ * - `COSPI_TOKEN` 共享票 → legacy Principal(user=local,有全部访问、**不覆盖自报归因**,存量零变化)
  * - `principals.json` 具名票 → Principal{user,scope,预算}:归因以票面为准(自报 header 无效),
  *   scope 卡访问面,hard_cny 由 chat 路由执法(429),soft_cny 由 ledger 收口处报警。
  * - **OAuth 人票(M14/§33.1)**:三段式 JWT → `verifyJwt`(oauth.json HS256/RS256)→ sub 交
@@ -46,11 +46,11 @@ export function makeAuthGate(
     identityOf: (sub: string, autoProject: boolean) => { user: string; scope: "chat" | "admin" } | null;
   } = { config: () => undefined, identityOf: () => null },
 ): AuthGate {
-  const cookieName = "mastrapi_token=";
+  const cookieName = "cospi_token=";
   const present = (req: IncomingMessage): string | undefined => {
     const h = req.headers.authorization;
     if (h?.startsWith("Bearer ")) return h.slice(7);
-    const c = (req.headers.cookie ?? "").match(/(?:^|;\s*)mastrapi_token=([^;]*)/);
+    const c = (req.headers.cookie ?? "").match(/(?:^|;\s*)cospi_token=([^;]*)/);
     return c ? safeDecode(c[1]) : undefined;
   };
   const resolve = (t: string | undefined): Principal | undefined => {

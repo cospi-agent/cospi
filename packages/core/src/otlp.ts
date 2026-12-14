@@ -60,7 +60,7 @@ export class OtlpExporter {
 
   constructor(engine: Engine, stateDir: string, cfg: OtlpConfig) {
     this.engine = engine;
-    this.cfg = { service_name: "mastrapi", interval_s: 60, ...cfg };
+    this.cfg = { service_name: "cospi", interval_s: 60, ...cfg };
     this.cursorPath = join(stateDir, "otlp.cursor.json");
   }
 
@@ -118,11 +118,11 @@ export class OtlpExporter {
           const root = ids(`ticket:${t.id}`);
           const endTs = String(t.updated_ts);
           const baseAttrs = [
-            attr("mastrapi.ticket.id", String(t.id)),
-            attr("mastrapi.user", String(t.user ?? "")),
-            attr("mastrapi.channel", String(t.channel ?? "")),
-            attr("mastrapi.stage", String(t.stage)),
-            attr("mastrapi.title", String(t.title ?? "")),
+            attr("cospi.ticket.id", String(t.id)),
+            attr("cospi.user", String(t.user ?? "")),
+            attr("cospi.channel", String(t.channel ?? "")),
+            attr("cospi.stage", String(t.stage)),
+            attr("cospi.title", String(t.title ?? "")),
           ];
           const spans: Record<string, unknown>[] = [];
           // root=ticket 全程
@@ -149,7 +149,7 @@ export class OtlpExporter {
               kind: 1,
               startTimeUnixNano: nano(seg.ts),
               endTimeUnixNano: nano(segEnd),
-              attributes: [attr("mastrapi.stage", seg.stage), ...(seg.note ? [attr("mastrapi.note", seg.note)] : [])],
+              attributes: [attr("cospi.stage", seg.stage), ...(seg.note ? [attr("cospi.note", seg.note)] : [])],
               status: { code: 1 },
             });
           }
@@ -164,11 +164,11 @@ export class OtlpExporter {
               kind: 1,
               startTimeUnixNano: nano(a.created_ts),
               endTimeUnixNano: nano(a.ended_ts ?? endTs),
-              attributes: [attr("mastrapi.assignment.status", a.status), attr("mastrapi.cost", Number(a.cost ?? 0))],
+              attributes: [attr("cospi.assignment.status", a.status), attr("cospi.cost", Number(a.cost ?? 0))],
               status: { code: a.status === "failed" ? 2 : 1 },
             });
           }
-          resourceSpans.push({ resource: this.resource(), scopeSpans: [{ scope: { name: "mastrapi" }, spans }] });
+          resourceSpans.push({ resource: this.resource(), scopeSpans: [{ scope: { name: "cospi" }, spans }] });
         }
         if (resourceSpans.length) await this.post("traces", { resourceSpans });
         if (done.length) next.tkt = Number(done[done.length - 1]!.rid);
@@ -210,11 +210,11 @@ export class OtlpExporter {
           },
         });
         const metrics = [
-          metric("mastrapi.calls", "1", "calls"),
-          metric("mastrapi.tokens.in", "1", "tin"),
-          metric("mastrapi.tokens.out", "1", "tout"),
-          metric("mastrapi.tokens.cache_read", "1", "cache"),
-          metric("mastrapi.cost", "CNY", "cost"),
+          metric("cospi.calls", "1", "calls"),
+          metric("cospi.tokens.in", "1", "tin"),
+          metric("cospi.tokens.out", "1", "tout"),
+          metric("cospi.tokens.cache_read", "1", "cache"),
+          metric("cospi.cost", "CNY", "cost"),
         ];
         // lead_time 直方图:终态工单 created→updated
         const bounds = [1000, 5000, 30000, 120000, 600000, 3600000];
@@ -232,12 +232,12 @@ export class OtlpExporter {
           buckets.set(t.stage, b);
         }
         metrics.push({
-          name: "mastrapi.ticket.lead_time_ms",
+          name: "cospi.ticket.lead_time_ms",
           unit: "ms",
           histogram: {
             aggregationTemporality: 2,
             dataPoints: [...buckets.entries()].map(([stage, b]) => ({
-              attributes: [attr("mastrapi.stage", stage)],
+              attributes: [attr("cospi.stage", stage)],
               startTimeUnixNano: t0,
               timeUnixNano: now,
               count: String(b.count),
@@ -247,7 +247,7 @@ export class OtlpExporter {
             })),
           },
         } as never);
-        await this.post("metrics", { resourceMetrics: [{ resource: this.resource(), scopeMetrics: [{ scope: { name: "mastrapi" }, metrics }] }] });
+        await this.post("metrics", { resourceMetrics: [{ resource: this.resource(), scopeMetrics: [{ scope: { name: "cospi" }, metrics }] }] });
         out.metrics = `sent ${metrics.length} metrics`;
       } catch (e) {
         out.metrics = `error: ${String((e as Error)?.message ?? e).slice(0, 80)}`;
@@ -267,7 +267,7 @@ export class OtlpExporter {
                 resource: this.resource(),
                 scopeLogs: [
                   {
-                    scope: { name: "mastrapi" },
+                    scope: { name: "cospi" },
                     logRecords: evs.map((e) => ({
                       timeUnixNano: nano(e.ts),
                       severityNumber: 9,

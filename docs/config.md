@@ -1,6 +1,6 @@
 # 配置手册
 
-全部配置住在 **state 目录**（默认 `.mastrapi/`，`MASTRAPI_HOME` 可换）。本文逐份讲字段；样例文件在 [docs/*.example.json](https://github.com/mizuka-wu/mastrapi/tree/main/docs)。改配置的生效方式各不相同，逐条标注。
+全部配置住在 **state 目录**（默认 `.cospi/`，`COSPI_HOME` 可换）。本文逐份讲字段；样例文件在 [docs/*.example.json](https://github.com/mizuka-wu/cospi/tree/main/docs)。改配置的生效方式各不相同，逐条标注。
 
 ## gw.json —— 模型网关（必需）
 
@@ -18,7 +18,7 @@
 }
 ```
 
-- 生效：启动时读（改后 `mastrapi stop && mastrapi start`）。
+- 生效：启动时读（改后 `cospi stop && cospi start`）。
 - 双档出口：个人档指 magpie 转发端点、企业档指公司网关——**只改 baseUrl，代码零分支**。
 
 ## principals.json —— 令牌与预算（可选）
@@ -38,7 +38,7 @@
 ```jsonc
 {
   "jwt": { "alg": "HS256", "secret": "…" },         // 或 RS256: { alg:"RS256", "publicKeyPem":"…" }
-  "issuer": "https://你的 IdP", "audience": "mastrapi",
+  "issuer": "https://你的 IdP", "audience": "cospi",
   "auto_project_person": false                      // true=未认领身份自动建 person（默认 false：先认证后认人）
 }
 ```
@@ -100,7 +100,7 @@
 
 ## mcp.example.json —— MCP 客户端接入片段
 
-- 贴进 magpie Library→MCP 或任意 `mcpServers`；env：`MASTRAPI_URL`、`MASTRAPI_TOKEN`、`MASTRAPI_MCP_USER/CHANNEL`（归属分账）。
+- 贴进 magpie Library→MCP 或任意 `mcpServers`；env：`COSPI_URL`、`COSPI_TOKEN`、`COSPI_MCP_USER/CHANNEL`（归属分账）。
 
 ## otlp.json —— OTLP 出库（可选）
 
@@ -108,7 +108,7 @@
 {
   "enabled": true,
   "endpoint": "http://127.0.0.1:4318",   // collector 根地址（自动 POST /v1/traces|metrics|logs）
-  "service_name": "mastrapi",
+  "service_name": "cospi",
   "interval_s": 60,
   "headers": {}                          // 鉴权（Grafana Cloud 等的 Basic/Bearer）
 }
@@ -121,10 +121,10 @@
 
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
-| `MASTRAPI_HOME` | `.mastrapi` | state 目录 |
-| `MASTRAPI_TOKEN` | 未设=无鉴权 | 设了全路由要 Bearer/cookie |
-| `MASTRAPI_GC_DAYS` | 30 | 终态工单会话目录回收（0=关） |
-| `MASTRAPI_SLOTS` | 4 | 并发 worker 槽 |
-| `MASTRAPI_MEM_FLOOR_MB` | 2048 | L1 VM 内存底线 |
-| `MASTRAPI_URL` / `MASTRAPI_MCP_USER` | — | MCP 客户端/脚本的接入面 |
+| `COSPI_HOME` | `.cospi` | state 目录 |
+| `COSPI_TOKEN` | 未设=无鉴权 | 设了全路由要 Bearer/cookie |
+| `COSPI_GC_DAYS` | 30 | 终态工单会话目录回收（0=关） |
+| `COSPI_SLOTS` | 4 | 并发 worker 槽 |
+| `COSPI_MEM_FLOOR_MB` | 2048 | L1 VM 内存底线 |
+| `COSPI_URL` / `COSPI_MCP_USER` | — | MCP 客户端/脚本的接入面 |
 | `L3_MODEL` / `L3_STRICT` | — | L3 真模型回归开关 |

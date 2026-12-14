@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Engine } from "@mastrapi/core";
-import { principalOf } from "@mastrapi/core";
+import type { Engine } from "@cospi/core";
+import { principalOf } from "@cospi/core";
 import { openEventStream } from "./events.ts";
 import { PANEL_HTML } from "./page.ts";
 import { buildState } from "./state.ts";

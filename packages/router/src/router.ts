@@ -2,11 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { Agent } from "@mastra/core/agent";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ModelMessage } from "ai";
-import type { Engine } from "@mastrapi/core";
+import type { Engine } from "@cospi/core";
 import { RouterStore, type RouterMessage } from "./store.ts";
 import { createRouterTools, type ExecToolBus, type ToolAuditEntry } from "./tools.ts";
 
-const INSTRUCTIONS = `You are mastrapi Router, the front desk of a personal agent system.
+const INSTRUCTIONS = `You are cospi Router, the front desk of a personal agent system.
 
 Rules:
 - You NEVER execute work yourself. Any request to do work (write code, modify files, analyze, research) goes through submit_task; a worker runs it in the background.
@@ -75,9 +75,9 @@ export class Router {
   async chat(ctx: ChatContext, text: string): Promise<ChatReply> {
     const alias = this.opts.alias ?? "router";
     const provider = createOpenAICompatible({
-      name: "mastrapi-gw",
+      name: "cospi-gw",
       baseURL: this.opts.gwBaseUrl,
-      apiKey: "mastrapi-router",
+      apiKey: "cospi-router",
       headers: {
         "x-mastrap-attribution": JSON.stringify({ user: ctx.user, channel: ctx.channel, purpose: "router" }),
       },
@@ -87,8 +87,8 @@ export class Router {
     const inv = this.opts.engine.wiki.tree();
     const inventory = inv.length > 0 ? `\nHosted project wikis already generated (answer directly from this list, no search needed for the mere count/roster): ${inv.map((r) => `${r.repo} (${r.pages.length} pages)`).join(", ")}.` : "";
     const agent = new Agent({
-      id: "mastrapi-router",
-      name: "mastrapi-router",
+      id: "cospi-router",
+      name: "cospi-router",
       instructions: (this.opts.execs && this.opts.execs.list().length > 0 ? INSTRUCTIONS + EXEC_RULES : INSTRUCTIONS) + inventory,
       model: provider(alias),
       tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs, ctx.person),

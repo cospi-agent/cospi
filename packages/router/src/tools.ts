@@ -1,6 +1,6 @@
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import type { Engine } from "@mastrapi/core";
+import type { Engine } from "@cospi/core";
 
 export interface ToolAuditEntry {
   tool: string;
@@ -9,7 +9,7 @@ export interface ToolAuditEntry {
 }
 
 /**
- * Structural view of @mastrapi/ext's ExecRegistry — remote-compute providers registered
+ * Structural view of @cospi/ext's ExecRegistry — remote-compute providers registered
  * by worker-type plugins. Narrow on purpose: router stays free of an ext dependency.
  */
 export interface ExecToolLike {

@@ -18,7 +18,7 @@
 //   --tokens-in/--tokens-out/--cost  自报账(演示两本账 basis=reported_external)
 //   --fail                   回写失败结果,验证票转 failed
 //   --verify-late-report     收口后再回写一次,断言中心回 409(迟到结果不得覆盖新派发)
-//   --token xxx / MASTRAPI_TOKEN     鉴权面开启时带 Bearer
+//   --token xxx / COSPI_TOKEN     鉴权面开启时带 Bearer
 //   --json                   机器可读输出(每步一行 JSON,活体测试用)
 //
 // 退出码:0=正常收口;2=没活/租约被回收(执行体应弃做);1=协议或执行错误。
@@ -44,7 +44,7 @@ const flag = (name, fallback) => {
   return value !== undefined && !value.startsWith("--") ? value : "true";
 };
 
-const BASE = (flag("url", process.env.MASTRAPI_URL ?? "http://127.0.0.1:3470")).replace(/\/+$/, "");
+const BASE = (flag("url", process.env.COSPI_URL ?? "http://127.0.0.1:3470")).replace(/\/+$/, "");
 const EXECUTOR = flag("executor", "demo-agent");
 const CAPS = flag("caps", "model.local").split(",").map((s) => s.trim()).filter(Boolean);
 const WORK_MS = Number(flag("work-ms", "1200"));
@@ -58,7 +58,7 @@ const FAIL = flag("fail", "false") === "true";
 const VERIFY_LATE = flag("verify-late-report", "false") === "true";
 const LOOP = flag("loop", "false") === "true";
 const JSON_OUT = flag("json", "false") === "true";
-const TOKEN = flag("token", process.env.MASTRAPI_TOKEN ?? "");
+const TOKEN = flag("token", process.env.COSPI_TOKEN ?? "");
 
 const say = (event, data = {}) => {
   if (JSON_OUT) console.log(JSON.stringify({ event, ...data }));

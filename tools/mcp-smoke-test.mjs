@@ -44,7 +44,7 @@ function assert(cond, msg) {
 daemon.listen(0, "127.0.0.1", async () => {
   const base = `http://127.0.0.1:${daemon.address().port}/v1`;
   const child = spawn(process.execPath, ["packages/mcp/src/main.ts"], {
-    env: { ...process.env, MASTRAPI_URL: base },
+    env: { ...process.env, COSPI_URL: base },
     stdio: ["pipe", "pipe", "inherit"],
   });
 
@@ -94,7 +94,7 @@ daemon.listen(0, "127.0.0.1", async () => {
     capabilities: {},
     clientInfo: { name: "smoke", version: "0" },
   });
-  assert(init.result?.serverInfo?.name === "mastrapi", "bad initialize: " + JSON.stringify(init).slice(0, 160));
+  assert(init.result?.serverInfo?.name === "cospi", "bad initialize: " + JSON.stringify(init).slice(0, 160));
   await rpc("notifications/initialized", {}, true);
 
   const list = await rpc("tools/list", {});

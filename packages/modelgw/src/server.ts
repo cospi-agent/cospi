@@ -1,5 +1,5 @@
 import http from "node:http";
-import type { LedgerRecord } from "@mastrapi/core";
+import type { LedgerRecord } from "@cospi/core";
 import type { GwConfig } from "./config.ts";
 import { chatRoute } from "./chat.ts";
 
@@ -62,7 +62,7 @@ export function createGwServer(deps: GwDeps): http.Server {
       json(res, 200, {
         object: "list",
         data: Object.entries(deps.config.aliases).map(([id, a]) => ({
-          id, object: "model", owned_by: `mastrapi-${a.provider ?? "openai-compatible"}`, mastrapi: a,
+          id, object: "model", owned_by: `cospi-${a.provider ?? "openai-compatible"}`, cospi: a,
         })),
       });
       return;

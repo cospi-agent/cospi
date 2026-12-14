@@ -3,8 +3,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
-import type { Engine } from "@mastrapi/core";
-export { principalOf } from "@mastrapi/core"; // 插件从 @mastrapi/ext 拿得到已验证身份,不必直依赖 core
+import type { Engine } from "@cospi/core";
+export { principalOf } from "@cospi/core"; // 插件从 @cospi/ext 拿得到已验证身份,不必直依赖 core
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
 
 /**
@@ -192,7 +192,7 @@ interface ExtEntry {
 }
 
 /**
- * Kernel surface the host needs for api.channel — @mastrapi/channel's ChannelManager
+ * Kernel surface the host needs for api.channel — @cospi/channel's ChannelManager
  * satisfies it structurally; typing it narrowly keeps ext free of a channel dependency.
  */
 export interface ExtChannelBus {

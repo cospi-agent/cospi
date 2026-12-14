@@ -5,11 +5,11 @@
 // JSONL RPC protocol flows transparently. Guest paths replace host paths: the ticket
 // dir is mounted at /work, hence session dir /work/session.
 //
-// Spec JSON arrives via env MASTRAPI_QS: { venvPy, driverPy, image, workspace, memory, cpus, gwPort, timeoutS, mounts, env }
+// Spec JSON arrives via env COSPI_QS: { venvPy, driverPy, image, workspace, memory, cpus, gwPort, timeoutS, mounts, env }
 import { spawn } from "node:child_process";
 import { basename } from "node:path";
 
-const spec = JSON.parse(process.env.MASTRAPI_QS ?? "");
+const spec = JSON.parse(process.env.COSPI_QS ?? "");
 
 // Keep only the session flags pi's supervisor passes through, rewritten to guest paths.
 const guestArgs = ["--session-dir", "/work/session"];

@@ -24,7 +24,7 @@ export interface SubmitInput {
   channel?: string;
   alias?: string;
   envTier?: string;
-  /** 绑定的托管仓库名(repofs `repo add` 注册过);worker 直接在 mastrapi/<ticket> worktree 里干活。 */
+  /** 绑定的托管仓库名(repofs `repo add` 注册过);worker 直接在 cospi/<ticket> worktree 里干活。 */
   repo?: string;
   /** M11 拉取面:external=不外派本机 worker,等外部执行体 poll/claim;human=人执行(02 单:提交即 waiting_human,自由回执即交付)。 */
   execHint?: "external" | "human";
@@ -172,7 +172,7 @@ export class Engine {
     mkdirSync(stateDir, { recursive: true });
     this.workersDir = join(stateDir, "workers");
     mkdirSync(this.workersDir, { recursive: true });
-    this.db = openDb(join(stateDir, "mastrapi.db"));
+    this.db = openDb(join(stateDir, "cospi.db"));
     this.wiki = new WikiIndex(this.db, join(stateDir, "wiki"));
     this.on("deliver_report", (p) => {
       const ticketId = String(p.ticketId);

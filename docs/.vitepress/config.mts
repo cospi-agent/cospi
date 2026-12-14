@@ -2,8 +2,8 @@ import { defineConfig } from "vitepress";
 
 export default defineConfig({
   lang: "zh-CN",
-  base: "/mastrapi/",
-  title: "mastrapi",
+  base: "/cospi/",
+  title: "cospi",
   description: "省 token 的数字员工——Router/Worker 双层个人 agent 助手，自建计量审计、渠道插件、三档算力",
   cleanUrls: true,
   lastUpdated: true,
@@ -49,9 +49,9 @@ export default defineConfig({
         ],
       },
     ],
-    socialLinks: [{ icon: "github", link: "https://github.com/mizuka-wu/mastrapi" }],
+    socialLinks: [{ icon: "github", link: "https://github.com/mizuka-wu/cospi" }],
     outline: { level: [2, 3], label: "本页目录" },
     search: { provider: "local" },
-    editLink: { pattern: "https://github.com/mizuka-wu/mastrapi/edit/main/docs/:path", text: "在 GitHub 编辑" },
+    editLink: { pattern: "https://github.com/mizuka-wu/cospi/edit/main/docs/:path", text: "在 GitHub 编辑" },
   },
 });

@@ -1,5 +1,5 @@
 {
-  "name": "@mastrapi/core",
+  "name": "@cospi/core",
   "version": "0.1.0",
   "type": "module",
   "exports": { ".": "./src/index.ts" }

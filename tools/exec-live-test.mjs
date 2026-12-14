@@ -4,7 +4,7 @@
 //   daemon 起在临时 state/端口 → CLI submit --exec external → 演示执行体
 //   poll/claim/heartbeat/report(经 /v1/exec/*)→ 面板/审计/CLI 读到 ready + 两本账分列;
 //   再验 caps fail-closed、claim 唯一、租约过期回收、迟到 report 409 + 留痕。
-// 全程隔离(MASTRAPI_HOME 临时目录 + 随机端口),CI 常跑,不碰本机 .mastrapi。
+// 全程隔离(COSPI_HOME 临时目录 + 随机端口),CI 常跑,不碰本机 .cospi。
 import { execFile, spawn } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -37,7 +37,7 @@ const gw = JSON.parse(readFileSync(join(ROOT, "docs", "gw.example.json"), "utf8"
 gw.port = port;
 writeFileSync(join(home, "gw.json"), JSON.stringify(gw, null, 2));
 
-const env = { ...process.env, MASTRAPI_HOME: home };
+const env = { ...process.env, COSPI_HOME: home };
 const cli = (args) =>
   execFileSync(process.execPath, ["packages/cli/src/main.ts", ...args], { cwd: ROOT, env, encoding: "utf8", timeout: 60_000 });
 const demo = (args) =>
@@ -113,7 +113,7 @@ try {
     await sleep(250);
   }
   if (!up) throw new Error(`daemon 未起来(stage=${daemon.exitCode})\n${daemonLog}`);
-  ok(true, "隔离 daemon 起来(随机端口 + 临时 MASTRAPI_HOME)");
+  ok(true, "隔离 daemon 起来(随机端口 + 临时 COSPI_HOME)");
 
   // ---- 1) 活体全链:CLI 派外部单 → 演示执行体领取/心跳/收口 → 各消费面读回
   const brief = "外跑演示:整理 CSV 并出图";

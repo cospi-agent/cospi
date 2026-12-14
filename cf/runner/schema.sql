@@ -1,4 +1,4 @@
--- mastrapi-runner 状态表(D1)
+-- cospi-runner 状态表(D1)
 CREATE TABLE IF NOT EXISTS task (
   id TEXT PRIMARY KEY,
   ts TEXT NOT NULL,

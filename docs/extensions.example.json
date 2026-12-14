@@ -105,7 +105,7 @@
     }
   },
   {
-    "_说明": "magpie 资源分发:magpie 把 bundle(bundle.json+skills 文件)放进 drop_dir,本插件按 version 变更施加——providers 按 tier 整档写(personal=走 magpie,enterprise=走公司网关,只差配置零代码分支)、skills 复制进 skills 目录(断硬链,mastrapi 独占写)、mcp 配置合并非覆盖。magpie 管有哪些资源,mastrapi 管谁能用。",
+    "_说明": "magpie 资源分发:magpie 把 bundle(bundle.json+skills 文件)放进 drop_dir,本插件按 version 变更施加——providers 按 tier 整档写(personal=走 magpie,enterprise=走公司网关,只差配置零代码分支)、skills 复制进 skills 目录(断硬链,cospi 独占写)、mcp 配置合并非覆盖。magpie 管有哪些资源,cospi 管谁能用。",
     "module": "extensions/magpie-sync.ts",
     "name": "magpie-sync",
     "enabled": false,
@@ -113,7 +113,7 @@
       "cron"
     ],
     "config": {
-      "drop_dir": "~/.mastrapi/inbox",
+      "drop_dir": "~/.cospi/inbox",
       "interval_s": 300,
       "tier": "personal"
     }
@@ -132,13 +132,13 @@
     "config": {
       "token": "fill-me",
       "bot_login": "fill-me-bot",
-      "dispatch_label": "mastrapi",
+      "dispatch_label": "cospi",
       "user": "github",
       "webhook_secret": "fill-me"
     }
   },
   {
-    "_说明": "外部知识源同步:优先复用现成 MCP server(mastrapi 作 MCP client,stdio JSON-RPC)。delta 契约:{docs:[{id,title,body,updated_at,public/persons/readers}],deleted?,next_cursor?};docs 落同一 wiki 索引(source+acl 两维),readers 经 identity 映射 person(未映射 fail-closed 丢弃),权限变更=源重发即重写 acl,游标持久化。检索统一 wiki_search(query, source?)。",
+    "_说明": "外部知识源同步:优先复用现成 MCP server(cospi 作 MCP client,stdio JSON-RPC)。delta 契约:{docs:[{id,title,body,updated_at,public/persons/readers}],deleted?,next_cursor?};docs 落同一 wiki 索引(source+acl 两维),readers 经 identity 映射 person(未映射 fail-closed 丢弃),权限变更=源重发即重写 acl,游标持久化。检索统一 wiki_search(query, source?)。",
     "module": "extensions/knowledge-sync.ts",
     "name": "knowledge-sync",
     "enabled": false,

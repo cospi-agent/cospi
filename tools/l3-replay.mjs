@@ -4,7 +4,7 @@
 // 证据链由 resolveEvidence 钉真实行号(假行号=判负),无证据 claim 必须被 sanitizeReport
 // 降级;人回合走候选反问/回执/超时 assumed 全链;票级硬顶由台账权威计数执法。
 //
-// 真模型模式(MASTRAPI_URL+L3_MODEL 环境变量开):真网关生成报告跑同一组断言,
+// 真模型模式(COSPI_URL+L3_MODEL 环境变量开):真网关生成报告跑同一组断言,
 // 出趋势表+单例成本;L3 不阻塞(默认 exit 0),L3_STRICT=1 时按报告判分。
 //
 // 快照一律 redactPii 脱敏落盘(l3/out/,不入库)——§33.6 泄漏面:回归集快照也是出口。
@@ -145,7 +145,7 @@ for (const c of cases) replayCase(c);
 console.log(`\n离线重放:${cases.length} 案例,${fails ? `${fails} FAILURES` : "全绿"}`);
 
 // ---------- 真模型模式:L3 趋势(不阻塞) ----------
-const liveUrl = process.env.MASTRAPI_URL;
+const liveUrl = process.env.COSPI_URL;
 const liveModel = process.env.L3_MODEL;
 if (liveUrl && liveModel) {
   console.log(`\n=== L3 真模型回归(${liveModel} @ ${liveUrl}) ===`);
@@ -160,7 +160,7 @@ if (liveUrl && liveModel) {
     try {
       const res = await fetch(`${liveUrl.replace(/\/$/, "")}/v1/chat/completions`, {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${process.env.MASTRAPI_TOKEN ?? ""}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${process.env.COSPI_TOKEN ?? ""}` },
         body: JSON.stringify({ model: liveModel, messages: [{ role: "user", content: prompt }], max_tokens: 2000 }),
       });
       const body = await res.json();
@@ -189,7 +189,7 @@ if (liveUrl && liveModel) {
     process.exit(1);
   }
 } else {
-  console.log("(真模型模式未开:设 MASTRAPI_URL + L3_MODEL 跑 L3 趋势)");
+  console.log("(真模型模式未开:设 COSPI_URL + L3_MODEL 跑 L3 趋势)");
 }
 
 if (fails) {

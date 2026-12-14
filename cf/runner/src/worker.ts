@@ -1,4 +1,4 @@
-// mastrapi-runner(Cloudflare Worker)= L2 轻量算力面:Code Mode 执行 + D1 状态 + R2 制品。
+// cospi-runner(Cloudflare Worker)= L2 轻量算力面:Code Mode 执行 + D1 状态 + R2 制品。
 // 架构(CF Dynamic Workers 官方形态):主 Worker 是 loader,导出 Runner capability 类;
 // 模型写的 JS 进一次性 Dynamic Worker(独立隔离、无 env、无网络 globalOutbound:null),
 // 只见 `caps` 一个绑定——每次方法调用 RPC 回 loader 执行:宿主凭据永不进沙箱,
@@ -80,7 +80,7 @@ export class Runner extends WorkerEntrypoint<Env, RunnerProps> {
     );
     if (!allow.has(host)) throw new Error(`host 不在能力清单: ${host}`);
     // GitHub 等 API 无 UA 直接 403;workerd 默认 UA 会被拒
-    const r = await fetch(new Request(String(url), { redirect: "follow", headers: { "user-agent": "mastrapi-runner" } }));
+    const r = await fetch(new Request(String(url), { redirect: "follow", headers: { "user-agent": "cospi-runner" } }));
     const text = (await r.text()).slice(0, MAX_FETCH_BYTES);
     return { status: r.status, text };
   }

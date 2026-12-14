@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
-import { principalOf } from "@mastrapi/ext";
-import type { ExtApi } from "@mastrapi/ext";
+import { principalOf } from "@cospi/ext";
+import type { ExtApi } from "@cospi/ext";
 
 interface WebappConfig {
   /** 审计归属用户名(默认 webuser;渠道固定为 `web:<session>`) */

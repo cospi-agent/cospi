@@ -3,7 +3,7 @@ import type { ExtApi } from "../packages/ext/src/index.ts";
 
 /**
  * 外部知识源同步(§45 / 设计单 05):接入路径硬规则=**优先复用现成 MCP server**,
- * mastrapi 作 MCP client;没有可用 server 才写 adapter(本插件即是该 adapter 的宿主)。
+ * cospi 作 MCP client;没有可用 server 才写 adapter(本插件即是该 adapter 的宿主)。
  *
  * 契约(delta 流):每次同步经 MCP stdio 调 `tool`(默认 `sync`),参数 {cursor};
  * server 返回 JSON 文本:{docs:[{id,title,body,updated_at?,public?,persons?,readers?}],
@@ -107,7 +107,7 @@ function mcpCall(cfg: SrcConfig, cursor: string | null): Promise<SrcPayload> {
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "mastrapi", version: "1" } },
+      params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "cospi", version: "1" } },
     });
   });
 }

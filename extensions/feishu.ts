@@ -1,5 +1,5 @@
 import * as lark from "@larksuiteoapi/node-sdk";
-import type { ExtApi } from "@mastrapi/ext";
+import type { ExtApi } from "@cospi/ext";
 
 interface FeishuConfig {
   app_id: string;

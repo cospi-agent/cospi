@@ -2,9 +2,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * Materializes the pi agent dir pointing at the mastrapi gateway.
+ * Materializes the pi agent dir pointing at the cospi gateway.
  * Attribution rides on the request header; the per-worker child resolves
- * $MASTRAPI_ATTR from its own process env (set by the Supervisor).
+ * $COSPI_ATTR from its own process env (set by the Supervisor).
  */
 export function materializeAgentDir(stateDir: string, gwPort: number, aliases: string[]): string {
   const dir = join(stateDir, "pi-agent");
@@ -18,14 +18,14 @@ export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, 
   const models = {
     $schema: "https://pi.dev/schemas/models.schema.json",
     providers: {
-      mastrapi: {
+      cospi: {
         baseUrl: `http://${baseUrlHost}:${gwPort}/v1`,
         api: "openai-completions",
-        apiKey: "mastrapi",
-        headers: { "X-Mastrap-Attribution": "$MASTRAPI_ATTR" },
+        apiKey: "cospi",
+        headers: { "X-Mastrap-Attribution": "$COSPI_ATTR" },
         models: aliases.map((id) => ({
           id,
-          name: `mastrapi:${id}`,
+          name: `cospi:${id}`,
           reasoning: true,
           input: ["text"],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -37,7 +37,7 @@ export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, 
   };
   writeFileSync(join(dir, "models.json"), JSON.stringify(models, null, 2));
   const settings = {
-    defaultProvider: "mastrapi",
+    defaultProvider: "cospi",
     defaultModel: aliases.includes("worker") ? "worker" : (aliases[0] ?? "worker"),
   };
   writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2));

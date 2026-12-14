@@ -7,7 +7,7 @@ verbatim to the guest `rpc-entry` via quicksand's bidirectional execute() stream
 events are re-framed back with newline boundaries.
 
 Sandbox posture (deny_all + gateway port-forward only): the worker can reach the
-mastrapi ModelGW at http://10.0.2.101:<gw_port>/v1 and nothing else. The ticket
+cospi ModelGW at http://10.0.2.101:<gw_port>/v1 and nothing else. The ticket
 directory is 9p-mounted read-write.
 
 Spec JSON (argv[1]):
@@ -21,7 +21,7 @@ Spec JSON (argv[1]):
     "memory": "1536M", "cpus": 2, "timeoutS": 900,
     "env": {"PI_CODING_AGENT_DIR": "/work/.agentdir"}
   }
-Extra env injected by the driver: MASTRAPI_GW=http://10.0.2.101:<gwPort>/v1
+Extra env injected by the driver: COSPI_GW=http://10.0.2.101:<gwPort>/v1
 (host gateway reachable from the guest through the forward; the L1 model
 configuration depends on this variable — configure the worker alias accordingly).
 """
@@ -69,7 +69,7 @@ async def main() -> int:
         sys.stderr.flush()
 
     env = dict(spec.get("env", {}))
-    env["MASTRAPI_GW"] = f"http://10.0.2.101:{gw_port}/v1"
+    env["COSPI_GW"] = f"http://10.0.2.101:{gw_port}/v1"
 
     sandbox = Sandbox(
         image=spec["image"],

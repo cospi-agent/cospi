@@ -1,16 +1,16 @@
 {
-  "name": "@mastrapi/cli",
+  "name": "@cospi/cli",
   "version": "0.1.0",
   "type": "module",
-  "bin": { "mastrapi": "./src/main.ts" },
+  "bin": { "cospi": "./src/main.ts" },
   "dependencies": {
-    "@mastrapi/core": "workspace:*",
-    "@mastrapi/channel": "workspace:*",
-    "@mastrapi/ext": "workspace:*",
-    "@mastrapi/modelgw": "workspace:*",
-    "@mastrapi/repofs": "workspace:*",
-    "@mastrapi/kernel": "workspace:*",
-    "@mastrapi/router": "workspace:*",
-    "@mastrapi/webview": "workspace:*"
+    "@cospi/core": "workspace:*",
+    "@cospi/channel": "workspace:*",
+    "@cospi/ext": "workspace:*",
+    "@cospi/modelgw": "workspace:*",
+    "@cospi/repofs": "workspace:*",
+    "@cospi/kernel": "workspace:*",
+    "@cospi/router": "workspace:*",
+    "@cospi/webview": "workspace:*"
   }
 }

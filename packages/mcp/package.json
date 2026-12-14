@@ -1,5 +1,5 @@
 {
-  "name": "@mastrapi/mcp",
+  "name": "@cospi/mcp",
   "version": "0.1.0",
   "type": "module",
   "exports": { ".": "./src/main.ts" },

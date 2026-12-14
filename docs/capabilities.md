@@ -22,7 +22,7 @@
 | 能力硬闸 | 任务声明 caps（未声明=最小集 `model.local`）⊆ 执行体 caps；不足 poll 看不到、claim 409，双 fail-closed | 同上 |
 | 租约治理 | TTL + watchdog 回收：过期→requeued/`attempt++`、派遣记 `lease expired`、3 次弃单；迟到 report 409 + `exec.late_report` 留痕（旧结果不得覆盖新派发） | `exec-test.mjs` + `exec-live-test.mjs` |
 | 两本账 | `basis=settled`（网关实测）/`reported_external`（外部自报，归因照票面）分列；unreported 缺列不并 0；`show`/`usage`/面板/审计全部按 basis 呈现 | `exec-live-test.mjs` + `audit-test.mjs` |
-| 外跑活体演示 | 零依赖演示执行体：`tools/external-agent-demo.mjs`（`--cmd` 在外部机器真跑命令，缺省模拟计算；可选迟到回写自检） | `exec-live-test.mjs`（临时 MASTRAPI_HOME + 随机端口，CI 常跑） |
+| 外跑活体演示 | 零依赖演示执行体：`tools/external-agent-demo.mjs`（`--cmd` 在外部机器真跑命令，缺省模拟计算；可选迟到回写自检） | `exec-live-test.mjs`（临时 COSPI_HOME + 随机端口，CI 常跑） |
 | ExecRegistry 名册 | `executors.json` 热读：名册存在且无人覆盖声明能力→提交即 `waiting_exec`+`exec.unavailable`；能力够的 poll 解锁（`exec.resumed`）；`busy`（max_parallel 满）/`disabled` claim 409；poll/claim 记 `exec_health`。名册非白名单：无文件=闸门关闭走当场校验（fail-closed） | `exec-test.mjs` §7、`executors.example.json` |
 | 名册硬闸 | `stale_after_s`：last_seen 超窗=不可用（不算覆盖、claim 拒 `stale`）；`owner` 归属闸：只接 person 相符的票（不符 `forbidden`、poll 不展示、不计入覆盖判定）；票无主对 owner 限定执行体不放行 | `exec-test.mjs` §8 |
 | human 执行体 | `submit --exec human`：提交即 `waiting_human`（不建派遣不启 worker），自由文本回执即交付→`ended`+report；空回执拒、收口后再回执拒；**超时不代答**——`failed` 升级人处置（与候选反问的 assumed 默认相反，人做完没有"默认做完"） | `exec-test.mjs` §9 + 活体 |
@@ -34,7 +34,7 @@
 | 不可自改清单硬拦 | `DENY_PATHS` 文件级精确边界（engine/db/selfdev/principal、modelgw auth/oauth、archive、workflows、守卫测试）；候选 patch 命中即拒 fail-closed，改动留工作区等人处置 | `selfdev-test.mjs`（九路径全负向） |
 | 重放对照 | `replayCompare` 纯函数：完成不回退底线 ∧（质量升 ∨ 成本降≥5%）∧ 成本≤1.5×；`replayStats` 报 better 率+**误判率**（防只挑好样本） | 同上 L1 |
 | 候选时机 | `selfdevTick(kind, n)`：同类第 n 次才提名（不打扰），命中发 `selfdev.candidate` 走 trigger 全链 | 同上 L2 |
-| 回滚与审批 | 每候选=隔离分支 `mastrapi/selfdev/<id>` 上**单条可 revert commit**（禁批量）；回归→人工合并→`revert` 精确回滚；diff+回放对照+成本差一次人批 | 同上专项（真 git 全链） |
+| 回滚与审批 | 每候选=隔离分支 `cospi/selfdev/<id>` 上**单条可 revert commit**（禁批量）；回归→人工合并→`revert` 精确回滚；diff+回放对照+成本差一次人批 | 同上专项（真 git 全链） |
 | 膨胀治理 | `decaySkills`（TTL 不命中归档）+`capSkills`（上限留高命中） | 同上 L1 |
 
 > 裁定（08 单）：三层次不混——事实→archive、流程→skill、禁忌→Policy 断言（文本无执行力，必须硬拦+测试钉死）；自修改走最保守档（VM+人工合并）——"这是它自己"更严因为递归污染基座。真实历史 L3 重放统计挂账。
@@ -64,7 +64,7 @@
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
 | 案例集 + 台架 | `l3/cases/` 5 例（收口/预算硬顶/反问回执/超时 assumed/证据铁律），`tools/l3-replay.mjs` 重放：decideNext 四停止条件、证据行号真实可解析（假行号判负）、降级落 pending、ticketOverBudget 台账执法 | `l3-replay.mjs`（5 案例全绿） |
-| 真模型模式 | `MASTRAPI_URL`+`L3_MODEL` 开：真网关出报告跑同一组断言，趋势表（通过率/未解析/token 成本/耗时）；默认不阻塞，`L3_STRICT=1` 判负 | 同上（env 开关） |
+| 真模型模式 | `COSPI_URL`+`L3_MODEL` 开：真网关出报告跑同一组断言，趋势表（通过率/未解析/token 成本/耗时）；默认不阻塞，`L3_STRICT=1` 判负 | 同上（env 开关） |
 | 快照脱敏 | `redactPii`：key/Bearer/口令/邮箱/IP/家目录/手机号 → `[REDACTED:*]`，命中可审计；canary 负向用例钉死 | 同上 §canary |
 
 > 挂账：真实历史故障案例待用户提供后替换合成案例（L3 目标 20–30 条）；反问贴切度归 L4 人验。
@@ -73,9 +73,9 @@
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
-| magpie 资源分发 | bundle（version+providers/skills/mcp）放 drop_dir，cron 检 version 施加：providers 按 tier 整档（personal=magpie／enterprise=公司网关，零代码分支）、skills **复制断硬链**（mastrapi 独占写，自进化改写不回染 magpie 侧；源 hash 变才覆盖）、MCP **合并非覆盖**（本地私有 server 保留） | `sync-test.mjs` §A |
+| magpie 资源分发 | bundle（version+providers/skills/mcp）放 drop_dir，cron 检 version 施加：providers 按 tier 整档（personal=magpie／enterprise=公司网关，零代码分支）、skills **复制断硬链**（cospi 独占写，自进化改写不回染 magpie 侧；源 hash 变才覆盖）、MCP **合并非覆盖**（本地私有 server 保留） | `sync-test.mjs` §A |
 | issue 双向同步 | 带标 issue→建票打 `origin=github:owner/repo#N`（同 origin=归并不重复建票）；bot 自发事件吞（防回声闭环）；HMAC 验签；外部 close 只落未落地票（执行中内部为准，assignment+launch_worker 一并作废） | 同上 §B（活体 webhook） |
-| 幂等回写 | `stage.changed`→effects 队列 `once_key` 全表唯一（同一逻辑回写至多一行）；评论带 `mastrapi:stage:` 锚点；失败退避重试**复用原行**——重试不重复生效 | 同上 §B（500→重试→评论恰一条） |
+| 幂等回写 | `stage.changed`→effects 队列 `once_key` 全表唯一（同一逻辑回写至多一行）；评论带 `cospi:stage:` 锚点；失败退避重试**复用原行**——重试不重复生效 | 同上 §B（500→重试→评论恰一条） |
 | 日对账 | `reconcile --settlement <file> --rate <pts/CNY>`：ledger=事实层 vs 网关结算层，逐 user diff；阈值内放行、超阈值 EXCEED+exit1（不静默改账） | 同上 §C |
 | ExtApi 受控扩展 | `effect/onEffect`（"effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket`+`submit.origin/public`（"submit"）——§32 登记清单扩五件 | `extensions.example.json` 两新条目 |
 
@@ -136,7 +136,7 @@
 | --- | --- | --- |
 | 两级过滤 | 事件队列 `trigger_queue`：规则层（ignore **零模型调用**）→ 廉价模型 YES/NO（`purpose=filter` 入 ledger）→ Router 复核；失败退避不丢事件、key 去重 | `trigger-test.mjs`（7 场景） |
 | Watchdog | running 工单以 session JSONL mtime 为进展证据，停顿超阈值（默认 20 分钟）生成告警事件**免过滤直审**；同一进展点只报一次 | 同上 |
-| 事件三面入队 | `api.trigger` 原语（permission `trigger`，观察者插件入口）/ `POST /v1/trigger` / `mastrapi trigger` | 同上 + `ext-v2` 权限面 |
+| 事件三面入队 | `api.trigger` 原语（permission `trigger`，观察者插件入口）/ `POST /v1/trigger` / `cospi trigger` | 同上 + `ext-v2` 权限面 |
 | 面板省账视图 | Trigger 事件流：处置/判决者/“ignore N 次零 Router token”统计 | 面板源码（state/page） |
 
 ### 计量 / 审计 / 安全
@@ -144,7 +144,7 @@
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
 | token 台账全自建 | user×channel×purpose×model_class×transport 五维归因，不依赖 magpie | 核心环断言 + 面板用量表 |
-| 鉴权面 | `MASTRAPI_TOKEN` 一闸全路由（模型端点同闸防白嫖）；Bearer + httpOnly cookie + 面板弹层 | `auth-test.mjs` + 活体浏览器 |
+| 鉴权面 | `COSPI_TOKEN` 一闸全路由（模型端点同闸防白嫖）；Bearer + httpOnly cookie + 面板弹层 | `auth-test.mjs` + 活体浏览器 |
 | 具名凭证 | `principals.json`：token→已验证 user；scope 三级（panel/chat/admin）卡访问面；归因以票面为准、自报 header 作废；legacy 共享票存量零变化 | `quota-test.mjs` |
 | 预算执法 | hard：网关转发前预检，达顶拒下一笔 429（零模型流量）；soft：ledger 收口处每日一条 `budget.soft` 域事件；面板水位条 | `quota-test.mjs` |
 | 审计导出 | `/panel/audit?ticket=`：一票全记录（票/派遣/时间线/账/域事件）JSON 整包或 JSONL 流；无关主体事件不混入由查询收口保证 | `audit-test.mjs` |

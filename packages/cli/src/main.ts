@@ -4,16 +4,16 @@ import { basename, join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, decideNext, principalOf, OtlpExporter, type OtlpConfig, type TicketRow } from "@mastrapi/core";
-import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@mastrapi/modelgw";
-import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
-import { mountPanel } from "@mastrapi/webview";
-import { Router, Triage } from "@mastrapi/router";
-import { ChannelManager } from "@mastrapi/channel";
-import { RepoFs } from "@mastrapi/repofs";
-import { ExecRegistry, ExtHttpRegistry, ExtensionHost, installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "@mastrapi/ext";
+import { Engine, decideNext, principalOf, OtlpExporter, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
+import { Supervisor, materializeAgentDir } from "@cospi/kernel";
+import { mountPanel } from "@cospi/webview";
+import { Router, Triage } from "@cospi/router";
+import { ChannelManager } from "@cospi/channel";
+import { RepoFs } from "@cospi/repofs";
+import { ExecRegistry, ExtHttpRegistry, ExtensionHost, installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "@cospi/ext";
 
-const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
+const stateDir = resolve(process.env.COSPI_HOME ?? ".cospi");
 const gwPath = join(stateDir, "gw.json");
 const pidPath = join(stateDir, "daemon.pid");
 
@@ -28,7 +28,7 @@ function gwFilePort(): number | null {
 }
 
 function workerPrompt(brief: string, ticketId: string, kind?: string | null, dryrun?: string | null, plan?: string | null): string {
-  let base = `You are a mastrapi worker for ticket ${ticketId}.
+  let base = `You are a cospi worker for ticket ${ticketId}.
 
 Task:
 ${brief}
@@ -50,7 +50,7 @@ ${plan}`;
 
 【排障契约(本票是排障票,收口按此铁律)】
 1. 回路:提假设 → 取证据(日志行号/代码文件:行号/查询结果) → 评估;每轮先问宿主再继续:
-   \`bin/mastrapi triage decide --ticket ${ticketId} --json '{"symptoms_total":N,"symptoms_covered":N,"retained":N,"excluded":N,"excluded_evidenced":N}'\`
+   \`bin/cospi triage decide --ticket ${ticketId} --json '{"symptoms_total":N,"symptoms_covered":N,"retained":N,"excluded":N,"excluded_evidenced":N}'\`
    返回 continue|conclude|escalate(宿主裁决,必须遵守;calls/tokens 以台账为准,票级硬顶由网关强制超限 429)。
 2. 最终回复=单个 JSON 对象(不要任何周围文字):
    {"symptoms":[{"text":"症状","evidence":["log:文件:起-止行"]}],
@@ -59,7 +59,7 @@ ${plan}`;
     "excluded":N,"retained":N,"assumed":false}
 3. 没有证据的结论只能进 pending_hypotheses——宿主落库前会把无证据 claim 机械降级,写在 findings 里也会被降级并留痕。
 4. 信息不足允许反问(最多 2 次,必须给候选):
-   \`bin/mastrapi triage ask --ticket ${ticketId} --question "..." --options "候选A,候选B" --default "候选A"\`
+   \`bin/cospi triage ask --ticket ${ticketId} --question "..." --options "候选A,候选B" --default "候选A"\`
    人选默认或超时按默认继续并在报告标 assumed=true。`;
 }
 
@@ -408,18 +408,18 @@ async function cmdStart(): Promise<void> {
   const engine = new Engine(stateDir);
   let config: GwConfig = ensureGwConfig(gwPath);
   const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases));
-  const sandbox = process.env.MASTRAPI_SANDBOX
+  const sandbox = process.env.COSPI_SANDBOX
     ? {
-        venvPy: process.env.MASTRAPI_QS_PY ?? join(homedir(), ".local/share/mastrapi/qs-venv/bin/python"),
-        image: process.env.MASTRAPI_QS_IMAGE ?? join(homedir(), ".local/share/mastrapi/qs-workspace/mastrapi-worker-v3"),
-        workspace: process.env.MASTRAPI_QS_WS ?? join(homedir(), ".local/share/mastrapi/qs-workspace"),
+        venvPy: process.env.COSPI_QS_PY ?? join(homedir(), ".local/share/cospi/qs-venv/bin/python"),
+        image: process.env.COSPI_QS_IMAGE ?? join(homedir(), ".local/share/cospi/qs-workspace/cospi-worker-v3"),
+        workspace: process.env.COSPI_QS_WS ?? join(homedir(), ".local/share/cospi/qs-workspace"),
         gwPort: config.port,
       }
     : undefined;
-  const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"), {
+  const supervisor = new Supervisor(engine, agentDir, Number(process.env.COSPI_SLOTS ?? "4"), {
     sandbox,
     aliases: Object.keys(config.aliases),
-    memFloorMb: Number(process.env.MASTRAPI_MEM_FLOOR_MB ?? "2048"),
+    memFloorMb: Number(process.env.COSPI_MEM_FLOOR_MB ?? "2048"),
   });
   // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
   const execs = new ExecRegistry();
@@ -431,7 +431,7 @@ async function cmdStart(): Promise<void> {
   const router = config.aliases.router
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs })
     : undefined;
-  const timeoutMs = Number(process.env.MASTRAPI_WORKER_TIMEOUT_S ?? "900") * 1000;
+  const timeoutMs = Number(process.env.COSPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   // 渠道即插件:kernel 只提供总线,具体协议由 extensions/*.ts 经 api.channel 注册。
   const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db });
   const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels, execs, http: extHttp });
@@ -459,8 +459,8 @@ async function cmdStart(): Promise<void> {
   });
 
   const recovered = engine.recoverOnBoot();
-  // 磁盘治理:终态工单会话目录留存 MASTRAPI_GC_DAYS 天(0=关闭);会话本体已由 archive 插件入仓
-  const gcN = engine.gcWorkerSessions(Number(process.env.MASTRAPI_GC_DAYS ?? "30"));
+  // 磁盘治理:终态工单会话目录留存 COSPI_GC_DAYS 天(0=关闭);会话本体已由 archive 插件入仓
+  const gcN = engine.gcWorkerSessions(Number(process.env.COSPI_GC_DAYS ?? "30"));
   if (gcN > 0) console.log(`gc: 清理 ${gcN} 个超期终态工单会话目录`);
   engine.startLoop();
   // OTLP 出库(§48):有 <stateDir>/otlp.json 即启用;导出永不拖垮主链,失败下轮重试。
@@ -503,7 +503,7 @@ async function cmdStart(): Promise<void> {
     },
     dayCost: (u) => engine.dayCost(u),
     ticketOverBudget: (t) => engine.ticketOverBudget(t),
-    auth: makeAuthGate(process.env.MASTRAPI_TOKEN, principals, {
+    auth: makeAuthGate(process.env.COSPI_TOKEN, principals, {
       config: () => loadOauth(stateDir),
       identityOf: (sub, auto) => engine.oauthPerson(sub, auto),
     }),
@@ -513,8 +513,8 @@ async function cmdStart(): Promise<void> {
   });
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));
-  console.log(`mastrapi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
-  if (process.env.MASTRAPI_TOKEN) console.log("auth: MASTRAPI_TOKEN 生效(除 /admin/health 外全部路由需 Bearer/cookie)");
+  console.log(`cospi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
+  if (process.env.COSPI_TOKEN) console.log("auth: COSPI_TOKEN 生效(除 /admin/health 外全部路由需 Bearer/cookie)");
   {
     const defs = principals();
     const n = Object.keys(defs).length;
@@ -559,7 +559,7 @@ async function cmdStart(): Promise<void> {
 
 async function cmdChat(text: string, flags: Record<string, string>): Promise<void> {
   if (!text) {
-    console.error('usage: mastrapi chat <message> [--session s] [--user u] [--channel c]');
+    console.error('usage: cospi chat <message> [--session s] [--user u] [--channel c]');
     process.exitCode = 1;
     return;
   }
@@ -608,7 +608,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
 async function cmdTrigger(args: string[], flags: Record<string, string>): Promise<void> {
   const text = args.join(" ");
   if (!text) {
-    console.error('usage: mastrapi trigger <text> [--kind k] [--source s] [--key k]');
+    console.error('usage: cospi trigger <text> [--kind k] [--source s] [--key k]');
     process.exitCode = 1;
     return;
   }
@@ -624,7 +624,7 @@ async function cmdTrigger(args: string[], flags: Record<string, string>): Promis
     process.exitCode = 1;
     return;
   }
-  console.log(`${String(body.deduped ? "去重命中(已有同 key 事件)" : "事件入队")} ${String(body.triggerId)} · 处置见面板 Trigger 表或 mastrapi ls`);
+  console.log(`${String(body.deduped ? "去重命中(已有同 key 事件)" : "事件入队")} ${String(body.triggerId)} · 处置见面板 Trigger 表或 cospi ls`);
 }
 
 async function cmdWiki(query: string, flags: Record<string, string>): Promise<void> {
@@ -634,7 +634,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
     const slash = target.indexOf("/");
     const persons = query.trim();
     if (slash <= 0 || (!persons && persons !== "public")) {
-      console.error("用法: mastrapi wiki --acl <repo>/<path.md> <person[,person]|public>");
+      console.error("用法: cospi wiki --acl <repo>/<path.md> <person[,person]|public>");
       process.exitCode = 1;
       return;
     }
@@ -657,7 +657,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
   if (flags.page) {
     const slash = flags.page.indexOf("/");
     if (slash <= 0) {
-      console.error("用法: mastrapi wiki --page <repo>/<path.md>");
+      console.error("用法: cospi wiki --page <repo>/<path.md>");
       process.exitCode = 1;
       return;
     }
@@ -674,7 +674,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
     return;
   }
   if (!query) {
-    console.error("用法: mastrapi wiki <关键词…> [--repo r]  |  mastrapi wiki --page <repo>/<path.md>");
+    console.error("用法: cospi wiki <关键词…> [--repo r]  |  cospi wiki --page <repo>/<path.md>");
     process.exitCode = 1;
     return;
   }
@@ -704,7 +704,7 @@ function cmdRepo(args: string[], flags: Record<string, string>): void {
   if (sub === "add") {
     const [, name, url] = args;
     if (!name || !url) {
-      console.error("用法: mastrapi repo add <name> <git-url>");
+      console.error("用法: cospi repo add <name> <git-url>");
       process.exitCode = 1;
       return;
     }
@@ -719,7 +719,7 @@ function cmdRepo(args: string[], flags: Record<string, string>): void {
   } else if (sub === "branches") {
     const name = args[1];
     if (!name) {
-      console.error("用法: mastrapi repo branches <name>");
+      console.error("用法: cospi repo branches <name>");
       process.exitCode = 1;
       return;
     }
@@ -727,7 +727,7 @@ function cmdRepo(args: string[], flags: Record<string, string>): void {
   } else if (sub === "work") {
     const [, name, ticket] = args;
     if (!name || !ticket) {
-      console.error("用法: mastrapi repo work <name> <ticketId>");
+      console.error("用法: cospi repo work <name> <ticketId>");
       process.exitCode = 1;
       return;
     }
@@ -735,7 +735,7 @@ function cmdRepo(args: string[], flags: Record<string, string>): void {
   } else {
     const all = rfs.list();
     const names = Object.keys(all);
-    if (names.length === 0) console.log("(未注册仓库:mastrapi repo add <name> <git-url>)");
+    if (names.length === 0) console.log("(未注册仓库:cospi repo add <name> <git-url>)");
     for (const n of names) console.log(`${n}  主干 ${all[n].default_branch}  ${all[n].url}`);
     void flags;
   }
@@ -744,7 +744,7 @@ function cmdRepo(args: string[], flags: Record<string, string>): void {
 function cmdIntegrate(args: string[], flags: Record<string, string>): void {
   const [name, ...tickets] = args;
   if (!name || tickets.length === 0) {
-    console.error("用法: mastrapi integrate <repo> <tkt_a> [tkt_b…] [--push] [--but]");
+    console.error("用法: cospi integrate <repo> <tkt_a> [tkt_b…] [--push] [--but]");
     process.exitCode = 1;
     return;
   }
@@ -771,15 +771,15 @@ function cmdIdentity(args: string[]): void {
       for (const p of engine.persons()) console.log(`person   ${p.id}  role=${p.role}  ${p.display ?? ""}`);
       for (const i of engine.identities()) console.log(`identity ${i.provider}:${i.external_id} → ${i.person_id ?? "(未认领)"}${i.revoked_ts ? " [revoked]" : ""}`);
       const pend = engine.pendingIdentities();
-      if (pend.length) console.log(`待认领 ${pend.length} 个:mastrapi identity issue <provider> <external_id> 发码`);
+      if (pend.length) console.log(`待认领 ${pend.length} 个:cospi identity issue <provider> <external_id> 发码`);
     } else if (op === "issue") {
       if (!args[1] || !args[2]) {
-        console.error("usage: mastrapi identity issue <provider> <external_id>");
+        console.error("usage: cospi identity issue <provider> <external_id>");
         process.exitCode = 1;
         return;
       }
       const r = engine.claimIssue(args[1], args[2]);
-      console.log(`认领码 ${r.code}(一次性,至 ${r.expiresTs})→ 本人执行:mastrapi identity bind ${r.code} <person-id>`);
+      console.log(`认领码 ${r.code}(一次性,至 ${r.expiresTs})→ 本人执行:cospi identity bind ${r.code} <person-id>`);
     } else if (op === "bind") {
       const r = engine.claimBind(args[1] ?? "", args[2] ?? "");
       console.log(r.ok ? `已绑定 → person ${args[2]}` : `绑定失败:${r.error}`);
@@ -789,7 +789,7 @@ function cmdIdentity(args: string[]): void {
       console.log(r.ok ? "已解绑(revoked_at 留痕)" : `解绑失败:${r.error}`);
       if (!r.ok) process.exitCode = 1;
     } else {
-      console.error("usage: mastrapi identity <list|issue <provider> <ext>|bind <code> <person>|revoke <provider> <ext>>");
+      console.error("usage: cospi identity <list|issue <provider> <ext>|bind <code> <person>|revoke <provider> <ext>>");
       process.exitCode = 1;
     }
   } finally {
@@ -798,10 +798,10 @@ function cmdIdentity(args: string[]): void {
 }
 
 async function cmdCf(args: string[], flags: Record<string, string>): Promise<void> {
-  const base = (flags.url ?? process.env.MASTRAPI_CF_URL ?? "").replace(/\/+$/, "");
-  const token = flags.token ?? process.env.MASTRAPI_CF_TOKEN ?? "";
+  const base = (flags.url ?? process.env.COSPI_CF_URL ?? "").replace(/\/+$/, "");
+  const token = flags.token ?? process.env.COSPI_CF_TOKEN ?? "";
   if (!base) {
-    console.error("用法: mastrapi cf health|submit <code|--file f.js> [--args '<json>']|status <id>|get <id> <制品> --url https://runner.example --token t");
+    console.error("用法: cospi cf health|submit <code|--file f.js> [--args '<json>']|status <id>|get <id> <制品> --url https://runner.example --token t");
     process.exitCode = 1;
     return;
   }
@@ -959,7 +959,7 @@ function cmdReconcile(flags: Record<string, string>): void {
   const rate = Number(flags.rate ?? 0); // points per CNY
   const tol = Number(flags.tol ?? 0.5);
   if (!file || !(rate > 0)) {
-    console.error("用法: mastrapi reconcile --settlement <file.json> --rate <points/CNY> [--day YYYY-MM-DD] [--tol CNY]");
+    console.error("用法: cospi reconcile --settlement <file.json> --rate <points/CNY> [--day YYYY-MM-DD] [--tol CNY]");
     process.exitCode = 1;
     return;
   }
@@ -1035,7 +1035,7 @@ function cmdTriage(args: string[], flags: Record<string, string>): void {
   }
   if (sub === "ask" || sub === "reply") {
     const port = gwFilePort() ?? readGwPort();
-    const token = process.env.MASTRAPI_TOKEN ?? "";
+    const token = process.env.COSPI_TOKEN ?? "";
     const body = sub === "ask"
       ? { ticket_id: flags.ticket, question: flags.question, options: (flags.options ?? "").split(",").map((s) => s.trim()).filter(Boolean), default_option: flags.default }
       : { ticket_id: flags.ticket, choice: flags.choice };
@@ -1052,7 +1052,7 @@ function cmdTriage(args: string[], flags: Record<string, string>): void {
     });
     return;
   }
-  console.error("usage: mastrapi triage decide --ticket <id> --json '<state>' | ask --ticket <id> --question q --options a,b [--default a] | reply --ticket <id> --choice x");
+  console.error("usage: cospi triage decide --ticket <id> --json '<state>' | ask --ticket <id> --question q --options a,b [--default a] | reply --ticket <id> --choice x");
   process.exitCode = 1;
 }
 
@@ -1103,10 +1103,10 @@ function cmdDoctor(): void {
   try {
     const alive = daemonAlive();
     const row = (label: string, v: string) => console.log(`  ${label.padEnd(13)} ${v}`);
-    console.log(`mastrapi doctor — state: ${stateDir}`);
+    console.log(`cospi doctor — state: ${stateDir}`);
     row("schema", "auto-migrated at open ✓");
     row("daemon", alive ? `running (pid ${alive}, port ${readGwPort()})` : "stopped");
-    row("gateway", existsSync(gwPath) ? `gw.json ✓ (port ${readGwPort()})` : "缺 gw.json → cp docs/gw.example.json .mastrapi/gw.json");
+    row("gateway", existsSync(gwPath) ? `gw.json ✓ (port ${readGwPort()})` : "缺 gw.json → cp docs/gw.example.json .cospi/gw.json");
     row("principals", existsSync(join(stateDir, "principals.json")) ? "principals.json ✓" : "未配置(开放模式)");
     row("oauth", existsSync(join(stateDir, "oauth.json")) ? "oauth.json ✓" : "未配置");
     row("approval", existsSync(join(stateDir, "approval-templates.json")) ? "approval-templates.json ✓" : "未配置(create_approval 会拒单)");
@@ -1125,7 +1125,7 @@ function cmdDoctor(): void {
     row("ledger/wiki", `${c.l} rows / ${c.w} pages`);
     row("skills", existsSync(join(stateDir, "skills")) ? "skills/ ✓" : "none");
     row("otlp", existsSync(join(stateDir, "otlp.json")) ? "otlp.json ✓(出库启用)" : "未配置(OTLP 出库关闭)");
-    console.log("\n就绪判据:doctor 无缺项 + `mastrapi ls` 列得出工单。迁移/升级详见 docs/upgrade.md");
+    console.log("\n就绪判据:doctor 无缺项 + `cospi ls` 列得出工单。迁移/升级详见 docs/upgrade.md");
   } finally {
     engine.db.close();
   }
@@ -1135,16 +1135,16 @@ function cmdDoctor(): void {
 function cmdBackup(file?: string): void {
   const alive = daemonAlive();
   if (alive) {
-    console.error(`daemon 运行中(pid ${alive}):先 \`mastrapi stop\` 再备份`);
+    console.error(`daemon 运行中(pid ${alive}):先 \`cospi stop\` 再备份`);
     process.exitCode = 1;
     return;
   }
   if (!existsSync(stateDir)) {
-    console.error(`state 目录不存在: ${stateDir}(先启动一次生成,或确认 MASTRAPI_HOME)`);
+    console.error(`state 目录不存在: ${stateDir}(先启动一次生成,或确认 COSPI_HOME)`);
     process.exitCode = 1;
     return;
   }
-  const out = file ?? `mastrapi-backup-${new Date().toISOString().slice(0, 10)}.tar.gz`;
+  const out = file ?? `cospi-backup-${new Date().toISOString().slice(0, 10)}.tar.gz`;
   execFileSync("tar", ["-czf", out, "-C", resolve(stateDir, ".."), basename(stateDir)], { stdio: "inherit" });
   console.log(`backup → ${out}(${stateDir} 整包:sqlite/配置/skills/wiki;换机还原即迁移)`);
 }
@@ -1152,7 +1152,7 @@ function cmdBackup(file?: string): void {
 function cmdRestore(file: string, force: boolean): void {
   const alive = daemonAlive();
   if (alive) {
-    console.error(`daemon 运行中(pid ${alive}):先 \`mastrapi stop\` 再还原`);
+    console.error(`daemon 运行中(pid ${alive}):先 \`cospi stop\` 再还原`);
     process.exitCode = 1;
     return;
   }
@@ -1161,7 +1161,7 @@ function cmdRestore(file: string, force: boolean): void {
     process.exitCode = 1;
     return;
   }
-  if (existsSync(join(stateDir, "mastrapi.db")) && !force) {
+  if (existsSync(join(stateDir, "cospi.db")) && !force) {
     console.error(`state 目录已有数据(${stateDir}):--force 覆盖,或先 mv 走做快照`);
     process.exitCode = 1;
     return;
@@ -1169,12 +1169,12 @@ function cmdRestore(file: string, force: boolean): void {
   // 归档顶层目录名必须与当前 state 目录名一致,否则会解进错误的目录(迁移场景见 docs/upgrade.md)。
   const top = (execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split("\n").filter(Boolean)[0] ?? "").split("/")[0];
   if (top !== basename(stateDir)) {
-    console.error(`备份内容是 "${top}/",与当前 state 目录名 "${basename(stateDir)}" 不一致:把 MASTRAPI_HOME 指到同名目录再还原(见 docs/upgrade.md §2)`);
+    console.error(`备份内容是 "${top}/",与当前 state 目录名 "${basename(stateDir)}" 不一致:把 COSPI_HOME 指到同名目录再还原(见 docs/upgrade.md §2)`);
     process.exitCode = 1;
     return;
   }
   execFileSync("tar", ["-xzf", file, "-C", resolve(stateDir, "..")], { stdio: "inherit" });
-  console.log(`restore → ${stateDir};跑 \`mastrapi doctor\` 自检`);
+  console.log(`restore → ${stateDir};跑 \`cospi doctor\` 自检`);
 }
 
 /** 插件管理:插件住 <stateDir>/plugins/ 随 state 迁移;安装源=本地文件/目录 或插件市场(--from marketplace.json URL)。 */
@@ -1185,7 +1185,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
     if (sub === "list") {
       const rows = listPlugins(stateDir);
       if (!rows.length) {
-        console.log("(无插件;安装: mastrapi plugin install <本地.ts|目录|市场名> [--from <marketplace.json URL>])");
+        console.log("(无插件;安装: cospi plugin install <本地.ts|目录|市场名> [--from <marketplace.json URL>])");
         return;
       }
       for (const p of rows) {
@@ -1196,7 +1196,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
     }
     if (sub === "install") {
       const spec = args[1];
-      if (!spec) throw new Error("用法: mastrapi plugin install <本地.ts|本地目录|市场插件名> [--from <marketplace.json URL>]");
+      if (!spec) throw new Error("用法: cospi plugin install <本地.ts|本地目录|市场插件名> [--from <marketplace.json URL>]");
       for (const r of await installPlugin({ stateDir, spec, from })) {
         for (const w of r.warnings) console.log(`  · ${w}`);
         console.log(`installed ${r.entry.name} → ${r.path}`);
@@ -1226,7 +1226,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
     }
     if (sub === "inspect") {
       const spec = args[1];
-      if (!spec) throw new Error("用法: mastrapi plugin inspect <本地.ts|市场插件名> [--from <marketplace.json URL>]");
+      if (!spec) throw new Error("用法: cospi plugin inspect <本地.ts|市场插件名> [--from <marketplace.json URL>]");
       const m = await inspectPlugin({ spec, from });
       console.log(`  name        ${m.name}`);
       if (m.version) console.log(`  version     ${m.version}`);
@@ -1235,7 +1235,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       console.log(`  source      ${m.source}`);
       return;
     }
-    console.log("usage: mastrapi plugin <list|install <spec> [--from url]|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");
+    console.log("usage: cospi plugin <list|install <spec> [--from url]|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");
     process.exitCode = sub ? 1 : 0;
   } catch (e) {
     console.error("plugin:", String((e as Error)?.message ?? e));
@@ -1302,6 +1302,6 @@ switch (cmd) {
     await cmdPlugin(positional, flags);
     break;
   default:
-    console.log("usage: mastrapi <start|stop|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
+    console.log("usage: cospi <start|stop|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }

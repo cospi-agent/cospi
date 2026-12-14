@@ -1,4 +1,4 @@
-// MASTRAPI_TOKEN 鉴权面验收：闸关=行为不变；闸开=除 health 全拦、Bearer/cookie 放行、auth 换 cookie。CI 常跑。
+// COSPI_TOKEN 鉴权面验收：闸关=行为不变；闸开=除 health 全拦、Bearer/cookie 放行、auth 换 cookie。CI 常跑。
 import { makeAuthGate, createGwServer } from "../packages/modelgw/src/index.ts";
 
 const CFG = { aliases: {} };
@@ -45,7 +45,7 @@ const serve = async (token) => {
   ok(bad.status === 401, "错 token 应 401");
   const good = await fetch(base + "/v1/auth", { method: "POST", body: JSON.stringify({ token: "sekrit" }) });
   const cookie = (good.headers.getSetCookie?.()[0] ?? good.headers.get("set-cookie") ?? "").split(";")[0];
-  ok(good.status === 200 && cookie === "mastrapi_token=sekrit", `对 token 应发 cookie, got ${cookie}`);
+  ok(good.status === 200 && cookie === "cospi_token=sekrit", `对 token 应发 cookie, got ${cookie}`);
   ok((await (await fetch(base + "/marker", { headers: { cookie } })).text()) === ADMIN_MARKER, "cookie 应放行");
   ok((await (await fetch(base + "/marker", { headers: { authorization: "Bearer sekrit" } })).text()) === ADMIN_MARKER, "Bearer 应放行");
   ok((await (await fetch(base + "/marker", { headers: { authorization: "Bearer wrong" } })).status) === 401, "错 Bearer 应 401");

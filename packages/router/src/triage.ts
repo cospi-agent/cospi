@@ -1,4 +1,4 @@
-import type { Engine, TriggerQueueRow } from "@mastrapi/core";
+import type { Engine, TriggerQueueRow } from "@cospi/core";
 import type { Router } from "./router.ts";
 
 export interface TriageRule {
