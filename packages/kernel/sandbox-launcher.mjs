@@ -11,16 +11,22 @@ import { basename } from "node:path";
 
 const spec = JSON.parse(process.env.COSPI_QS ?? "");
 
-// Keep only the session flags pi's supervisor passes through, rewritten to guest paths.
+// Keep the session flags (rewritten to guest paths) plus --provider/--model: dropping those made the
+// guest pick its own default model (issue#9 P3). Values are shell-quoted — they land in spec.cmd,
+// and a crafted --session must not become shell syntax (issue#9 P3 injection).
 const guestArgs = ["--session-dir", "/work/session"];
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
-  if (argv[i] === "--session" && argv[i + 1]) {
+  const a = argv[i];
+  if (a === "--session" && argv[i + 1]) {
     guestArgs.push("--session", `/work/session/${basename(argv[++i])}`);
+  } else if ((a === "--provider" || a === "--model") && argv[i + 1]) {
+    guestArgs.push(a, argv[++i]);
   }
 }
 
-spec.cmd = `node /usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/rpc-entry.js ${guestArgs.join(" ")}`;
+const shq = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
+spec.cmd = `node /usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/rpc-entry.js ${guestArgs.map(shq).join(" ")}`;
 
 const child = spawn(spec.venvPy, [spec.driverPy, JSON.stringify(spec)], {
   stdio: ["pipe", "pipe", "pipe"],

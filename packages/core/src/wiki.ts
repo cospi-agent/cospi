@@ -206,19 +206,23 @@ export class WikiIndex {
 
     if (tokens.every((t) => t.length >= TRIGRAM_MIN)) {
       const match = tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" AND ");
-      // ACL 过滤在宿主:命中位可能被私有页占用,取 4 倍窗口再过滤截断(语料小,代价可忽略)。
-      const fetch = filter ? Math.min(limit * 4, 200) : limit;
+      // ACL 过滤在宿主(issue#9 P3):窗口自适应扩大到取满 limit 条可见命中,私有页占位不再误空;封顶 500 防病态放大。
       const sql = opts.repo
         ? `SELECT repo,path,title,snippet(wiki_doc,3,'[',']','…',24) AS sn,bm25(wiki_doc,0,0,4,1) AS sc
              FROM wiki_doc WHERE wiki_doc MATCH ? AND repo=? ORDER BY sc LIMIT ?`
         : `SELECT repo,path,title,snippet(wiki_doc,3,'[',']','…',24) AS sn,bm25(wiki_doc,0,0,4,1) AS sc
              FROM wiki_doc WHERE wiki_doc MATCH ? ORDER BY sc LIMIT ?`;
-      const params: (string | number)[] = opts.repo ? [match, opts.repo, fetch] : [match, fetch];
-      const rows = this.db.prepare(sql).all(...params) as { repo: string; path: string; title: string; sn: string; sc: number }[];
-      return rows
-        .filter((r) => visible(r.repo, r.path) && (!opts.source || sourceOf(r.repo, r.path) === opts.source))
-        .slice(0, limit)
-        .map((r) => ({ repo: r.repo, path: r.path, title: r.title, snippet: r.sn, score: -r.sc, source: sourceOf(r.repo, r.path) }));
+      const out: WikiHit[] = [];
+      for (let win = filter ? limit * 4 : limit; ; win = Math.min(win * 4, 500)) {
+        const params: (string | number)[] = opts.repo ? [match, opts.repo, win] : [match, win];
+        const rows = this.db.prepare(sql).all(...params) as { repo: string; path: string; title: string; sn: string; sc: number }[];
+        out.length = 0;
+        for (const r of rows.filter((r) => visible(r.repo, r.path) && (!opts.source || sourceOf(r.repo, r.path) === opts.source)).slice(0, limit)) {
+          out.push({ repo: r.repo, path: r.path, title: r.title, snippet: r.sn, score: -r.sc, source: sourceOf(r.repo, r.path) });
+        }
+        if (!filter || out.length >= limit || rows.length < win || win >= 500) break;
+      }
+      return out;
     }
 
     // LIKE 退路:短词全表打分(语料=百级文件,微秒级)。title 命中权重×3,body 命中封顶 20。
