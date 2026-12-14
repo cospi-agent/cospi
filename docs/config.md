@@ -117,6 +117,18 @@
 - 存在即启用（`enabled:false` 关）。三流：traces=终态工单全 trace（stage 段+assignment，确定性 id 重发幂等）、metrics=累计 sum+lead_time 直方图、logs=domain_events 增量；失败游标不前进下轮重试，导出永不拖垮 daemon。
 - 模板 `docs/otlp.example.json`；框架级 model 调用 span 另设 `OTEL_EXPORTER_OTLP_ENDPOINT`（AI SDK/Mastra 原生）。
 
+## 密钥不落盘：`env:` 引用
+
+所有配置里的密钥字段（`gw.json` 的 `key`、`extensions.json` 的 token/secret、`oauth.json` 的 `secret`）支持写成 **`env:变量名`**——加载时解析为环境变量值，**变量缺失=加载即拒**（空密钥是静默故障，响亮失败才对）：
+
+```jsonc
+{ "key": "env:COSPI_KEY" }     // 启动前 export COSPI_KEY=sk-…，配置文件里永不出现明文
+```
+
+- 覆盖三面：网关配置、插件 config、OAuth secret（同一约定）。
+- `cospi doctor` 会探测明文密钥并提示改为 `env:VAR`。
+- 本地网关等无鉴权场景照旧可填任意串（如 `any-string`）。
+
 ## env 变量总表
 
 | 变量 | 默认 | 作用 |

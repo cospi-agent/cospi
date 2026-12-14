@@ -46,6 +46,8 @@ jobs:
         run: node tools/knowledge-test.mjs
       - name: dev assistant (destructive grades / dry-run approval / review executor swap)
         run: node tools/devassist-test.mjs
+      - name: secrets env: refs (resolve at load, fail-closed, inline detect)
+        run: node tools/secrets-test.mjs
       - name: OTLP export (traces/metrics/logs, cursor semantics, fail-retry)
         run: node tools/otlp-test.mjs
       - name: plugin manager (local/marketplace install, real load-through, sha fail-closed)

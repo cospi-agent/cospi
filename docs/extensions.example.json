@@ -51,7 +51,7 @@
     ],
     "config": {
       "app_id": "fill-me",
-      "app_secret": "fill-me",
+      "app_secret": "env:IM_APP_SECRET",
       "users": {
         "ou_xxx_open_id": "alice"
       },
@@ -68,7 +68,7 @@
     ],
     "config": {
       "app_id": "fill-me",
-      "app_secret": "fill-me",
+      "app_secret": "env:IM_APP_SECRET",
       "sandbox": true,
       "users": {
         "xxxx-user-openid": "bob"
@@ -130,11 +130,11 @@
       "http"
     ],
     "config": {
-      "token": "fill-me",
+      "token": "env:GITHUB_TOKEN",
       "bot_login": "fill-me-bot",
       "dispatch_label": "cospi",
       "user": "github",
-      "webhook_secret": "fill-me"
+      "webhook_secret": "env:GITHUB_WEBHOOK_SECRET"
     }
   },
   {

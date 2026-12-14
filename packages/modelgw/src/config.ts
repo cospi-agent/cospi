@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { resolveSecrets } from "@cospi/core";
 
 export interface AliasConfig {
   /** Wire adapter; magpie/ollama/lmstudio/openai all speak openai-compatible. */
@@ -68,7 +69,7 @@ function parseGwConfig(text: string): GwConfig {
     if (!isAliasConfig(v)) throw new Error(`gw.json: bad alias ${k}`);
     aliases[k] = v;
   }
-  return { port: o.port, default_alias: o.default_alias, aliases };
+  return resolveSecrets({ port: o.port, default_alias: o.default_alias, aliases });
 }
 
 export function ensureGwConfig(path: string): GwConfig {

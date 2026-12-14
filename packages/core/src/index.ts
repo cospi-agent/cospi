@@ -8,3 +8,4 @@ export { decideNext, confidenceOf, sanitizeReport, type TriageState, type Triage
 export { resolveEvidence, redactPii, type ResolveResult, type EvidenceRefLike } from "./l3.ts";
 export { replayCompare, replayStats, candidateDue, checkPatchPaths, decaySkills, capSkills, DENY_PATHS, type ReplayOutcome, type ReplayCompareResult } from "./selfdev.ts";
 export { OtlpExporter, type OtlpConfig } from "./otlp.ts";
+export { resolveSecrets, hasInlineSecrets } from "./secrets.ts";

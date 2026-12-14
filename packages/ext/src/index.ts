@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
-import type { Engine } from "@cospi/core";
+import { resolveSecrets, type Engine } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/ext 拿得到已验证身份,不必直依赖 core
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
 
@@ -316,7 +316,7 @@ export class ExtensionHost {
         : ((await import(pathToFileURL(resolve(this.stateDir, "..", entry.module)).href)) as Loaded);
     }
     if (typeof mod.default !== "function") throw new Error(`${entry.module} has no default setup export`);
-    await mod.default(this.makeApi(name, entry), entry.config ?? {});
+    await mod.default(this.makeApi(name, entry), resolveSecrets(entry.config ?? {}));
     if (typeof mod.provides === "function") this.services.set(name, await mod.provides());
     console.log(`ext ${name}: loaded`);
   }

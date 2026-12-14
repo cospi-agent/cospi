@@ -9,10 +9,10 @@ git clone https://github.com/mizuka-wu/cospi && cd cospi
 corepack enable && pnpm install
 
 mkdir -p .cospi
-cp docs/gw.example.json .cospi/gw.json   # 填你的 OpenAI 兼容端点 + key
+cp docs/gw.example.json .cospi/gw.json   # 填你的 OpenAI 兼容端点 + key（key 可写 env:变量名，密钥不落盘）
 ```
 
-`gw.json` 三件事：`port`（默认 3470）、`providers`（端点+key，一个 key 一个归属分账）、`tiers`（router=对话主模型，aux=廉价判别模型）。字段详解见 [配置手册](./config#gwjson-模型网关必需)。
+`gw.json` 三件事：`port`（默认 3470）、`providers`（端点+key，一个 key 一归属分账；key 支持 `env:VAR` 引用，见 [配置手册 · 密钥不落盘](./config#密钥不落盘env-引用)）、`tiers`（router=对话主模型，aux=廉价判别模型）。字段详解见 [配置手册](./config#gwjson-模型网关必需)。
 
 ## 2. 启动与验证（1 分钟）
 

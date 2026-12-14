@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, decideNext, principalOf, OtlpExporter, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor, materializeAgentDir } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
@@ -389,7 +389,7 @@ function loadPrincipals(stateDir: string): Record<string, PrincipalDef> {
 /** oauth.json(M14 资源服务器配置):缺省=不开 OAuth 面。每次现读,热改。 */
 function loadOauth(stateDir: string): OAuthConfig | undefined {
   try {
-    return JSON.parse(readFileSync(join(stateDir, "oauth.json"), "utf8")) as OAuthConfig;
+    return resolveSecrets(JSON.parse(readFileSync(join(stateDir, "oauth.json"), "utf8")) as OAuthConfig);
   } catch {
     return undefined;
   }
@@ -1106,7 +1106,15 @@ function cmdDoctor(): void {
     console.log(`cospi doctor — state: ${stateDir}`);
     row("schema", "auto-migrated at open ✓");
     row("daemon", alive ? `running (pid ${alive}, port ${readGwPort()})` : "stopped");
-    row("gateway", existsSync(gwPath) ? `gw.json ✓ (port ${readGwPort()})` : "缺 gw.json → cp docs/gw.example.json .cospi/gw.json");
+    let gwNote = "";
+    if (existsSync(gwPath)) {
+      try {
+        gwNote = hasInlineSecrets(JSON.parse(readFileSync(gwPath, "utf8"))) ? " ⚠ 含明文密钥,建议 env:VAR" : " 密钥经 env 引用✓";
+      } catch {
+        gwNote = " (解析失败)";
+      }
+    }
+    row("gateway", existsSync(gwPath) ? `gw.json ✓ (port ${readGwPort()})${gwNote}` : "缺 gw.json → cp docs/gw.example.json .cospi/gw.json");
     row("principals", existsSync(join(stateDir, "principals.json")) ? "principals.json ✓" : "未配置(开放模式)");
     row("oauth", existsSync(join(stateDir, "oauth.json")) ? "oauth.json ✓" : "未配置");
     row("approval", existsSync(join(stateDir, "approval-templates.json")) ? "approval-templates.json ✓" : "未配置(create_approval 会拒单)");
