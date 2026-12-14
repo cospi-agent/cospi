@@ -605,7 +605,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       return {};
     }
   })();
-  const hooks = new HooksRunner({ dirs: [join(stateDir, "hooks"), ...(hooksCfg.load?.extraDirs ?? [])], config: hooksCfg });
+  const hooks = new HooksRunner({ dirs: [join(stateDir, "hooks"), ...(hooksCfg.load?.extraDirs ?? [])], config: hooksCfg, engine });
   const hookCount = hooks.load();
   hooks.watch();
   hooks.startScheduler(); // cron 由 workflow/hooks 承载:schedule 声明即定时触发
@@ -1435,6 +1435,24 @@ function daemonAlive(): number | null {
   }
 }
 
+/** hooks 体检(issue#11):悬空订阅清单——订阅了但从不触发的事件(拼写错 / 已退役名)。 */
+function cmdHooks(args: string[]): void {
+  const hooks = new HooksRunner({ dirs: [join(stateDir, "hooks")], config: {} });
+  hooks.load();
+  if (args[0] === "doctor") {
+    const dangling = hooks.doctor();
+    if (!dangling.length) {
+      console.log(`hooks doctor: ${hooks.list().length} 个 hook,无悬空订阅`);
+      return;
+    }
+    console.log(`hooks doctor: ${dangling.length} 条悬空订阅(订阅了但从不触发):`);
+    for (const d of dangling) console.log(`  ${d.name} · ${d.event}`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log("usage: cospi hooks doctor");
+}
+
 /** 接入/升级自检:只读报告 state 目录/配置/进程/库状态——迁移与接入的第一道验证。 */
 function cmdDoctor(): void {
   if (!existsSync(join(stateDir, "cospi.db"))) {
@@ -1660,6 +1678,9 @@ switch (cmd) {
   case "service":
     cmdService(positional, flags);
     break;
+  case "hooks":
+    cmdHooks(positional);
+    break;
   case "doctor":
     cmdDoctor();
     break;
@@ -1673,7 +1694,7 @@ switch (cmd) {
     await cmdPlugin(positional, flags);
     break;
   default:
-    console.log("usage: cospi init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
+    console.log("usage: cospi init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|hooks doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
 

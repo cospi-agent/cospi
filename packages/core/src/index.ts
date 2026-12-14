@@ -13,6 +13,7 @@ export { resolveSecrets, hasInlineSecrets } from "./secrets.ts";
 export { LocalAssetStore, archivePage, putFile, DEFAULT_SWEEP } from "./assets.ts";
 export type { AssetStore, AssetMeta, AssetPutInput, SweepPolicy } from "./assets.ts";
 export { HooksRunner } from "./hooks.ts";
-export type { HookEvent, HookHandler, HooksConfig, HookEntry } from "./hooks.ts";
+export type { HookEvent, HookHandler, HookCtx, HookEngine, HooksConfig, HookEntry } from "./hooks.ts";
 export { PathGuard, TicketPaths, PathEscapeError, DirtyGateError, assertLogicalPath, writeAtomic, runtimeLayout, ensureRuntime, finalizeTicket, assetVersion, checkDirtyGate, ticketAssetStamp, buildManifest, readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST, RESIDENT_DIRS } from "./paths.ts";
 export type { Violation, PathGuardOptions, RuntimeLayout, FinalizeResult, AssetVersion, TicketTier, CreateManifest } from "./paths.ts";
+export { PERMISSIONS, DEFAULT_EXT_PERMISSIONS, validatePermissions, type Permission } from "./perms.ts";
