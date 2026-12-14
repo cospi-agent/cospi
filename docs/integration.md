@@ -14,7 +14,7 @@ cospi doctor
 
 ## 1. 面板（默认渠道，零配置）
 
-**接**：启用 webapp 插件（`extensions.json` 里 `webapp` 条目 `enabled: true`），`cospi start`，浏览器开 `http://127.0.0.1:3470`。
+**接**：启用 webapp 插件（`plugins.json` 里 `webapp` 条目 `enabled: true`），`cospi start`，浏览器开 `http://127.0.0.1:3470`。
 
 **验**：面板聊天框发"你好，帮我看看现在有什么工单"；再发一个真实任务"整理一下这个仓库的结构"。
 
@@ -34,7 +34,7 @@ cospi doctor
 
 ## 3. 知识源（飞书/Notion，MCP 复用）
 
-**接**：`extensions.json` 启用 `knowledge-sync`，配置 source：`{"name":"feishu","command":"npx","args":["-y","<你的 MCP server>","--stdio"],"tool":"sync"}`（详见 [docs/extensions.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/extensions.example.json)）。delta 契约：server 的 `sync` 工具返回 `{docs:[{id,title,body,updated_at,public|persons|readers}], deleted?, next_cursor?}`。
+**接**：`plugins.json` 启用 `knowledge-sync`，配置 source：`{"name":"feishu","command":"npx","args":["-y","<你的 MCP server>","--stdio"],"tool":"sync"}`（详见 [docs/extensions.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/extensions.example.json)）。delta 契约：server 的 `sync` 工具返回 `{docs:[{id,title,body,updated_at,public|persons|readers}], deleted?, next_cursor?}`。
 
 **验**：`cospi start` 后等一轮同步（或重启 daemon 立即追平），`cospi wiki "关键词" --source feishu`。
 

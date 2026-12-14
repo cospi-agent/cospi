@@ -10,7 +10,7 @@ cospi 插件：**magpie 资源分发**——magpie 把资源 bundle（providers 
 npm i @cospi/magpie-plugin   # 或 pnpm add @cospi/magpie-plugin
 ```
 
-`<stateDir>/extensions.json` 加一条：
+`<stateDir>/plugins.json` 加一条：
 
 ```json
 {

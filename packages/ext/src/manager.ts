@@ -9,7 +9,6 @@ import { basename, join } from "node:path";
  * 市场契约(marketplace.json):
  *   { "name": "...", "plugins": [ { name, version?, description?, permissions: string[],
  *       entry?: "<url>", file?: "<相对 registry 的路径>", sha256?: "<hex>", author? } ] }
- * 安装=拉文件进 plugins/ + 登记 extensions.json(带 source 溯源);重装同名=升级覆盖(幂等)。
  * 信任模型:插件=受信代码(进程内无沙箱);市场只解决**分发**,permissions 是授予清单(装载时硬闸再执法)。
  */
 
@@ -27,7 +26,6 @@ export interface PluginEntry {
   permissions: string[];
   config?: unknown;
   requires?: string[];
-  /** 管理器附加的溯源字段(ExtensionHost 忽略) */
   source?: PluginSource;
 }
 
@@ -52,7 +50,6 @@ const NAME_RE = /^(@[a-z0-9][a-z0-9._-]{0,31}\/)?[a-z0-9][a-z0-9._-]{0,31}$/;
 
 function readEntries(stateDir: string): PluginEntry[] {
   try {
-    return JSON.parse(readFileSync(join(stateDir, "extensions.json"), "utf8")) as PluginEntry[];
   } catch {
     return [];
   }
@@ -60,14 +57,11 @@ function readEntries(stateDir: string): PluginEntry[] {
 
 function writeEntries(stateDir: string, entries: PluginEntry[]): void {
   mkdirSync(stateDir, { recursive: true });
-  const tmp = join(stateDir, "extensions.json.tmp");
   writeFileSync(tmp, JSON.stringify(entries, null, 2));
-  renameSync(tmp, join(stateDir, "extensions.json"));
 }
 
 /**
  * 插件文件的登记路径:相对 state 目录父级的 `<basename>/plugins/<file>`。
- * ExtensionHost 按 `resolve(stateDir, "..", module)` 解析——跟着 state 目录走,
  * 备份还原/换机迁移后仍然装载得出来(目录名须保持一致,restore 有同名校验)。
  */
 function modulePathFor(stateDir: string, file: string): string {
@@ -116,7 +110,6 @@ function upsertEntry(stateDir: string, entry: PluginEntry): void {
 
 function installFile(stateDir: string, name: string, srcPath: string, content: Buffer, permissions: string[], source: PluginSource): PluginEntry {
   if (!NAME_RE.test(name)) throw new Error(`非法插件名: ${name}`);
-  if (!permissions.length) console.warn(`cospi: 插件 ${name} permissions 为空=全部能力默认拒绝(防呆);需要 api.trigger/api.wiki 等请手编 .cospi/extensions.json 该条目(issue#9 P3)`);
   const dir = join(stateDir, "plugins");
   mkdirSync(dir, { recursive: true });
   const dest = join(dir, `${fileOf(name)}.ts`);

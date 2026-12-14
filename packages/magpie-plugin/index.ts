@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ExtApi } from "@cospi/ext";
+import type { PluginApi } from "@cospi/plugin";
 
 /**
  * magpie 资源分发(§43 / 设计单 04):magpie 管"有哪些资源",cospi 管"谁能用"。
@@ -46,7 +46,7 @@ const writeJsonAtomic = (p: string, obj: unknown): void => {
   renameSync(tmp, p);
 };
 
-function applyOne(api: ExtApi, cfg: { drop_dir: string; tier?: string; providers_path?: string; skills_dir?: string; mcp_path?: string }): string {
+function applyOne(api: PluginApi, cfg: { drop_dir: string; tier?: string; providers_path?: string; skills_dir?: string; mcp_path?: string }): string {
   const bundlePath = join(cfg.drop_dir, "bundle.json");
   const bundle = readJson<Bundle>(bundlePath);
   if (!bundle?.version) return "no-bundle";
@@ -98,7 +98,7 @@ function applyOne(api: ExtApi, cfg: { drop_dir: string; tier?: string; providers
 
 let last = "init";
 
-export default function setup(api: ExtApi, cfg: { drop_dir: string; interval_s?: number; tier?: string; providers_path?: string; skills_dir?: string; mcp_path?: string }): void {
+export default function setup(api: PluginApi, cfg: { drop_dir: string; interval_s?: number; tier?: string; providers_path?: string; skills_dir?: string; mcp_path?: string }): void {
   if (!cfg?.drop_dir) throw new Error("magpie-plugin: drop_dir required");
   last = applyOne(api, cfg); // 启动即追平(cron 首拍语义);失败不炸装载
   api.log(last);

@@ -17,7 +17,7 @@ execFileSync(process.execPath, [join(repoRoot, "tools", "stage-builtin.mjs")], {
 rmSync(buildDir, { recursive: true, force: true });
 execFileSync(join(repoRoot, "node_modules", ".bin", "tsc"), ["-p", join(repoRoot, "tsconfig.build.json")], { cwd: repoRoot, stdio: "inherit" });
 
-const packages = ["core", "repofs", "channel", "ext", "modelgw", "router", "kernel", "mcp", "webview", "cli", "magpie-plugin"];
+const packages = ["core", "repofs", "channel", "plugin", "modelgw", "router", "kernel", "mcp", "webview", "cli", "magpie-plugin"];
 const versions = Object.fromEntries(
   packages.map((p) => [JSON.parse(readFileSync(join(repoRoot, "packages", p, "package.json"), "utf8")).name, JSON.parse(readFileSync(join(repoRoot, "packages", p, "package.json"), "utf8")).version]),
 );

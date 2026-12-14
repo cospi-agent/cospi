@@ -1,5 +1,5 @@
 // 本地真源与 runtime 契约(issue#13):两棵树 + 写边界 + runtime 三区。
-// assets root(COSPI_HOME,git 仓):hooks / skills / workflows / config / workspaces / extensions ——人可编辑、走 review、跟版本。
+// assets root(COSPI_HOME,git 仓):hooks / skills / workflows / config / workspaces / plugins ——人可编辑、走 review、跟版本。
 // runtime root(COSPI_RUNTIME ?? COSPI_HOME/runtime,不进 git):state.db / sessions / logs / cache / wiki / worktrees / tmp。
 // 写边界:一切写入只收逻辑相对路径(拒绝绝对路径、"..",symlink 逃逸);读允许只读挂载;越界抛 PathEscapeError 并记事件。
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync, rmSync } from "node:fs";
@@ -284,7 +284,7 @@ export function ticketAssetStamp(version: AssetVersion): { assetSha: string; ass
 export const MANIFEST_NAME = "cospi.json";
 
 /** 顶层白名单写死:create 只生成这些,别的不进树。 */
-export const TOP_LEVEL_WHITELIST = ["hooks", "skills", "workflows", "config", "workspaces", "extensions"] as const;
+export const TOP_LEVEL_WHITELIST = ["hooks", "skills", "workflows", "config", "workspaces", "plugins"] as const;
 
 export interface CreateManifest {
   version: 1;

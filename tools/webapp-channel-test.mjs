@@ -1,4 +1,4 @@
-// webapp 默认渠道验收:真实 extensions/webapp.ts + 真实 ChannelManager + ExtHttpRegistry 挂真 HTTP 服务器。
+// webapp 默认渠道验收:真实 plugins/webapp.ts + 真实 ChannelManager + PluginHttpRegistry 挂真 HTTP 服务器。
 // 链路:①GET events(SSE)hello → ②POST inbound → bus.ingest → fake /chat(session=web:tab1,user=webuser)
 // → adapter.send → 同一条 SSE 收到回复帧;③engine 报告 notify(ticket 渠道 web:tab1)→ SSE 报告帧且恰好一次;
 // ④入站校验(缺 text/坏 session 400);⑤未声明 http 权限 → 路由不装载(404)。全程无 LLM、无 daemon。
@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { openDb } from "../packages/core/src/db.ts";
-import { ExtensionHost, ExtHttpRegistry } from "../packages/ext/src/index.ts";
+import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
 import { ChannelManager } from "../packages/channel/src/index.ts";
 
 function fail(msg) {
@@ -24,7 +24,7 @@ const engine = { db: openDb(join(dir, "engine.db")), submit: () => ({ ticketId: 
 const chats = []; // fake router 收到的 body
 let replyText = "pong";
 
-const httpReg = new ExtHttpRegistry();
+const httpReg = new PluginHttpRegistry();
 const srv = createServer((req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   if (req.method === "POST" && url.pathname === "/v1/chat") {
@@ -56,18 +56,18 @@ function stateWith(entry) {
   const s = join(dir, `state-${entry.__tag}`);
   mkdirSync(s, { recursive: true });
   const { __tag, ...rest } = entry;
-  writeFileSync(join(s, "extensions.json"), JSON.stringify([rest]));
+  writeFileSync(join(s, "plugins.json"), JSON.stringify([rest]));
   return s;
 }
-const webappModule = join(process.cwd(), "extensions/webapp.ts");
+const webappModule = join(process.cwd(), "plugins/webapp.ts");
 const stateOk = join(dir, "state-ok");
 mkdirSync(stateOk, { recursive: true });
 writeFileSync(
-  join(stateOk, "extensions.json"),
+  join(stateOk, "plugins.json"),
   JSON.stringify([{ module: webappModule, name: "webapp", enabled: true, permissions: ["channel", "http"], config: { user: "webuser" } }]),
 );
 
-const host = ExtensionHost.fromConfig({ stateDir: stateOk, engine, channels, http: httpReg });
+const host = PluginHost.fromConfig({ stateDir: stateOk, engine, channels, http: httpReg });
 await host.start();
 
 // SSE 帧读取器
@@ -141,8 +141,8 @@ assert(bad3.status === 400, "坏 session → 400");
 
 // ⑤ 未声明 http 权限:路由整体不装载(插件装载失败,注册表空 → 404)
 const stateNoHttp = stateWith({ __tag: "nohttp", module: webappModule, name: "webapp", enabled: true, permissions: ["channel"] });
-const reg2 = new ExtHttpRegistry();
-const host2 = ExtensionHost.fromConfig({ stateDir: stateNoHttp, engine, channels, http: reg2 });
+const reg2 = new PluginHttpRegistry();
+const host2 = PluginHost.fromConfig({ stateDir: stateNoHttp, engine, channels, http: reg2 });
 await host2.start();
 // handle 只读 req.method + url.pathname,直接最窄对象探测空注册表
 const denied = await reg2.handle({ method: "GET" }, null, new URL("http://x/v1/ext/webapp/events?session=t"));

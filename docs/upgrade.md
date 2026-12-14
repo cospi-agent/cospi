@@ -15,7 +15,7 @@ state/
 ├── approval-templates.json  # 审批模板（可选）
 ├── executors.json       # 外部执行体名册（可选）
 ├── triage.json          # 主动性/排障行为配置（可选）
-├── extensions.json      # 插件装载清单
+├── plugins.json      # 插件装载清单
 ├── daemon.pid           # daemon 进程号（运行时）
 ├── otlp.json            # OTLP 出库配置（可选；otlp.cursor.json=出库游标，随迁移走）
 ├── skills/              # 技能文件（magpie 分发/自进化写入）

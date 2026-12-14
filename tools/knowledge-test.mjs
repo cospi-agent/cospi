@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
-import { ExtensionHost, ExtHttpRegistry } from "../packages/ext/src/index.ts";
+import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -86,16 +86,16 @@ writeFileSync(
 
 const entries = [
   {
-    module: join(process.cwd(), "extensions/knowledge-sync.ts"),
+    module: join(process.cwd(), "plugins/knowledge-sync.ts"),
     name: "knowledge-sync",
     enabled: true,
     permissions: ["knowledge", "cron"],
     config: { interval_s: 999999, sources: [{ name: "feishu", command: process.execPath, args: [fakeMcp, payloadFile], tool: "sync" }] },
   },
 ];
-writeFileSync(join(stateB, "extensions.json"), JSON.stringify(entries));
-const httpReg = new ExtHttpRegistry();
-const host = ExtensionHost.fromConfig({ stateDir: stateB, engine, http: httpReg });
+writeFileSync(join(stateB, "plugins.json"), JSON.stringify(entries));
+const httpReg = new PluginHttpRegistry();
+const host = PluginHost.fromConfig({ stateDir: stateB, engine, http: httpReg });
 await host.start();
 await sleep(400);
 
@@ -118,7 +118,7 @@ writeFileSync(
   }),
 );
 host.stop();
-const host2 = ExtensionHost.fromConfig({ stateDir: stateB, engine, http: httpReg });
+const host2 = PluginHost.fromConfig({ stateDir: stateB, engine, http: httpReg });
 await host2.start();
 await sleep(400);
 

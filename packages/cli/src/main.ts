@@ -13,7 +13,7 @@ import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, ExtHttpRegistry, ExtensionHost, installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "@cospi/ext";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "@cospi/plugin";
 
 const stateDir = resolve(process.env.COSPI_HOME ?? ".cospi");
 const gwPath = join(stateDir, "gw.json");
@@ -538,7 +538,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
   const execs = new ExecRegistry();
   // 插件自有 HTTP 路由(/v1/ext/<plugin>/…):webapp 渠道等 webhook 型接入的入站面
-  const extHttp = new ExtHttpRegistry();
+  const pluginHttp = new PluginHttpRegistry();
   // M9 具名票面:token→已验证身份+scope+预算(文件改动即时生效,不用重启)
   const principals = () => loadPrincipals(stateDir);
   const panelRouter = mountPanel(engine, { budgets: () => panelBudgets(engine, principals) });
@@ -546,7 +546,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs, apiKey: localSecret })
     : undefined;
   const timeoutMs = Number(process.env.COSPI_WORKER_TIMEOUT_S ?? "900") * 1000;
-  // 渠道即插件:kernel 只提供总线,具体协议由 extensions/*.ts 经 api.channel 注册。
+  // 渠道即插件:kernel 只提供总线,具体协议由 plugins/*.ts 经 api.channel 注册。
   const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db, token: localSecret });
   // 资产生命周期(资产系统):boot 后稍后一扫,此后每日——归档/删除不靠人记。
   const assetStore = new LocalAssetStore(join(stateDir, "assets"));
@@ -591,7 +591,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   };
   setTimeout(gcWorktrees, 45_000).unref();
   setInterval(sweepAssets, 86_400_000).unref();
-  const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels, execs, http: extHttp });
+  const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp });
 
   engine.onReport = async (t, assignmentId) => {
     printReport(t);
@@ -687,7 +687,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     }, localSecret),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
-      panelRouter(req, res, url) || (await extHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url),
+      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url),
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {
@@ -705,7 +705,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     const n = Object.keys(defs).length;
     if (n > 0) console.log(`auth: principals.json ${n} 张具名票(${Object.values(defs).map((d) => `${d.user}:${d.scope ?? "chat"}${d.hard_cny ? ` ¥${d.hard_cny}/日` : ""}`).join(", ")})· 归因以票面为准`);
   }
-  if (extHost) void extHost.start();
+  if (pluginHost) void pluginHost.start();
   // M8 主动性:triage.json {enabled,rules,filter_alias,poll_ms,stall_minutes}。
   // 默认开:规则层(状态文件)+ watchdog(20min 停顿);配 filter_alias 后有廉价模型闸。
   const triageCfg = ((): { enabled?: boolean; rules?: unknown[]; filter_alias?: string; poll_ms?: number; stall_minutes?: number } => {
@@ -731,7 +731,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   const shutdown = (): void => {
     void hooks.dispatch({ type: "gateway", action: "shutdown", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
     hooks.stop();
-    extHost?.stop();
+    pluginHost?.stop();
     triage.stop();
     void supervisor.shutdown().finally(() => {
       engine.stopLoop();
@@ -907,7 +907,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
   }
   const hits = body.hits ?? [];
   if (hits.length === 0) {
-    console.log("(无命中——wiki 目录为空或关键词不匹配;生成侧 deepwiki 为可选扩展,不随包:源 extensions/deepwiki.ts,extensions.json 启用或 cospi plugin install 装)");
+    console.log("(无命中——wiki 目录为空或关键词不匹配;生成侧 deepwiki 为可选扩展,不随包:源 plugins/deepwiki.ts,plugins.json 启用或 cospi plugin install 装)");
     return;
   }
   for (const h of hits) {
@@ -1549,12 +1549,12 @@ function cmdDoctor(): void {
     row("approval", existsSync(join(stateDir, "approval-templates.json")) ? "approval-templates.json ✓" : "未配置(create_approval 会拒单)");
     let exts: string[] = [];
     try {
-      exts = (JSON.parse(readFileSync(join(stateDir, "extensions.json"), "utf8")) as { name?: string; enabled?: boolean }[])
+      exts = (JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8")) as { name?: string; enabled?: boolean }[])
         .filter((e) => e.enabled).map((e) => e.name ?? "?");
     } catch {
       /* 无清单=无插件 */
     }
-    row("extensions", exts.length ? exts.join(", ") : "none enabled");
+    row("plugins", exts.length ? exts.join(", ") : "none enabled");
     const c = engine.db
       .select({
         t: sql<number>`(SELECT COUNT(*) FROM ${schema.ticket})`,
@@ -1640,7 +1640,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       }
       for (const p of rows) {
         const src = p.source ? `${p.source.kind}${p.source.version ? `@${p.source.version}` : ""} · ${p.source.ref}` : "builtin";
-        console.log(`  ${p.enabled ? "[on ]" : "[off]"} ${p.name.padEnd(16)} ${(p.permissions.join(",") || "-").padEnd(20)} ${src}${p.installed ? "" : " (文件缺失)"}`);
+        console.log(`  ${p.enabled ? "[on ]" : "[off]"} ${(p.name ?? p.module).padEnd(16)} ${((p.permissions ?? []).join(",") || "-").padEnd(20)} ${src}${p.installed ? "" : " (文件缺失)"}`);
       }
       return;
     }
@@ -1650,7 +1650,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       for (const r of await installPlugin({ stateDir, spec, from })) {
         for (const w of r.warnings) console.log(`  · ${w}`);
         console.log(`installed ${r.entry.name} → ${r.path}`);
-        console.log(`  permissions: ${r.entry.permissions.join(",") || "(无——按需在 extensions.json 补)"};重启 daemon 生效`);
+        console.log(`  permissions: ${(r.entry.permissions ?? []).join(",") || "(无——按需在 plugins.json 补)"};重启 daemon 生效`);
       }
       return;
     }
@@ -1910,11 +1910,11 @@ function cmdCreate(): void {
   ensureRuntime(guard); // runtime 三区:常驻(sessions/logs/cache/wiki)· worktrees/ · tmp/(0700)
   writeAtomic(join(stateDir, MANIFEST_NAME), JSON.stringify(buildManifest("runtime"), null, 2) + "\n");
   writeFileSync(join(stateDir, ".gitignore"), ["runtime/", "workers/", "assets/", "*.secret", "daemon.pid", "daemon.secret", "cospi.db", "cospi.db-*", "sessions/", "logs/"].join("\n") + "\n");
-  // 内置插件随包携带 → 标准树 extensions/(白名单);宿主解析树内优先。
+  // 内置插件随包携带 → 标准树 plugins/(白名单);宿主解析树内优先。
   const builtin = join(import.meta.dirname, "..", "builtin");
   let copied = 0;
   if (existsSync(builtin)) {
-    const dest = join(stateDir, "extensions");
+    const dest = join(stateDir, "plugins");
     mkdirSync(dest, { recursive: true });
     for (const f of readdirSync(builtin)) {
       if (!f.endsWith(".ts")) continue;
@@ -1935,7 +1935,7 @@ function cmdCreate(): void {
   console.log(`cospi create → ${stateDir}`);
   console.log(`  manifest: ${MANIFEST_NAME} · 顶层白名单 [${TOP_LEVEL_WHITELIST.join(", ")}] · runtime 不进 git`);
   console.log("  runtime 三区:常驻(sessions/logs/cache/wiki) · worktrees/ · tmp/(0700)");
-  if (copied) console.log(`  内置插件 ${copied} 个 → ${join(stateDir, "extensions")}`);
+  if (copied) console.log(`  内置插件 ${copied} 个 → ${join(stateDir, "plugins")}`);
   if (gitned) console.log(`  git 仓就绪,资产版本 ${assetVersion(stateDir).sha}`);
   console.log("下一步:cospi service start 起 daemon → cospi doctor 自检");
 }

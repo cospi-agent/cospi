@@ -73,10 +73,10 @@ flowchart TB
 | RPC 模式 | `pi --mode rpc`：JSONL stdin/stdout，长生命周期子进程；导出 `RpcClient` | 需要进程隔离时的 Worker 备选 |
 | 事件流 | `agent_start/turn_start/message_start/message_end/turn_end/agent_end/agent_settled`、`tool_execution_start/update/end`（**end 带 `durationMs` 单调钟测量**）、`compaction_*`、`auto_retry_*`、`queue_update`；`message_update.usage` 携带 input/output/cacheRead/cacheWrite/totalTokens/cost | **耗时与 token 计量的第一数据源**；`agent_settled` 是"引擎不会再自动继续"的权威信号（DSH 里 report/waiting 的判定点） |
 | 会话存储 | JSONL 文件，消息+事件构成**树**（branch/fork/compaction 摘要 entry，原始条目保留） | **回放级审计**：谁、何时、什么工具、什么参数、什么结果，全量可重放 |
-| 扩展 | inline extension 可注册自定义工具/命令/事件 handler/`appendEntry()` 自定义会话条目 | 给 Router 注册 `orchestrator_eval_decide` 类工具（DSH 同款）；把 Ticket 状态写进会话条目做双写审计 |
+| 插件 | inline extension 可注册自定义工具/命令/事件 handler/`appendEntry()` 自定义会话条目 | 给 Router 注册 `orchestrator_eval_decide` 类工具（DSH 同款）；把 Ticket 状态写进会话条目做双写审计 |
 | Provider | `models.json` 自定义 provider（api=anthropic-messages + baseUrl） | 指向 magpie gateway（社区插件 ohmygame 已验证此路线） |
 
-缺口：无跨会话协调/任务域模型、无 web UI、subagent 靠扩展生态 → 全部由 Engine 层承担。
+缺口：无跨会话协调/任务域模型、无 web UI、subagent 靠插件生态 → 全部由 Engine 层承担。
 
 ### 2.2 Mastra（@mastra/core 1.87.0，@mastra/observability 1.24.4）
 
@@ -115,9 +115,9 @@ flowchart TB
 | **LLM gateway** | `127.0.0.1:3425`（port 见 `~/.config/magpie/settings.json`）；`/v1/chat/completions`(OpenAI)、`/v1/messages`(Anthropic)、`/v1beta/…`(Gemini)、`/v1/models` 目录；`X-Magpie-Session` 路由查询 | pi 的 `models.json` 注册 provider（api=anthropic-messages，baseUrl=gateway）→ **模型全部走 magpie**（选型/路由组/fallback 归 magpie） |
 | **Usage/配额** | key 命名调用方：`Authorization: Bearer magpie-<app-id>` → Usage 页/请求日志/路由规则按名归因；**gateway key 可绑模型集/账户/预算**；`GET /v1/magpie/usage/requests?cursor=start` 稳定 id 增量台账（含各 agent 会话文件回读）；`POST /v1/magpie/usage/requests` 可回填自报用量（≤5000/次） | **每 user×channel 一把 gateway key** → magpie 免费做配额/预算/模型白名单/按 key 的 token 台账（R5 核心） |
 | **模型目录** | `/v1/models`：`id`(provider/model 或路由组名)、`reasoning`+`supported_reasoning_levels`、`context_window`、`max_output_tokens`、`modalities`、`?kind=image,video,embedding,rerank` | **模型分类直接读目录**，本地只维护"角色 tier → 模型/路由组"映射（Router 用便宜档、Worker 用强档，映射本身入库可审计） |
-| **MCP hub** | Library 里勾选的 MCP server 聚合成一个 Streamable HTTP server：`/mcp/magpie/hub`（按 agent 分发为 `/mcp/magpie/hub/<agent>`） | pi 的 MCP 扩展 / @mastra/mcp 连 hub → 工具与 magpie Library 同源 |
+| **MCP hub** | Library 里勾选的 MCP server 聚合成一个 Streamable HTTP server：`/mcp/magpie/hub`（按 agent 分发为 `/mcp/magpie/hub/<agent>`） | pi 的 MCP 插件 / @mastra/mcp 连 hub → 工具与 magpie Library 同源 |
 
-其他：magpie 已内置 **pi 适配器**（`internal/agent/agents.go` 有 `piLike(…, "pi", "Pi", …)`，含写 `models.json` provider、装 magpie 扩展的逻辑）→ magpie 已能把 pi 当 CLI agent 接模型；插件体系（provider 插件含 pi package、gateway 中间件 `onRequest/onEvent`）**不能**给 Agents 页加行、不能写别人配置——"Agents 页一行"需要给 magpie 提 PR（有流程，后期可做）。守护进程与 magpie 会话的交互走"我们的 daemon 暴露 MCP server"最稳。
+其他：magpie 已内置 **pi 适配器**（`internal/agent/agents.go` 有 `piLike(…, "pi", "Pi", …)`，含写 `models.json` provider、装 magpie 插件的逻辑）→ magpie 已能把 pi 当 CLI agent 接模型；插件体系（provider 插件含 pi package、gateway 中间件 `onRequest/onEvent`）**不能**给 Agents 页加行、不能写别人配置——"Agents 页一行"需要给 magpie 提 PR（有流程，后期可做）。守护进程与 magpie 会话的交互走"我们的 daemon 暴露 MCP server"最稳。
 
 ### 2.5 OpenClaw（对标/被替代对象）
 
@@ -166,7 +166,7 @@ User（绑定表：渠道账号→user，allowlist 即 DSH Policy）
 - 模型分类 = magpie `/v1/models` 目录（reasoning/context/modalities/kind/路由组）+ 本地"角色 tier→模型"映射（router/eval/worker/aux 各一档，映射变更走有版本号的 settings 记录，可审计）。
 - 用户额度自视图：daemon 聚合 gateway cursor + pi usage，出 user×channel×model×day 报表；超预算在 Engine Policy 里拒启新 Ticket（gateway 预算兜底在途调用）。
 
-### 4.4 面板信息架构（DSH panel 三问 + Usage 扩展）
+### 4.4 面板信息架构（DSH panel 三问 + Usage 插件）
 
 1. **Overview**：等我的（按人分）、系统健康、24h 活动量、worker 负载、24h 成本。
 2. **Execution**：stage 过滤（Open/Queued/Working/Waiting/Ended…）、Ticket 详情 = Trigger→Decision→Assignment 链 + stage 时间线 + 用量小票。

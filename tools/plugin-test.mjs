@@ -5,8 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
-import { ExtensionHost, ExtHttpRegistry } from "../packages/ext/src/index.ts";
-import { installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "../packages/ext/src/manager.ts";
+import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
+import { installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "../packages/plugin/src/manager.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -35,10 +35,10 @@ ok(r1[0].entry.module === join(basename(state), "plugins", "hello.ts"), "module 
 ok(r1[0].entry.source.kind === "local", "溯源=local");
 ok(existsSync(join(state, "plugins", "hello.ts")), "文件落 <stateDir>/plugins/");
 
-// 装载贯通:真实 ExtensionHost 按登记路径加载(核心断言——迁移故事的根基)
+// 装载贯通:真实 PluginHost 按登记路径加载(核心断言——迁移故事的根基)
 {
   const engine = new Engine(state);
-  const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+  const host = PluginHost.fromConfig({ stateDir: state, engine, http: new PluginHttpRegistry() });
   await host.start();
   await sleep(150);
   ok(readFileSync(join(state, "hello-loaded.txt"), "utf8") === "loaded:", "插件被真实装载(setup 执行)");
@@ -121,7 +121,7 @@ ok(listPlugins(state).filter((p) => p.name === "greeter").length === 1, "升级�
 // 市场插件装载贯通
 {
   const engine = new Engine(state);
-  const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+  const host = PluginHost.fromConfig({ stateDir: state, engine, http: new PluginHttpRegistry() });
   await host.start();
   await sleep(150);
   ok(readFileSync(join(state, "greeter-loaded.txt"), "utf8") === "v2", "市场插件被真实装载");
@@ -156,19 +156,19 @@ ok(missErr.includes("没有插件"), "市场缺件=明确报错");
   srv2.close();
   srv2.closeAllConnections();
 }
-// 官方模块解析:@cospi/<name> → <state 父级>/extensions/<name>.ts
-mkdirSync(join(root, "extensions"), { recursive: true });
-writeFileSync(join(root, "extensions", "official.ts"), `import { writeFileSync } from "node:fs";\nexport default function setup(api) { writeFileSync(api.stateDir + "/official-loaded.txt", "yes"); }\n`);
-writeFileSync(join(state, "extensions.json"), JSON.stringify([
+// 官方模块解析:@cospi/<name> → <state 父级>/plugins/<name>.ts
+mkdirSync(join(root, "plugins"), { recursive: true });
+writeFileSync(join(root, "plugins", "official.ts"), `import { writeFileSync } from "node:fs";\nexport default function setup(api) { writeFileSync(api.stateDir + "/official-loaded.txt", "yes"); }\n`);
+writeFileSync(join(state, "plugins.json"), JSON.stringify([
   ...listPlugins(state),
   { module: "@cospi/official", name: "official", enabled: true, permissions: [] },
 ]));
 {
   const engine = new Engine(state);
-  const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+  const host = PluginHost.fromConfig({ stateDir: state, engine, http: new PluginHttpRegistry() });
   await host.start();
   await sleep(150);
-  ok(readFileSync(join(state, "official-loaded.txt"), "utf8") === "yes", "@cospi/ 模块解析到仓库 extensions/(官方命名空间)");
+  ok(readFileSync(join(state, "official-loaded.txt"), "utf8") === "yes", "@cospi/ 模块解析到仓库 plugins/(官方命名空间)");
   host.stop();
   engine.db.$client.close();
 }
@@ -192,12 +192,12 @@ export default function setup(api) {
 }
 `);
   mkdirSync(state, { recursive: true });
-  writeFileSync(join(state, "extensions.json"), JSON.stringify([
+  writeFileSync(join(state, "plugins.json"), JSON.stringify([
     { module: join(root, "pl2", "producer.ts"), name: "producer", enabled: true, permissions: ["effect"] },
     { module: join(root, "pl2", "hijack.ts"), name: "hijack", enabled: true, permissions: ["effect"] },
   ]));
   const engine = new Engine(state);
-  const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+  const host = PluginHost.fromConfig({ stateDir: state, engine, http: new PluginHttpRegistry() });
   await host.start();
   await sleep(150);
   ok(engine.db.$client.prepare("SELECT COUNT(*) c FROM effects WHERE kind='producer:x'").get().c === 1, "插件效果带命名空间(<插件>:<kind>)");

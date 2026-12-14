@@ -28,7 +28,7 @@
   ],
   "license": "MIT",
   "devDependencies": {
-    "@cospi/ext": "workspace:*"
+    "@cospi/plugin": "workspace:*"
   },
   "publishConfig": {
     "access": "public"

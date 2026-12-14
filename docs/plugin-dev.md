@@ -7,14 +7,14 @@ cospi 的能力全部是插件：内核里没有一件专属代码，你自己�
 一个插件 = 一个 TS 文件 + 一个 default export：
 
 ```ts
-import type { ExtApi } from "@cospi/ext";
+import type { PluginApi } from "@cospi/plugin";
 
-export default function setup(api: ExtApi, config: unknown): void {
+export default function setup(api: PluginApi, config: unknown): void {
   // 装载即执行;能力没声明就用 = 抛错(fail-closed)
 }
 ```
 
-注册进 `<stateDir>/extensions.json`：
+注册进 `<stateDir>/plugins.json`：
 
 ```json
 {
@@ -28,7 +28,7 @@ export default function setup(api: ExtApi, config: unknown): void {
 
 重启 daemon（`cospi stop && cospi start`）→ 日志出现 `ext my-plugin: loaded` 即装载成功。装载失败只影响该插件，其余照跑。
 
-## 1. ExtApi 能力面（按权限声明）
+## 1. PluginApi 能力面（按权限声明）
 
 | 方法 | 权限 | 作用 |
 | --- | --- | --- |
@@ -49,19 +49,19 @@ export default function setup(api: ExtApi, config: unknown): void {
 
 ## 2. 五个典型模式（照内置插件抄）
 
-1. **渠道**（照 `extensions/webapp.ts`/`qqbot.ts`）：`api.channel` 注册 `send` + 无状态身份翻译（`resolveSender`/`resolveTarget`），可选 `api.http` 挂 webhook。
+1. **渠道**（照 `plugins/webapp.ts`/`qqbot.ts`）：`api.channel` 注册 `send` + 无状态身份翻译（`resolveSender`/`resolveTarget`），可选 `api.http` 挂 webhook。
 2. **观察源**（照 trigger 面）：外部事件 → `api.trigger` 进过滤队列（规则→廉价模型→Router，不直接烧大模型）；`key` 做"同一进展点只报一次"。
-3. **出站集成**（照 `extensions/github-sync.ts`）：`api.onEvent` 监听 `stage.changed` → `api.effect` 幂等入队 → `api.onEffect` 发 HTTP；失败自动退避重试、不重复生效。
-4. **资源同步**（照 `extensions/knowledge-sync.ts`/`magpie-plugin.ts`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
-5. **算力**（照 `extensions/cfworker.ts`）：`api.exec` 注册 `{name, health, run}`，Router 直接消费 `remote_exec`（便宜计算不派 worker）。
+3. **出站集成**（照 `plugins/github-sync.ts`）：`api.onEvent` 监听 `stage.changed` → `api.effect` 幂等入队 → `api.onEffect` 发 HTTP；失败自动退避重试、不重复生效。
+4. **资源同步**（照 `plugins/knowledge-sync.ts`/`magpie-plugin.ts`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
+5. **算力**（照 `plugins/cfworker.ts`）：`api.exec` 注册 `{name, health, run}`，Router 直接消费 `remote_exec`（便宜计算不派 worker）。
 
 ## 3. 完整最小示例：日报提醒插件
 
 ```ts
 // extensions/daily-brief.ts —— 每天 9:00 把昨日台账摘要发到指定渠道
-import type { ExtApi } from "../packages/ext/src/index.ts";
+import type { PluginApi } from "../packages/ext/src/index.ts";
 
-export default function setup(api: ExtApi, config: { target: string; at_hour?: number }): void {
+export default function setup(api: PluginApi, config: { target: string; at_hour?: number }): void {
   const hour = config.at_hour ?? 9;
   api.every(3600, async () => {
     if (new Date().getHours() !== hour) return; // 每小时醒一次,到点才干活
@@ -90,25 +90,25 @@ export default function setup(api: ExtApi, config: { target: string; at_hour?: n
 
 ```js
 import { Engine } from "../packages/core/src/engine.ts";
-import { ExtensionHost, ExtHttpRegistry } from "../packages/ext/src/index.ts";
+import { PluginHost, PluginHttpRegistry } from "../packages/ext/src/index.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const state = mkdtempSync(join(tmpdir(), "myplugin-"));
 const engine = new Engine(state);
-writeFileSync(join(state, "extensions.json"), JSON.stringify([
+writeFileSync(join(state, "plugins.json"), JSON.stringify([
   { module: join(process.cwd(), "extensions/my-plugin.ts"), name: "my-plugin",
     enabled: true, permissions: ["submit", "cron"], config: { /* … */ } },
 ]));
-const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+const host = PluginHost.fromConfig({ stateDir: state, engine, http: new PluginHttpRegistry() });
 await host.start();
 await sleep(300);            // cron 首拍/异步装载等它落定
 // 断言 engine 侧效果(票/台账/域事件/wiki 行)…
 host.stop();
 ```
 
-`api.http` 的路由在测试里直接对 `ExtHttpRegistry` 发请求（起一个 node http server 转发即可，照 `tools/sync-test.mjs`）。
+`api.http` 的路由在测试里直接对 `PluginHttpRegistry` 发请求（起一个 node http server 转发即可，照 `tools/sync-test.mjs`）。
 
 ## 6. 调试速查
 
@@ -117,14 +117,14 @@ host.stop();
 | `ext X: load failed: permission "y" not declared` | `permissions` 白名单没声明 `y` |
 | `ext X: load failed: missing dependency "z"` | `requires` 的插件没启用/装载失败 |
 | 日志没出现 `ext X: loaded` | `enabled:false` 或 module 路径不对（相对 daemon cwd 或绝对路径） |
-| cron 不触发 | `every` 的 `permissions` 有没有 `cron`；`ext_cron` 表看 next_ts |
+| cron 不触发 | `every` 的 `permissions` 有没有 `cron`；`plugin_cron` 表看 next_ts |
 | webhook 404 | 路径是 `/v1/ext/<name>/<path>`（name 是注册名） |
 
-相关：[配置手册 · extensions.json](./config#extensionsjson-——-插件装载清单) · [接入测试指南](./integration) · 内置插件源码 `extensions/*.ts`（最好的文档）。
+相关：[配置手册 · plugins.json](./config#extensionsjson-——-插件装载清单) · [接入测试指南](./integration) · 内置插件源码 `plugins/*.ts`（最好的文档）。
 
 ## 7. 安装与分发（本地 + 插件市场）
 
-插件**留在本地**：用户插件住 `<stateDir>/plugins/`，随 state 目录一起备份/迁移（`cospi backup` 整包带走）；仓库里的 `extensions/` 是内置参照，用户插件不进仓库。
+插件**留在本地**：用户插件住 `<stateDir>/plugins/`，随 state 目录一起备份/迁移（`cospi backup` 整包带走）；仓库里的 `plugins/` 是内置参照，用户插件不进仓库。
 
 ```bash
 cospi plugin install ./my-plugin.ts                        # 本地单文件
@@ -138,7 +138,7 @@ cospi plugin remove greeter                                # 卸载（登记+文
 
 - **升级=重装同名**（文件覆盖 + 版本更新，不产生重复登记）。
 - `module` 登记为 state 相对路径（`<state>/plugins/<name>.ts`）——state 目录整体迁移后插件照常装载（目录名保持一致）。
-- 本地安装按需在 `extensions.json` 补 `permissions`（没声明=装了也用不了受限 API，fail-closed）。
+- 本地安装按需在 `plugins.json` 补 `permissions`（没声明=装了也用不了受限 API，fail-closed）。
 
 ### 市场契约（marketplace.json）
 

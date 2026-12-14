@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import type { IncomingMessage } from "node:http";
-import type { ExtApi } from "@cospi/ext";
+import type { PluginApi } from "@cospi/plugin";
 
 /**
  * GitHub issue 双向同步(§43 / 设计单 04)。
@@ -79,7 +79,7 @@ function sendJson(res: ServerResponse, code: number, obj: unknown): void {
   res.end(JSON.stringify(obj));
 }
 
-export default function setup(api: ExtApi, cfg: GhConfig): void {
+export default function setup(api: PluginApi, cfg: GhConfig): void {
   if (!cfg?.bot_login) throw new Error("github-sync: bot_login required(防回声锚点)");
   const base = cfg.base ?? "https://api.github.com";
 

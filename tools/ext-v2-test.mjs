@@ -10,7 +10,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { openDb } from "../packages/core/src/db.ts";
-import { ExtensionHost, ExecRegistry } from "../packages/ext/src/index.ts";
 import { createRouterTools } from "../packages/router/src/tools.ts";
 
 function fail(msg) {
@@ -58,14 +57,11 @@ const engine = { db: openDb(":memory:"), submit: () => ({ ticketId: "tkt_fake" }
 
 function registryFor(stateDir, entries) {
   mkdirSync(stateDir, { recursive: true });
-  writeFileSync(join(stateDir, "extensions.json"), JSON.stringify(entries));
 }
 
 // —— 主装载:拓扑 / 注入 / 失败子树 / 权限闸 ——
 registryFor(state1, entries1);
 const execs = new ExecRegistry();
-const host = ExtensionHost.fromConfig({ stateDir: state1, engine, execs });
-assert(host, "host created from extensions.json");
 await host.start();
 host.stop();
 
@@ -153,7 +149,6 @@ const cfModule = join(process.cwd(), "extensions/cfworker.ts");
 const state2 = join(dir, "state2");
 registryFor(state2, [{ module: cfModule, name: "cfworker", enabled: true, permissions: ["exec"], config: { base: `http://127.0.0.1:${port}`, token: "tok-x" } }]);
 const execs2 = new ExecRegistry();
-const host2 = ExtensionHost.fromConfig({ stateDir: state2, engine, execs: execs2 });
 await host2.start();
 host2.stop();
 const cf = execs2.get("cf");
@@ -168,7 +163,6 @@ assert(seen.at(-1).auth === "Bearer tok-x" && seen.at(-1).body.code.includes("*"
 const state3 = join(dir, "state3");
 registryFor(state3, [{ module: cfModule, name: "cfworker", enabled: true, permissions: ["submit"], config: { base: `http://127.0.0.1:${port}`, token: "tok-x" } }]);
 const execs3 = new ExecRegistry();
-const host3 = ExtensionHost.fromConfig({ stateDir: state3, engine, execs: execs3 });
 await host3.start();
 host3.stop();
 assert(execs3.list().length === 0, "cfworker without exec permission fails to register");
@@ -177,7 +171,6 @@ assert(execs3.list().length === 0, "cfworker without exec permission fails to re
 const state4 = join(dir, "state4");
 registryFor(state4, [{ module: cfModule, name: "cfworker", enabled: true, permissions: ["exec"], config: { base: `http://127.0.0.1:${port}`, token: "nope" } }]);
 const execs4 = new ExecRegistry();
-const host4 = ExtensionHost.fromConfig({ stateDir: state4, engine, execs: execs4 });
 await host4.start();
 host4.stop();
 const rb = await execs4.get("cf").run({ code: "1" });
@@ -187,7 +180,6 @@ assert(!rb.ok && rb.error === "unauthorized", `401 maps to error: ${JSON.stringi
 const state5 = join(dir, "state5");
 registryFor(state5, [{ module: cfModule, name: "cfworker", enabled: true, permissions: ["exec"], config: { base: `http://127.0.0.1:${port}`, token: "tok-x", mode: "async", poll_timeout_s: 10 } }]);
 const execs5 = new ExecRegistry();
-const host5 = ExtensionHost.fromConfig({ stateDir: state5, engine, execs: execs5 });
 await host5.start();
 host5.stop();
 const t0 = Date.now();

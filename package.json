@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "@larksuiteoapi/node-sdk": "^1.50.0",
-    "@cospi/ext": "workspace:*",
+    "@cospi/plugin": "workspace:*",
     "@cospi/magpie-plugin": "workspace:*",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",

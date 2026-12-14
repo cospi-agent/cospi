@@ -28,7 +28,7 @@ jobs:
       - name: auth gate (COSPI_TOKEN bearer/cookie surface)
         run: node tools/auth-test.mjs
       - name: ext v2 permissions/DI/exec (in-process + stub CF runner)
-        run: node tools/ext-v2-test.mjs
+        run: node tools/plugin-v2-test.mjs
       - name: router history fold (digest + last-12 raw, fake gw)
         run: node tools/router-fold-test.mjs
       - name: router eval scenarios (dispatch/clarify/remote_exec/inventory, scripted gw)
@@ -88,7 +88,7 @@ jobs:
         run: |
           mkdir -p .cospi
           cp docs/gw.example.json .cospi/gw.json
-          cp docs/extensions.example.json .cospi/extensions.json   # 全禁用:验证扩展/渠道装载路径
+          cp docs/extensions.example.json .cospi/plugins.json   # 全禁用:验证扩展/渠道装载路径
           node packages/cli/src/main.ts start > daemon.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3470/admin/health >/dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:3470/admin/health

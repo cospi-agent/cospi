@@ -32,7 +32,7 @@ const api = {
   http: () => {},
   deps: {},
 };
-const mod = await import(new URL(`../extensions/deepwiki.ts?x=${Date.now()}`, import.meta.url).href);
+const mod = await import(new URL(`../plugins/deepwiki.ts?x=${Date.now()}`, import.meta.url).href);
 mod.default(api, { repos: [{ name: "demo", url: "file://" + remote }] });
 await timers[0](); // 首轮:clone → 派单
 ok(submits.length === 1, `首轮应派单, got ${submits.length}`);

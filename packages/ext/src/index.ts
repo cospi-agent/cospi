@@ -2,8 +2,6 @@ import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveSecrets, validatePermissions, DEFAULT_EXT_PERMISSIONS, schema, eq, type Db, type Engine, type Permission } from "@cospi/core";
-export { principalOf } from "@cospi/core"; // 插件从 @cospi/ext 拿得到已验证身份,不必直依赖 core
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
 
 /**
@@ -25,7 +23,6 @@ export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, ty
 
 /** v1 compat: undeclared entries keep the legacy trio; anything newer (exec…) must be declared. */
 // 能力名表与校验器与 hooks 共用(perms.ts,封闭);未写 permissions 的扩展沿用 v1 组。
-const DEFAULT_PERMISSIONS: Permission[] = DEFAULT_EXT_PERMISSIONS;
 
 export interface ExecRunInput {
   code: string;
@@ -76,7 +73,6 @@ export type ExtHttpHandler = (req: IncomingMessage, res: ServerResponse, url: UR
  * Exact-match route table mounted into the daemon admin chain before the panel router
  * falls through. Paths are namespaced per plugin by api.http (`/v1/ext/<name>/<path>`).
  */
-export class ExtHttpRegistry {
   private readonly routes = new Map<string, ExtHttpHandler>();
 
   register(method: "GET" | "POST", path: string, handler: ExtHttpHandler): void {
@@ -104,7 +100,6 @@ function effectKind(plugin: string, kind: string): string {
 }
 
 /** Narrow surface handed to every extension; gated members throw unless declared. */
-export interface ExtApi {
   /** permission "submit" */
   submit(input: { text: string; user?: string; channel?: string; alias?: string; origin?: string; public?: boolean }): { ticketId: string };
   /**
@@ -154,7 +149,6 @@ export interface ExtApi {
    */
   trigger(input: { kind: string; text: string; source?: string; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean };
   /**
-   * permission "cron". Run `job` every `seconds`. Next-fire time persists in ext_cron,
    * so a daemon restart never double-fires within one period; overdue jobs run once at boot.
    */
   every(seconds: number, job: () => Promise<void>): void;
@@ -188,10 +182,7 @@ export interface ExtApi {
   stateDir: string;
 }
 
-export type ExtSetup = (api: ExtApi, config: any) => void | Promise<void>;
-export type ExtProvides = () => unknown | Promise<unknown>;
 
-interface ExtEntry {
   /** Module path relative to daemon cwd (or absolute). Must default-export a setup fn. */
   module: string;
   name?: string;
@@ -207,7 +198,6 @@ interface ExtEntry {
  * Kernel surface the host needs for api.channel — @cospi/channel's ChannelManager
  * satisfies it structurally; typing it narrowly keeps ext free of a channel dependency.
  */
-export interface ExtChannelBus {
   register(adapter: { name: string; send(target: string, text: string): Promise<void> }): void;
   ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
 }
@@ -219,15 +209,11 @@ function isoPlus(seconds: number): string {
   return new Date(Date.now() + seconds * 1000).toISOString();
 }
 
-export class ExtensionHost {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly db: Db;
   private readonly engine: Engine;
   private readonly stateDir: string;
-  private readonly entries: ExtEntry[];
-  private readonly channels: ExtChannelBus | undefined;
   private readonly execs: ExecRegistry | undefined;
-  private readonly http: ExtHttpRegistry | undefined;
   private readonly services = new Map<string, unknown>();
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
   private seq = 0;
@@ -235,10 +221,7 @@ export class ExtensionHost {
   private constructor(opts: {
     stateDir: string;
     engine: Engine;
-    entries: ExtEntry[];
-    channels?: ExtChannelBus;
     execs?: ExecRegistry;
-    http?: ExtHttpRegistry;
   }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
@@ -247,29 +230,20 @@ export class ExtensionHost {
     this.execs = opts.execs;
     this.http = opts.http;
     this.db = opts.engine.db;
-    this.db.$client.exec(`CREATE TABLE IF NOT EXISTS ext_cron(name TEXT PRIMARY KEY, next_ts TEXT NOT NULL)`); // ⚠ 不可移植点
   }
 
-  /** Reads <stateDir>/extensions.json; undefined when absent or nothing enabled. */
   static fromConfig(opts: {
     stateDir: string;
     engine: Engine;
-    channels?: ExtChannelBus;
     execs?: ExecRegistry;
-    http?: ExtHttpRegistry;
-  }): ExtensionHost | undefined {
-    const file = join(opts.stateDir, "extensions.json");
     if (!existsSync(file)) return undefined;
-    let entries: ExtEntry[];
     try {
-      entries = JSON.parse(readFileSync(file, "utf8")) as ExtEntry[];
     } catch (e) {
       console.error(`extensions: bad ${file}:`, e);
       return undefined;
     }
     const live = entries.filter((x) => x.enabled && x.module);
     if (live.length === 0) return undefined;
-    return new ExtensionHost({ ...opts, entries: live });
   }
 
   /**
@@ -278,7 +252,6 @@ export class ExtensionHost {
    * as "missing dependency" and the remaining entries still load.
    */
   async start(): Promise<void> {
-    const byName = new Map<string, ExtEntry>();
     for (const entry of this.entries) byName.set(entry.name ?? entry.module, entry);
     const status = new Map<string, "loading" | "ok" | "fail">();
 
@@ -312,11 +285,8 @@ export class ExtensionHost {
     }
   }
 
-  private async loadOne(name: string, entry: ExtEntry): Promise<void> {
-    // Plugin loading from a runtime registry: specifier comes from extensions.json, static import impossible.
     // 三态解析:`@cospi/<name>`=官方内置(仓库 extensions/<name>.ts,存在即用;否则按包名);
     // 路径(.ts/./ 开头)=state 父级相对/绝对;其余=独立发包插件的包名(如 `magpie-plugin`),走 node_modules。
-    type Loaded = { default?: ExtSetup; provides?: ExtProvides };
     const bare = !entry.module.startsWith(".") && !entry.module.startsWith("/") && !entry.module.endsWith(".ts");
     let mod: Loaded;
     if (entry.module.startsWith("@cospi/")) {
@@ -350,7 +320,6 @@ export class ExtensionHost {
     this.stopHooks.length = 0;
   }
 
-  private makeApi(name: string, entry: ExtEntry): ExtApi {
     const host = this;
     const granted = new Set(validatePermissions(entry.permissions ?? DEFAULT_PERMISSIONS) as string[]); // 未知能力 → 装载失败
     const deny = (perm: string): never => {
@@ -395,7 +364,6 @@ export class ExtensionHost {
         if (!granted.has("events")) deny("events");
         host.engine.onEvent(fn);
       },
-      get knowledge(): ExtApi["knowledge"] {
         if (!granted.has("knowledge")) deny("knowledge");
         const wiki = host.engine.wiki;
         return {

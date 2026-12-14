@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ExtApi } from "@cospi/ext";
+import type { PluginApi } from "@cospi/plugin";
 
 /**
  * 外部知识源同步(§45 / 设计单 05):接入路径硬规则=**优先复用现成 MCP server**,
@@ -112,7 +112,7 @@ function mcpCall(cfg: SrcConfig, cursor: string | null): Promise<SrcPayload> {
   });
 }
 
-async function syncOne(api: ExtApi, cfg: SrcConfig): Promise<void> {
+async function syncOne(api: PluginApi, cfg: SrcConfig): Promise<void> {
   const cursor = api.knowledge.cursor(cfg.name);
   const payload = await mcpCall(cfg, cursor);
   let dropped = 0;
@@ -136,7 +136,7 @@ async function syncOne(api: ExtApi, cfg: SrcConfig): Promise<void> {
   api.log(`sync ${cfg.name}: +${(payload.docs ?? []).length} -${(payload.deleted ?? []).length} dropped=${dropped}${payload.next_cursor ? " cursor→" + payload.next_cursor : ""}`);
 }
 
-export default function setup(api: ExtApi, cfg: { interval_s?: number; sources: SrcConfig[] }): void {
+export default function setup(api: PluginApi, cfg: { interval_s?: number; sources: SrcConfig[] }): void {
   if (!cfg?.sources?.length) throw new Error("knowledge-sync: sources required");
   for (const src of cfg.sources) {
     if (!src.name || !src.command) throw new Error(`knowledge-sync: source 缺 name/command`);

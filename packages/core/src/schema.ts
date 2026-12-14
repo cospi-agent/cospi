@@ -218,7 +218,7 @@ export const imNotify = sqliteTable("im_notify", {
   claim_ts: text(),
 });
 
-export const extCron = sqliteTable("ext_cron", {
+export const extCron = sqliteTable("plugin_cron", {
   name: text().primaryKey(),
   next_ts: text().notNull(),
 });

@@ -21,7 +21,7 @@ export interface ChannelCard {
   footer?: string;
 }
 
-/** Kernel-facing surface ExtensionHost needs — ChannelManager satisfies it structurally. */
+/** Kernel-facing surface PluginHost needs — ChannelManager satisfies it structurally. */
 export interface ChannelBus {
   register(adapter: ChannelAdapter): void;
   ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
@@ -32,7 +32,7 @@ export interface ChannelBus {
  * Inbound: plugin ingest -> POST /v1/chat (session = "<adapter>:<target>") -> reply back on the same thread.
  * Outbound: engine report for a ticket whose channel is "<adapter>:<target>" -> adapter.send
  * (deduped via the im_notify claim; a failed send releases the claim so a later event retries).
- * No adapters are built in: each transport is a self-contained extension (extensions/*.ts).
+ * No adapters are built in: each transport is a self-contained extension (plugins/*.ts).
  */
 export class ChannelManager implements ChannelBus {
   private readonly adapters = new Map<string, ChannelAdapter>();

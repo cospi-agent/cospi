@@ -9,7 +9,7 @@ export interface ToolAuditEntry {
 }
 
 /**
- * Structural view of @cospi/ext's ExecRegistry — remote-compute providers registered
+ * Structural view of @cospi/plugin's ExecRegistry — remote-compute providers registered
  * by worker-type plugins. Narrow on purpose: router stays free of an ext dependency.
  */
 export interface ExecToolLike {

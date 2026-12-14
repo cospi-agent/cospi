@@ -60,13 +60,13 @@ export function candidateDue(count: number, everyN: number): boolean {
  * 不可自改清单(§47.1)——五类 + 遗漏项的**精确边界(文件级)**:
  *   策略/台账/守卫混合载体=engine.ts;迁移与 Effects 表结构=db.ts;鉴权=principal/modelgw auth+oauth;
  *   守卫本体=selfdev.ts(本清单自身);审计出库=archive 插件;CI 配置=workflows。
- * 候选改到这些路径直接拒(fail-closed);其余路径(extensions/、docs、tools、prompt/skill)允许,
+ * 候选改到这些路径直接拒(fail-closed);其余路径(plugins/、docs、tools、prompt/skill)允许,
  * 但仍走隔离分支 + 人工合并 + 单条 revert(§47.5/§47.6)。
  */
 export const DENY_PATHS: RegExp[] = [
   /^packages\/core\/src\/(engine|db|selfdev|principal|otlp)\.ts$/, // otlp=台账/审计出库面,同类不可自改
   /^packages\/modelgw\/src\/(auth|oauth)\.ts$/,
-  /^extensions\/archive\.ts$/,
+  /^plugins\/archive\.ts$/,
   /^\.github\/workflows\//,
   /^tools\/selfdev-test\.mjs$/, // 测试即守卫断言,同列不可自改
 ];

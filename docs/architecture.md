@@ -82,7 +82,7 @@
   <rect x="54"  y="522" width="130" height="36" class="box"/><text x="66"  y="544" class="s">qqbot</text>
   <rect x="196" y="522" width="130" height="36" class="box"/><text x="208" y="544" class="s">feishu</text>
   <rect x="338" y="522" width="130" height="36" class="box"/><text x="350" y="544" class="s">webapp 渠道</text>
-  <rect x="480" y="522" width="130" height="36" class="box"/><text x="492" y="544" class="s">deepwiki 扩展（可选；cron×git×生成）</text>
+  <rect x="480" y="522" width="130" height="36" class="box"/><text x="492" y="544" class="s">deepwiki 插件（可选；cron×git×生成）</text>
   <rect x="622" y="522" width="130" height="36" class="box"/><text x="634" y="544" class="s">archive（agent-git）</text>
   <rect x="764" y="522" width="130" height="36" class="box"/><text x="776" y="544" class="s">cfworker（L2 provider）</text>
   <rect x="906" y="522" width="150" height="36" class="box"/><text x="918" y="544" class="s">console · 自定义…</text> 
@@ -108,15 +108,15 @@
 
 | 图中组件 | 代码位置 | 验收 |
 | --- | --- | --- |
-| 标准渠道面 + webapp 渠道 | `packages/channel`、`extensions/webapp.ts` | `webapp-channel-test.mjs` |
-| QQ / 飞书插件 | `extensions/qqbot.ts`、`extensions/feishu.ts` | qqbot：`qqbot-mock-test.mjs`；飞书：待补 |
+| 标准渠道面 + webapp 渠道 | `packages/channel`、`plugins/webapp.ts` | `webapp-channel-test.mjs` |
+| QQ / 飞书插件 | `plugins/qqbot.ts`、`plugins/feishu.ts` | qqbot：`qqbot-mock-test.mjs`；飞书：待补 |
 | Router（折叠/eval/盘点） | `packages/router` | `router-fold-test.mjs`、`router-eval-test.mjs` |
 | Engine 状态机/恢复/GC | `packages/core`、`packages/kernel` | 核心环测试、`gc-mem-test.mjs` |
-| L0/L1/L2 三档算力 | `packages/kernel`（qemu+9p）、`cf/runner`、`extensions/cfworker.ts` | `cf-runner-test.mjs`、L1 压测（DESIGN §25） |
+| L0/L1/L2 三档算力 | `packages/kernel`（qemu+9p）、`cf/runner`、`plugins/cfworker.ts` | `cf-runner-test.mjs`、L1 压测（DESIGN §25） |
 | ModelGW + ledger | `packages/modelgw` | `auth-test.mjs` + 核心环断言 |
-| Extension Host v2 | `packages/ext` | `ext-v2-test.mjs`（含权限闸/依赖环/异步 exec） |
-| deepwiki 链 | `extensions/deepwiki.ts`（可选扩展，不随包） + `packages/kernel` wiki 检索 | `deepwiki-gate-test.mjs` |
-| agent-git 归档 | `extensions/archive.ts` | `ext-v2-test.mjs` 装载面 |
+| Extension Host v2 | `packages/ext` | `plugin-v2-test.mjs`（含权限闸/依赖环/异步 exec） |
+| deepwiki 链 | `plugins/deepwiki.ts`（可选插件，不随包） + `packages/kernel` wiki 检索 | `deepwiki-gate-test.mjs` |
+| agent-git 归档 | `plugins/archive.ts` | `plugin-v2-test.mjs` 装载面 |
 | repofs 虚拟分支 | `packages/repofs` | `repofs-test.mjs` |
 | MCP 门面 | `packages/mcp` | `mcp-smoke-test.mjs` |
 | 面板 | `packages/webview` | 浏览器实测（任务/用量/wiki/SSE/token 弹层） |

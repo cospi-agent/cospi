@@ -37,13 +37,13 @@ const denied = [
   "packages/core/src/principal.ts",
   "packages/modelgw/src/auth.ts",
   "packages/modelgw/src/oauth.ts",
-  "extensions/archive.ts",
+  "plugins/archive.ts",
   ".github/workflows/ci.yml",
   "tools/selfdev-test.mjs",
 ];
 for (const p of denied) ok(checkPatchPaths([p]).ok === false, `硬拦 ${p}`);
-ok(checkPatchPaths(["extensions/foo.ts", "docs/DESIGN.md", "packages/core/src/wiki.ts", "tools/knowledge-test.mjs"]).ok === true, "普通路径放行(extensions/docs/tools)");
-const mix = checkPatchPaths(["extensions/foo.ts", "packages/core/src/db.ts", "README.md"]);
+ok(checkPatchPaths(["plugins/foo.ts", "docs/DESIGN.md", "packages/core/src/wiki.ts", "tools/knowledge-test.mjs"]).ok === true, "普通路径放行(plugins/docs/tools)");
+const mix = checkPatchPaths(["plugins/foo.ts", "packages/core/src/db.ts", "README.md"]);
 ok(!mix.ok && mix.violations.join() === "packages/core/src/db.ts", "混合 patch 只列违规路径(精确不扩大)");
 
 // ---- L1:膨胀治理 ----
@@ -76,28 +76,28 @@ ok(cap.kept.join() === "b,a" && cap.archived.join() === "c", "库规模上限:�
   const git = (...args) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo, encoding: "utf8" });
   git("init", "-q", "-b", "main"); // 显式定分支:CI runner 默认分支未必是 main
   // 基线:一个允许改的文件 + 一个不可自改的文件
-  execFileSync("mkdir", ["-p", join(repo, "extensions"), join(repo, "packages/core/src")]);
-  writeFileSync(join(repo, "extensions/foo.ts"), "export const foo = 1;\n");
+  execFileSync("mkdir", ["-p", join(repo, "plugins"), join(repo, "packages/core/src")]);
+  writeFileSync(join(repo, "plugins/foo.ts"), "export const foo = 1;\n");
   writeFileSync(join(repo, "packages/core/src/db.ts"), "// schema: 不可自改\n");
   git("add", "-A");
   git("commit", "-qm", "baseline");
 
   // ① 隔离分支上的候选:单条 commit
   git("checkout", "-qb", "cospi/selfdev/one");
-  writeFileSync(join(repo, "extensions/foo.ts"), "export const foo = 2; // evolved\n");
-  const guard1 = checkPatchPaths(["extensions/foo.ts"]);
+  writeFileSync(join(repo, "plugins/foo.ts"), "export const foo = 2; // evolved\n");
+  const guard1 = checkPatchPaths(["plugins/foo.ts"]);
   ok(guard1.ok, "候选 patch 过守卫(允许路径)");
   git("commit", "-qam", "selfdev: foo tweak");
   ok(git("rev-list", "--count", "HEAD").trim() === "2", "候选=隔离分支上单条 commit(可单独 revert)");
   // ② 回归(stand-in:守卫断言+语法检查即最小回归)后人工合并
-  const regression = checkPatchPaths(["extensions/foo.ts"]).ok && readFileSync(join(repo, "extensions/foo.ts"), "utf8").includes("evolved");
+  const regression = checkPatchPaths(["plugins/foo.ts"]).ok && readFileSync(join(repo, "plugins/foo.ts"), "utf8").includes("evolved");
   ok(regression, "合并前回归通过");
   git("checkout", "-q", "main");
   git("merge", "-q", "--no-ff", "cospi/selfdev/one", "-m", "human merge");
-  ok(readFileSync(join(repo, "extensions/foo.ts"), "utf8").includes("evolved"), "人工合并落主干");
+  ok(readFileSync(join(repo, "plugins/foo.ts"), "utf8").includes("evolved"), "人工合并落主干");
   // ③ 单条 revert 可回滚
   git("revert", "--no-edit", "HEAD^2"); // 回滚对象=候选那条 commit(merge 的第二父;合并提交不动)
-  ok(readFileSync(join(repo, "extensions/foo.ts"), "utf8") === "export const foo = 1;\n", "单条 revert 精确回滚");
+  ok(readFileSync(join(repo, "plugins/foo.ts"), "utf8") === "export const foo = 1;\n", "单条 revert 精确回滚");
   // ④ 不可自改清单硬拦:db.ts 候选直接拒,不进分支
   git("checkout", "-qb", "cospi/selfdev/two");
   writeFileSync(join(repo, "packages/core/src/db.ts"), "// schema: 被偷改\n");

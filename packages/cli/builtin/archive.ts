@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDb, schema, eq, gt, sql, asc } from "@cospi/core";
-import type { ExtApi } from "@cospi/ext";
+import type { PluginApi } from "@cospi/plugin";
 
 interface ArchiveConfig {
   interval_s?: number;
@@ -48,7 +48,7 @@ function appendByDay(base: string, rows: { ts: string }[][]): void {
  * 会话树)按游标增量导出为 JSON,git commit 到独立仓库(可配 remote 推送)。
  * 只读消费主库——归档器坏掉不影响执行内核;git 历史即审计历史。
  */
-export default function setup(api: ExtApi, config: ArchiveConfig): void {
+export default function setup(api: PluginApi, config: ArchiveConfig): void {
   const dir = join(api.stateDir, "archive");
   const cursorFile = join(api.stateDir, "archive-cursor.json");
 

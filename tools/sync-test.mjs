@@ -7,8 +7,8 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
-import { ExtensionHost, ExtHttpRegistry } from "../packages/ext/src/index.ts";
-import { decideConflict, classifyInbound } from "../extensions/github-sync.ts";
+import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
+import { decideConflict, classifyInbound } from "../plugins/github-sync.ts";
 
 let fails = 0;
 const ok = (c, m) => { console.log(`${c ? "ok  " : "FAIL"} ${m}`); if (!c) fails++; };
@@ -45,10 +45,10 @@ const engines = [];
 let hosts = [];
 async function boot(extra = {}) {
   const entries = [{ module: "@cospi/magpie-plugin", name: "magpie-plugin", enabled: true, permissions: ["cron"], config: { drop_dir: drop, interval_s: 999999, ...extra } }];
-  writeFileSync(join(state1, "extensions.json"), JSON.stringify(entries));
+  writeFileSync(join(state1, "plugins.json"), JSON.stringify(entries));
   const engine = engines[0] ?? new Engine(state1);
   engines[0] = engine;
-  const host = ExtensionHost.fromConfig({ stateDir: state1, engine, http: new ExtHttpRegistry() });
+  const host = PluginHost.fromConfig({ stateDir: state1, engine, http: new PluginHttpRegistry() });
   await host.start();
   hosts.push(host);
   return { engine, host };
@@ -56,7 +56,7 @@ async function boot(extra = {}) {
 const reboot = async (extra) => {
   for (const h of hosts) h.stop();
   hosts = [];
-  engines[0].db.$client.prepare("DELETE FROM ext_cron").run(); // 模拟到期:重启即追平
+  engines[0].db.$client.prepare("DELETE FROM plugin_cron").run(); // 模拟到期:重启即追平
   return boot(extra);
 };
 
@@ -122,7 +122,7 @@ const gh = createServer((req, res) => {
 await new Promise((r) => gh.listen(0, "127.0.0.1", r));
 const ghBase = `http://127.0.0.1:${gh.address().port}`;
 // ext http registry + front server(等价 daemon 挂载)
-const reg2 = new ExtHttpRegistry();
+const reg2 = new PluginHttpRegistry();
 const front = createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   void Promise.resolve(reg2.handle(req, res, url)).then((h) => {
@@ -134,10 +134,10 @@ const front = createServer((req, res) => {
 await new Promise((r) => front.listen(0, "127.0.0.1", r));
 const port2 = front.address().port;
 
-writeFileSync(join(state2, "extensions.json"), JSON.stringify([
-  { module: join(process.cwd(), "extensions/github-sync.ts"), name: "github-sync", enabled: true, permissions: ["submit", "effect", "events", "http"], config: { base: ghBase, token: "t", bot_login: "bot", webhook_secret: "s3cr3t", user: "gh-user", dispatch_label: "cospi" } },
+writeFileSync(join(state2, "plugins.json"), JSON.stringify([
+  { module: join(process.cwd(), "plugins/github-sync.ts"), name: "github-sync", enabled: true, permissions: ["submit", "effect", "events", "http"], config: { base: ghBase, token: "t", bot_login: "bot", webhook_secret: "s3cr3t", user: "gh-user", dispatch_label: "cospi" } },
 ]));
-const host2 = ExtensionHost.fromConfig({ stateDir: state2, engine: engine2, http: reg2 });
+const host2 = PluginHost.fromConfig({ stateDir: state2, engine: engine2, http: reg2 });
 await host2.start();
 
 const hook = async (event, payload, opts = {}) => {

@@ -45,7 +45,7 @@
 
 - 生效：启动时读。验签失败不回落票面；未认人=`oauth:<sub>` 降权。模板 `docs/oauth.example.json`。
 
-## extensions.json —— 插件装载清单
+## plugins.json —— 插件装载清单
 
 ```jsonc
 [
@@ -60,7 +60,7 @@
 ]
 ```
 
-- 可选扩展（不随包默认拷贝）：`deepwiki`（cron+git 拼装，源 extensions/deepwiki.ts）
+- 可选插件（不随包默认拷贝）：`deepwiki`（cron+git 拼装，源 plugins/deepwiki.ts）
 - 内置插件：`webapp`（面板渠道）、`console`、`feishu`、`qqbot`、`cfworker`（远程算力）、`archive`（审计归档）、`@cospi/magpie-plugin`（资源分发，独立发包）、`github-sync`（issue 双向）、`knowledge-sync`（知识源）。
 - 生效：启动时装载（`enabled=false` 即卸）；装载失败只影响该插件。完整样例 `docs/extensions.example.json`；**自己写插件见 [插件开发指南](./plugin-dev)**。
 
@@ -120,7 +120,7 @@
 
 ## 密钥不落盘：`env:` 引用
 
-所有配置里的密钥字段（`gw.json` 的 `key`、`extensions.json` 的 token/secret、`oauth.json` 的 `secret`）支持写成 **`env:变量名`**——加载时解析为环境变量值，**变量缺失=加载即拒**（空密钥是静默故障，响亮失败才对）：
+所有配置里的密钥字段（`gw.json` 的 `key`、`plugins.json` 的 token/secret、`oauth.json` 的 `secret`）支持写成 **`env:变量名`**——加载时解析为环境变量值，**变量缺失=加载即拒**（空密钥是静默故障，响亮失败才对）：
 
 ```jsonc
 { "key": "env:COSPI_KEY" }     // 启动前 export COSPI_KEY=sk-…，配置文件里永不出现明文

@@ -19,7 +19,7 @@
   "dependencies": {
     "@cospi/core": "workspace:*",
     "@cospi/channel": "workspace:*",
-    "@cospi/ext": "workspace:*",
+    "@cospi/plugin": "workspace:*",
     "@cospi/modelgw": "workspace:*",
     "@cospi/repofs": "workspace:*",
     "@cospi/kernel": "workspace:*",

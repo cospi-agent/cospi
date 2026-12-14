@@ -1,4 +1,4 @@
-import type { ExtApi } from "@cospi/ext";
+import type { PluginApi } from "@cospi/plugin";
 
 /**
  * QQ 机器人渠道插件(官方 OpenAPI v2)。
@@ -31,7 +31,7 @@ interface GatewayFrame {
 const TEXT_CHUNK = 1800; // QQ 文本消息有上限,长报告先切块
 const PASSIVE_MS = 55 * 60_000; // 被动回复窗口 60min,留 5min 余量
 
-export default function setup(api: ExtApi, config: QqbotConfig): void {
+export default function setup(api: PluginApi, config: QqbotConfig): void {
   if (!config.app_id || !config.app_secret) throw new Error("qqbot: app_id/app_secret required");
   const apiBase = (config.api_base ?? (config.sandbox ? "https://sandbox.api.sgroup.qq.com" : "https://api.sgroup.qq.com")).replace(/\/+$/, "");
   const wsUrl = config.ws_url ?? `${apiBase}/wss`;

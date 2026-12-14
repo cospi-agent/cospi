@@ -1,12 +1,12 @@
 // 密钥不落盘验收(§49):`env:VAR` 配置引用——加载时解析、缺变量即拒(fail-closed)、
-// 覆盖 gw.json(ensureGwConfig)/extensions.json(插件 config)/oauth.json 三个加载面。
+// 覆盖 gw.json(ensureGwConfig)/plugins.json(插件 config)/oauth.json 三个加载面。
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveSecrets, hasInlineSecrets } from "../packages/core/src/secrets.ts";
 import { ensureGwConfig } from "../packages/modelgw/src/config.ts";
 import { Engine } from "../packages/core/src/engine.ts";
-import { ExtensionHost, ExtHttpRegistry } from "../packages/ext/src/index.ts";
+import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -66,10 +66,10 @@ export default function setup(api, config) {
 }
 `);
   const engine = new Engine(state);
-  writeFileSync(join(state, "extensions.json"), JSON.stringify([
+  writeFileSync(join(state, "plugins.json"), JSON.stringify([
     { module: join(root, "pl", "cfgprobe.ts"), name: "cfgprobe", enabled: true, permissions: [], config: { token: "env:COSPI_TEST_KEY" } },
   ]));
-  const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
+  const host = PluginHost.fromConfig({ stateDir: state, engine, http: new PluginHttpRegistry() });
   await host.start();
   await sleep(150);
   const { readFileSync: rf } = await import("node:fs");

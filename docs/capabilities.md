@@ -52,7 +52,7 @@
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
 | 同一索引两维 | 外部源落 `wiki_meta.source` + `wiki_acl`；磁盘清扫只清文件行（外部行免疫）；hit/tree/page 带 source 标注；`page()` 无文件走 wiki_doc 回退 | `knowledge-test.mjs` §A |
-| MCP 复用硬规则 | 优先复用现成 MCP server（`extensions/knowledge-sync.ts` 内置 stdio JSON-RPC client）；delta 契约 `{docs,deleted?,next_cursor?}`；没有 server 才写 adapter | 同上 §B（假 MCP server 全链） |
+| MCP 复用硬规则 | 优先复用现成 MCP server（`plugins/knowledge-sync.ts` 内置 stdio JSON-RPC client）；delta 契约 `{docs,deleted?,next_cursor?}`；没有 server 才写 adapter | 同上 §B（假 MCP server 全链） |
 | ACL 映射归中心 | readers `{provider,external_id}` 经 identity 映射 person，未映射 **fail-closed 丢弃计 dropped**；显式声明解析空=仅 admin（坏映射不得变 public） | 同上（负向） |
 | 增量同步 | `sync_cursor` 按源持久；删除=delta 报 deleted（ACL 连带清）；权限变更=源重发即重写 acl | 同上（二轮增量） |
 
@@ -85,7 +85,7 @@
 | issue 双向同步 | 带标 issue→建票打 `origin=github:owner/repo#N`（同 origin=归并不重复建票）；bot 自发事件吞（防回声闭环）；HMAC 验签；外部 close 只落未落地票（执行中内部为准，assignment+launch_worker 一并作废） | 同上 §B（活体 webhook） |
 | 幂等回写 | `stage.changed`→effects 队列 `once_key` 全表唯一（同一逻辑回写至多一行）；评论带 `cospi:stage:` 锚点；失败退避重试**复用原行**——重试不重复生效 | 同上 §B（500→重试→评论恰一条） |
 | 日对账 | `reconcile --settlement <file> --rate <pts/CNY>`：ledger=事实层 vs 网关结算层，逐 user diff；阈值内放行、超阈值 EXCEED+exit1（不静默改账） | 同上 §C |
-| ExtApi 受控扩展 | `effect/onEffect`（"effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket`+`submit.origin/public`（"submit"）——§32 登记清单扩五件 | `extensions.example.json` 两新条目 |
+| PluginApi 受控插件 | `effect/onEffect`（"effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket`+`submit.origin/public`（"submit"）——§32 登记清单扩五件 | `extensions.example.json` 两新条目 |
 
 > 边界：入站只吃 issues 事件（PR 事件按需加）；接公司网关的 prompt 前缀缓存对照是上线前运维动作（cache_read 命中率对照），不进代码；对账对象=公司网关非 magpie（裁定不变）。
 
@@ -136,7 +136,7 @@
 | 标准渠道面 | inbound/send/事件流归内核，展示归渠道；渠道=插件 | `webapp-channel-test.mjs` |
 | webapp 默认渠道 | 面板即渠道：同一条 `send()` 落回 tab SSE；禁用自动回退直连 | 同上 |
 | QQ 官方机器人 | 含任务报告主动推送恰好一次 | `qqbot-mock-test.mjs` |
-| 任意 webhook 渠道 | ext `http` 能力面：插件自有路由，webhook 型渠道可自建 | `ext-v2-test.mjs` |
+| 任意 webhook 渠道 | ext `http` 能力面：插件自有路由，webhook 型渠道可自建 | `plugin-v2-test.mjs` |
 
 ### Hooks（对齐 OpenClaw）
 
@@ -172,8 +172,8 @@
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
-| Extension Host v2 | 权限显式声明、依赖拓扑、崩溃隔离、原语 submit/cron/channel/http/exec/state/log | `ext-v2-test.mjs` |
-| deepwiki 链（可选扩展） | cron 拉托管仓库 → sha 门（无新 commit 不重生成）→ FTS 三元组检索 → Router 盘点直答 | `deepwiki-gate-test.mjs` |
+| Extension Host v2 | 权限显式声明、依赖拓扑、崩溃隔离、原语 submit/cron/channel/http/exec/state/log | `plugin-v2-test.mjs` |
+| deepwiki 链（可选插件） | cron 拉托管仓库 → sha 门（无新 commit 不重生成）→ FTS 三元组检索 → Router 盘点直答 | `deepwiki-gate-test.mjs` |
 | agent-git 会话归档 | 会话树增量导出 git commit 归档仓 | 装载面 + 活体 |
 | repofs 虚拟分支 | GitButler 同构 headless 集成面 | `repofs-test.mjs` |
 | 面板 | 任务流转/用量汇总/wiki 检索/SSE 实时事件/token 弹层/预算水位/成本趋势/阶段瀑布/审计包导出 | 浏览器实测 |

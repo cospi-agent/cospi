@@ -1,4 +1,4 @@
-import type { ExecProvider, ExecRunInput, ExecRunResult, ExtApi } from "@cospi/ext";
+import type { ExecProvider, ExecRunInput, ExecRunResult, PluginApi } from "@cospi/plugin";
 
 interface CfWorkerConfig {
   /** cf/runner (Code Mode) base url */
@@ -20,7 +20,7 @@ interface CfWorkerConfig {
  * mode:"async" 走 POST /tasks?async=1 → 202 {id,status:"running"},轮询 GET /tasks/:id
  * 直到终态(长任务不吊在 HTTP 连接上;任务状态本就持久在 D1,轮询零成本)。
  */
-export default async function setup(api: ExtApi, config: CfWorkerConfig): Promise<void> {
+export default async function setup(api: PluginApi, config: CfWorkerConfig): Promise<void> {
   const base = (config.base ?? "http://127.0.0.1:8787").replace(/\/+$/, "");
   const token = config.token ?? "cf-dev-token";
 
