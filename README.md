@@ -1,6 +1,6 @@
 # cospi
 
-[![ci](https://github.com/mizuka-wu/cospi/actions/workflows/ci.yml/badge.svg)](https://github.com/mizuka-wu/cospi/actions/workflows/ci.yml)
+[![ci](https://github.com/cospi-agent/cospi/actions/workflows/ci.yml/badge.svg)](https://github.com/cospi-agent/cospi/actions/workflows/ci.yml)
 
 个人数字员工 / super-agent 底座：**pi**（worker 执行内核）+ **Mastra**（Router 对话层）+ 自建 **ModelGW**（token 计量与路由），参考 DeepSeek Harness 的 Super-agent 双层架构（Router/Worker + 事件驱动 + Effects 持久副作用 + 看门狗）。
 
@@ -41,7 +41,7 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
 - `cf/runner`：Cloudflare runner（L2 轻量算力，选配）——模型写的 JS 进一次性 Dynamic Worker 沙箱（零网络），`caps.fetchAllowed/store` RPC 回 loader 执行（host 清单 + R2 制品），D1 任务状态；`cospi cf` 直连
 
-文档站：[mizuka-wu.github.io/cospi](https://mizuka-wu.github.io/cospi/)（能力矩阵 + 快速接入）· 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
+文档站：[cospi-agent.github.io/cospi](https://cospi-agent.github.io/cospi/)（能力矩阵 + 快速接入）· 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
 
 ## 快速开始
 
@@ -125,7 +125,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 验收判据：doctor 无缺项；工单走到 ready；usage 出现台账行；面板 http://127.0.0.1:3470 可开。
 ```
 
-> 开发者/贡献者：`git clone https://github.com/mizuka-wu/cospi && pnpm install`，`node packages/cli/src/main.ts` 即同等命令。
+> 开发者/贡献者：`git clone https://github.com/cospi-agent/cospi && pnpm install`，`node packages/cli/src/main.ts` 即同等命令。
 
 ## License
 

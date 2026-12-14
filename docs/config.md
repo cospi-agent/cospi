@@ -1,6 +1,6 @@
 # 配置手册
 
-全部配置住在 **state 目录**（默认 `.cospi/`，`COSPI_HOME` 可换）。本文逐份讲字段；样例文件在 [docs/*.example.json](https://github.com/mizuka-wu/cospi/tree/main/docs)。改配置的生效方式各不相同，逐条标注。
+全部配置住在 **state 目录**（默认 `.cospi/`，`COSPI_HOME` 可换）。本文逐份讲字段；样例文件在 [docs/*.example.json](https://github.com/cospi-agent/cospi/tree/main/docs)。改配置的生效方式各不相同，逐条标注。
 
 ## gw.json —— 模型网关（必需）
 

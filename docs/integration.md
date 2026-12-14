@@ -2,7 +2,7 @@
 
 面向"我要接入跑一遍、发现问题反馈修复"的测试者。每个接入点四件事：**怎么接 → 怎么验 → 预期输出 → 出问题查哪**。先跑完 [快速上手](./quickstart) 再看本文。
 
-反馈修复：问题直接开 GitHub issue（仓库 [mizuka-wu/cospi](https://github.com/mizuka-wu/cospi)），带三样东西最快定位——`cospi doctor` 输出、复现命令、`cospi show <ticket>` 的时间线（脱敏后）。
+反馈修复：问题直接开 GitHub issue（仓库 [cospi-agent/cospi](https://github.com/cospi-agent/cospi)），带三样东西最快定位——`cospi doctor` 输出、复现命令、`cospi show <ticket>` 的时间线（脱敏后）。
 
 ## 0. 测试前自检
 
@@ -24,7 +24,7 @@ cospi doctor
 
 ## 2. magpie / 任意 MCP 客户端
 
-**接**：把 [docs/mcp.example.json](https://github.com/mizuka-wu/cospi/blob/main/docs/mcp.example.json) 贴进 magpie Library→MCP（或任何 `mcpServers` 配置），env 填 `COSPI_TOKEN`（若开了鉴权）+ `COSPI_MCP_USER=<你>`。
+**接**：把 [docs/mcp.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/mcp.example.json) 贴进 magpie Library→MCP（或任何 `mcpServers` 配置），env 填 `COSPI_TOKEN`（若开了鉴权）+ `COSPI_MCP_USER=<你>`。
 
 **验**：调 `wiki_search {"query":"架构"}`、`submit_task {"text":"..."}`、`task_status`、`usage_query` 四工具。
 
@@ -34,7 +34,7 @@ cospi doctor
 
 ## 3. 知识源（飞书/Notion，MCP 复用）
 
-**接**：`extensions.json` 启用 `knowledge-sync`，配置 source：`{"name":"feishu","command":"npx","args":["-y","<你的 MCP server>","--stdio"],"tool":"sync"}`（详见 [docs/extensions.example.json](https://github.com/mizuka-wu/cospi/blob/main/docs/extensions.example.json)）。delta 契约：server 的 `sync` 工具返回 `{docs:[{id,title,body,updated_at,public|persons|readers}], deleted?, next_cursor?}`。
+**接**：`extensions.json` 启用 `knowledge-sync`，配置 source：`{"name":"feishu","command":"npx","args":["-y","<你的 MCP server>","--stdio"],"tool":"sync"}`（详见 [docs/extensions.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/extensions.example.json)）。delta 契约：server 的 `sync` 工具返回 `{docs:[{id,title,body,updated_at,public|persons|readers}], deleted?, next_cursor?}`。
 
 **验**：`cospi start` 后等一轮同步（或重启 daemon 立即追平），`cospi wiki "关键词" --source feishu`。
 

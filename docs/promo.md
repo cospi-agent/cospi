@@ -34,11 +34,11 @@ cospi 的一页自我介绍——文字版在 [快速上手](./quickstart)，下
 > · shadcn 任务看板、S3 形资产面；OpenClaw hooks 目录原样拷入即用
 >
 > 部署只要把 README 里的 Prompt 丢给任意 agent。
-> github.com/mizuka-wu/cospi
+> github.com/cospi-agent/cospi
 
 ## 接下来
 
 - 跑通它：[快速上手（5 分钟）](./quickstart)
 - 接入测试：[接入测试指南](./integration)
 - 自己写插件：[插件开发指南](./plugin-dev)
-- 部署 Prompt：[README](https://github.com/mizuka-wu/cospi#部署-prompt复制给任意-agent-即可部署)
+- 部署 Prompt：[README](https://github.com/cospi-agent/cospi#部署-prompt复制给任意-agent-即可部署)

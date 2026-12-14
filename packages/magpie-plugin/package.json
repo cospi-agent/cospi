@@ -13,12 +13,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mizuka-wu/cospi.git",
+    "url": "git+https://github.com/cospi-agent/cospi.git",
     "directory": "packages/magpie-plugin"
   },
-  "homepage": "https://github.com/mizuka-wu/cospi/tree/main/packages/magpie-plugin#readme",
+  "homepage": "https://github.com/cospi-agent/cospi/tree/main/packages/magpie-plugin#readme",
   "bugs": {
-    "url": "https://github.com/mizuka-wu/cospi/issues"
+    "url": "https://github.com/cospi-agent/cospi/issues"
   },
   "keywords": [
     "cospi",

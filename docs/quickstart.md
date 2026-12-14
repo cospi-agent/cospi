@@ -5,7 +5,7 @@
 ## 1. 安装与配置（2 分钟）
 
 ```bash
-git clone https://github.com/mizuka-wu/cospi && cd cospi
+git clone https://github.com/cospi-agent/cospi && cd cospi
 corepack enable && pnpm install
 
 mkdir -p .cospi

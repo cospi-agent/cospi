@@ -28,12 +28,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mizuka-wu/cospi.git",
+    "url": "git+https://github.com/cospi-agent/cospi.git",
     "directory": "packages/cli"
   },
-  "homepage": "https://mizuka-wu.github.io/cospi/",
+  "homepage": "https://cospi-agent.github.io/cospi/",
   "bugs": {
-    "url": "https://github.com/mizuka-wu/cospi/issues"
+    "url": "https://github.com/cospi-agent/cospi/issues"
   },
   "license": "MIT"
 }

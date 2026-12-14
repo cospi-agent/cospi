@@ -165,4 +165,4 @@ cospi plugin remove greeter                                # 卸载（登记+文
 - **sha256 建议带上**：不匹配=拒绝安装（fail-closed）；不带则安装时提示"未做完整性校验"。
 - 信任模型：插件=受信代码（宿主进程内无沙箱）；市场解决**分发**，`permissions` 是授予清单（装载时硬闸执法）。装前用 `inspect` 看清楚。
 
-样例：[docs/marketplace.example.json](https://github.com/mizuka-wu/cospi/blob/main/docs/marketplace.example.json)。
+样例：[docs/marketplace.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/marketplace.example.json)。

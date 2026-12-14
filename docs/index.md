@@ -2,7 +2,7 @@
 
 **省 token 的"数字员工"**：个人/小团队的多用户 agent 助手。Router/Worker 双层架构（DeepSeek Harness super-agent 同构），计量与审计**全自建**（用户 × 渠道 × 用途 × 模型分类 × 传输），能力全部走 extension 协议拼装——内核里没有一件专属代码。
 
-- 代码：[github.com/mizuka-wu/cospi](https://github.com/mizuka-wu/cospi)（Node ≥ 23.6，pnpm，TypeScript 零构建直跑）
+- 代码：[github.com/cospi-agent/cospi](https://github.com/cospi-agent/cospi)（Node ≥ 23.6，pnpm，TypeScript 零构建直跑）
 - **上手**：[快速上手（5 分钟）](quickstart.md) · **接入**：[接入测试指南（8 个接入点）](integration.md) · **运维**：[数据迁移与更新](upgrade.md)
 - **参考**：[CLI 参考](cli.md) · [配置手册](config.md) · 原理：[完整设计](DESIGN.md) · 选型：[调研报告](RESEARCH.md)
 
@@ -62,6 +62,6 @@ Worker   pi agent 会话 × L0 宿主 / L1 quicksand VM      Cloudflare Worker(C
 
 ## 进度
 
-全部能力域落地（核心环/对话/渠道/插件/算力/检索/计量/身份隔离/排障/开发/进化），测试 24 组真链全绿（CI）。明细见 [README 功能清单](https://github.com/mizuka-wu/cospi#功能清单)。
+全部能力域落地（核心环/对话/渠道/插件/算力/检索/计量/身份隔离/排障/开发/进化），测试 24 组真链全绿（CI）。明细见 [README 功能清单](https://github.com/cospi-agent/cospi#功能清单)。
 
 **测试者入口**：[接入测试指南](integration.md) 逐点验证 → 发现问题按指南末尾模板开 issue。升级/换机先看 [数据迁移与更新](upgrade.md)（`cospi backup` 一条命令）。
