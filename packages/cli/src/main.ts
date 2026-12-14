@@ -6,7 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, HooksRunner, PathGuard, finalizeTicket, buildManifest, readManifest, ensureRuntime, writeAtomic, assetVersion, MANIFEST_NAME, TOP_LEVEL_WHITELIST, schema, sql, and, inArray, isNotNull, like, type HooksConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, HooksRunner, PathGuard, WorkspaceStore, finalizeTicket, buildManifest, readManifest, ensureRuntime, writeAtomic, assetVersion, MANIFEST_NAME, TOP_LEVEL_WHITELIST, schema, sql, and, inArray, isNotNull, like, type HooksConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor, materializeAgentDir } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
@@ -907,7 +907,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
   }
   const hits = body.hits ?? [];
   if (hits.length === 0) {
-    console.log("(无命中——wiki 目录为空或关键词不匹配;用 extensions/deepwiki 插件生成)");
+    console.log("(无命中——wiki 目录为空或关键词不匹配;生成侧 deepwiki 为可选扩展,不随包:源 extensions/deepwiki.ts,extensions.json 启用或 cospi plugin install 装)");
     return;
   }
   for (const h of hits) {
@@ -1438,6 +1438,71 @@ function daemonAlive(): number | null {
   }
 }
 
+/** issue#12 工作区 CLI 面:curate 提审 → review 批准/拒绝;pending 列队。直连 state 库(WAL 多进程安全)。 */
+function workspaceStore(): { store: WorkspaceStore; close: () => void } {
+  const engine = new Engine(stateDir);
+  const store = new WorkspaceStore(engine.db, {
+    wiki: engine.wiki,
+    guard: new PathGuard({ home: stateDir }),
+    commitAssets: (m) => {
+      try {
+        execFileSync("git", ["add", "-A"], { cwd: stateDir });
+        execFileSync("git", ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-q", "-m", m], { cwd: stateDir });
+      } catch {
+        console.log("  (git commit 未完成,内容已落盘)");
+      }
+    },
+  });
+  return { store, close: () => engine.db.$client.close() };
+}
+
+function cmdCurate(args: string[], flags: Record<string, string>): void {
+  if (args[0] === "list" || args[0] === "pending") return cmdPending();
+  const kind = flags.kind === "knowledge" ? "knowledge" : "memory";
+  const path = flags.path ?? "";
+  const content = flags.content ?? (flags.file ? readFileSync(flags.file, "utf8") : "");
+  if (!path || !content) {
+    console.log("usage: cospi curate --kind memory|knowledge --path <逻辑路径> (--file <内容文件> | --content <内容>) [--person <id>] | list");
+    process.exitCode = 1;
+    return;
+  }
+  const { store, close } = workspaceStore();
+  try {
+    const id = store.curate(flags.person, { kind, path, content, summary: flags.summary, tags: flags.tags });
+    console.log(`curate → pending ${id}(${kind} ${path});审批:cospi review ${id} approve|reject`);
+  } finally {
+    close();
+  }
+}
+
+function cmdReview(args: string[], flags: Record<string, string>): void {
+  const [id, decision] = args;
+  if (!id || (decision !== "approve" && decision !== "reject")) {
+    console.log("usage: cospi review <pendingId> approve|reject [--by <谁>]");
+    process.exitCode = 1;
+    return;
+  }
+  const { store, close } = workspaceStore();
+  try {
+    const ok = store.review(id, decision, flags.by ?? "admin");
+    console.log(ok ? `review ${id}: ${decision === "approve" ? "批准,已落地" : "拒绝,不落地"}` : `review ${id}: 不在 pending`);
+    if (!ok) process.exitCode = 1;
+  } finally {
+    close();
+  }
+}
+
+function cmdPending(): void {
+  const { store, close } = workspaceStore();
+  try {
+    const rows = store.pending();
+    if (!rows.length) return void console.log("pending: 空");
+    for (const r of rows) console.log(`  ${r.id}  ${r.kind.padEnd(9)} ${r.person_id}  ${r.path}  (${r.created_ts})`);
+  } finally {
+    close();
+  }
+}
+
 /** hooks 体检(issue#11):悬空订阅清单——订阅了但从不触发的事件(拼写错 / 已退役名)。 */
 function cmdHooks(args: string[]): void {
   const hooks = new HooksRunner({ dirs: [join(stateDir, "hooks")], config: {} });
@@ -1687,6 +1752,15 @@ switch (cmd) {
   case "service":
     cmdService(positional, flags);
     break;
+  case "curate":
+    cmdCurate(positional, flags);
+    break;
+  case "review":
+    cmdReview(positional, flags);
+    break;
+  case "pending":
+    cmdPending();
+    break;
   case "hooks":
     cmdHooks(positional);
     break;
@@ -1703,7 +1777,7 @@ switch (cmd) {
     await cmdPlugin(positional, flags);
     break;
   default:
-    console.log("usage: cospi init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|hooks doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
+    console.log("usage: cospi init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
 

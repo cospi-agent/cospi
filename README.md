@@ -33,7 +33,7 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/modelgw`：OpenAI 兼容网关，内部走 **Vercel AI SDK**（`ai` + `@ai-sdk/openai-compatible` / `@ai-sdk/anthropic`）。alias→provider 注册表，wire↔SDK 双向转换（含 tools/tool_calls/流式 usage），计量唯一收口。上游是谁无所谓——magpie 只是众多 provider 之一
 - `packages/kernel`：pi 子进程池（slot 并发、超时、归因注入、agentdir 物化）+ **L1 沙箱执行**：`--sandbox` 任务在 [microsoft/quicksand](https://github.com/microsoft/quicksand) 硬件隔离 VM 里跑 pi（HVF 加速，热启动 ~0.3s；deny_all 网络仅端口转发到自家网关；工单目录 9p 挂载——session/产物直接落宿主，resume/归档/计量与宿主 worker 完全同构）
 - `packages/router`：Router 对话层（**Mastra Agent** + tools 分派 Engine；会话历史存 `router_message` 表；`@mastra/core` posthog 遥测默认关闭）
-- `packages/ext`：extension 装载体系（`extensions.json` 注册表 + 运行时动态装载；插件只拿窄接口 `ExtApi`——`submit` 派单/`every` 崩溃安全 cron/`channel` 渠道注册/`exec` worker 算力注册/`http` 自有路由(`/v1/ext/<插件>/…`，webhook 型渠道的入站面)/`onStop` 关停钩子/`log`；**v2 声明面**：`permissions` 能力白名单硬闸（未声明即抛，缺省=v1 三件套兼容）、`requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）、依赖缺失/成环只失败受影响子树；内置插件（含渠道）：`extensions/deepwiki.ts`（cron+git：定期 clone/pull → worker 生成中文 wiki）、`extensions/archive.ts`（agent-git 会话归档：ticket/Router 对话/域事件/用量/pi 会话树按游标增量导出，git commit 成审计历史，可配 remote 推送）、`extensions/console.ts`/`feishu.ts`/`qqbot.ts`（渠道插件，见下）、`extensions/webapp.ts`（默认 webapp 渠道，见下）、`extensions/cfworker.ts`（worker 型算力，见下））
+- `packages/ext`：extension 装载体系（`extensions.json` 注册表 + 运行时动态装载；插件只拿窄接口 `ExtApi`——`submit` 派单/`every` 崩溃安全 cron/`channel` 渠道注册/`exec` worker 算力注册/`http` 自有路由(`/v1/ext/<插件>/…`，webhook 型渠道的入站面)/`onStop` 关停钩子/`log`；**v2 声明面**：`permissions` 能力白名单硬闸（未声明即抛，缺省=v1 三件套兼容）、`requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）、依赖缺失/成环只失败受影响子树；内置插件（含渠道）：`extensions/archive.ts`（agent-git 会话归档：ticket/Router 对话/域事件/用量/pi 会话树按游标增量导出，git commit 成审计历史，可配 remote 推送）、`extensions/console.ts`/`feishu.ts`/`qqbot.ts`（渠道插件，见下）、`extensions/webapp.ts`（默认 webapp 渠道，见下）、`extensions/cfworker.ts`（worker 型算力，见下））
 - `packages/channel`：IM 渠道内核 = 纯总线（适配器注册表 + 回推路由；渠道即插件——console/飞书/QQ 机器人等协议全在 `extensions/*.ts` 经 `api.channel` 注册；ticket 渠道形如 `<adapter>:<target>`，完成报告经 `im_notify` 恰好一次回推原会话）
 - `packages/cli`：`cospi start|stop|submit [--sandbox|--repo|--exec external]|chat|ls|show|usage|wiki`
 - `packages/mcp`：MCP 门面（stdio）——瘦面四工具 `submit_task`/`task_status`/`wiki_search`/`usage_query`，全部转发 daemon HTTP；其余能力走 CLI（工具面瘦身，省每轮 schema token）
@@ -78,7 +78,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] MCP 门面：stdio 四工具（submit_task/task_status/wiki_search/usage_query），magpie 等任意 MCP 客户端直配
 
 **检索与知识**
-- [x] wiki 检索：deepwiki 产物 FTS5（中文子串可查）+ Router 盘点注入（零 token 直答）
+- [x] wiki 检索：wiki/ 产物 FTS5（生成侧 deepwiki 为可选扩展（不随包））（中文子串可查）+ Router 盘点注入（零 token 直答）
 - [x] 外部知识源：飞书/Notion 等经 MCP 复用接入，同一索引（source+acl 两维）、增量游标、权限变更感知、检索统一 `wiki_search(query, source?)`
 - [x] 多 agent 代码协调：托管仓库 worktree（`cospi/<ticket>` 分支）、git stack / GitButler 集成
 

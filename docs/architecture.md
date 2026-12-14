@@ -82,7 +82,7 @@
   <rect x="54"  y="522" width="130" height="36" class="box"/><text x="66"  y="544" class="s">qqbot</text>
   <rect x="196" y="522" width="130" height="36" class="box"/><text x="208" y="544" class="s">feishu</text>
   <rect x="338" y="522" width="130" height="36" class="box"/><text x="350" y="544" class="s">webapp 渠道</text>
-  <rect x="480" y="522" width="130" height="36" class="box"/><text x="492" y="544" class="s">deepwiki（cron×git×生成）</text>
+  <rect x="480" y="522" width="130" height="36" class="box"/><text x="492" y="544" class="s">deepwiki 扩展（可选；cron×git×生成）</text>
   <rect x="622" y="522" width="130" height="36" class="box"/><text x="634" y="544" class="s">archive（agent-git）</text>
   <rect x="764" y="522" width="130" height="36" class="box"/><text x="776" y="544" class="s">cfworker（L2 provider）</text>
   <rect x="906" y="522" width="150" height="36" class="box"/><text x="918" y="544" class="s">console · 自定义…</text> 
@@ -115,7 +115,7 @@
 | L0/L1/L2 三档算力 | `packages/kernel`（qemu+9p）、`cf/runner`、`extensions/cfworker.ts` | `cf-runner-test.mjs`、L1 压测（DESIGN §25） |
 | ModelGW + ledger | `packages/modelgw` | `auth-test.mjs` + 核心环断言 |
 | Extension Host v2 | `packages/ext` | `ext-v2-test.mjs`（含权限闸/依赖环/异步 exec） |
-| deepwiki 链 | `extensions/deepwiki.ts` + `packages/kernel` wiki 检索 | `deepwiki-gate-test.mjs` |
+| deepwiki 链 | `extensions/deepwiki.ts`（可选扩展，不随包） + `packages/kernel` wiki 检索 | `deepwiki-gate-test.mjs` |
 | agent-git 归档 | `extensions/archive.ts` | `ext-v2-test.mjs` 装载面 |
 | repofs 虚拟分支 | `packages/repofs` | `repofs-test.mjs` |
 | MCP 门面 | `packages/mcp` | `mcp-smoke-test.mjs` |
