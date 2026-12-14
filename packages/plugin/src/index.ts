@@ -20,7 +20,7 @@ import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册
  *   the remote_exec tool. The kernel keeps a registry and nothing else — the capability
  *   itself is pure plugin code (DESIGN §23 ruling: CF is a plugin, not a kernel tier).
  * - `http`: webhook-style surface. A plugin mounts GET/POST handlers under
- *   `/v1/ext/<plugin>/<path>` on the daemon port — the inbound lane HTTP-callback
+ *   `/v1/plugin/<plugin>/<path>` on the daemon port — the inbound lane HTTP-callback
  *   channels need (webapp control page, Telegram webhook, …).
  */
 
@@ -75,7 +75,7 @@ export type PluginHttpHandler = (req: IncomingMessage, res: ServerResponse, url:
 
 /**
  * Exact-match route table mounted into the daemon admin chain before the panel router
- * falls through. Paths are namespaced per plugin by api.http (`/v1/ext/<name>/<path>`).
+ * falls through. Paths are namespaced per plugin by api.http (`/v1/plugin/<name>/<path>`).
  */
 export class PluginHttpRegistry {
   private readonly routes = new Map<string, PluginHttpHandler>();
@@ -176,7 +176,7 @@ export interface PluginApi {
   /** permission "exec". Register a worker-type remote-compute provider (consumed as Router remote_exec). */
   exec(provider: ExecProvider): void;
   /**
-   * permission "http". Mount a handler at `/v1/ext/<this-plugin>/<def.path>` on the daemon
+   * permission "http". Mount a handler at `/v1/plugin/<this-plugin>/<def.path>` on the daemon
    * port. Return true once the response is (or will be) written — SSE handlers keep `res`
    * open and still return true immediately.
    */
@@ -459,7 +459,7 @@ export class PluginHost {
       http(def) {
         if (!granted.has("http")) deny("http");
         if (!host.http) throw new Error(`ext ${name}: http registry unavailable (daemon bug)`);
-        const path = `/v1/ext/${name}/${def.path.replace(/^\/+/, "")}`;
+        const path = `/v1/plugin/${name}/${def.path.replace(/^\/+/, "")}`;
         host.http.register(def.method, path, def.handler);
         console.log(`ext ${name}: http ${def.method} ${path} mounted`);
       },

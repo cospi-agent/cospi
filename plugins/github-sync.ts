@@ -6,7 +6,7 @@ import type { PluginApi } from "@cospi/plugin";
 /**
  * GitHub issue 双向同步(§43 / 设计单 04)。
  *
- * 入站(webhook → /v1/ext/github-sync/webhook):
+ * 入站(webhook → /v1/plugin/github-sync/webhook):
  *   - 派单:带 dispatch_label(默认 `cospi`)的 issue opened/reopened/labeled → 建票,
  *     origin=`github:<owner>/<repo>#<n>`;同 origin 已有票=归并(第二来源不再建票)。
  *   - 防回声:actor/sender=bot_login 的事件直接吞(我们自己的回写触发的 webhook 不派单);

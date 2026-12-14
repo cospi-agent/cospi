@@ -66,15 +66,15 @@ export class WikiIndex {
     this.dir = wikiDir;
     if (!opts.readOnly) {
       db.$client.exec(`
-        CREATE TABLE IF NOT EXISTS wiki_meta(repo TEXT, path TEXT, title TEXT, size INTEGER, mtime REAL, source TEXT NOT NULL DEFAULT 'deepwiki', PRIMARY KEY(repo,path));
+        CREATE TABLE IF NOT EXISTS wiki_meta(repo TEXT, path TEXT, title TEXT, size INTEGER, mtime REAL, source TEXT NOT NULL DEFAULT 'local', PRIMARY KEY(repo,path));
         CREATE VIRTUAL TABLE IF NOT EXISTS wiki_doc USING fts5(repo UNINDEXED, path UNINDEXED, title, body, tokenize='trigram');
-        -- M15 检索期隔离(§33.5):一份索引 + ACL 维度。无行=public(deepwiki 存量零变化)。
+        -- M15 检索期隔离(§33.5):一份索引 + ACL 维度。无行=public(本地文件行存量零变化)。
         CREATE TABLE IF NOT EXISTS wiki_acl (
-          repo TEXT, path TEXT, acl TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'deepwiki',
+          repo TEXT, path TEXT, acl TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'local',
           PRIMARY KEY (repo, path)
         );
       `); // ⚠ 不可移植点:FTS5 虚表 + 建表 DDL
-      // M18 外部源(§45):meta.source 区分文件行(deepwiki,参与磁盘清扫)与外部行(不参与);
+      // M18 外部源(§45):meta.source 区分文件行(local,参与磁盘清扫)与外部行(不参与);
       // sync_cursor=各源增量游标,重启不丢。
       db.$client.exec("CREATE TABLE IF NOT EXISTS sync_cursor(source TEXT PRIMARY KEY, cursor TEXT NOT NULL, ts TEXT NOT NULL)"); // ⚠ 不可移植点:建表 DDL
     }
@@ -113,13 +113,13 @@ export class WikiIndex {
           const title = firstTitle(body, rel.replace(/\.md$/, ""));
           this.db.$client.prepare("DELETE FROM wiki_doc WHERE repo=? AND path=?").run(repo.name, rel); // ⚠ 不可移植点:FTS5 行删除
           this.db.$client.prepare("INSERT INTO wiki_doc(repo,path,title,body) VALUES(?,?,?,?)").run(repo.name, rel, title, body); // ⚠ 不可移植点:FTS5 行插入
-          // 原 INSERT OR REPLACE 语义照旧:source 不在列里,冲突替换行的 source 复位默认 'deepwiki'。
+          // 原 INSERT OR REPLACE 语义照旧:source 不在列里,冲突替换行的 source 复位默认 'local'。
           this.db
             .insert(schema.wikiMeta)
             .values({ repo: repo.name, path: rel, title, size: st.size, mtime: st.mtimeMs })
             .onConflictDoUpdate({
               target: [schema.wikiMeta.repo, schema.wikiMeta.path],
-              set: { title, size: st.size, mtime: st.mtimeMs, source: "deepwiki" },
+              set: { title, size: st.size, mtime: st.mtimeMs, source: "local" },
             })
             .run();
         }
@@ -128,7 +128,7 @@ export class WikiIndex {
     const stale = this.db
       .select({ repo: schema.wikiMeta.repo, path: schema.wikiMeta.path })
       .from(schema.wikiMeta)
-      .where(eq(schema.wikiMeta.source, "deepwiki"))
+      .where(eq(schema.wikiMeta.source, "local"))
       .all();
     for (const r of stale) {
       if (!seen.has(`${r.repo}\u0000${r.path}`)) {
@@ -140,7 +140,7 @@ export class WikiIndex {
   }
 
   /** 页级 ACL(§33.5):"public" 或 person id JSON 数组;无行=public。写入即校验,库里不会有脏 JSON。 */
-  setAcl(repo: string, path: string, acl: string[] | "public", source = "deepwiki"): void {
+  setAcl(repo: string, path: string, acl: string[] | "public", source = "local"): void {
     const val = acl === "public" ? "public" : JSON.stringify(acl.map(String));
     this.db
       .insert(schema.wikiAcl)
@@ -224,7 +224,7 @@ export class WikiIndex {
     const acl = this.aclMap(); // source 标注需全量(all 模式也要);可见性才按 filter 门控
     const visible = (repo: string, path: string): boolean =>
       !filter || WikiIndex.visible(acl.get(`${repo}Ā${path}`), opts.person);
-    const sourceOf = (repo: string, path: string): string => acl.get(`${repo}Ā${path}`)?.source ?? "deepwiki";
+    const sourceOf = (repo: string, path: string): string => acl.get(`${repo}Ā${path}`)?.source ?? "local";
 
     if (tokens.every((t) => t.length >= TRIGRAM_MIN)) {
       const match = tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" AND ");

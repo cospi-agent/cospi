@@ -96,14 +96,14 @@ function frameReader(res) {
 
 // ① hello
 const ac = new AbortController();
-const sseRes = await fetch(`${base}/v1/ext/webapp/events?session=tab1`, { signal: ac.signal });
+const sseRes = await fetch(`${base}/v1/plugin/webapp/events?session=tab1`, { signal: ac.signal });
 assert(sseRes.status === 200 && String(sseRes.headers.get("content-type")).includes("text/event-stream"), "SSE 流建立");
 const next = frameReader(sseRes);
 const hello = await next("hello");
 assert(hello.target === "tab1", "hello 携带 target");
 
 // ② inbound → 渠道 ingest → fake chat → send 回同一条 SSE
-const ack = await fetch(`${base}/v1/ext/webapp/inbound`, {
+const ack = await fetch(`${base}/v1/plugin/webapp/inbound`, {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ session: "tab1", text: "hi" }),
@@ -132,11 +132,11 @@ try {
 assert(!leaked, "im_notify 恰好一次——报告未重复推送");
 
 // ④ 入站校验
-const bad1 = await fetch(`${base}/v1/ext/webapp/inbound`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: "tab1" }) });
+const bad1 = await fetch(`${base}/v1/plugin/webapp/inbound`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: "tab1" }) });
 assert(bad1.status === 400, "缺 text → 400");
-const bad2 = await fetch(`${base}/v1/ext/webapp/inbound`, { method: "POST", headers: { "content-type": "application/json" }, body: "{oops" });
+const bad2 = await fetch(`${base}/v1/plugin/webapp/inbound`, { method: "POST", headers: { "content-type": "application/json" }, body: "{oops" });
 assert(bad2.status === 400, "坏 JSON → 400");
-const bad3 = await fetch(`${base}/v1/ext/webapp/events?session=${encodeURIComponent("../etc")}`);
+const bad3 = await fetch(`${base}/v1/plugin/webapp/events?session=${encodeURIComponent("../etc")}`);
 assert(bad3.status === 400, "坏 session → 400");
 
 // ⑤ 未声明 http 权限:路由整体不装载(插件装载失败,注册表空 → 404)
@@ -145,9 +145,9 @@ const reg2 = new PluginHttpRegistry();
 const host2 = PluginHost.fromConfig({ stateDir: stateNoHttp, engine, channels, http: reg2 });
 await host2.start();
 // handle 只读 req.method + url.pathname,直接最窄对象探测空注册表
-const denied = await reg2.handle({ method: "GET" }, null, new URL("http://x/v1/ext/webapp/events?session=t"));
+const denied = await reg2.handle({ method: "GET" }, null, new URL("http://x/v1/plugin/webapp/events?session=t"));
 assert(denied === false, "权限不足 → 插件装载失败 → 路由不存在");
-const miss = await httpReg.handle({ method: "GET" }, null, new URL("http://x/v1/ext/webapp/nope"));
+const miss = await httpReg.handle({ method: "GET" }, null, new URL("http://x/v1/plugin/webapp/nope"));
 assert(miss === false, "未知路径返回 false 交还外层链");
 
 ac.abort();

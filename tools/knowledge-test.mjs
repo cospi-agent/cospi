@@ -50,7 +50,7 @@ eA.wiki.upsertPage({ repo: "feishu", path: "doc1", title: "外部文档", body: 
 eA.wiki.sync();
 eA.wiki.sync(); // 两次清扫:外部行必须存活
 ok(eA.wiki.search("zeta", {}).length === 1, "外部行入同一索引且磁盘清扫不误删");
-ok(eA.wiki.search("zeta", { source: "deepwiki" }).length === 0 && eA.wiki.search("zeta", { source: "feishu" }).length === 1, "source 过滤(不按源分裂工具面)");
+ok(eA.wiki.search("zeta", { source: "local" }).length === 0 && eA.wiki.search("zeta", { source: "feishu" }).length === 1, "source 过滤(不按源分裂工具面)");
 const pg = eA.wiki.page("feishu", "doc1");
 ok(pg?.content.includes("zeta 外部正文") && pg?.title === "外部文档", "page() 外部行走 wiki_doc 回退");
 ok(eA.wiki.tree({ all: true })[0].pages[0].source === "feishu", "tree 带 source 标注");
@@ -104,7 +104,7 @@ ok(s({ all: true }).length === 3, "同步 3 篇入库");
 ok(s({ all: true }).every((h) => h.source === "feishu"), "hit 带 source 标注");
 ok(s({ person: "alice" }).map((h) => h.path).sort().join() === "doc1,doc2", "alice=映射读者:见自己的+public");
 ok(s({ person: "bob" }).map((h) => h.path).join() === "doc2", "bob=未映射:只见 public(负向核心)");
-ok(s({ person: "alice", source: "feishu" }).length === 2 && s({ person: "alice", source: "deepwiki" }).length === 0, "source 过滤与 acl 组合");
+ok(s({ person: "alice", source: "feishu" }).length === 2 && s({ person: "alice", source: "local" }).length === 0, "source 过滤与 acl 组合");
 ok(engine.wiki.syncCursor("feishu") === "c1", "首轮游标推进");
 // 权限变更=源重发该文档,每次同步重写 acl;删除=delta 报 deleted
 writeFileSync(

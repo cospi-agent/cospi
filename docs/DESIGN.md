@@ -3,9 +3,9 @@
 日期：2026-12-06 · 前置阅读：[RESEARCH.md](RESEARCH.md)
 本设计在调研结论（方案 C）基础上，纳入四项新增能力与两条用户裁定：
 
-- 新增：Cloudflare Workers 额外算力、microsoft/quicksand 本地 VM 沙箱、cron 定期拉取托管仓库并生成 deepwiki（供项目快速查找）、agent-git 会话版本管理 + GitButler 虚拟分支协调多 agent 代码。
+- 新增：Cloudflare Workers 额外算力、microsoft/quicksand 本地 VM 沙箱、cron 定期拉取托管仓库并生成 wiki-gen（供项目快速查找）、agent-git 会话版本管理 + GitButler 虚拟分支协调多 agent 代码。
 - **裁定 A：用量统计必须全自建**，不依赖 magpie 的 key/台账做归因——magpie 只作模型传输通道（其 usage API 至多作对账参考）。
-- **裁定 B：整体采用 DSH 式 extension 架构**——核心不感知具体渠道与业务；平台只提供 primitives（trigger、cron、git、sandbox、worker、计量、面板插槽），功能（如 deepwiki）是**用这些 primitives 拼出来的插件**。
+- **裁定 B：整体采用 DSH 式 extension 架构**——核心不感知具体渠道与业务；平台只提供 primitives（trigger、cron、git、sandbox、worker、计量、面板插槽），功能（如 wiki-gen）是**用这些 primitives 拼出来的插件**。
 - **裁定 C：产品主轴 = 省 token 的数字员工**——高频低智路径零成本（内置本地小模型）、端点级调度防侵蚀、工具面瘦身；控制面板可用浏览器内小模型（WebLLM）+ WebMCP 提供零 token 页面级 AI。见 §12。
 
 ## 0. 需求清单
@@ -17,9 +17,9 @@
 | R3 | 任务流转/耗时可视化面板 | §8 |
 | R4 | token 用量统计、模型分类、按人/渠道归因 | §3（自建 ModelGW） |
 | R5 | 任务审计（事件、回放、决策理由、预算） | §3.4 |
-| R6 | extension 拓展架构（DSH 同构，deepwiki=拼装插件） | §2 |
+| R6 | extension 拓展架构（DSH 同构，wiki-gen=拼装插件） | §2 |
 | R7 | 沙箱执行：本地 VM（quicksand）+ 远端算力（Cloudflare） | §4 |
-| R8 | cron 托管仓库 → 更新 → deepwiki 生成 → 项目快速查找 | §5 |
+| R8 | cron 托管仓库 → 更新 → wiki 生成 → 项目快速查找 | §5 |
 | R9 | 多 agent git 协调：GitButler 虚拟分支 | §6 |
 | R10 | 会话版本管理：agent-git 理念 | §7 |
 | R11 | 省 token 数字员工：内置小模型、端点调度、工具面瘦身、面板端 WebLLM/WebMCP | §12 |
@@ -32,7 +32,7 @@ flowchart TB
     MG["magpie MCP 入口"]
     IM["im-bridge / feishu / github<br/>（DSH dsh-* 同构）"]
     RS["repo-sync（cron+git）"]
-    WG["wiki-gen（deepwiki 插件）"]
+    WG["wiki-gen（wiki 生成插件）"]
     WD["watchdog"]
   end
   subgraph CORE["cospi daemon（Bun 常驻，launchd）"]
@@ -74,9 +74,9 @@ flowchart TB
 
 ### 1.1 设计原则
 
-1. **核心零业务**：Engine 不知道工单/GitHub/飞书/deepwiki；一切经 Trigger/Report/Effect 契约（DSH 原样）。
-2. **功能=拼装**：平台 primitive 只有七类——`trigger.register`、`schedule.cron/heartbeat`、`git.clone/pull/mirror`、`sandbox.exec`、`worker.dispatch`、`usage.emit`、`panel.tab/tool/mcp`。deepwiki 插件不含任何特权，用它写的 API 别的插件也能写。
-3. **计量自持**：系统内所有模型调用（pi 会话、插件 worker、deepwiki 生成器、甚至外部服务如 deepwiki-open）一律经 **ModelGW** 出口；ledger、tier、配额、预算全在本地。magpie 掉身份只影响传输可用性，不影响计量完整性。
+1. **核心零业务**：Engine 不知道工单/GitHub/飞书/wiki-gen；一切经 Trigger/Report/Effect 契约（DSH 原样）。
+2. **功能=拼装**：平台 primitive 只有七类——`trigger.register`、`schedule.cron/heartbeat`、`git.clone/pull/mirror`、`sandbox.exec`、`worker.dispatch`、`usage.emit`、`panel.tab/tool/mcp`。wiki 生成插件不含任何特权，用它写的 API 别的插件也能写。
+3. **计量自持**：系统内所有模型调用（pi 会话、插件 worker、wiki 生成器、甚至外部服务如 deepwiki-open）一律经 **ModelGW** 出口；ledger、tier、配额、预算全在本地。magpie 掉身份只影响传输可用性，不影响计量完整性。
 4. **单进程单写者**：Engine 唯一写 SQLite；插件走 effect/租约边界；崩溃重启幂等（DSH 恢复语义）。
 5. **执行环境三档**（L0/L1/L2）由 Ticket 的 Mandate 声明，Policy 仲裁，不可越档。
 
@@ -193,7 +193,7 @@ Worker 环境选择在 Assignment spec 里 `env: l0|l1|l2` + 资源声明（imag
 
 CF 侧成本/延迟注意：跨洋 RTT 使 L2 只适合批量/异步类操作；daemon 侧以"租约+轮询"对账，L2 任务默认只接 Report-ready 级回调。
 
-## 5. 托管仓库 + deepwiki 插件（R8，primitives 拼装的示范）
+## 5. 托管仓库 + wiki 生成插件（R8，primitives 拼装的示范）
 
 ### 5.1 repo-sync 插件（cron + git）
 
@@ -212,7 +212,7 @@ schedule.cron("17 3 * * *", async () => {
 
 凭据（deploy key/PAT）存内核 keystore，插件只拿镜像路径。托管仓库清单本身也是机器级配置（审计）。
 
-### 5.2 wiki-gen 插件（deepwiki 生成 = 拼出来的插件）
+### 5.2 wiki-gen 插件（wiki 生成 = 拼出来的插件）
 
 两种后端，默认前者（自持、计量原生、可增量）：
 
@@ -228,7 +228,7 @@ schedule.cron("17 3 * * *", async () => {
 
 - `search` 插件建 sqlite-vec 索引：wiki_pages（摘要+正文分块）+ repo 元数据 + README；embedding 走 ModelGW `aux` tier（或本地 ollama 直连，记 `transport=local`）。
 - 暴露面：①面板搜索页；②MCP 工具 `search_repos/find_project`（任何 Worker 会话可直接"我们哪个项目做过 X"）；③Router 评估消息时可引用（"这个需求在 projA 有现成模块"）。
-- 该插件链即 R6 的验收样例：**core 里不存在任何 deepwiki 专属代码**。
+- 该插件链即 R6 的验收样例：**core 里不存在任何 wiki-gen 专属代码**。
 
 ## 6. 多 agent 代码协调：GitButler 虚拟分支（R9）
 
@@ -279,9 +279,9 @@ schedule.cron("17 3 * * *", async () => {
 | R3 流转/耗时可视化 | ✅ 完整 | 自建面板（任务级+聚合）；run 级借 Studio | 面板前端工作量 |
 | R4 token 统计/模型分类/人渠道归因 | ✅ 完整（**全自建**，裁定 A） | ModelGW ledger+tier+配额；magpie 仅传输，对账可选 | 断言：凡不经 ModelGW 的调用 = 计量盲区（须收口） |
 | R5 审计 | ✅ 完整 | 域事件+ledger+vault 三层，可回放 | 存储保留策略要执行 |
-| R6 extension 架构 | ✅ 完整 | capability SDK+manifest+权限+sidecar；deepwiki=拼装样例 | 第三方不受信插件不在本期 |
+| R6 extension 架构 | ✅ 完整 | capability SDK+manifest+权限+sidecar；wiki-gen=拼装样例 | 第三方不受信插件不在本期 |
 | R7 沙箱 | ✅ 大部分 | L0 worktree / L1 quicksand VM / L2 CF | L1 并发受内存限；L2 需 CF 账号、跨洋延迟→只走异步 |
-| R8 仓库定时更新+deepwiki+快速查找 | ✅ 完整 | repo-sync+wiki-gen+search（sqlite-vec） | wiki 质量需抽检期 |
+| R8 仓库定时更新+wiki-gen+快速查找 | ✅ 完整 | repo-sync+wiki-gen+search（sqlite-vec） | wiki 质量需抽检期 |
 | R9 | 多 agent git 协调 | ✅ 完整 | worktree 并发 + `but` headless 虚拟分支集成堆叠（M0 已验 §13） | 残余：多 but 进程并发→daemon 串行 |
 | R10 | 会话版本管理 | ✅ 完整 | **agit 原生捕获 pi**（M0 已验）：turn commit/branch/fork/share；session-vault 作离线镜像可选 | 完整版本需 hub 登录（link-only 离线可用） |
 | R11 省 token 数字员工（裁定 C） | ✅ 设计齐（§12） | 本地小模型 tier+端点调度+工具面瘦身+缓存纪律+面板端 WebLLM | 本地模型质量下限；WebLLM 属 P2 |
@@ -299,7 +299,7 @@ schedule.cron("17 3 * * *", async () => {
 | M1 内核（1 周） | core 域表/状态机/Effects + kernel 会话池 + **ModelGW**（OpenAI 兼容+ledger+本地端点路由）+ CLI | 任务提交→report；token/耗时按 ticket 汇总 |
 | M2 插件与原语（1 周） | sdk capability + cron/passes + repo-sync + L0 + 两级过滤（eval 走本地小模型） | 300 消息压测 ignore/accept；repo.updated 可见 |
 | M3 面板与计量（1 周） | 4 Tab+SSE+Usage 物化视图+预算 soft/hard+成本小票 | 三问 10 秒；ledger vs provider 账单误差 <5% |
-| M4 deepwiki 链（1 周） | wiki-gen + search 索引 + search 面(HTTP/CLI/Router 工具) + wiki Tab | ✅ 2026-12-10（§19）："哪个项目做过 X"经 Router wiki_search 命中、零派单、零额外 token |
+| M4 wiki-gen 链（1 周） | wiki-gen + search 索引 + search 面(HTTP/CLI/Router 工具) + wiki Tab | ✅ 2026-12-10（§19）："哪个项目做过 X"经 Router wiki_search 命中、零派单、零额外 token |
 | M5 沙箱与协作（1-2 周） | quicksand sidecar+sandbox_exec；CF runner（选配）；GitButler 集成流；session-vault/agit-bridge | L1 断网可跑、checkpoint 回滚；stack 出 PR |
 | M6 常驻运维 | launchd、备份、保留策略、Watchdog、magpie 降级演练 | 杀进程重启零丢单 |
 | M7 省 token 深化 | ModelQueue 优先级/抢占（§12.2）、闲置 compaction、面板 WebLLM+WebMCP（P2） | 单任务均价环比降；交互延迟不被后台侵蚀 |
@@ -400,7 +400,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 15. M3b 渠道层（2026-12-10 落地）
 
-- **形态（渠道即插件,2026-12-10 改判）**：`packages/channel` 的 ChannelManager 退化为纯总线——`register/ingest/notify` + `im_notify` 幂等占位,零内置适配器、零 channels.json。协议实现(console/feishu/qqbot)全在 `plugins/*.ts`,经 `api.channel({name,send})` 注册拿回 `ingest({target,user,text})`,生命周期(连接/重连/断开)归插件自己(daemon 退出走 `api.onStop` 逆序钩子)。裁定依据:渠道=协议转换器,与 deepwiki 同属"primitives 拼装"的 DSH 插件哲学;展示是渠道的事,内核只要有标准收发面。入站仍走本进程 `POST /v1/chat`——渠道与 Router 之间只有一根 HTTP 内环。
+- **形态（渠道即插件,2026-12-10 改判）**：`packages/channel` 的 ChannelManager 退化为纯总线——`register/ingest/notify` + `im_notify` 幂等占位,零内置适配器、零 channels.json。协议实现(console/feishu/qqbot)全在 `plugins/*.ts`,经 `api.channel({name,send})` 注册拿回 `ingest({target,user,text})`,生命周期(连接/重连/断开)归插件自己(daemon 退出走 `api.onStop` 逆序钩子)。裁定依据:渠道=协议转换器,与 wiki-gen 同属"primitives 拼装"的 DSH 插件哲学;展示是渠道的事,内核只要有标准收发面。入站仍走本进程 `POST /v1/chat`——渠道与 Router 之间只有一根 HTTP 内环。
 - **归属即字符串**：ticket.channel 采用 `"<adapter>:<target>"`(如 `feishu:oc_xxx`)。零 schema 改动,审计粒度直达会话级:用量台账、panel 表、notify 路由都从这一个字段派生。Router 会话 id 同值(`feishu:oc_xxx`),多轮记忆天然按聊天窗口隔离。
 - **飞书选型**:WebSocket 长连接(`@larksuiteoapi/node-sdk` WSClient)——家庭/内网 daemon 无公网回调地址即可收事件;回复优先 `im.message.reply` 挂回原消息,无上下文时退化为 `im.message.create(chat_id)`。open_id→用户名映射表放渠道配置,审计用户名与 IM 账号解耦。
 - **回推恰好一次**:`deliver_report` effect 触发 `notify()` → `im_notify(ticket_id PRIMARY KEY)` INSERT OR IGNORE 先占位再发送;发送失败删占位,后续事件可重试。崩溃重放 report 时占位仍在,不会重复轰炸 IM。
@@ -411,7 +411,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 16. M3c extension 装载体系（2026-12-10 落地）
 
-- **哲学**（同 DSH）:系统能力=可组合积木,cron/git/派单都是内核原语,插件自己拼装——`plugins/deepwiki.ts` 没有任何"deepwiki 内核",它就是 `api.every` + `git clone` + `api.submit` 的 60 行组合。
+- **哲学**（同 DSH）:系统能力=可组合积木,cron/git/派单都是内核原语,插件自己拼装——`plugins/wiki-gen.ts` 没有任何"wiki-gen 内核",它就是 `api.every` + `git clone` + `api.submit` 的 60 行组合。
 - **装载**:`<stateDir>/plugins.json` 注册表 → daemon 启动逐个 `import()`(运行时选择路径,静态导入不可能),default export `setup(api,config)`。加载失败只 log,不拖垮 daemon。
 - **窄接口**:`PluginApi = { submit, every, channel, onStop, log, stateDir }`。插件拿不到引擎内部句柄——所有副作用都必须过 Engine 正门(台账/stage/审计天然全覆盖),这是"数字员工也要打卡"的强制点;`channel` 把渠道插件接到 ChannelManager 总线(结构类型 PluginChannelBus,ext 包不依赖 channel 包),`onStop` 注册 daemon 退出钩子(逆序执行)。
 - **崩溃安全 cron**:`plugin_cron(name PK, next_ts)` 每次触发后写下次时刻;重启读回,未到期不触发(不重复),逾期补跑一次。timer 超 24.8d 分链重挂。job 抛错记录后照常排下次,不热循环。
@@ -437,9 +437,9 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 19. M4 wiki 检索链（2026-12-10 落地）
 
-- **动机**：deepwiki 插件只会"生成"，产物没人查就是死档案。M4 补"查找"半边：`哪个项目做过 X` 这类问题应当**零 token 成本**回答，而不是动辄派 worker 重读仓库。
+- **动机**：wiki 生成插件只会"生成"，产物没人查就是死档案。M4 补"查找"半边：`哪个项目做过 X` 这类问题应当**零 token 成本**回答，而不是动辄派 worker 重读仓库。
 - **索引（core/WikiIndex）**：`wiki_meta(repo,path PK,title,size,mtime)` + FTS5 `wiki_doc(tokenize='trigram')`。三元组分词让**中文子串**可 MATCH；1-2 字短词自动切 LIKE 打分退路（title×3+body 封顶，语料百级文件代价可忽略）。增量按 mtime+size、**每次查询前 stat 扫描**——插件写完文件立刻可搜，无需 cron 也无需通知，索引即查即得。
-- **知识面**：一切经 `<stateDir>/wiki/` 目录约定——deepwiki 是第一个生产者，任何插件/人往里丢 .md 都自动进索引。目录=接口。
+- **知识面**：一切经 `<stateDir>/wiki/` 目录约定——wiki-gen 是第一个生产者，任何插件/人往里丢 .md 都自动进索引。目录=接口。
 - **三面消费**：HTTP `GET /v1/wiki/search|tree|page`（page 做仓库根收敛防 `../` 穿越）；CLI `cospi wiki <q> [--repo]` / `--page repo/path.md`；**Router 工具 `wiki_search`**——INSTRUCTIONS 明令"托管项目问题走 wiki_search，wiki 能答就不许 submit_task"。实测问"哪个项目做过登录限流"：模型先英文 AND 查空→自动换中文短词重试→命中 demo 并主动排除关键词撞车的 quicksand，`tickets=[]`。
 - **面板 Wiki Tab**：搜索框+命中列表（FTS `[]` 高亮）+点击阅读原页面；启动即显示已收录仓库与页数。
 - **取舍**：bm25 短文档占优（quicksand 一句"与登录限流无关"也会命中——正确行为，相关性≠重要性，交给 Router 判读）；search 索引常驻主库（同进程写、CLI 走 HTTP 只读，无多写者竞态）；MCP 门面工具（M6）届时直接复用 engine.wiki。
@@ -491,8 +491,8 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 24. webapp 默认渠道 + ext http 面（2026-12-11 落地）
 
-- **裁定**：控制页自己就是第一个"默认渠道"，且必须走标准渠道面（api.channel + ChannelManager），不开私有后门——入站 `POST /v1/ext/webapp/inbound {session,text}` → `ingest`（归属 `webuser`×`web:<tab>`，工单渠道 `web:<tab>`）；出站对话回复与 `im_notify` 任务报告同走 `send()` → 该 session 的 SSE(`GET /v1/ext/webapp/events?session=`)。页面按 tab 生成 sessionStorage id，报告恰好一次语义与 IM 完全一致。
-- **api.http（v2 新面，权限 `http`）**：插件把 GET/POST 处理器挂到 `/v1/ext/<插件名>/<path>`——webhook 型渠道（Telegram callback、未来的第三方回推）都吃这一口；SSE 处理器写完头即返回 true，长连接归插件自己管（keepalive + req close 清理 + onStop 收尾）。
+- **裁定**：控制页自己就是第一个"默认渠道"，且必须走标准渠道面（api.channel + ChannelManager），不开私有后门——入站 `POST /v1/plugin/webapp/inbound {session,text}` → `ingest`（归属 `webuser`×`web:<tab>`，工单渠道 `web:<tab>`）；出站对话回复与 `im_notify` 任务报告同走 `send()` → 该 session 的 SSE(`GET /v1/plugin/webapp/events?session=`)。页面按 tab 生成 sessionStorage id，报告恰好一次语义与 IM 完全一致。
+- **api.http（v2 新面，权限 `http`）**：插件把 GET/POST 处理器挂到 `/v1/plugin/<插件名>/<path>`——webhook 型渠道（Telegram callback、未来的第三方回推）都吃这一口；SSE 处理器写完头即返回 true，长连接归插件自己管（keepalive + req close 清理 + onStop 收尾）。
 - **面板降级路径**：EventSource hello 未到/inbound 非 202 → 自动回落 `/v1/chat` 直连（example 注册表全禁用时面板对话仍可用，CI smoke 形态即如此）。
 - **上游坑（已修+固化）**：admin 路由链 `panelRouter || pluginHttp.handle || adminRouter`——链中混入 async 段后裸 `||` 会拿 Promise 恒真短路掉后段（实测 `/v1/chat`、`/v1/wiki/*` 全变 404，页面回显 `[object Object]`）；必须逐段 await。CI smoke 的 `POST /v1/chat {} → 400` 探针即该回归的哨兵。ChannelManager 的 error 回显同时加固（对象错误 stringify，不再回显 `[object Object]`）。
 - **验收**（`tools/webapp-channel-test.mjs`，CI 常跑）：真插件×真 ChannelManager×真 HTTP——SSE hello/inbound→回复帧归属断言、notify 报告帧+恰好一次、入站三类 400、未声明 http 权限装载失败路由不存在；浏览器实测面板 `web> 喵喵` 字符串帧。
@@ -502,9 +502,9 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **L1 压测（本机实测，两波）**：第一波 3 个 `--sandbox` 工单并发 → **14s 全部 ready**（峰值 `pgrep qemu`=3，收工归 0）；第二波 **4 并发打满 slot** → 单工单 open→ready **5.2s**（VM 并行冷启动互不拖慢），单工单 `in=6798 out=291 cache=5888 cost=0.001`——VM 复用让边际成本几乎只剩任务本体。每 VM 均真 Alpine virt 内核(6.18.67 aarch64),`bench<N>.md` 经 9p 直落宿主工单目录,台账归属 `load@bench`（usage 聚合行 `load×bench×worker×l×gateway` 正确）——"按工单冷启动 VM"策略在 slot 饱和下无需 VM 池,内存峰值 ~N×1.5G。§18 的 VM 池退化判断成立。
 - **Router wiki 盘点注入（待办"摘要注入"兑现）**：`wiki.tree()` 的目录盘点(仓库×页数)动态拼进 Router INSTRUCTIONS——"目前收录了哪些项目"这类问题**零 token 直答、零工具调用**(实测 toolCalls=[]),顺带砍掉盘点型 `wiki_search`。目录空则整行不注入,Router 语义不变。
 
-## 26. deepwiki sha 门（架构审核第一轮修复，2026-12-11）
-- **漏洞**：deepwiki 每周期无条件派单——仓库无变化也全量重读生成 wiki，稳定仓库白烧 token（违背 R11 自身原则）。
-- **修复**：pull 前后 `rev-parse HEAD` 比对，未动且 `overview.md` 存在 → 跳过派单（日志留痕）；wiki 产物缺失照派兜底（防产物被误删后静默失守）。验收 `tools/deepwiki-gate-test.mjs`（真 git file:// 远端四态，CI 常跑）。
+## 26. wiki-gen sha 门（架构审核第一轮修复，2026-12-11）
+- **漏洞**：wiki-gen 每周期无条件派单——仓库无变化也全量重读生成 wiki，稳定仓库白烧 token（违背 R11 自身原则）。
+- **修复**：pull 前后 `rev-parse HEAD` 比对，未动且 `overview.md` 存在 → 跳过派单（日志留痕）；wiki 产物缺失照派兜底（防产物被误删后静默失守）。验收 `tools/wiki-gen-gate-test.mjs`（真 git file:// 远端四态，CI 常跑）。
 
 ## 27. 审核队列 B–E+G 落地（2026-12-11 第二轮）
 
@@ -839,7 +839,7 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 
 设计单 03 第二刀——§33.5/§33.6 的实现收口。**泄漏面清单逐条对上负向用例**（`tools/acl-test.mjs`，活体 8 条负向）。
 
-- **检索期隔离**：`wiki_acl(repo,path,acl,source)` 旁表——无行=public（deepwiki 存量零变化，不做 per-person 索引复制）。`acl`="public" 或 person ids JSON；坏值 fail-closed 不可见。search/tree/page 三入口全过宿主谓词；FTS 命中被私有页占位的问题用 4×窗口后过滤解决（语料小）。`source` 列自 M15 起进 hit 标注（§35 外部源同表接入的准备）。
+- **检索期隔离**：`wiki_acl(repo,path,acl,source)` 旁表——无行=public（wiki-gen 存量零变化，不做 per-person 索引复制）。`acl`="public" 或 person ids JSON；坏值 fail-closed 不可见。search/tree/page 三入口全过宿主谓词；FTS 命中被私有页占位的问题用 4×窗口后过滤解决（语料小）。`source` 列自 M15 起进 hit 标注（§35 外部源同表接入的准备）。
 - **输出侧隔离**：`ticket.visibility`（默认 `owner`，显式 `public` 才放开全文外发）。`ChannelManager.notify` 经 `resolveTarget.kind`：群+非 public → 只发一句状态摘要（`已完成;完整报告见面板`），全文留在面板；dm/私聊照旧全文。**group→发起人 DM 的全文投递未做**——需要 person→IM 目标登记（identity note 是原料），挂 M16。
 - **HTTP/面板收窄**（非 admin/legacy 一律本人）：`/panel/state` 票列表+详情+事件+用量+水位+trigger 六项过滤（buildState `scope` 参数）；`/panel/audit` 他人票 403；`/panel/events` 直接要求 panel scope；`/v1/admin/tickets|ticket` 过滤/404 语义（他人票=不存在，不证实存在性）；`/v1/wiki/search|tree|page` 过 ACL（page 403 fail-closed）。
 - **Router 侧**：`wiki_search` 工具带 principal person 进谓词；Router prompt 本就不注入他票（盘点=仓库元信息）——§33.6 该行以结构保证。
@@ -878,11 +878,11 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 
 ## 45. M18 外部数据源：同一索引两维、MCP 复用硬规则、增量游标（2026-12-13 落地）
 
-设计单 05 实现刀。输入侧从"只有 deepwiki 本地 wiki"扩到外部源（飞书/Notion/外部维基），**工具面不按源分裂**的铁律兑现为：检索统一 `wiki_search(query, source?)`（即单上的 knowledge_search——名字沿用保 MCP 登记表稳定，受控插件规则）。
+设计单 05 实现刀。输入侧从"只有 wiki-gen 本地 wiki"扩到外部源（飞书/Notion/外部维基），**工具面不按源分裂**的铁律兑现为：检索统一 `wiki_search(query, source?)`（即单上的 knowledge_search——名字沿用保 MCP 登记表稳定，受控插件规则）。
 
 - **接入路径硬规则**：优先复用现成 MCP server（cospi 作 MCP client，`plugins/knowledge-sync.ts` 内置极简 stdio JSON-RPC client：initialize→initialized→tools/call）；没有可用 server 才写 adapter。delta 契约：`{docs:[{id,title,body,updated_at,public/persons/readers}], deleted?, next_cursor?}`。
-- **索引策略**：**元数据+正文都进本地索引**（语料=文档级,百级体量,全文入 FTS5 与 deepwiki 同待遇;摘要层留待语料上万再议）;成本口径——同步是宿主进程零模型成本,未来摘要生成记 `purpose=knowledge` 台账（口径先立,未实现）。
-- **同一索引两维**：外部行落 `wiki_meta.source`（文件行=deepwiki 参与磁盘清扫,外部行不参与——stale-sweep 按 source 分界,外部行不会被误删）;`wiki_acl` 沿用 M15 旁表;hit/tree/page 全带 source 标注;`page()` 无文件行走 wiki_doc 回退。
+- **索引策略**：**元数据+正文都进本地索引**（语料=文档级,百级体量,全文入 FTS5 与 wiki-gen 同待遇;摘要层留待语料上万再议）;成本口径——同步是宿主进程零模型成本,未来摘要生成记 `purpose=knowledge` 台账（口径先立,未实现）。
+- **同一索引两维**：外部行落 `wiki_meta.source`（文件行=wiki-gen 参与磁盘清扫,外部行不参与——stale-sweep 按 source 分界,外部行不会被误删）;`wiki_acl` 沿用 M15 旁表;hit/tree/page 全带 source 标注;`page()` 无文件行走 wiki_doc 回退。
 - **ACL 映射归中心**：源读者 `{provider,external_id}` 经 identity 表映射 person（M14）,未映射 **fail-closed 丢弃并计 dropped**;显式声明但解析为空=仅 admin 可见（坏映射不得变 public,负向用例钉住）;未声明 acl=public（源自证）。
 - **增量同步**：`sync_cursor` 按源一格（重启不丢）;删除=源 delta 报 `deleted`（幂等,ACL 行连带清理）;**权限变更感知=源重发该文档,acl 每次同步重写**（不发明权限 diff 协议）。
 - **日志/数据库窄接口（单 Q6 裁定）**：查询模板放宿主注册表（参数枚举+结果集上限 host 侧校验,fail-closed）,字段级脱敏用 `redactPii` 在宿主边界做——**规则:自由 SQL 不出门,模板即接口**。当前实现=模板注册表与脱敏件已备（redactPii/approval 模式）,日志/DB 的模板工具随场景链按需补（见 06 单已有的窄接口先例）。

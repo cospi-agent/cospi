@@ -537,7 +537,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   });
   // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
   const execs = new ExecRegistry();
-  // 插件自有 HTTP 路由(/v1/ext/<plugin>/…):webapp 渠道等 webhook 型接入的入站面
+  // 插件自有 HTTP 路由(/v1/plugin/<plugin>/…):webapp 渠道等 webhook 型接入的入站面
   const pluginHttp = new PluginHttpRegistry();
   // M9 具名票面:token→已验证身份+scope+预算(文件改动即时生效,不用重启)
   const principals = () => loadPrincipals(stateDir);

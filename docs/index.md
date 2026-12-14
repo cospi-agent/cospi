@@ -13,7 +13,7 @@
 | **核心环** | 工单 submit→worker→report、stage 级耗时、并发 slot、长任务超时、崩溃恢复（重放**恰好一次**） | CLI `submit`/`ls`/`show`、面板 |
 | **Router 对话层** | Vercel AI SDK 对接多 provider（OpenAI 兼容），网关计量归因 `user×channel`，工具调用全量审计入台账 | CLI `chat`、面板聊天、MCP |
 | **计量审计（自建）** | `user × channel × purpose × class × transport` 五维 + `basis` 两本账（`settled`/`reported_external` 分列）：calls/in/out/cache/cost；不依赖任何外部观测系统；**OTLP 出库**（traces/metrics/logs 三流→任意 OTel 后端） | CLI `usage`、面板用量表、`otlp.json` |
-| **渠道层** | 标准渠道面（`api.channel` + ChannelManager）：console、QQ 官方 bot、**webapp 默认渠道**（面板即渠道，SSE 收发，报告恰好一次）；Telegram 等按同一面插件 | `POST /v1/ext/webapp/inbound`、`GET .../events` |
+| **渠道层** | 标准渠道面（`api.channel` + ChannelManager）：console、QQ 官方 bot、**webapp 默认渠道**（面板即渠道，SSE 收发，报告恰好一次）；Telegram 等按同一面插件 | `POST /v1/plugin/webapp/inbound`、`GET .../events` |
 | **extension v2** | `permissions` 硬闸 + `requires` 拓扑装载 + `provides` 服务注入 + `api.exec`（worker 型算力槽）+ `api.http`（插件自有路由/webhook 入站面） | `docs/extensions.example.json` |
 | **三档算力** | L0 宿主直跑；L1 quicksand VM（真 Alpine 内核，9p 回传产物，**4 并发单工单 5.2s**、成本 ~0.001 元）；Cloudflare Workers 远程算力（`remote_exec` 工具，Code Mode 无 eval） | `submit --sandbox`、`remote_exec` |
 | **执行体接入** | 拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）；caps 硬闸 fail-closed；租约过期回收/`attempt++`/3 次弃单/迟到 report 409 留痕；两本账 `settled` vs `reported_external` 分列；名册硬闸：`owner` 归属（`forbidden`）+ `stale_after_s` 健康降级；**human 执行体** `submit --exec human`（waiting_human→自由回执即交付，超时不代答 failed 升级） | CLI `submit --exec external\|human`、`executors.example.json`、`tools/external-agent-demo.mjs` |

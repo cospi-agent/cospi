@@ -1,7 +1,7 @@
 # 个人 Super-Agent 调研报告：pi + Mastra × magpie × DSH super-agent
 
 日期：2026-12-06 · 仓库：cospi（绿地）
-> 后续：完整设计已另行落盘 → [DESIGN.md](DESIGN.md)（含 quicksand/Cloudflare/GitButler/agent-git/deepwiki 插件/extension 架构/省 token 设计；本报告中"per-user magpie key 计量"方案已被裁定 A 取代，以 DESIGN.md §3 自建 ModelGW 为准）。
+> 后续：完整设计已另行落盘 → [DESIGN.md](DESIGN.md)（含 quicksand/Cloudflare/GitButler/agent-git/wiki 生成插件/extension 架构/省 token 设计；本报告中"per-user magpie key 计量"方案已被裁定 A 取代，以 DESIGN.md §3 自建 ModelGW 为准）。
 
 ## 0. 需求汇总
 

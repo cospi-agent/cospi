@@ -38,7 +38,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 | `every(seconds, job)` | `cron` | 定时任务；下次触发时刻持久化（重启不重复触发、逾期补跑一次） |
 | `channel({name, send, resolveSender?, resolveTarget?, capabilities?})` | `channel` | 注册 IM 渠道；返回 ingest 函数把入站消息推进对话 |
 | `exec(provider)` | `exec` | 注册远程算力（Router 出现 `remote_exec` 工具） |
-| `http({method, path, handler})` | `http` | 挂 `/v1/ext/<name>/<path>` 路由（webhook 入站面） |
+| `http({method, path, handler})` | `http` | 挂 `/v1/plugin/<name>/<path>` 路由（webhook 入站面） |
 | `effect({kind, payload, once?})` / `onEffect(kind, handler)` | `effect` | 幂等出站队列（`once` 键=同一逻辑效果至多一行，失败退避重试） |
 | `onEvent(fn)` | `events` | 订阅域事件（`ticket.created`/`stage.changed`/…，落库后同步回调） |
 | `knowledge.upsert/remove/cursor/setCursor/resolvePerson` | `knowledge` | 外部知识写入同一索引（source+acl 两维） |
@@ -118,7 +118,7 @@ host.stop();
 | `ext X: load failed: missing dependency "z"` | `requires` 的插件没启用/装载失败 |
 | 日志没出现 `ext X: loaded` | `enabled:false` 或 module 路径不对（相对 daemon cwd 或绝对路径） |
 | cron 不触发 | `every` 的 `permissions` 有没有 `cron`；`plugin_cron` 表看 next_ts |
-| webhook 404 | 路径是 `/v1/ext/<name>/<path>`（name 是注册名） |
+| webhook 404 | 路径是 `/v1/plugin/<name>/<path>`（name 是注册名） |
 
 相关：[配置手册 · plugins.json](./config#extensionsjson-——-插件装载清单) · [接入测试指南](./integration) · 内置插件源码 `plugins/*.ts`（最好的文档）。
 

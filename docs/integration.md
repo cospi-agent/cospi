@@ -20,7 +20,7 @@ cospi doctor
 
 **预期**：回复实时流式出现；任务出现在右侧工单列表（stage 从 queued→working→ready）；点开看 stage 耗时与 token 台账。
 
-**排查**：聊天没反应 → 查 daemon 日志（`start` 的 stdout）有无 `ext webapp: loaded`；SSE 不推 → 浏览器 Network 看 `/v1/ext/webapp/events` 是否挂着。
+**排查**：聊天没反应 → 查 daemon 日志（`start` 的 stdout）有无 `ext webapp: loaded`；SSE 不推 → 浏览器 Network 看 `/v1/plugin/webapp/events` 是否挂着。
 
 ## 2. magpie / 任意 MCP 客户端
 
@@ -44,7 +44,7 @@ cospi doctor
 
 ## 4. GitHub issue 双向同步
 
-**接**：启用 `github-sync` 插件，填 `token/bot_login/webhook_secret`；GitHub 仓库 Settings→Webhooks 指 `https://<你的 host>/v1/ext/github-sync/webhook`，事件选 Issues。
+**接**：启用 `github-sync` 插件，填 `token/bot_login/webhook_secret`；GitHub 仓库 Settings→Webhooks 指 `https://<你的 host>/v1/plugin/github-sync/webhook`，事件选 Issues。
 
 **验**：开一个带 `cospi` label 的 issue → 面板应出现新工单（`origin=github:owner/repo#N`）；工单 stage 变化 → issue 出现 `cospi:stage:<stage>` 评论；关 issue → 未开工的票收口。
 

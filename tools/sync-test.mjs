@@ -143,7 +143,7 @@ await host2.start();
 const hook = async (event, payload, opts = {}) => {
   const raw = JSON.stringify(payload);
   const sig = "sha256=" + createHmac("sha256", opts.secret ?? "s3cr3t").update(raw).digest("hex");
-  const res = await fetch(`http://127.0.0.1:${port2}/v1/ext/github-sync/webhook`, {
+  const res = await fetch(`http://127.0.0.1:${port2}/v1/plugin/github-sync/webhook`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-github-event": event, "x-hub-signature-256": sig },
     body: raw,

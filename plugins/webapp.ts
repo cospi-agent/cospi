@@ -88,7 +88,7 @@ export default function setup(api: PluginApi, config: WebappConfig): void {
     for (const set of subs.values()) for (const res of set) res.end();
     subs.clear();
   });
-  api.log(`web channel up: GET /v1/ext/webapp/events?session=<id> · POST /v1/ext/webapp/inbound {session,text}`);
+  api.log(`web channel up: GET /v1/plugin/webapp/events?session=<id> · POST /v1/plugin/webapp/inbound {session,text}`);
 }
 
 export function provides(): { kind: string; adapter: string } {

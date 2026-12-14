@@ -238,7 +238,7 @@ export const wikiMeta = sqliteTable("wiki_meta", {
   size: integer().notNull(),
   // 磁盘 mtime 毫秒数(建表 DDL 为 REAL,行值恒为 number)
   mtime: real().notNull(),
-  source: text().notNull().default("deepwiki"),
+  source: text().notNull().default("local"),
 });
 
 export const wikiDoc = sqliteTable("wiki_doc", {
@@ -255,7 +255,7 @@ export const wikiAcl = sqliteTable(
     repo: text().notNull(),
     path: text().notNull(),
     acl: text().notNull(),
-    source: text().notNull().default("deepwiki"),
+    source: text().notNull().default("local"),
   },
   (t) => [primaryKey({ columns: [t.repo, t.path] })],
 );

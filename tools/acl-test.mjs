@@ -26,7 +26,7 @@ ok(engine.wiki.search("zeta", {}).map((h) => h.path).join() === "pub.md", "匿�
 ok(engine.wiki.search("zeta", { person: "bob" }).length === 1, "bob 查不到 alice 私有页(负向核心)");
 ok(engine.wiki.search("zeta", { person: "alice" }).length === 2, "alice 见全部");
 ok(engine.wiki.search("zeta", { all: true }).length === 2, "admin all 旁路");
-ok(engine.wiki.search("zeta", { all: true }).every((h) => h.source === "deepwiki"), "hit 带 source 标注");
+ok(engine.wiki.search("zeta", { all: true }).every((h) => h.source === "local"), "hit 带 source 标注");
 ok(engine.wiki.tree({ person: "bob" })[0].pages.length === 1 && engine.wiki.tree({ all: true })[0].pages.length === 2, "tree 同步过滤(私有页名不泄)");
 ok(engine.wiki.viewable("demo", "priv.md", "alice") && !engine.wiki.viewable("demo", "priv.md", "bob"), "viewable 取页前鉴权");
 engine.wiki.setAcl("demo", "priv.md", "public");

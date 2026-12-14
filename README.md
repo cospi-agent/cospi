@@ -29,13 +29,13 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
    /panel 控制页：任务流转 + 逐段耗时 + token 台账 + SSE 实时事件
 ```
 
-- `packages/core`：Engine、域表（trigger/ticket/assignment/stage_history/effects/usage_ledger/domain_events）、wiki 检索索引（FTS5 三元组，`engine.wiki`），`node:sqlite`
+- `packages/core`：Engine、域表（trigger/ticket/assignment/stage_history/effects/usage_ledger/domain_events）、wiki 检索索引（FTS5 三元组，`engine.wiki`）。数据面 Drizzle ORM（node:sqlite 驱动、同步语义；`schema.ts`=表真相源，裸通道仅限 PRAGMA/DDL/FTS5/事务括号，均标 ⚠）
 - `packages/modelgw`：OpenAI 兼容网关，内部走 **Vercel AI SDK**（`ai` + `@ai-sdk/openai-compatible` / `@ai-sdk/anthropic`）。alias→provider 注册表，wire↔SDK 双向转换（含 tools/tool_calls/流式 usage），计量唯一收口。上游是谁无所谓——magpie 只是众多 provider 之一
 - `packages/kernel`：pi 子进程池（slot 并发、超时、归因注入、agentdir 物化）+ **L1 沙箱执行**：`--sandbox` 任务在 [microsoft/quicksand](https://github.com/microsoft/quicksand) 硬件隔离 VM 里跑 pi（HVF 加速，热启动 ~0.3s；deny_all 网络仅端口转发到自家网关；工单目录 9p 挂载——session/产物直接落宿主，resume/归档/计量与宿主 worker 完全同构）
 - `packages/router`：Router 对话层（**Mastra Agent** + tools 分派 Engine；会话历史存 `router_message` 表；`@mastra/core` posthog 遥测默认关闭）
-- `packages/ext`：extension 装载体系（`plugins.json` 注册表 + 运行时动态装载；插件只拿窄接口 `PluginApi`——`submit` 派单/`every` 崩溃安全 cron/`channel` 渠道注册/`exec` worker 算力注册/`http` 自有路由(`/v1/ext/<插件>/…`，webhook 型渠道的入站面)/`onStop` 关停钩子/`log`；**v2 声明面**：`permissions` 能力白名单硬闸（未声明即抛，缺省=v1 三件套兼容）、`requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）、依赖缺失/成环只失败受影响子树；内置插件（含渠道）：`plugins/archive.ts`（agent-git 会话归档：ticket/Router 对话/域事件/用量/pi 会话树按游标增量导出，git commit 成审计历史，可配 remote 推送）、`plugins/console.ts`/`feishu.ts`/`qqbot.ts`（渠道插件，见下）、`plugins/webapp.ts`（默认 webapp 渠道，见下）、`plugins/cfworker.ts`（worker 型算力，见下））
+- `packages/plugin`：插件装载体系（`plugins.json` 注册表 + 运行时动态装载；插件只拿窄接口 `PluginApi`——`submit` 派单/`every` 崩溃安全 cron/`channel` 渠道注册/`exec` worker 算力注册/`http` 自有路由(`/v1/plugin/<插件>/…`，webhook 型渠道的入站面)/`onStop` 关停钩子/`log`；**v2 声明面**：`permissions` 能力白名单硬闸（未声明即抛，缺省=v1 三件套兼容）、`requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）、依赖缺失/成环只失败受影响子树；内置插件（含渠道）：`plugins/archive.ts`（agent-git 会话归档：ticket/Router 对话/域事件/用量/pi 会话树按游标增量导出，git commit 成审计历史，可配 remote 推送）、`plugins/console.ts`/`feishu.ts`/`qqbot.ts`（渠道插件，见下）、`plugins/webapp.ts`（默认 webapp 渠道，见下）、`plugins/cfworker.ts`（worker 型算力，见下））
 - `packages/channel`：IM 渠道内核 = 纯总线（适配器注册表 + 回推路由；渠道即插件——console/飞书/QQ 机器人等协议全在 `plugins/*.ts` 经 `api.channel` 注册；ticket 渠道形如 `<adapter>:<target>`，完成报告经 `im_notify` 恰好一次回推原会话）
-- `packages/cli`：`cospi start|stop|submit [--sandbox|--repo|--exec external]|chat|ls|show|usage|wiki`
+- `packages/cli`：`cospi create`（标准树+git CAS+runtime 三区）·`service start|stop|restart|status|logs|install|uninstall`（进程管理+开机自启）·`submit [--sandbox|--repo|--exec external|human]`·`chat|ls|show|usage|wiki|repo|integrate`·`curate|review|pending`（工作区审批）·`hooks doctor|doctor|env|plugin …`
 - `packages/mcp`：MCP 门面（stdio）——瘦面四工具 `submit_task`/`task_status`/`wiki_search`/`usage_query`，全部转发 daemon HTTP；其余能力走 CLI（工具面瘦身，省每轮 schema token）
 - `packages/repofs`：git 原语（R9）——托管仓库注册表 + 每工单 `cospi/<ticket>` worktree（物理并发）+ 双通道集成：git-only stack（`integrate`，冲突如实停留）/ GitButler 桥接（`--but`：`but apply`+`but merge` 逐条 land 主干）
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
@@ -71,6 +71,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] 三档算力：L0 本机 worktree / L1 quicksand VM（pi-in-VM、9p 产物、内存预检）/ L2 Cloudflare Worker（Code Mode，sync/async）
 - [x] 执行体接入：拉取面 poll/claim/heartbeat/report（中心永不主动连执行体）、caps 硬闸 fail-closed、租约回收、两本账（settled/reported_external 分列）、名册 owner/stale 硬闸、human 执行体（回执即交付，超时不代答）
 - [x] 破坏性四档：readonly/artifact/reversible/irreversible；不可逆档 dry-run 两阶段+人批（审批超时 fail-closed 按拒绝）；review 换执行体硬闸；`create_approval` 窄接口
+- [x] 运维面：`cospi create` 标准树（manifest + 写后 commit=CAS + runtime 三区 + 写边界 + 按票分区）+ dirty 闸（票面记资产 SHA）+ `cospi service` 进程管理与开机自启
 
 **对话与渠道**
 - [x] Router 对话层：Vercel AI SDK 多 provider、工具调用全量审计、会话折叠（prompt 硬上界）、eval 集守决策形态
@@ -78,8 +79,9 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] MCP 门面：stdio 四工具（submit_task/task_status/wiki_search/usage_query），magpie 等任意 MCP 客户端直配
 
 **检索与知识**
-- [x] wiki 检索：wiki/ 产物 FTS5（中文子串可查；生成侧待插件）+ Router 盘点注入（零 token 直答）
+- [x] wiki 检索：wiki/ 产物 FTS5（中文子串可查）+ Router 盘点注入（零 token 直答）
 - [x] 外部知识源：飞书/Notion 等经 MCP 复用接入，同一索引（source+acl 两维）、增量游标、权限变更感知、检索统一 `wiki_search(query, source?)`
+- [x] 个人工作区：memory/knowledge 双层（同一 SQLite vfs_node+FTS5 / 真文件+git 版本）、归属 fail-closed、`curate`→`review` 审批链（`_shared` 必审）、双源检索标 source、工作区可导出
 - [x] 多 agent 代码协调：托管仓库 worktree（`cospi/<ticket>` 分支）、git stack / GitButler 集成
 
 **计量审计与安全（全自建）**
@@ -89,8 +91,9 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 
 **主动与进化**
 - [x] 主动性：Trigger 事件队列 + 两级过滤（规则→廉价模型→Router）+ Watchdog 停顿报警
+- [x] hooks：文件夹承载（HOOK.md+handler 热重载）、permissions 与插件同词表硬闸、cron 定时（`@every`/5 段式）、超时真 abort（写口封锁）、`hooks doctor` 悬空订阅体检
 - [x] 自我进化：不可自改清单硬拦、重放对照（better 率/误判率）、隔离分支单条 revertable commit、命中衰减/规模上限
-- [x] 质量面：24 组真链测试 + smoke 哨兵进 CI；L3 回归台架（案例重放+真模型趋势+快照脱敏）
+- [x] 质量面：33 组真链测试 + smoke 哨兵进 CI；L3 回归台架（案例重放+真模型趋势+快照脱敏）
 
 **未做（明示）**：更多 IM 渠道（Telegram 暂缓）、R2→沙箱输入面、面板端小模型、ModelQueue 优先级。
 
@@ -102,7 +105,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 请部署 cospi（个人数字员工平台；Node ≥ 23.6，npm 直装、免 clone，TypeScript 零构建直跑）：
 
 1. npm i -g cospi              # 全局安装,得到 cospi 命令
-2. cospi init                  # 初始化目录:.cospi/ 骨架 + gw.json 模板 + 内置插件拷到 extensions/
+2. cospi create                # 标准树:manifest + git(写后 commit=CAS) + runtime 三区 + gw.json 模板 + 内置插件到 plugins/
 3. 编辑 .cospi/gw.json 填 OpenAI 兼容端点与 API key（providers 一 key 一归属分账；tiers.router=对话主模型，tiers.aux=廉价小模型）
    密钥推荐:cospi env set GITHUB_TOKEN <值>,gw.json/插件配置里写 "env:GITHUB_TOKEN" 引用(缺失 fail-closed)
 4. cospi service start        # 后台起 daemon(status/logs/stop/restart 同族;cospi start 为前台运行)
