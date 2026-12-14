@@ -1,0 +1,438 @@
+import * as React from "react";
+import {
+  type BudgetRow,
+  type EventRow,
+  type PanelState,
+  type TicketView,
+  type TriggerView,
+  type UsageGroup,
+  STAGES,
+  STAGE_LABEL,
+  fetchState,
+  fmtCost,
+  fmtDuration,
+  fmtTime,
+  fmtTokens,
+  subscribeRefresh,
+  login,
+  UnauthorizedError,
+} from "@/api";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Separator } from "@/components/ui/separator";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
+
+const STAGE_TONE: Record<string, string> = {
+  open: "bg-muted text-muted-foreground",
+  queued: "bg-warning/15 text-warning",
+  working: "bg-primary/10 text-primary",
+  waiting_exec: "bg-warning/15 text-warning",
+  waiting_human: "bg-warning/15 text-warning",
+  ready: "bg-success/15 text-success",
+  failed: "bg-destructive/15 text-destructive",
+  ended: "bg-muted text-muted-foreground",
+};
+
+function StatCard({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
+  return (
+    <Card>
+      <CardHeader className="p-4 pb-2">
+        <CardTitle className="text-xs font-medium text-muted-foreground">{label}</CardTitle>
+      </CardHeader>
+      <CardContent className="p-4 pt-0">
+        <div className="text-2xl font-semibold tabular-nums">{value}</div>
+        {sub ? <div className="mt-1 text-xs text-muted-foreground">{sub}</div> : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function TicketCard({ t, onOpen }: { t: TicketView; onOpen: (id: string) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(t.id)}
+      className="w-full rounded-lg border bg-card p-3 text-left shadow-sm transition-colors hover:bg-accent/40"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="truncate text-sm font-medium">{t.title}</div>
+        <Badge variant="outline" className={cn("shrink-0", STAGE_TONE[t.stage])}>
+          {STAGE_LABEL[t.stage]}
+        </Badge>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1">
+        <Badge variant="secondary">{t.alias}</Badge>
+        <Badge variant="secondary">{t.env_tier}</Badge>
+        {t.exec_hint ? <Badge variant="outline">{t.exec_hint}</Badge> : null}
+      </div>
+      <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
+        <span className="truncate">
+          {t.user} · {t.channel}
+        </span>
+        <span className="tabular-nums">{fmtDuration(t.total_ms)}</span>
+      </div>
+      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+        <span>{t.usage.calls} 调用</span>
+        <span>{fmtTokens(t.usage.tokens_in + t.usage.tokens_out)} tok</span>
+        <span>{fmtCost(t.usage.cost)}</span>
+      </div>
+    </button>
+  );
+}
+
+function BudgetBars({ budgets }: { budgets: BudgetRow[] }) {
+  if (!budgets.length) return null;
+  return (
+    <Card>
+      <CardHeader className="p-4 pb-2">
+        <CardTitle className="text-xs font-medium text-muted-foreground">预算水位(按人)</CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-2 p-4 pt-0 sm:grid-cols-2 lg:grid-cols-4">
+        {budgets.map((b) => {
+          const cap = b.hard ?? b.soft ?? 0;
+          const pct = cap > 0 ? Math.min(100, (b.used / cap) * 100) : 0;
+          return (
+            <div key={b.user}>
+              <div className="flex justify-between text-xs">
+                <span>{b.user}</span>
+                <span className="tabular-nums text-muted-foreground">
+                  {fmtCost(b.used)}
+                  {cap > 0 ? ` / ${fmtCost(cap)}` : ""}
+                </span>
+              </div>
+              <div className="mt-1 h-1.5 rounded-full bg-muted">
+                <div
+                  className={cn("h-full rounded-full", pct >= 90 ? "bg-destructive" : pct >= 70 ? "bg-warning" : "bg-success")}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
+function EventsTable({ rows }: { rows: EventRow[] }) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead className="w-40">时刻</TableHead>
+          <TableHead className="w-56">类型</TableHead>
+          <TableHead>主体</TableHead>
+          <TableHead>数据</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((e) => (
+          <TableRow key={e.id}>
+            <TableCell className="tabular-nums text-xs text-muted-foreground">{fmtTime(e.ts)}</TableCell>
+            <TableCell>
+              <Badge variant="outline">{e.type}</Badge>
+            </TableCell>
+            <TableCell className="text-xs">{e.subject ?? "—"}</TableCell>
+            <TableCell className="max-w-96 truncate font-mono text-xs text-muted-foreground">{JSON.stringify(e.data)}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function TriggersTable({ rows }: { rows: TriggerView[] }) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead className="w-40">时刻</TableHead>
+          <TableHead>来源/类型</TableHead>
+          <TableHead>状态</TableHead>
+          <TableHead>裁决</TableHead>
+          <TableHead>票</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((t) => (
+          <TableRow key={t.id}>
+            <TableCell className="tabular-nums text-xs text-muted-foreground">{fmtTime(t.ts)}</TableCell>
+            <TableCell className="text-xs">
+              {t.source}/{t.kind}
+            </TableCell>
+            <TableCell>
+              <Badge variant={t.status === "routed" ? "default" : t.status === "failed" ? "destructive" : "secondary"}>{t.status}</Badge>
+            </TableCell>
+            <TableCell className="max-w-64 truncate text-xs text-muted-foreground">{t.verdict ?? "—"}</TableCell>
+            <TableCell className="text-xs">{t.ticket_id ?? "—"}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function UsageTable({ rows }: { rows: UsageGroup[] }) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>人/渠道</TableHead>
+          <TableHead>用途</TableHead>
+          <TableHead>模型类</TableHead>
+          <TableHead>口径</TableHead>
+          <TableHead className="text-right">调用</TableHead>
+          <TableHead className="text-right">tokens</TableHead>
+          <TableHead className="text-right">成本</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((u, i) => (
+          <TableRow key={`${u.user}-${u.channel}-${u.purpose}-${i}`}>
+            <TableCell className="text-xs">
+              {u.user} · {u.channel}
+            </TableCell>
+            <TableCell className="text-xs">{u.purpose}</TableCell>
+            <TableCell className="text-xs">{u.model_class ?? "—"}</TableCell>
+            <TableCell>
+              <Badge variant="outline">{u.basis}</Badge>
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{u.calls}</TableCell>
+            <TableCell className="text-right tabular-nums">{fmtTokens(u.tokens_in + u.tokens_out)}</TableCell>
+            <TableCell className="text-right tabular-nums">{fmtCost(u.cost)}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+export function App() {
+  const [state, setState] = React.useState<PanelState | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const [needLogin, setNeedLogin] = React.useState(false);
+  const [token, setToken] = React.useState("");
+  const [selected, setSelected] = React.useState<string | null>(null);
+
+  const refresh = React.useCallback(() => {
+    fetchState()
+      .then((s) => {
+        setState(s);
+        setNeedLogin(false);
+      })
+      .catch((e) => {
+        if (e instanceof UnauthorizedError) setNeedLogin(true);
+        else setError(String(e));
+      });
+  }, []);
+
+  React.useEffect(() => {
+    refresh();
+    return subscribeRefresh(refresh);
+  }, [refresh]);
+
+  // 详情单独取(带 detail 字段),不让整板重渲染跟着抖
+  const [detail, setDetail] = React.useState<PanelState | null>(null);
+  React.useEffect(() => {
+    if (!selected) return;
+    fetchState(selected).then(setDetail).catch(() => setDetail(null));
+  }, [selected]);
+
+  if (needLogin) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <Card className="w-96">
+          <CardHeader>
+            <CardTitle>面板登录</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-xs text-muted-foreground">粘贴 daemon.secret 内容换 httpOnly cookie(同机部署时在 stateDir 下,0600)。</p>
+            <input
+              type="password"
+              value={token}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setToken(e.target.value)}
+              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+              placeholder="daemon.secret"
+            />
+            <Button className="w-full" onClick={() => void login(token).then((ok) => (ok ? refresh() : setError("登录失败:token 不对")))}>
+              登录
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+  if (error) return <div className="p-8 text-sm text-destructive">面板数据不可达:{error}</div>;
+  if (!state) return <div className="p-8 text-sm text-muted-foreground">加载中…</div>;
+
+  const byStage = new Map<string, TicketView[]>();
+  for (const t of state.tickets) {
+    const list = byStage.get(t.stage);
+    if (list) list.push(t);
+    else byStage.set(t.stage, [t]);
+  }
+
+  return (
+    <div className="min-h-screen bg-background">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4">
+        <div>
+          <h1 className="text-lg font-semibold">cospi 任务看板</h1>
+          <p className="text-xs text-muted-foreground">刷新于 {fmtTime(state.generated_ts)}</p>
+        </div>
+        <Button variant="outline" size="sm" onClick={refresh}>
+          刷新
+        </Button>
+      </header>
+
+      <div className="grid gap-4 p-6 sm:grid-cols-2 lg:grid-cols-5">
+        <StatCard label="总票数" value={state.stats.tickets} />
+        <StatCard label="进行中" value={state.stats.active} />
+        <StatCard label="今日完成" value={state.stats.done_today} />
+        <StatCard label="失败" value={state.stats.failed} />
+        <StatCard
+          label="调用/成本"
+          value={state.stats.calls}
+          sub={`成本 ${fmtCost(state.stats.cost)}${state.stats.cost_external > 0 ? `(外部自报 ${fmtCost(state.stats.cost_external)} 分列)` : ""}`}
+        />
+      </div>
+
+      <div className="px-6">
+        <BudgetBars budgets={state.budgets} />
+      </div>
+
+      <Tabs defaultValue="board" className="p-6">
+        <TabsList>
+          <TabsTrigger value="board">看板</TabsTrigger>
+          <TabsTrigger value="events">事件</TabsTrigger>
+          <TabsTrigger value="triggers">触发</TabsTrigger>
+          <TabsTrigger value="usage">用量</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="board" className="mt-4">
+          <ScrollArea className="w-full whitespace-nowrap">
+            <div className="flex gap-4 pb-4">
+              {STAGES.map((s) => {
+                const list = byStage.get(s) ?? [];
+                return (
+                  <div key={s} className="w-72 shrink-0">
+                    <div className="mb-2 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className={cn("h-2 w-2 rounded-full", STAGE_TONE[s])} />
+                        <span className="text-sm font-medium">{STAGE_LABEL[s]}</span>
+                      </div>
+                      <Badge variant="secondary">{list.length}</Badge>
+                    </div>
+                    <div className="grid gap-2">
+                      {list.map((t) => (
+                        <TicketCard key={t.id} t={t} onOpen={setSelected} />
+                      ))}
+                      {!list.length && <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">空</div>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </ScrollArea>
+        </TabsContent>
+
+        <TabsContent value="events" className="mt-4">
+          <EventsTable rows={state.recentEvents} />
+        </TabsContent>
+        <TabsContent value="triggers" className="mt-4">
+          <TriggersTable rows={state.triggers} />
+        </TabsContent>
+        <TabsContent value="usage" className="mt-4">
+          <UsageTable rows={state.usageSummary} />
+        </TabsContent>
+      </Tabs>
+
+      <Sheet open={!!selected} onOpenChange={(open: boolean) => !open && setSelected(null)}>
+        <SheetContent side="right" className="overflow-y-auto">
+          {detail?.detail ? (
+            <>
+              <SheetHeader>
+                <SheetTitle>{detail.detail.ticket?.title ?? selected}</SheetTitle>
+                <SheetDescription>
+                  {detail.detail.ticket?.id} · {detail.detail.ticket ? STAGE_LABEL[detail.detail.ticket.stage] : ""} · {detail.detail.ticket?.user} · {detail.detail.ticket?.channel}
+                </SheetDescription>
+              </SheetHeader>
+              <div className="space-y-4 px-6 pb-6">
+                <div>
+                  <h3 className="mb-2 text-sm font-medium">阶段用时</h3>
+                  <div className="flex flex-wrap gap-2">
+                    {detail.detail.timeline.map((tl, i) => (
+                      <Badge key={`${tl.ts}-${i}`} variant="outline">
+                        {STAGE_LABEL[tl.stage]} {fmtTime(tl.ts).slice(-8)}
+                        {tl.note ? ` · ${tl.note}` : ""}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+                <Separator />
+                <div>
+                  <h3 className="mb-2 text-sm font-medium">报告</h3>
+                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">{detail.detail.ticket?.report ?? "(无)"}</pre>
+                </div>
+                <Separator />
+                <div>
+                  <h3 className="mb-2 text-sm font-medium">执行体</h3>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>状态</TableHead>
+                        <TableHead>tokens</TableHead>
+                        <TableHead className="text-right">成本</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {detail.detail.assignments.map((a) => (
+                        <TableRow key={a.id}>
+                          <TableCell>
+                            <Badge variant={a.status === "done" ? "outline" : a.status === "failed" ? "destructive" : "secondary"}>{a.status}</Badge>
+                          </TableCell>
+                          <TableCell className="tabular-nums text-xs">{fmtTokens(a.tokens_in + a.tokens_out)}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{fmtCost(a.cost)}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+                <Separator />
+                <div>
+                  <h3 className="mb-2 text-sm font-medium">用量口径</h3>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>口径</TableHead>
+                        <TableHead className="text-right">调用</TableHead>
+                        <TableHead className="text-right">成本</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {detail.detail.by_basis.map((b) => (
+                        <TableRow key={b.basis}>
+                          <TableCell>
+                            <Badge variant="outline">{b.basis}</Badge>
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{b.calls}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{fmtCost(b.cost)}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="p-6 text-sm text-muted-foreground">加载详情…</div>
+          )}
+        </SheetContent>
+      </Sheet>
+    </div>
+  );
+}

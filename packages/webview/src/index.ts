@@ -2,7 +2,6 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Engine } from "@cospi/core";
 import { principalOf } from "@cospi/core";
 import { openEventStream } from "./events.ts";
-import { PANEL_HTML } from "./page.ts";
 import { buildState } from "./state.ts";
 
 export type PanelRouter = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
@@ -11,6 +10,17 @@ const HTML_HEADERS = {
   "content-type": "text/html; charset=utf-8",
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
+/** Vite 构建产物(pnpm --filter @cospi/webview build);未构建时给 503 提示而不是空页。 */
+const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url));
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".json": "application/json; charset=utf-8",
 };
 
 /**
@@ -21,7 +31,7 @@ const HTML_HEADERS = {
 export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[] } = {}): PanelRouter {
   return (req, res, url) => {
     const path = url.pathname;
-    const isPanel = path === "/panel" || path === "/panel/" || path === "/panel/index.html";
+    const isPanel = path === "/panel" || path === "/panel/" || path.startsWith("/panel/");
     const isState = path === "/panel/state";
     const isEvents = path === "/panel/events";
     const isAudit = path === "/panel/audit";

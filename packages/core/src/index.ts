@@ -9,3 +9,6 @@ export { resolveEvidence, redactPii, type ResolveResult, type EvidenceRefLike } 
 export { replayCompare, replayStats, candidateDue, checkPatchPaths, decaySkills, capSkills, DENY_PATHS, type ReplayOutcome, type ReplayCompareResult } from "./selfdev.ts";
 export { OtlpExporter, type OtlpConfig } from "./otlp.ts";
 export { resolveSecrets, hasInlineSecrets } from "./secrets.ts";
+
+export { LocalAssetStore, archivePage, putFile, DEFAULT_SWEEP } from "./assets.ts";
+export type { AssetStore, AssetMeta, AssetPutInput, SweepPolicy } from "./assets.ts";

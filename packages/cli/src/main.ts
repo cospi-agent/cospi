@@ -5,7 +5,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync, rmSync } from "node
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor, materializeAgentDir } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
@@ -472,6 +472,18 @@ async function cmdStart(): Promise<void> {
   const timeoutMs = Number(process.env.COSPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   // 渠道即插件:kernel 只提供总线,具体协议由 extensions/*.ts 经 api.channel 注册。
   const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db, token: localSecret });
+  // 资产生命周期(资产系统):boot 后稍后一扫,此后每日——归档/删除不靠人记。
+  const assetStore = new LocalAssetStore(join(stateDir, "assets"));
+  const sweepAssets = (): void => {
+    try {
+      const r = assetStore.sweep();
+      if (r.archived || r.deleted) console.log(`assets sweep: 归档 ${r.archived} · 删除 ${r.deleted}`);
+    } catch (e) {
+      console.error("assets sweep:", String(e).slice(0, 120));
+    }
+  };
+  setTimeout(sweepAssets, 30_000).unref();
+  setInterval(sweepAssets, 86_400_000).unref();
   const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels, execs, http: extHttp });
 
   engine.onReport = (t) => {
@@ -1351,6 +1363,9 @@ switch (cmd) {
   case "usage":
     cmdUsage();
     break;
+  case "assets":
+    cmdAssets(positional, flags);
+    break;
   case "wiki":
     await cmdWiki(positional.join(" "), flags);
     break;
@@ -1384,4 +1399,57 @@ switch (cmd) {
   default:
     console.log("usage: cospi <start|stop|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
+}
+
+function cmdAssets(args: string[], flags: Record<string, string>): void {
+  const sub = args[0] ?? "ls";
+  const store = new LocalAssetStore(join(stateDir, "assets"));
+  if (sub === "ls") {
+    for (const m of store.list(args[1] ?? "")) {
+      console.log(`${m.archived ? "A" : " "} ${m.key}  ${m.size}B  ${m.content_type}  ${m.created_ts}${m.expires_ts ? " → " + m.expires_ts : ""}${m.ticket ? "  [" + m.ticket + "]" : ""}`);
+    }
+    return;
+  }
+  if (sub === "put") {
+    const key = args[1] ?? "";
+    const file = args[2] ?? "";
+    if (!key || !file) {
+      console.error("用法: cospi assets put <key> <file> [--ticket tkt_x] [--type mime] [--expires ISO]");
+      process.exitCode = 1;
+      return;
+    }
+    const m = putFile(store, key, file, { ticket: flags.ticket, contentType: flags.type, expiresTs: flags.expires });
+    console.log(`put ${m.key} (${m.size}B ${m.content_type})`);
+    return;
+  }
+  if (sub === "get") {
+    const r = store.get(args[1] ?? "");
+    if (!r) {
+      console.error("无此资产");
+      process.exitCode = 1;
+      return;
+    }
+    if (args[2]) {
+      writeFileSync(args[2], r.data);
+      console.log(`${args[1]} → ${args[2]} (${r.meta.size}B)`);
+    } else {
+      process.stdout.write(r.data);
+    }
+    return;
+  }
+  if (sub === "rm") {
+    console.log(store.delete(args[1] ?? "") ? `rm ${args[1]}` : "无此资产");
+    return;
+  }
+  if (sub === "sweep") {
+    const policy = {
+      archiveAfterDays: Number(flags["archive-days"] ?? DEFAULT_SWEEP.archiveAfterDays),
+      deleteAfterDays: Number(flags["delete-days"] ?? DEFAULT_SWEEP.deleteAfterDays),
+    };
+    const r = store.sweep(policy);
+    console.log(`sweep: 归档 ${r.archived} · 删除 ${r.deleted}`);
+    return;
+  }
+  console.error("用法: cospi assets <ls [prefix]|put <key> <file>|get <key> [out]|rm <key>|sweep [--archive-days N] [--delete-days N]>");
+  process.exitCode = 1;
 }

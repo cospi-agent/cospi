@@ -26,6 +26,14 @@ jobs:
       - name: pack check (what ships)
         run: pnpm pack --dry-run
         working-directory: packages/magpie-plugin
+      - name: require NPM_TOKEN secret
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::NPM_TOKEN secret 不存在/不可见:Settings→Secrets→Actions 新建仓库密钥,名称 NPM_TOKEN,值为 npm automation token"
+            exit 1
+          fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: publish unless already on npm
         working-directory: packages/magpie-plugin
         run: |

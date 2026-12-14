@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -9,6 +9,14 @@ import { join } from "node:path";
 export function materializeAgentDir(stateDir: string, gwPort: number, aliases: string[], apiKey: string): string {
   const dir = join(stateDir, "pi-agent");
   writeAgentDir(dir, "127.0.0.1", gwPort, aliases, apiKey);
+  // skills→worker 消费链(内核 v8):pi 原生扫 <agentDir>/skills(system prompt 只注名+描述,按需 read)——
+  // 软链到 magpie 分发面 stateDir/skills,分发改写实时生效零拷贝零 prompt 账单;L1 VM 不跟随软链,启用前需挂载/复制。
+  const skillsSrc = join(stateDir, "skills");
+  if (existsSync(skillsSrc)) {
+    const link = join(dir, "skills");
+    try { rmSync(link, { recursive: true, force: true }); } catch { /* 无旧链 */ }
+    symlinkSync(skillsSrc, link, "dir");
+  }
   return dir;
 }
 

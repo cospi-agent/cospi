@@ -16,6 +16,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: npx tsc --noEmit
+      - run: pnpm --filter @cospi/webview typecheck
       - name: qqbot protocol mock (loopback gateway+REST)
         run: node tools/qqbot-mock-test.mjs
       - name: mcp facade mock (spawn server, JSON-RPC over stdio)
@@ -82,6 +83,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @cospi/webview build
       - name: boot daemon, probe routes (no upstream needed)
         run: |
           mkdir -p .cospi
