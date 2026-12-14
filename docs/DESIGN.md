@@ -850,7 +850,7 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 
 设计单 04 实现刀。三块都能被 `tools/sync-test.mjs`（34 断言）钉死，真链无 mock 协议。
 
-- **magpie 资源分发（`extensions/magpie-sync.ts`）**：职责分界=magpie 管"有哪些资源"、cospi 管"谁能用"。契约=bundle 目录（`bundle.json` version + 引用文件）放 drop_dir，cron 检 version 变更施加三件事：
+- **magpie 资源分发（`extensions/magpie-plugin.ts`）**：职责分界=magpie 管"有哪些资源"、cospi 管"谁能用"。契约=bundle 目录（`bundle.json` version + 引用文件）放 drop_dir，cron 检 version 变更施加三件事：
   - **providers 两档**：`providers[tier]` 整档写入——personal=cospi→magpie→各家、enterprise=cospi→公司网关→各家，**只差配置零代码分支**；magpie 不做公共资源托管（单机网关），对账对象=公司网关。
   - **skills 目录归属**：**复制断硬链**，cospi 独占写入——自进化 write-new+rename 绝不回染 magpie 侧原件（负向用例钉住）；magpie 侧源文件 hash 未变→不覆盖（保自进化改写），hash 变→分发覆盖（更新优先）；version 未变=整体 no-op。
   - **MCP 配置合并非覆盖**：servers 逐个并入，本地私有 server 与顶层键保留；同名以 bundle 为准（分发更新语义）。

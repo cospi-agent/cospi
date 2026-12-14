@@ -1,0 +1,16 @@
+{
+  "name": "magpie-plugin",
+  "version": "0.1.0",
+  "description": "cospi plugin: magpie resource distribution — apply provider tiers, skills and MCP config from a magpie bundle",
+  "type": "module",
+  "exports": "./index.ts",
+  "files": ["index.ts", "README.md"],
+  "keywords": ["cospi", "plugin", "magpie", "agent"],
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@cospi/ext": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

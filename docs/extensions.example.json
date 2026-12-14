@@ -106,8 +106,8 @@
   },
   {
     "_说明": "magpie 资源分发:magpie 把 bundle(bundle.json+skills 文件)放进 drop_dir,本插件按 version 变更施加——providers 按 tier 整档写(personal=走 magpie,enterprise=走公司网关,只差配置零代码分支)、skills 复制进 skills 目录(断硬链,cospi 独占写)、mcp 配置合并非覆盖。magpie 管有哪些资源,cospi 管谁能用。",
-    "module": "@cospi/magpie-sync",
-    "name": "magpie-sync",
+    "module": "magpie-plugin",
+    "name": "magpie-plugin",
     "enabled": false,
     "permissions": [
       "cron"

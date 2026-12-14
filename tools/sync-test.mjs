@@ -21,7 +21,7 @@ const readJson = (p) => {
   }
 };
 
-// ================= A) magpie-sync:bundle 施加 =================
+// ================= A) magpie-plugin:bundle 施加 =================
 const root = mkdtempSync(join(tmpdir(), "magpie-"));
 const drop = join(root, "inbox");
 const state1 = join(root, "state1");
@@ -44,7 +44,7 @@ const bundle = (version, skillText) => {
 const engines = [];
 let hosts = [];
 async function boot(extra = {}) {
-  const entries = [{ module: join(process.cwd(), "extensions/magpie-sync.ts"), name: "magpie-sync", enabled: true, permissions: ["cron"], config: { drop_dir: drop, interval_s: 999999, ...extra } }];
+  const entries = [{ module: "magpie-plugin", name: "magpie-plugin", enabled: true, permissions: ["cron"], config: { drop_dir: drop, interval_s: 999999, ...extra } }];
   writeFileSync(join(state1, "extensions.json"), JSON.stringify(entries));
   const engine = engines[0] ?? new Engine(state1);
   engines[0] = engine;

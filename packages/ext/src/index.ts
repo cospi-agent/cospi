@@ -302,14 +302,19 @@ export class ExtensionHost {
 
   private async loadOne(name: string, entry: ExtEntry): Promise<void> {
     // Plugin loading from a runtime registry: specifier comes from extensions.json, static import impossible.
-    // `@cospi/<name>`=官方插件命名空间(解析到仓库 extensions/<name>.ts);其余按路径(state 父级相对/绝对)。
-    const spec = entry.module.startsWith("@cospi/")
-      ? resolve(this.stateDir, "..", "extensions", `${entry.module.slice("@cospi/".length).replace(/\.ts$/, "")}.ts`)
-      : resolve(this.stateDir, "..", entry.module);
-    const mod = (await import(pathToFileURL(spec).href)) as {
-      default?: ExtSetup;
-      provides?: ExtProvides;
-    };
+    // 三态解析:`@cospi/<name>`=官方内置(仓库 extensions/<name>.ts,存在即用;否则按包名);
+    // 路径(.ts/./ 开头)=state 父级相对/绝对;其余=独立发包插件的包名(如 `magpie-plugin`),走 node_modules。
+    type Loaded = { default?: ExtSetup; provides?: ExtProvides };
+    const bare = !entry.module.startsWith(".") && !entry.module.startsWith("/") && !entry.module.endsWith(".ts");
+    let mod: Loaded;
+    if (entry.module.startsWith("@cospi/")) {
+      const bundled = resolve(this.stateDir, "..", "extensions", `${entry.module.slice("@cospi/".length).replace(/\.ts$/, "")}.ts`);
+      mod = existsSync(bundled) ? ((await import(pathToFileURL(bundled).href)) as Loaded) : ((await import(entry.module)) as Loaded);
+    } else {
+      mod = bare
+        ? ((await import(entry.module)) as Loaded)
+        : ((await import(pathToFileURL(resolve(this.stateDir, "..", entry.module)).href)) as Loaded);
+    }
     if (typeof mod.default !== "function") throw new Error(`${entry.module} has no default setup export`);
     await mod.default(this.makeApi(name, entry), entry.config ?? {});
     if (typeof mod.provides === "function") this.services.set(name, await mod.provides());

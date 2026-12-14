@@ -52,7 +52,7 @@ export default function setup(api: ExtApi, config: unknown): void {
 1. **渠道**（照 `extensions/webapp.ts`/`qqbot.ts`）：`api.channel` 注册 `send` + 无状态身份翻译（`resolveSender`/`resolveTarget`），可选 `api.http` 挂 webhook。
 2. **观察源**（照 trigger 面）：外部事件 → `api.trigger` 进过滤队列（规则→廉价模型→Router，不直接烧大模型）；`key` 做"同一进展点只报一次"。
 3. **出站集成**（照 `extensions/github-sync.ts`）：`api.onEvent` 监听 `stage.changed` → `api.effect` 幂等入队 → `api.onEffect` 发 HTTP；失败自动退避重试、不重复生效。
-4. **资源同步**（照 `extensions/knowledge-sync.ts`/`magpie-sync.ts`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
+4. **资源同步**（照 `extensions/knowledge-sync.ts`/`magpie-plugin.ts`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
 5. **算力**（照 `extensions/cfworker.ts`）：`api.exec` 注册 `{name, health, run}`，Router 直接消费 `remote_exec`（便宜计算不派 worker）。
 
 ## 3. 完整最小示例：日报提醒插件
