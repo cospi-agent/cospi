@@ -1,0 +1,112 @@
+/** 资源总目录(issue#14:技能/工作流/外部工具一次扫描):消费方只读本模块,不各自再扫盘。 */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { extname, join, relative } from "node:path";
+
+export interface Resource {
+  id: string;
+  type: "skill" | "workflow" | "mcp";
+  path: string;
+  title?: string;
+  description?: string;
+}
+
+interface MdMeta {
+  name?: string;
+  description?: string;
+  heading?: string;
+  firstLine?: string;
+}
+
+/** 通用 md 元数据:frontmatter name/description + 首个 `# ` 标题 + 首个非空行。 */
+function parseMd(text: string): MdMeta {
+  const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+  const name = fm.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
+  const description = fm.match(/^description:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
+  const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  let heading: string | undefined;
+  let firstLine: string | undefined;
+  for (const line of body.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    if (!firstLine) firstLine = t.replace(/^#\s+/, "");
+    const h = t.match(/^#\s+(.+)$/);
+    if (h && !heading) heading = h[1].trim();
+    if (firstLine && heading) break;
+  }
+  return { name, description, heading, firstLine };
+}
+
+function walkMd(dir: string, out: string[] = []): string[] {
+  if (!existsSync(dir)) return out;
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) walkMd(p, out);
+    else if (e.isFile() && extname(e.name).toLowerCase() === ".md") out.push(p);
+  }
+  return out;
+}
+
+/** 唯一扫描口:skills(递归 *.md)、workflows(带 WORKFLOW.md|workflow.json 的目录)、mcp(config/mcp.json)。 */
+export function loadResources(assetsRoot: string): { skills: Resource[]; workflows: Resource[]; mcp: Resource[]; all: Resource[] } {
+  // skills:资产树 skills/ 下每个 *.md;id = 相对路径去扩展名。
+  const skillsDir = join(assetsRoot, "skills");
+  const skills: Resource[] = walkMd(skillsDir).map((p) => {
+    const meta = parseMd(readFileSync(p, "utf8"));
+    return {
+      id: relative(skillsDir, p).split("\\").join("/").replace(/\.md$/i, ""),
+      type: "skill" as const,
+      path: p,
+      title: meta.name ?? meta.heading ?? meta.firstLine,
+      description: meta.description ?? meta.firstLine,
+    };
+  });
+  skills.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  // workflows:workflows/<name>/ 目录带 WORKFLOW.md 或 workflow.json 才算;id = 目录名。
+  const workflows: Resource[] = [];
+  const wfRoot = join(assetsRoot, "workflows");
+  if (existsSync(wfRoot)) {
+    for (const e of readdirSync(wfRoot, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const dir = join(wfRoot, e.name);
+      const mdPath = join(dir, "WORKFLOW.md");
+      const jsonPath = join(dir, "workflow.json");
+      const hasMd = existsSync(mdPath);
+      if (!hasMd && !existsSync(jsonPath)) continue;
+      let title: string | undefined;
+      let description: string | undefined;
+      if (hasMd) {
+        const meta = parseMd(readFileSync(mdPath, "utf8"));
+        title = meta.name ?? meta.heading ?? meta.firstLine;
+        description = meta.description ?? meta.firstLine;
+      } else {
+        try {
+          const j = JSON.parse(readFileSync(jsonPath, "utf8")) as { name?: string; description?: string };
+          title = j.name;
+          description = j.description;
+        } catch {
+          /* 元数据坏文件:照登不出题面 */
+        }
+      }
+      workflows.push({ id: e.name, type: "workflow", path: dir, title, description });
+    }
+    workflows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  // mcp:config/mcp.json 的 mcpServers 逐条;id = 键名,description = command/args 摘要。
+  const mcp: Resource[] = [];
+  const mcpPath = join(assetsRoot, "config", "mcp.json");
+  if (existsSync(mcpPath)) {
+    try {
+      const cfg = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers?: Record<string, { command?: string; args?: string[]; url?: string } | undefined> };
+      for (const [key, v] of Object.entries(cfg.mcpServers ?? {})) {
+        const cmd = [v?.command, ...(v?.args ?? [])].filter(Boolean).join(" ");
+        mcp.push({ id: key, type: "mcp", path: mcpPath, description: cmd || v?.url });
+      }
+    } catch {
+      /* 坏 mcp.json:当无 mcp 资源 */
+    }
+  }
+
+  return { skills, workflows, mcp, all: [...skills, ...workflows, ...mcp] };
+}

@@ -1,4 +1,4 @@
-/** 能力名表(ext v2 与 hooks 共用,issue#11/#issue-9 同一张表,封闭):未列即拒。 */
+/** 能力名表(ext v2 与事件订阅共用,issue#11/#issue-9 同一张表,封闭):未列即拒。 */
 export const PERMISSIONS = ["channel", "cron", "effect", "events", "exec", "http", "knowledge", "submit", "trigger"] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];

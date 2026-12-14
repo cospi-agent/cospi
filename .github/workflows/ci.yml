@@ -17,6 +17,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npx tsc --noEmit
       - run: pnpm --filter @cospi/webview typecheck
+      - name: concept audit (issue #14:core 零禁用词,file names+contents)
+        run: node tools/concept-audit.mjs
       - name: qqbot protocol mock (loopback gateway+REST)
         run: node tools/qqbot-mock-test.mjs
       - name: mcp facade mock (spawn server, JSON-RPC over stdio)
@@ -69,6 +71,8 @@ jobs:
         run: node tools/exec-live-test.mjs
       - name: cf runner e2e (wrangler dev + CLI, local D1/R2)
         run: node tools/cf-runner-test.mjs
+      - name: concept chain acceptance (cron 单路径 / 单一总线 / 单一加载器)
+        run: node tools/concept-test.mjs
 
   smoke:
     runs-on: ubuntu-latest

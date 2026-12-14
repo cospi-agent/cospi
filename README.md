@@ -124,7 +124,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - 备份/换机：cospi backup → 目标机 cospi restore（state 目录一个整包）
 
 文档：docs/quickstart.md（上手）· docs/integration.md（接入测试）· docs/upgrade.md（迁移与更新）
-      docs/config.md（配置）· docs/cli.md（命令）· docs/hooks.md（hooks）
+      docs/config.md（配置）· docs/cli.md（命令）· docs/hooks.md（hooks）· docs/DESIGN.md（概念宪法：概念链与防膨胀规则）
 验收判据：doctor 无缺项；工单走到 ready；usage 出现台账行；面板 http://127.0.0.1:3470 可开。
 ```
 

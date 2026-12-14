@@ -62,7 +62,7 @@ async function harness(script, triageOpts) {
 // S1 规则 ignore:零模型调用(这是"ignore 不花钱"的硬断言)
 {
   const h = await harness([], { rules: [{ kind: "noise", match: "点赞|广告", action: "ignore" }] });
-  h.engine.addTrigger({ source: "group", kind: "noise", text: "群里有人发了条广告" });
+  h.engine.addTrigger({ source: "channel", kind: "noise", text: "群里有人发了条广告" });
   await h.triage.tick();
   ok(h.captured.length === 0, `规则吞掉应零模型调用, got ${h.captured.length}`);
   const row = h.engine.listTriggers(5)[0];
@@ -73,8 +73,8 @@ async function harness(script, triageOpts) {
 // S2 key 去重:同 key pending 中再入队直接吞
 {
   const h = await harness([textResp("知道了")], {});
-  const a = h.engine.addTrigger({ source: "api", kind: "note", text: "事件一", key: "k1" });
-  const b = h.engine.addTrigger({ source: "api", kind: "note", text: "事件一重复", key: "k1" });
+  const a = h.engine.addTrigger({ source: "manual", kind: "note", text: "事件一", key: "k1" });
+  const b = h.engine.addTrigger({ source: "manual", kind: "note", text: "事件一重复", key: "k1" });
   ok(!a.deduped && b.deduped && a.triggerId === b.triggerId, "同 key 应去重且返回原 id");
   await h.triage.tick();
   ok(h.engine.listTriggers(5).filter((r) => r.kind === "note").length === 1, "去重后队列只有一条");
@@ -84,7 +84,7 @@ async function harness(script, triageOpts) {
 // S3 过滤模型 NO:一次 filter 调用(purpose=filter),Router 零调用
 {
   const h = await harness([textResp("NO")], { filterAlias: "tiny" });
-  h.engine.addTrigger({ source: "rss", kind: "article", text: "某博客更新了一篇水文" });
+  h.engine.addTrigger({ source: "webhook", kind: "article", text: "某博客更新了一篇水文" });
   await h.triage.tick();
   ok(h.captured.length === 1, `NO 只应一次模型调用, got ${h.captured.length}`);
   ok(JSON.parse(h.captured[0].attribution).purpose === "filter", "过滤调用 purpose=filter 入账");
@@ -97,7 +97,7 @@ async function harness(script, triageOpts) {
 // S4 过滤模型 YES → 送审 Router(model 判决 → routed)
 {
   const h = await harness([textResp("YES"), textResp("已派单诊断")], { filterAlias: "tiny" });
-  h.engine.addTrigger({ source: "ci", kind: "build.failed", text: "CI 挂了:测试套件失败" });
+  h.engine.addTrigger({ source: "webhook", kind: "build.failed", text: "CI 挂了:测试套件失败" });
   await h.triage.tick();
   ok(h.captured.length === 2 && h.captured[1].router, "YES 应第二行进 Router(带工具面)");
   const row = h.engine.listTriggers(5)[0];
@@ -134,7 +134,7 @@ async function harness(script, triageOpts) {
 // S6 过滤调用挂 → pending+退避,事件不丢
 {
   const h = await harness([], { filterAlias: "tiny" });
-  h.engine.addTrigger({ source: "rss", kind: "article", text: "待过滤事件" });
+  h.engine.addTrigger({ source: "webhook", kind: "article", text: "待过滤事件" });
   h.breakGw();
   await h.triage.tick();
   const row = h.engine.listTriggers(5)[0];
@@ -146,7 +146,7 @@ async function harness(script, triageOpts) {
 {
   const h = await harness([], {});
   const bad = new Triage(h.engine, undefined, { gwBaseUrl: "http://127.0.0.1:1/v1" });
-  h.engine.addTrigger({ source: "api", kind: "x", text: "无处送审" });
+  h.engine.addTrigger({ source: "manual", kind: "x", text: "无处送审" });
   await bad.tick();
   const row = h.engine.listTriggers(5)[0];
   ok(row.status === "failed" && row.verdict.includes("router"), `无 router → failed: ${JSON.stringify(row)}`);

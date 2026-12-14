@@ -8,6 +8,30 @@
 - **裁定 B：整体采用 DSH 式 extension 架构**——核心不感知具体渠道与业务；平台只提供 primitives（trigger、cron、git、sandbox、worker、计量、面板插槽），功能（如 wiki-gen）是**用这些 primitives 拼出来的插件**。
 - **裁定 C：产品主轴 = 省 token 的数字员工**——高频低智路径零成本（内置本地小模型）、端点级调度防侵蚀、工具面瘦身；控制面板可用浏览器内小模型（WebLLM）+ WebMCP 提供零 token 页面级 AI。见 §12。
 
+## 概念宪法(issue #14 概念收敛)
+
+> 概念链恰五个词:**Event → Trigger → Ticket → Executor → Report(+ledger)**。
+> Event{source: `manual`|`webhook`|`cron`|`domain`|`watchdog`|`channel`} → Trigger(两级过滤入队) → Ticket(域状态机) → Executor(拉取/租约/两本账) → Report(+ledger 台账)。
+
+**修饰词(是修饰,不是概念)**:skill=注入上下文的说明 · MCP=外部 tool 来源 · hook=事件订阅 · plugin=装载代码的容器 · channel=event source+回推 · workspace=按 person 的数据目录。
+
+**三条防膨胀规则**:
+
+1. **core 零具体来源/产品名**:`packages/core` 的文件名与内容不得出现具体来源/产品名与旧词汇(feishu/qqbot/telegram/deepwiki/openclaw/webapp/hooks),CI 以 `tools/concept-audit.mjs` 扫描文件名+内容,命中即红。
+2. **新东西先归位**:任何新能力先进 Event-source / Executor / Tool 三个位;归不进去才准开新概念。
+3. **概念预算**:新增一个概念必须同时合并一个(+1 merge 1)。
+
+**四次合并**:
+
+- **cron 单调度器**:一切定时声明(HOOK.md `schedule:`、ext `api.every`、workflow)→ `Event{source:'cron'}` 经同一个 runner 进同一条 trigger_queue;不许第二只 timer(`Scheduler` 全局单 interval,`tools/concept-test.mjs` 钉死)。
+- **单一事件总线**:hook(事件订阅)与 ext `onEvent` 共用一条 `EventBus`,差别只在订阅处的权限门;一条事件只投一次。
+- **单一资源加载器**:skills/mcp/workflow 由 `loadResources` 一次扫描,消费方不许各自再扫盘。
+- **channel 只留两个身份**:event source + 回推,不长业务。
+
+**四条缝(扩展只许从这四处接)**:EventSource(事件从哪来)· Executor(谁干活)· Tool(工具面)· Storage(存哪里)。
+
+注:hooks = 事件订阅。用户面保留 hooks 名(`cospi hooks` 命令、`hooks/` 目录、HOOK.md);core 内一律用 subscription 词汇。
+
 ## 0. 需求清单
 
 | # | 需求 | 覆盖组件（§） |

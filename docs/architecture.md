@@ -1,6 +1,7 @@
 # 总体架构图
 
 > 与代码同步于 `main`。实线 = 数据/调用主链，虚线 = 模型流量汇聚。所有组件均为已实现并有验收测试的模块（差距项见[能力与差距](/capabilities)）。
+> 概念词汇以 [DESIGN.md 概念宪法](DESIGN.md) 为准：概念链 Event → Trigger → Ticket → Executor → Report(+ledger)，skill/MCP/hook/plugin/channel/workspace 皆修饰词；扩展只从 EventSource / Executor / Tool / Storage 四条缝接入。
 
 <svg viewBox="0 0 1120 728" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif">
   <style>

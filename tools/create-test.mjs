@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert";
-import { PathGuard, PathEscapeError, DirtyGateError, assertLogicalPath, finalizeTicket, assetVersion, checkDirtyGate, ensureRuntime, readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST, RESIDENT_DIRS } from "../packages/core/src/index.ts";
+import { PathGuard, PathEscapeError, DirtyGateError, assertLogicalPath, finalizeTicket, assetVersion, checkDirtyGate, ensureRuntime, RESIDENT_DIRS } from "../packages/core/src/index.ts";
+import { readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "../packages/cli/src/manifest.ts";
 
 const cli = resolve("packages/cli/src/main.ts");
 const sandbox = join(tmpdir(), `cospi-create-test-${Date.now()}`);

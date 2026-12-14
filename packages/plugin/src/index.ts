@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, type Db, type Engine, type Permission } from "@cospi/core";
+import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, marketUrl, setMarketUrl, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
@@ -146,14 +146,15 @@ export interface PluginApi {
   effect(input: { kind: string; payload: unknown; once?: string }): { effectId: number; deduped: boolean };
   /** permission "effect"。注册效果处理器(与内核 launch_worker 同一队列/退避)。 */
   onEffect(kind: string, handler: (payload: Record<string, unknown>) => void | Promise<void>): void;
-  /** permission "events"。订阅域事件(落库后同步回调);出站联动(如 stage.changed→回写)入口。 */
+  /** permission "events"。订阅共享事件总线(与 hooks 订阅同一条,只差权限闸;域事件落库后同步回调),type 形如 `stage.changed`(域)或 `family:action`;出站联动(如 stage.changed→回写)入口。 */
   onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void): void;
   /**
    * permission "trigger". 外部事件入过滤队列(规则→廉价模型→Router),不直接烧大模型:
    * 观察者型插件(仓库变更/群聊监控/CI 回调)的标准入口。key 去重:同 key 在 pending
    * 或(sameSince 之后已处置)直接吞掉——watchdog 式"同一进展点只报一次"。
+   * source 取事件源词表(manual/webhook/cron/domain/watchdog/channel),缺省 webhook(外部入站)。
    */
-  trigger(input: { kind: string; text: string; source?: string; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean };
+  trigger(input: { kind: string; text: string; source?: EventSource; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean };
   /**
    * permission "cron". Run `job` every `seconds`. Next-fire time persists in plugin_cron,
    * so a daemon restart never double-fires within one period; overdue jobs run once at boot.
@@ -201,15 +202,9 @@ export interface PluginChannelBus {
   ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
 }
 
-/** setTimeout caps at ~24.8d; re-arm chained for longer intervals. */
-const MAX_MS = 2 ** 31 - 1;
-
-function isoPlus(seconds: number): string {
-  return new Date(Date.now() + seconds * 1000).toISOString();
-}
-
 export class PluginHost {
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly bus: EventBus;
+  private readonly scheduler: Scheduler;
   private readonly db: Db;
   private readonly engine: Engine;
   private readonly stateDir: string;
@@ -219,11 +214,14 @@ export class PluginHost {
   private readonly http: PluginHttpRegistry | undefined;
   private readonly services = new Map<string, unknown>();
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
+  private readonly cronNames = new Set<string>(); // api.every 注册进共享 Scheduler 的调度名(stop 逐个摘除)
   private seq = 0;
 
   private constructor(opts: {
     stateDir: string;
     engine: Engine;
+    bus?: EventBus;
+    scheduler?: Scheduler;
     entries: PluginEntry[];
     channels?: PluginChannelBus;
     execs?: ExecRegistry;
@@ -231,6 +229,8 @@ export class PluginHost {
   }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
+    this.bus = opts.bus ?? opts.engine.bus; // 缺省随 engine 的总线:engine.emit 恒可达订阅方(daemon 注入共享实例)
+    this.scheduler = opts.scheduler ?? new Scheduler();
     this.entries = opts.entries;
     this.channels = opts.channels;
     this.execs = opts.execs;
@@ -243,6 +243,8 @@ export class PluginHost {
   static fromConfig(opts: {
     stateDir: string;
     engine: Engine;
+    bus: EventBus;
+    scheduler: Scheduler;
     channels?: PluginChannelBus;
     execs?: ExecRegistry;
     http?: PluginHttpRegistry;
@@ -326,8 +328,8 @@ export class PluginHost {
   }
 
   stop(): void {
-    for (const t of this.timers.values()) clearTimeout(t);
-    this.timers.clear();
+    for (const n of this.cronNames) this.scheduler.remove(n); // 共享 Scheduler:只摘自己的 schedule,不动公共 timer
+    this.cronNames.clear();
     // Reverse order: later plugins may depend on earlier ones (e.g. channel bus consumers).
     for (const fn of this.stopHooks.reverse()) {
       try {
@@ -382,7 +384,16 @@ export class PluginHost {
       },
       onEvent(fn) {
         if (!granted.has("events")) deny("events");
-        host.engine.onEvent(fn);
+        // ONE event bus:与 hooks 订阅同一条(只差权限闸);适配与 engine.onEvent 完全一致({ts,type,subject,data})。
+        host.bus.subscribe((e) => {
+          const { subject: _subject, ts: _ts, ...data } = e.context;
+          fn({
+            ts: typeof e.context.ts === "string" ? e.context.ts : e.timestamp.toISOString(),
+            type: e.type === "cospi" ? e.action : `${e.type}:${e.action}`,
+            subject: e.sessionKey,
+            data,
+          });
+        });
       },
       get knowledge(): PluginApi["knowledge"] {
         if (!granted.has("knowledge")) deny("knowledge");
@@ -410,7 +421,7 @@ export class PluginHost {
       trigger(input) {
         if (!granted.has("trigger")) deny("trigger");
         return host.engine.addTrigger({
-          source: input.source ?? `plugin:${name}`,
+          source: input.source ?? "webhook",
           kind: input.kind,
           text: input.text,
           key: input.key,
@@ -420,28 +431,26 @@ export class PluginHost {
       every(seconds, job) {
         if (!granted.has("cron")) deny("cron");
         const jobName = `${name}#${host.seq++}`;
-        const arm = (): void => {
-          const next = host.nextOf(jobName, seconds);
-          const delay = Math.max(0, new Date(next).getTime() - Date.now());
-          const t = setTimeout(() => void run(), Math.min(delay, MAX_MS));
-          host.timers.set(jobName, t);
-        };
-        const run = async (): Promise<void> => {
-          try {
-            await job();
-          } catch (e) {
-            console.error(`ext ${jobName}: job failed:`, e);
-          }
-          host.db.update(schema.extCron).set({ next_ts: isoPlus(seconds) }).where(eq(schema.extCron.name, jobName)).run();
-          arm();
-        };
+        // 持久化 next_ts 决定首触发(plugin_cron):无记录=开机即触发一次,有记录且在未来=只 arm 不触发;落库在 fire 之后(persist)。
         const stored = host.db.select({ next_ts: schema.extCron.next_ts }).from(schema.extCron).where(eq(schema.extCron.name, jobName)).get();
-        if (!stored) {
-          host.db.insert(schema.extCron).values({ name: jobName, next_ts: isoPlus(seconds) }).run();
-          void run(); // overdue by construction: first ever occurrence fires at boot
-        } else {
-          arm(); // persisted next_ts governs; restart never re-fires within one period
-        }
+        const nextTs = stored?.next_ts ?? new Date(Date.now() - 1).toISOString();
+        if (!stored) host.db.insert(schema.extCron).values({ name: jobName, next_ts: nextTs }).run();
+        host.cronNames.add(jobName);
+        host.scheduler.add({
+          name: jobName,
+          everyMs: seconds * 1000,
+          nextTs,
+          persist: (iso) => {
+            host.db.update(schema.extCron).set({ next_ts: iso }).where(eq(schema.extCron.name, jobName)).run();
+          },
+          run: async () => {
+            try {
+              await job();
+            } catch (e) {
+              console.error(`ext ${jobName}: job failed:`, e);
+            }
+          },
+        });
       },
       channel(def) {
         if (!granted.has("channel")) deny("channel");
@@ -475,11 +484,5 @@ export class PluginHost {
       },
       stateDir: host.stateDir,
     };
-  }
-
-  private nextOf(jobName: string, seconds: number): string {
-    const row = this.db.select({ next_ts: schema.extCron.next_ts }).from(schema.extCron).where(eq(schema.extCron.name, jobName)).get();
-    if (!row) return isoPlus(seconds);
-    return row.next_ts;
   }
 }

@@ -5,6 +5,7 @@ import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, not, or, s
 import { openDb, type Db } from "./db.ts";
 import * as schema from "./schema.ts";
 import { assetVersion, checkDirtyGate, ticketAssetStamp } from "./paths.ts";
+import { EventBus, isEventSource, type EventSource } from "./events.ts";
 import { WikiIndex } from "./wiki.ts";
 import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
@@ -157,6 +158,14 @@ const uid = (p: string) => `${p}_${randomUUID().slice(0, 8)}`;
 /** env 残影:只显尾 4 位+长度——「只能设不能读」的显示面。 */
 const envHint = (v: string): string => `••••${v.slice(-4)}(${v.length}字)`;
 
+/** 惰性入档入参:外部原始事件进 trigger_queue(status 'routed',永不 triage)。 */
+export interface RecordEventInput {
+  source: EventSource;
+  kind: string;
+  text: string;
+  key?: string;
+}
+
 export class Engine {
   db: Db;
   stateDir: string;
@@ -166,10 +175,12 @@ export class Engine {
   /** Presentation hook: called when a report lands (daemon console/SSE in M3). */
   onReport: ((ticket: TicketRow, assignmentId: string | null) => void | Promise<void>) | undefined;
   private handlers = new Map<string, Handler>();
-  private listeners: ((e: { ts: string; type: string; subject: string; data: unknown }) => void)[] = [];
+  /** 事件总线:emit 上总线,onEvent 从总线订阅(issue#14:全系统一条总线)。 */
+  readonly bus: EventBus;
   private timer: ReturnType<typeof setInterval> | undefined;
 
-  constructor(stateDir: string, opts: { readOnly?: boolean } = {}) {
+  constructor(stateDir: string, opts: { readOnly?: boolean; bus?: EventBus } = {}) {
+    this.bus = opts.bus ?? new EventBus();
     this.stateDir = stateDir;
     mkdirSync(stateDir, { recursive: true });
     this.workersDir = join(stateDir, "workers");
@@ -192,21 +203,32 @@ export class Engine {
     this.handlers.set(kind, h);
   }
 
-  /** 域事件订阅(§43 github-sync 出站联动用):每条 emit 落库后同步回调;监听者异常不外溢。 */
+  /** 域事件订阅(§43 github-sync 出站联动用):经事件总线投递,回调形不变 {ts,type,subject,data};监听者异常不外溢(总线隔离)。 */
   onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void): void {
-    this.listeners.push(fn);
+    this.bus.subscribe((e) => {
+      const { subject: _subject, ts: _ts, ...data } = e.context as Record<string, unknown>;
+      fn({
+        ts: typeof e.context.ts === "string" ? e.context.ts : e.timestamp.toISOString(),
+        type: e.type === "cospi" ? e.action : `${e.type}:${e.action}`,
+        subject: e.sessionKey,
+        data,
+      });
+    });
   }
 
+  /** 域事件:落 domain_events 行,并上事件总线(总线即全系统订阅面,一条事件只投一次)。 */
   emit(type: string, subject: string, data: unknown = {}): void {
     const ts = now();
     this.db.insert(schema.domainEvents).values({ ts, type, subject, data: JSON.stringify(data) }).run();
-    for (const fn of this.listeners) {
-      try {
-        fn({ ts, type, subject, data });
-      } catch {
-        /* 监听者故障不得影响事件主链 */
-      }
-    }
+    this.bus.emit({
+      type: "cospi",
+      action: type,
+      source: "domain",
+      sessionKey: subject,
+      context: { ...(data as Record<string, unknown>), subject, ts },
+      timestamp: new Date(),
+      messages: [],
+    });
   }
 
   /**
@@ -643,7 +665,8 @@ export class Engine {
    * 外部事件入队等 Router 注意。key 去重:同 key 尚在 pending、或自 `sameSince`
    * 以来已处理过(=watchdog 的"同一进展点只报警一次")即吞掉。
    */
-  addTrigger(input: { source: string; kind: string; text: string; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean } {
+  addTrigger(input: { source: EventSource; kind: string; text: string; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean } {
+    if (!isEventSource(input.source)) throw new Error(`未知事件源 "${String(input.source)}"(fail-closed)`);
     if (input.key) {
       const dup = this.db.select({ id: schema.triggerQueue.id })
         .from(schema.triggerQueue)
@@ -662,6 +685,32 @@ export class Engine {
       .values({ id: triggerId, ts: now(), source: input.source, kind: input.kind, key: input.key ?? null, text: input.text, status: "pending" })
       .run();
     this.emit("trigger.enqueued", `evt:${triggerId}`, { source: input.source, kind: input.kind });
+    return { triggerId, deduped: false };
+  }
+
+  /**
+   * 惰性入档:外部原始事件进 trigger_queue(status 'routed',永不 triage),纯记录不发域事件。
+   * 去重语义与 addTrigger 同(key 尚在 pending、或 5 分钟窗内已入过即吞)。
+   */
+  recordEvent(input: RecordEventInput): { triggerId: string; deduped: boolean } {
+    if (!isEventSource(input.source)) throw new Error(`未知事件源 "${String(input.source)}"(fail-closed)`);
+    if (input.key) {
+      const dup = this.db.select({ id: schema.triggerQueue.id })
+        .from(schema.triggerQueue)
+        .where(and(
+          eq(schema.triggerQueue.key, input.key),
+          or(
+            eq(schema.triggerQueue.status, "pending"),
+            gte(schema.triggerQueue.ts, new Date(Date.now() - 300_000).toISOString()),
+          ),
+        ))
+        .get();
+      if (dup) return { triggerId: dup.id, deduped: true };
+    }
+    const triggerId = uid("evt");
+    this.db.insert(schema.triggerQueue)
+      .values({ id: triggerId, ts: now(), source: input.source, kind: input.kind, key: input.key ?? null, text: input.text, status: "routed" })
+      .run();
     return { triggerId, deduped: false };
   }
 
@@ -1370,7 +1419,7 @@ export class Engine {
     this.db.$client.exec("CREATE TABLE IF NOT EXISTS env_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_ts TEXT NOT NULL)"); // ⚠ 不可移植点
   }
 
-  /** 设置运行环境变量:落库 + 即时进 process.env(新 worker/hooks/插件/进程内即刻生效)。 */
+  /** 设置运行环境变量:落库 + 即时进 process.env(新 worker/订阅/插件/进程内即刻生效)。 */
   envSet(key: string, value: string): { ok: true; hint: string } {
     this.ensureEnvKv();
     this.db.insert(schema.envKv)

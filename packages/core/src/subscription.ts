@@ -1,36 +1,28 @@
-import { existsSync, readdirSync, readFileSync, statSync, watch } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { validatePermissions, type Permission } from "./perms.ts";
+import { Scheduler, parseEvery, cronMatches, type EventBus, type SysEvent } from "./events.ts";
 
 const execAsync = promisify(exec);
 
 /**
- * hooks 系统(对齐 OpenClaw internal hooks,迁移兼容;issue#11 权限边界与派发语义):
- * - 文件夹承载:`hooks/<name>/HOOK.md`(元数据)+ handler 模块(handler.ts|handler.js|index.ts|index.js 同序查找);
+ * 事件订阅系统(issue#11 权限边界与派发语义):
+ * - 文件夹承载:<订阅目录>/<name>/HOOK.md(元数据)+ handler 模块(handler.ts|handler.js|index.ts|index.js 同序查找);
  * - 发现:启动扫描 + 目录实时监听(增删改热重载,不重启 daemon);
  * - 权限:HOOK.md frontmatter `permissions`(与 ext v2 同一张封闭名表,校验器共用);未声明不提供能力,
  *   未知能力装载失败;声明 schedule 必须持有 cron;handler 签名 (event, ctx),ctx 只含已声明能力 + AbortSignal;
- * - 派发:同一事件并发派发、每 hook 独立超时、超时真 abort(ctx 写口在 aborted 后全部封锁);异常吞录继续;
- * - 事件双名:cospi 域事件(原生 `cospi:<type>`)+ OpenClaw 兼容名(只留真等价映射,见 COMPAT)。
+ * - 派发:同一事件并发派发、每订阅独立超时、超时真 abort(ctx 写口在 aborted 后全部封锁);异常吞录继续;
+ * - 事件双名:cospi 域事件(原生 `cospi:<type>`)+ 兼容别名(只留真等价映射,见 COMPAT;别名仅参与匹配)。
  */
 
-export interface HookEvent {
-  /** OpenClaw 兼容三段名的 family("command"|"session"|"agent"|"gateway"|"message")或 "cospi"|"cron" */
-  type: string;
-  /** 动作名("new"|"startup"|域事件名…) */
-  action: string;
-  /** 会话/主体键:票 id、渠道会话或域事件 subject */
-  sessionKey: string;
-  context: Record<string, unknown>;
-  timestamp: Date;
-  messages: string[];
-}
+/** handler 签名:事件 + 只含已声明能力的上下文。 */
+export type SubHandler = (event: SysEvent, ctx: SubCtx) => void | Promise<void>;
 
 /** handler 上下文:只含已声明能力;写口在超时(abort)后一律拒绝——超时后不再执行任何写。 */
-export interface HookCtx {
+export interface SubCtx {
   signal: AbortSignal;
   /** permission: submit */
   submit?: (input: { text: string; user?: string; channel?: string; origin?: string; public?: boolean }) => { ticketId: string };
@@ -49,21 +41,19 @@ export interface HookCtx {
   // channel / cron 为触发侧授权(cron 门控 schedule 声明),不提供执行口。
 }
 
-export type HookHandler = (event: HookEvent, ctx: HookCtx) => void | Promise<void>;
-
-export interface HookEntry {
+export interface Subscription {
   name: string;
   events: string[];
-  /** 定时触发(cron 由 workflow/hooks 承载):`@every 30s` 或 5 段 cron 子集(分 时 日 月 周;支持 *、星斜 n、a-b、列表)。 */
+  /** 定时触发(声明即登记统一调度器):`@every 30s` 或 5 段 cron 子集(分 时 日 月 周;支持 *、星斜 n、a-b、列表)。 */
   schedule?: string;
   /** 权限声明(封闭名表);未声明 = 无任何能力。 */
   permissions: Permission[];
-  handler: HookHandler;
+  handler: SubHandler;
   path: string;
 }
 
 /** handler 可触达的引擎面(结构化最小接口;测试可桩)。 */
-export interface HookEngine {
+export interface SubEngine {
   submit(input: { text: string; user?: string; channel?: string; origin?: string; public?: boolean }): { ticketId: string };
   addEffect(kind: string, payload: unknown, onceKey?: string): { effectId: number; deduped: boolean };
   onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void): void;
@@ -71,7 +61,7 @@ export interface HookEngine {
   wiki: { search(query: string, opts?: { repo?: string; limit?: number }): unknown[] };
 }
 
-export interface HooksConfig {
+export interface SubConfig {
   enabled?: boolean;
   entries?: Record<string, { enabled?: boolean; env?: Record<string, string> }>;
   load?: { extraDirs?: string[] };
@@ -81,11 +71,11 @@ export interface HooksConfig {
 
 const HANDLER_FILES = ["handler.ts", "handler.js", "index.ts", "index.js"];
 
-function parseHookMd(text: string): { name?: string; description?: string; events: string[]; schedule?: string; permissions: string[] } {
+function parseSubMd(text: string): { name?: string; description?: string; events: string[]; schedule?: string; permissions: string[] } {
   const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
   const name = fm.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
   const description = fm.match(/^description:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
-  // events 双源:metadata.openclaw.events(JSON 内联) 或顶层 events: a,b(简化行)。
+  // events 双源:metadata JSON 内联 `"events"` 数组 或顶层 events: a,b(简化行)。
   let events: string[] = [];
   const meta = fm.match(/"events"\s*:\s*\[([\s\S]*?)\]/)?.[1];
   if (meta) events = [...meta.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
@@ -99,44 +89,60 @@ function parseHookMd(text: string): { name?: string; description?: string; event
   return { name, description, events, schedule, permissions };
 }
 
-export class HooksRunner {
-  private entries: HookEntry[] = [];
+export class Subscriptions {
+  private entries: Subscription[] = [];
   private readonly dirs: string[];
-  private readonly config: HooksConfig;
+  private readonly config: SubConfig;
   private readonly log: (msg: string) => void;
-  private readonly engine: HookEngine | undefined;
-  private watchers: ReturnType<typeof watch>[] = [];
-  private rescanTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly engine: SubEngine | undefined;
+  private readonly bus: EventBus | undefined;
+  private readonly sharedScheduler: Scheduler | undefined;
+  private activeScheduler: Scheduler | undefined;
+  private scheduled = new Set<string>();
+  private busOff: (() => void) | undefined;
+  private watchers: FSWatcher[] = [];
+  private rescanTimer: NodeJS.Timeout | undefined;
 
-  constructor(opts: { dirs: string[]; config?: HooksConfig; log?: (msg: string) => void; engine?: HookEngine }) {
+  constructor(opts: { dirs: string[]; config?: SubConfig; log?: (msg: string) => void; engine?: SubEngine; bus?: EventBus; scheduler?: Scheduler }) {
     this.dirs = opts.dirs;
     this.config = opts.config ?? {};
     this.log = opts.log ?? ((m) => console.error(m));
     this.engine = opts.engine;
+    this.bus = opts.bus;
+    this.sharedScheduler = opts.scheduler;
+    this.attachBus();
   }
 
-  /** 启动扫描:每个目录的直接子级=一个 hook 目录(HOOK.md+handler);权限越界即装载失败。 */
+  /** 事件总线接线:总线事件走同一派发路(一条事件只投一次)。 */
+  private attachBus(): void {
+    if (!this.bus || this.busOff) return;
+    this.busOff = this.bus.subscribe((e) => {
+      void this.dispatch(e);
+    });
+  }
+
+  /** 启动扫描:每个目录的直接子级=一个订阅目录(HOOK.md+handler);权限越界即装载失败。 */
   load(): number {
     if (this.config.enabled === false) return 0;
-    const found = new Map<string, HookEntry>();
+    const found = new Map<string, Subscription>();
     for (const dir of this.dirs) {
       if (!existsSync(dir)) continue;
       for (const e of readdirSync(dir, { withFileTypes: true })) {
         if (!e.isDirectory()) continue;
-        const hookDir = join(dir, e.name);
-        const mdPath = join(hookDir, "HOOK.md");
+        const subDir = join(dir, e.name);
+        const mdPath = join(subDir, "HOOK.md");
         if (!existsSync(mdPath)) continue;
-        const meta = parseHookMd(readFileSync(mdPath, "utf8"));
+        const meta = parseSubMd(readFileSync(mdPath, "utf8"));
         const name = meta.name ?? e.name;
         const entryCfg = this.config.entries?.[name];
         if (entryCfg?.enabled === false) continue;
-        const handlerFile = HANDLER_FILES.map((f) => join(hookDir, f)).find((p) => existsSync(p));
+        const handlerFile = HANDLER_FILES.map((f) => join(subDir, f)).find((p) => existsSync(p));
         if (!handlerFile) {
-          this.log(`hooks: ${name} 无 handler(${HANDLER_FILES.join("/")}),跳过`);
+          this.log(`sub: ${name} 无 handler(${HANDLER_FILES.join("/")}),跳过`);
           continue;
         }
         if (!meta.events.length) {
-          this.log(`hooks: ${name} 未声明 events,跳过`);
+          this.log(`sub: ${name} 未声明 events,跳过`);
           continue;
         }
         // 权限校验(issue#11):未知能力装载失败;schedule 必须持有 cron。
@@ -144,29 +150,34 @@ export class HooksRunner {
         try {
           permissions = validatePermissions(meta.permissions);
         } catch (err) {
-          this.log(`hooks: ${name} 装载失败:${String((err as Error)?.message ?? err)}`);
+          this.log(`sub: ${name} 装载失败:${String((err as Error)?.message ?? err)}`);
           continue;
         }
         if (meta.schedule && !permissions.includes("cron")) {
-          this.log(`hooks: ${name} 装载失败:声明 schedule 需要 cron 权限`);
+          this.log(`sub: ${name} 装载失败:声明 schedule 需要 cron 权限`);
           continue;
         }
         // 同步 import 不可用:loader 保持异步缓存语义——load() 只登记路径,handler 惰性解析(见 resolve)。
-        found.set(name, { name, events: meta.events, handler: undefined as unknown as HookHandler, path: handlerFile, schedule: meta.schedule, permissions });
+        found.set(name, { name, events: meta.events, handler: undefined as unknown as SubHandler, path: handlerFile, schedule: meta.schedule, permissions });
       }
     }
     this.entries = [...found.values()];
+    // 热重载后调度声明同步(增删改都反映到统一调度器)。
+    if (this.activeScheduler) this.registerSchedules(this.activeScheduler);
     return this.entries.length;
   }
 
-  /** 惰性解析 handler(带 mtime 缓存,文件改动即重载)。 */
-  private async resolve(entry: HookEntry): Promise<HookHandler | null> {
+  /**
+   * 惰性解析 handler(带 mtime 缓存,文件改动即重载)。
+   * 动态 import 无法避免:handler 路径装载期才从文件系统发现,mtime 查询串还要破除模块缓存——静态 import 表达不了。
+   */
+  private async resolve(entry: Subscription): Promise<SubHandler | null> {
     try {
       const url = `${pathToFileURL(entry.path).href}?mtime=${statSync(entry.path).mtimeMs}`;
-      const mod = (await import(url)) as { default?: HookHandler };
+      const mod = (await import(url)) as { default?: SubHandler };
       return typeof mod.default === "function" ? mod.default : null;
     } catch (e) {
-      this.log(`hooks: ${entry.name} 加载失败:${String((e as Error)?.message ?? e)}`);
+      this.log(`sub: ${entry.name} 加载失败:${String((e as Error)?.message ?? e)}`);
       return null;
     }
   }
@@ -181,7 +192,7 @@ export class HooksRunner {
             clearTimeout(this.rescanTimer);
             this.rescanTimer = setTimeout(() => {
               const n = this.load();
-              this.log(`hooks: 目录变更,重扫 → ${n} 个 hook`);
+              this.log(`sub: 目录变更,重扫 → ${n} 个订阅`);
             }, 500);
           }),
         );
@@ -191,53 +202,59 @@ export class HooksRunner {
     }
   }
 
-  /** 匹配:精确 "type:action" 或 family "type"。 */
-  private match(ev: HookEvent): HookEntry[] {
-    const exact = `${ev.type}:${ev.action}`;
-    return this.entries.filter((h) => h.events.includes(exact) || h.events.includes(ev.type));
+  /** 匹配:精确 "type:action" 或 family "type";域事件另按 COMPAT 别名命中(别名只参与匹配,不另发事件)。 */
+  private match(ev: SysEvent): Subscription[] {
+    const names = new Set<string>([`${ev.type}:${ev.action}`, ev.type]);
+    if (ev.type === "cospi") {
+      for (const alias of COMPAT[ev.action] ?? []) {
+        names.add(`${alias.type}:${alias.action}`);
+        names.add(alias.type);
+      }
+    }
+    return this.entries.filter((h) => h.events.some((e) => names.has(e)));
   }
 
   /** ctx 构造:只放行已声明能力;写口先查 abort——超时后不再执行任何写。 */
-  private makeCtx(entry: HookEntry, signal: AbortSignal): HookCtx {
+  private makeCtx(entry: Subscription, signal: AbortSignal): SubCtx {
     const granted = new Set(entry.permissions);
     const gate = (perm: Permission): void => {
-      if (signal.aborted) throw new Error(`hook ${entry.name} 已超时,${perm} 封锁`);
+      if (signal.aborted) throw new Error(`订阅 ${entry.name} 已超时,${perm} 封锁`);
       if (!granted.has(perm)) throw new Error(`permission "${perm}" not declared`);
     };
     const engine = this.engine;
-    const ctx: HookCtx = { signal };
+    const ctx: SubCtx = { signal };
     if (granted.has("submit")) {
       ctx.submit = (input) => {
         gate("submit");
-        if (!engine) throw new Error("hook engine 不可用");
+        if (!engine) throw new Error("engine 不可用");
         return engine.submit(input);
       };
     }
     if (granted.has("effect")) {
       ctx.effect = (kind, payload, once) => {
         gate("effect");
-        if (!engine) throw new Error("hook engine 不可用");
+        if (!engine) throw new Error("engine 不可用");
         return engine.addEffect(kind, payload, once);
       };
     }
     if (granted.has("events")) {
       ctx.onEvent = (fn) => {
         gate("events");
-        if (!engine) throw new Error("hook engine 不可用");
+        if (!engine) throw new Error("engine 不可用");
         engine.onEvent(fn);
       };
     }
     if (granted.has("trigger")) {
       ctx.trigger = (input) => {
         gate("trigger");
-        if (!engine) throw new Error("hook engine 不可用");
+        if (!engine) throw new Error("engine 不可用");
         return engine.addTrigger(input);
       };
     }
     if (granted.has("knowledge")) {
       ctx.knowledge = (query, opts) => {
         gate("knowledge");
-        if (!engine) throw new Error("hook engine 不可用");
+        if (!engine) throw new Error("engine 不可用");
         return engine.wiki.search(query, opts);
       };
     }
@@ -258,10 +275,10 @@ export class HooksRunner {
   }
 
   /**
-   * 派发一个事件:命中 hook 并发派发、每 hook 独立超时;超时真 abort(ctx 写口封锁),
-   * 慢 hook 不拖其他 hook;异常吞录继续,不阻断核心流。
+   * 派发一个事件:命中订阅并发派发、每订阅独立超时;超时真 abort(ctx 写口封锁),
+   * 慢订阅不拖其他订阅;异常吞录继续,不阻断核心流。
    */
-  async dispatch(ev: HookEvent): Promise<number> {
+  async dispatch(ev: SysEvent): Promise<number> {
     if (this.config.enabled === false) return 0;
     const hit = this.match(ev);
     const budget = this.config.timeoutMs ?? 15_000;
@@ -270,14 +287,16 @@ export class HooksRunner {
         const handler = await this.resolve(entry);
         if (!handler) return;
         const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(new Error(`hook ${entry.name} 超时 ${budget}ms`)), budget);
+        const timer = setTimeout(() => ac.abort(new Error(`订阅 ${entry.name} 超时 ${budget}ms`)), budget);
+        const aborted = Promise.withResolvers<void>();
+        ac.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
         try {
           await Promise.race([
             Promise.resolve(handler(ev, this.makeCtx(entry, ac.signal))),
-            new Promise((r) => ac.signal.addEventListener("abort", () => r(undefined), { once: true })),
+            aborted.promise,
           ]);
         } catch (e) {
-          this.log(`hooks: ${entry.name} 处理 ${ev.type}:${ev.action} 异常:${String((e as Error)?.message ?? e)}`);
+          this.log(`sub: ${entry.name} 处理 ${ev.type}:${ev.action} 异常:${String((e as Error)?.message ?? e)}`);
         } finally {
           clearTimeout(timer);
         }
@@ -286,22 +305,11 @@ export class HooksRunner {
     return hit.length;
   }
 
-  /** cospi 域事件桥:原生名恒发;已知域另发 OpenClaw 兼容名(只留真等价,映射表见 COMPAT)。 */
-  async handleDomainEvent(e: { ts: string; type: string; subject: string; data: unknown }): Promise<void> {
-    const data = (e.data ?? {}) as Record<string, unknown>;
-    const sessionKey = e.subject;
-    const base = { sessionKey, context: { ...data, subject: e.subject, ts: e.ts }, timestamp: new Date(), messages: [] as string[] };
-    await this.dispatch({ type: "cospi", action: e.type, ...base });
-    for (const alias of COMPAT[e.type] ?? []) {
-      await this.dispatch({ type: alias.type, action: alias.action, ...base });
-    }
-  }
-
   list(): { name: string; events: string[]; path: string; permissions: Permission[] }[] {
     return this.entries.map(({ name, events, path, permissions }) => ({ name, events, path, permissions }));
   }
 
-  /** 悬空订阅体检:订阅了但从不触发的事件(拼写错 / 已退役名),`cospi hooks doctor` 呈现。 */
+  /** 悬空订阅体检:订阅了但从不触发的事件(拼写错 / 已退役名),由 doctor 子命令呈现。 */
   doctor(): { name: string; event: string }[] {
     const dangling: { name: string; event: string }[] = [];
     for (const h of this.entries) {
@@ -312,50 +320,65 @@ export class HooksRunner {
     return dangling;
   }
 
-  /** 定时调度(cron 由 workflow/hooks 承载):@every 走毫秒间隔,cron 子集按分钟匹配;tick 内 fire-once 去重。 */
-  private schedTimer: ReturnType<typeof setInterval> | undefined;
-  private lastFired = new Map<string, number | string>();
+  /** 定时调度:声明登记到统一调度器(@every 走毫秒间隔,cron 子集按分钟匹配,tick 内 fire-once 去重)。 */
   startScheduler(): void {
     if (this.config.enabled === false) return;
-    this.schedTimer = setInterval(() => {
-      const now = new Date();
-      const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
-      for (const e of this.entries) {
-        if (!e.schedule) continue;
-        const ev: HookEvent = { type: "cron", action: e.name, sessionKey: `cron:${e.name}`, context: { schedule: e.schedule }, timestamp: now, messages: [] };
-        const everyMs = parseEvery(e.schedule);
-        if (everyMs) {
-          const last = Number(this.lastFired.get(e.name) ?? 0);
-          if (now.getTime() - last >= everyMs) {
-            this.lastFired.set(e.name, now.getTime());
-            void this.dispatch(ev);
-          }
-        } else if (cronMatches(e.schedule, now)) {
-          if (this.lastFired.get(e.name) === minuteKey) continue;
-          this.lastFired.set(e.name, minuteKey);
-          void this.dispatch(ev);
-        }
-      }
-    }, 5_000);
-    this.schedTimer.unref?.();
+    this.attachBus();
+    this.activeScheduler ??= this.sharedScheduler ?? new Scheduler();
+    this.registerSchedules(this.activeScheduler);
+    this.activeScheduler.start();
+  }
+
+  /** 把 entries 的 schedule 声明落到调度器;热重载后重登记(同名覆盖,消失的移除)。 */
+  private registerSchedules(sched: Scheduler): void {
+    for (const name of this.scheduled) {
+      if (!this.entries.some((e) => e.name === name && e.schedule)) sched.remove(name);
+    }
+    this.scheduled.clear();
+    for (const e of this.entries) {
+      if (!e.schedule) continue;
+      const everyMs = parseEvery(e.schedule);
+      sched.add({
+        name: e.name,
+        everyMs,
+        cron: everyMs ? undefined : e.schedule,
+        run: () => {
+          void this.dispatch({ type: "cron", action: e.name, source: "cron", sessionKey: `cron:${e.name}`, context: { schedule: e.schedule }, timestamp: new Date(), messages: [] });
+        },
+      });
+      this.scheduled.add(e.name);
+    }
   }
 
   stop(): void {
     clearTimeout(this.rescanTimer);
-    clearInterval(this.schedTimer);
     for (const w of this.watchers) w.close();
     this.watchers = [];
+    // 自建调度器才停表;共用调度器只摘掉自己登记的声明,不打断别人。
+    if (this.activeScheduler) {
+      if (this.sharedScheduler) {
+        for (const name of this.scheduled) this.activeScheduler.remove(name);
+      } else {
+        this.activeScheduler.stop();
+      }
+    }
+    this.scheduled.clear();
+    this.activeScheduler = undefined;
+    this.busOff?.();
+    this.busOff = undefined;
   }
 }
 
-/** cospi 域事件 → OpenClaw 兼容事件名:只留真等价(近似项删除,如 exec.reported ⇸ session:patch)。 */
+/** 域事件 → 兼容事件别名(仅作匹配翻译):只留真等价(近似项删除,如 exec.reported ⇸ session:patch)。 */
 const COMPAT: Record<string, { type: string; action: string }[]> = {
   "ticket.created": [{ type: "command", action: "new" }],
   "report.delivered": [{ type: "message", action: "sent" }],
 };
 
 // 医生词表:family 名 + engine 域事件面(对齐 engine emit;退役/拼错的订阅会被 doctor 点名)。
-const HOOK_FAMILIES = new Set(["cospi", "cron", "command", "session", "agent", "gateway", "message"]);
+const SUB_FAMILIES: Record<string, true> = {
+  cospi: true, cron: true, command: true, session: true, agent: true, gateway: true, message: true,
+};
 const DOMAIN_EVENT_TYPES = [
   "approval.created", "assignment.recovered", "budget.soft", "exec.abandoned", "exec.claimed", "exec.late_report",
   "exec.lease_reclaimed", "exec.reported", "exec.resumed", "exec.unavailable", "human.answered", "human.requested",
@@ -365,41 +388,11 @@ const DOMAIN_EVENT_TYPES = [
 ];
 
 function eventKnown(ev: string): boolean {
-  if (HOOK_FAMILIES.has(ev)) return true; // family 订阅恒有效
+  if (SUB_FAMILIES[ev] === true) return true; // family 订阅恒有效
   const i = ev.indexOf(":");
   if (i < 0) return false; // 裸域名从不命中:精确名是 cospi:<type>
   const fam = ev.slice(0, i);
   const act = ev.slice(i + 1);
   if (fam === "cospi") return DOMAIN_EVENT_TYPES.includes(act);
-  return HOOK_FAMILIES.has(fam); // 兼容族精确名由渠道/桥在运行期派发
-}
-
-/** `@every 30s|5m|1h` → 毫秒;非该形返回 undefined。 */
-function parseEvery(s: string): number | undefined {
-  const m = s.match(/^@every\s+(\d+)\s*(s|m|h)$/i);
-  if (!m) return undefined;
-  return Number(m[1]) * (m[2].toLowerCase() === "s" ? 1000 : m[2].toLowerCase() === "m" ? 60_000 : 3_600_000);
-}
-
-/** 5 段 cron 子集(分 时 日 月 周):*、星斜 n(每 n 单位)、a、a-b、a-b/n、逗号列表;周 0=周日。 */
-function cronMatches(expr: string, d: Date): boolean {
-  const parts = expr.trim().split(/\s+/);
-  if (parts.length !== 5) return false;
-  const hit = (spec: string, val: number, lo0: number, hi0: number): boolean =>
-    spec.split(",").some((raw) => {
-      const seg = raw.replace(/^\*\/(\d+)$/, `0-${hi0}/$1`);
-      const [range, stepS] = seg.split("/");
-      const step = stepS ? Number(stepS) : 1;
-      const [a, b] = range.split("-").map(Number);
-      const lo = Number.isFinite(a) ? a : lo0;
-      const hi = range.includes("-") && Number.isFinite(b) ? b : Number.isFinite(a) ? a : hi0;
-      return val >= lo && val <= hi && (val - lo) % step === 0;
-    });
-  return (
-    hit(parts[0], d.getMinutes(), 0, 59) &&
-    hit(parts[1], d.getHours(), 0, 23) &&
-    hit(parts[2], d.getDate(), 1, 31) &&
-    hit(parts[3], d.getMonth() + 1, 1, 12) &&
-    hit(parts[4], d.getDay(), 0, 6)
-  );
+  return SUB_FAMILIES[fam] === true; // 兼容族精确名由渠道/桥在运行期派发
 }

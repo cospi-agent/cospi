@@ -6,7 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, HooksRunner, PathGuard, WorkspaceStore, finalizeTicket, buildManifest, readManifest, ensureRuntime, writeAtomic, assetVersion, MANIFEST_NAME, TOP_LEVEL_WHITELIST, schema, sql, and, inArray, isNotNull, like, type HooksConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, EventBus, Scheduler, Subscriptions, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, loadResources, isEventSource, schema, sql, and, inArray, isNotNull, like, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor, materializeAgentDir } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
@@ -14,6 +14,7 @@ import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
 import { ExecRegistry, PluginHttpRegistry, PluginHost, DEFAULT_MARKETPLACE_URL, installPlugin, inspectPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
+import { buildManifest, readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单)归 cli:core 不点名用户目录
 
 const stateDir = resolve(process.env.COSPI_HOME ?? ".cospi");
 const gwPath = join(stateDir, "gw.json");
@@ -31,25 +32,13 @@ function gwFilePort(): number | null {
 
 /** 技能清单段(内核 v8):stateDir/skills 的 name+description 起步即见,按需 read 全文;与 pi <available_skills> 互为保险。 */
 function skillsInventory(): string {
-  const dir = join(stateDir, "skills");
   const lines: string[] = [];
   try {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const file = e.isDirectory() ? join(dir, e.name, "SKILL.md") : e.name.endsWith(".md") ? join(dir, e.name) : null;
-      if (!file) continue;
-      let head: string;
-      try {
-        head = readFileSync(file, "utf8").slice(0, 2000);
-      } catch {
-        continue;
-      }
-      // 注入面收窄(低危#10):只认 --- 围栏内 frontmatter,控制字符剥离+长度封顶——第三方 SKILL.md 不再是「文件→prompt」免审通道。
-      const fm = head.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
-      const pick = (k: string, cap: number): string =>
-        (fm.match(new RegExp(`^${k}:\\s*(.+)$`, "m"))?.[1] ?? "").replace(/\p{C}/gu, "").trim().replace(/^["']|["']$/g, "").slice(0, cap);
-      const name = pick("name", 80) || (e.isDirectory() ? e.name : e.name.replace(/\.md$/, ""));
-      const desc = pick("description", 200);
-      lines.push(`- ${name}${desc ? `: ${desc}` : ""}（读 ${file}）`);
+    // 单一资源装载器(core catalog):skills/workflows/mcp 同一次扫描,消费方不再各自 readdir。
+    // 注入面收窄(低危#10):控制字符剥离+引号剥除+长度封顶——第三方 SKILL.md 不再是「文件→prompt」免审通道。
+    for (const r of loadResources(stateDir).skills) {
+      const [nameRaw, descRaw] = [r.title ?? r.id, r.description ?? ""].map((s) => s.replace(/\p{C}/gu, "").trim().replace(/^["']|["']$/g, ""));
+      lines.push(`- ${nameRaw.slice(0, 80)}${descRaw ? `: ${descRaw.slice(0, 200)}` : ""}（读 ${r.path}）`);
     }
   } catch { /* 无技能目录 */ }
   if (!lines.length) return "";
@@ -94,6 +83,7 @@ ${plan}`;
 }
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8MiB(issue#9 P3):与 modelgw 同限
+
 function readReqBody(req: IncomingMessage): Promise<Buffer> {
   const { promise, resolve: done, reject } = Promise.withResolvers<Buffer>();
   const chunks: Buffer[] = [];
@@ -256,7 +246,12 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       return true;
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
-    const r = engine.addTrigger({ source: str(raw.source) ?? "api", kind, text, key: str(raw.key) });
+    const source = str(raw.source) ?? "manual";
+    if (!isEventSource(source)) {
+      sendJson(res, 400, { error: `unknown source "${source}"(事件源:manual|webhook|cron|domain|watchdog|channel)` });
+      return true;
+    }
+    const r = engine.addTrigger({ source, kind, text, key: str(raw.key) });
     sendJson(res, 201, { ok: true, ...r });
     return true;
   }
@@ -574,7 +569,10 @@ function panelBudgets(engine: Engine, principals: () => Record<string, Principal
 }
 
 async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
-  const engine = new Engine(stateDir);
+  // ONE event plane:进程内唯一 EventBus + 唯一 Scheduler(5s tick)——hooks 订阅、插件 onEvent/every 共用。
+  const bus = new EventBus();
+  const scheduler = new Scheduler();
+  const engine = new Engine(stateDir, { bus });
   let config: GwConfig = ensureGwConfig(gwPath);
   if (flags["gw-port"]) {
     config.port = Number(flags["gw-port"]);
@@ -662,28 +660,26 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   };
   setTimeout(gcWorktrees, 45_000).unref();
   setInterval(sweepAssets, 86_400_000).unref();
-  const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp });
+  const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler });
 
   engine.onReport = async (t, assignmentId) => {
     printReport(t);
     await channels.notify(t, assignmentId ?? undefined); // 抛错=effects 退避重试(中危#10)
   };
   // hooks 系统(对齐 OpenClaw internal hooks):文件夹承载 stateDir/hooks,启动+实时扫描,域事件双名派发。
-  const hooksCfg = ((): HooksConfig => {
+  const hooksCfg = ((): SubConfig => {
     try {
-      return JSON.parse(readFileSync(join(stateDir, "hooks.json"), "utf8")) as HooksConfig;
+      return JSON.parse(readFileSync(join(stateDir, "hooks.json"), "utf8")) as SubConfig;
     } catch {
       return {};
     }
   })();
-  const hooks = new HooksRunner({ dirs: [join(stateDir, "hooks"), ...(hooksCfg.load?.extraDirs ?? [])], config: hooksCfg, engine });
+  const hooks = new Subscriptions({ dirs: [join(stateDir, "hooks"), ...(hooksCfg.load?.extraDirs ?? [])], config: hooksCfg, engine, bus, scheduler });
   const hookCount = hooks.load();
   hooks.watch();
-  hooks.startScheduler(); // cron 由 workflow/hooks 承载:schedule 声明即定时触发
-  engine.onEvent((e) => {
-    void hooks.handleDomainEvent(e);
-  });
-  void hooks.dispatch({ type: "gateway", action: "startup", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
+  hooks.startScheduler(); // cron 由 workflow/hooks 承载:schedule 声明即定时触发(注册进共享 Scheduler 并启动之)
+  // 域事件经共享 EventBus 直达订阅面(ONE bus;旧 engine.onEvent 桥删除):engine.emit → bus → hooks/ext onEvent。
+  void hooks.dispatch({ type: "gateway", action: "startup", source: "domain", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
   console.log(`hooks: ${hookCount} 个 hook(stateDir/hooks 文件夹承载,实时扫描热重载)`);
   const envCount = engine.envApply();
   if (envCount > 0) console.log(`env: ${envCount} 个库内变量已注入运行环境`);
@@ -800,8 +796,9 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   }
 
   const shutdown = (): void => {
-    void hooks.dispatch({ type: "gateway", action: "shutdown", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
+    void hooks.dispatch({ type: "gateway", action: "shutdown", source: "domain", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
     hooks.stop();
+    scheduler.stop(); // 共享 Scheduler 的唯一 interval(subs.stop 只摘自己的 schedule,不动 timer)
     pluginHost?.stop();
     triage.stop();
     void supervisor.shutdown().finally(() => {
@@ -885,7 +882,7 @@ async function cmdTrigger(args: string[], flags: Record<string, string>): Promis
   const res = await fetch(`http://127.0.0.1:${port}/v1/trigger`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
-    body: JSON.stringify({ text, kind: flags.kind ?? "manual", source: flags.source ?? "cli", key: flags.key }),
+    body: JSON.stringify({ text, kind: flags.kind ?? "manual", source: flags.source ?? "manual", key: flags.key }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -1576,7 +1573,7 @@ function cmdPending(): void {
 
 /** hooks 体检(issue#11):悬空订阅清单——订阅了但从不触发的事件(拼写错 / 已退役名)。 */
 function cmdHooks(args: string[]): void {
-  const hooks = new HooksRunner({ dirs: [join(stateDir, "hooks")], config: {} });
+  const hooks = new Subscriptions({ dirs: [join(stateDir, "hooks")], config: {} });
   hooks.load();
   if (args[0] === "doctor") {
     const dangling = hooks.doctor();
