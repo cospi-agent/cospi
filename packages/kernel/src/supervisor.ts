@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { RepoFs, ticketBranch } from "@cospi/repofs";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { BusyError, type Engine } from "@cospi/core";
+import { BusyError, PathGuard, type Engine } from "@cospi/core";
 import { writeAgentDir } from "./agentdir.ts";
 import { sandboxLauncherPath, sandboxSpec, type SandboxConfig } from "./sandbox.ts";
 
@@ -91,13 +91,18 @@ export class Supervisor {
     );
   }
 
+  /** repofs 落点统走 PathGuard(#16 runtime 契约):clone → runtime/repos/,worktree → runtime/worktrees/<ticket>。 */
+  private repoFs(): RepoFs {
+    return new RepoFs(new PathGuard({ home: this.engine.stateDir, runtime: process.env.COSPI_RUNTIME ?? join(this.engine.stateDir, "runtime") }));
+  }
+
   async launch(spec: WorkerSpec): Promise<void> {
     if (this.running.size >= this.maxSlots) {
       throw new BusyError(`worker slots full (${this.maxSlots})`);
     }
     // 绑定仓库的工单:物理隔离由 worktree 承载(DESIGN §6/R9),否则普通工单目录。
     const cwd = spec.repo
-      ? new RepoFs(this.engine.stateDir).worktree(spec.repo, spec.ticketId)
+      ? this.repoFs().worktree(spec.repo, spec.ticketId)
       : join(this.engine.workersDir, spec.ticketId);
     const sessionDir = join(cwd, "session");
     mkdirSync(cwd, { recursive: true });
@@ -204,7 +209,7 @@ export class Supervisor {
           // 成功即收口:脏改动全部提交到 cospi/<ticket> 分支;失败路径故意留脏供续跑/人工检查。
           if (spec.repo) {
             try {
-              const oid = new RepoFs(this.engine.stateDir).commitAll(spec.repo, spec.ticketId, `cospi: ${spec.ticketId}`);
+              const oid = this.repoFs().commitAll(spec.ticketId, `cospi: ${spec.ticketId}`);
               if (oid) {
                 this.engine.emit("assignment.worktree_committed", `assignment:${spec.assignmentId}`, {
                   repo: spec.repo,

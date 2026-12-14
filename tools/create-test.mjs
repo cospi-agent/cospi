@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import assert from "node:assert";
 import { PathGuard, PathEscapeError, DirtyGateError, assertLogicalPath, finalizeTicket, assetVersion, checkDirtyGate, ensureRuntime, RESIDENT_DIRS } from "../packages/core/src/index.ts";
 import { readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "../packages/cli/src/manifest.ts";
+import { RepoFs } from "../packages/repofs/src/index.ts";
 
 const cli = resolve("packages/cli/src/main.ts");
 const sandbox = join(tmpdir(), `cospi-create-test-${Date.now()}`);
@@ -92,6 +93,35 @@ const home = join(sandbox, "workspace");
   assert.ok(!existsSync(guard.workspacePath("tktA")), "worktree 终态回收");
   assert.ok(r.tmpDeleted && !existsSync(guard.tmpPath("tktA")), "tmp 终态即删");
   console.log("③ 按票隔离 + 跨重启 + GC(patch 存档/tmp 即删)✓");
+}
+
+// ③ repofs 真 worktree 走 GC(#16):未提交改动导出 patch + worktree 回收 + 重入重建
+{
+  const guard = new PathGuard({ home });
+  const seed = join(sandbox, "gc-seed");
+  execFileSync("git", ["init", "-q", "-b", "main", seed]);
+  execFileSync("git", ["-C", seed, "config", "user.name", "t"]);
+  execFileSync("git", ["-C", seed, "config", "user.email", "t@t"]);
+  writeFileSync(join(seed, "file.txt"), "v1\n");
+  execFileSync("git", ["-C", seed, "add", "-A"]);
+  execFileSync("git", ["-C", seed, "commit", "-q", "-m", "base"]);
+  const rfs = new RepoFs(guard);
+  rfs.add("gcrepo", seed);
+  const wt = rfs.worktree("gcrepo", "tktGc");
+  assert.equal(wt, guard.workspacePath("tktGc"), "repofs worktree 落 guard.workspacePath(平铺)");
+  writeFileSync(join(wt, "file.txt"), "v2-repofs-未提交\n"); // 未提交改动:GC 回收前必须能导出
+  const archive2 = new Map();
+  const r2 = finalizeTicket(guard, "tktGc", {
+    diffPatch: (dir) => execFileSync("git", ["-C", dir, "diff"], { encoding: "utf8" }),
+    exportPatch: (patch, id) => archive2.set(`gc/${id}.patch`, patch),
+  });
+  assert.ok(r2.patchExported && (archive2.get("gc/tktGc.patch") ?? "").includes("v2-repofs-未提交"), "repofs worktree 未提交改动必须导出 patch");
+  assert.ok(r2.worktreeRemoved && !existsSync(guard.workspacePath("tktGc")), "repofs worktree 终态回收");
+  assert.ok(!existsSync(join(home, "repos")) && !existsSync(join(home, "worktrees")) && !existsSync(join(home, "repos.json")), "repofs 落点不进资产根");
+  const again = rfs.worktree("gcrepo", "tktGc"); // GC 后重入:陈旧注册清掉重建,分支续用
+  assert.equal(again, guard.workspacePath("tktGc"), "GC 后重入重建 worktree");
+  assert.equal(readFileSync(join(again, "file.txt"), "utf8"), "v1\n", "重建 worktree 回到分支内容(未提交改动已随 patch 走)");
+  console.log("③ repofs worktree GC(patch 导出/回收/重入重建)✓");
 }
 
 // ④ dirty 闸分层:普通票打标跑;不可逆 / 自进化 fail-closed

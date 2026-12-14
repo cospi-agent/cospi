@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import type { PathGuard } from "@cospi/core";
 
 export interface RepoMeta {
   url: string;
@@ -44,22 +45,21 @@ function gitOk(dir: string, ...args: string[]): boolean {
 export const ticketBranch = (ticketId: string): string => `cospi/${ticketId}`;
 
 /**
- * git 原语层(R9):托管仓库 = <stateDir>/repos/<name> 全量 clone(兼作 but 工作区);
- * 每个 Assignment 一个 worktree + `cospi/<ticket>` 分支(物理并发);
+ * git 原语层(R9):托管仓库 = <runtime>/repos/<name> 全量 clone(兼作 but 工作区);
+ * 每个 Assignment 一个 worktree + `cospi/<ticket>` 分支(物理并发),落点平铺 runtime/worktrees/<ticket_id>
+ * (PathGuard.workspacePath,finalizeTicket 同口回收并导出未提交 patch);
  * 集成面两条路:git-only stack(CI/默认)或 but 桥接(land 直进主干,人逐条放行)。
  */
 export class RepoFs {
-  private readonly stateDir: string;
+  private readonly guard: PathGuard;
   private readonly reposDir: string;
-  readonly worktreesDir: string;
   private readonly metaFile: string;
   private readonly butBin: string;
 
-  constructor(stateDir: string, opts: { butPath?: string } = {}) {
-    this.stateDir = stateDir;
-    this.reposDir = join(stateDir, "repos");
-    this.worktreesDir = join(stateDir, "worktrees");
-    this.metaFile = join(stateDir, "repos.json");
+  constructor(guard: PathGuard, opts: { butPath?: string } = {}) {
+    this.guard = guard;
+    this.reposDir = guard.runtimePath("repos");
+    this.metaFile = guard.runtimePath("repos.json");
     this.butBin = opts.butPath ?? process.env.COSPI_BUT ?? "but";
   }
 
@@ -69,7 +69,7 @@ export class RepoFs {
     return JSON.parse(readFileSync(this.metaFile, "utf8")) as Record<string, RepoMeta>;
   }
   private saveMeta(m: Record<string, RepoMeta>): void {
-    mkdirSync(this.stateDir, { recursive: true });
+    mkdirSync(dirname(this.metaFile), { recursive: true });
     writeFileSync(this.metaFile, JSON.stringify(m, null, 2) + "\n");
   }
   private meta(name: string): RepoMeta {
@@ -110,15 +110,16 @@ export class RepoFs {
     git(join(this.reposDir, name), "fetch", "origin", "--prune");
   }
 
-  /** 每 Assignment 一个 worktree(物理并发隔离);同 ticket 重入(崩溃续跑)复用原 worktree。 */
+  /** 每 Assignment 一个 worktree(物理并发隔离,平铺 runtime/worktrees/<ticket_id>,仓库身份在 cospi/<ticket> 分支);同 ticket 重入(崩溃续跑)复用原 worktree。 */
   worktree(name: string, ticketId: string): string {
     const m = this.meta(name);
     const dir = join(this.reposDir, name);
     const branch = ticketBranch(ticketId);
-    const path = join(this.worktreesDir, name, ticketId);
-    mkdirSync(join(this.worktreesDir, name), { recursive: true });
+    const path = this.guard.workspacePath(ticketId);
+    mkdirSync(dirname(path), { recursive: true });
     // 重入即复用(macOS tmpdir 有软链,porcelain 路径比对不可靠,直接探 worktree 本体)
     if (existsSync(path) && gitOk(path, "rev-parse", "--is-inside-work-tree")) return path;
+    gitOk(dir, "worktree", "prune"); // 目录不在(被 finalizeTicket 回收或外部删过)→ 先清陈旧注册,分支才能重建
     try {
       if (gitOk(dir, "show-ref", "--verify", "--quiet", `refs/heads/${branch}`)) {
         git(dir, "worktree", "add", path, branch);
@@ -134,8 +135,8 @@ export class RepoFs {
   }
 
   /** worker 跑完后收口:脏改动全部提交到工单分支(pi 自己提交过的就跳过)。 */
-  commitAll(name: string, ticketId: string, message: string): string | null {
-    const path = join(this.worktreesDir, name, ticketId);
+  commitAll(ticketId: string, message: string): string | null {
+    const path = this.guard.workspacePath(ticketId);
     const dirty = git(path, "status", "--porcelain");
     if (!dirty.trim()) return null;
     // worker 运行时目录永不入库:excludes 在 add 时就排除(info/exclude 对 linked worktree 跨版本不可靠)

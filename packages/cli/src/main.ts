@@ -985,7 +985,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
 }
 
 function cmdRepo(args: string[], flags: Record<string, string>): void {
-  const rfs = new RepoFs(stateDir);
+  const rfs = new RepoFs(new PathGuard({ home: stateDir, runtime: process.env.COSPI_RUNTIME ?? join(stateDir, "runtime") }));
   const sub = args[0] ?? "ls";
   if (sub === "add") {
     const [, name, url] = args;
@@ -995,7 +995,7 @@ function cmdRepo(args: string[], flags: Record<string, string>): void {
       return;
     }
     const m = rfs.add(name, url);
-    console.log(`已注册 ${name} → ${m.url}(主干 ${m.default_branch};工作区 stateDir/repos/${name})`);
+    console.log(`已注册 ${name} → ${m.url}(主干 ${m.default_branch};工作区 runtime/repos/${name})`);
   } else if (sub === "sync") {
     const names = args[1] ? [args[1]] : Object.keys(rfs.list());
     for (const n of names) {
@@ -1034,7 +1034,7 @@ function cmdIntegrate(args: string[], flags: Record<string, string>): void {
     process.exitCode = 1;
     return;
   }
-  const rfs = new RepoFs(stateDir);
+  const rfs = new RepoFs(new PathGuard({ home: stateDir, runtime: process.env.COSPI_RUNTIME ?? join(stateDir, "runtime") }));
   const useBut = flags.but === "true";
   const r = useBut
     ? rfs.integrateBut(name, tickets)
