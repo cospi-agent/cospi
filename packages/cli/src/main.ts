@@ -5,7 +5,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync, rmSync
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, HooksRunner, type HooksConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor, materializeAgentDir } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
@@ -524,6 +524,22 @@ async function cmdStart(): Promise<void> {
     printReport(t);
     await channels.notify(t, assignmentId ?? undefined); // 抛错=effects 退避重试(中危#10)
   };
+  // hooks 系统(对齐 OpenClaw internal hooks):文件夹承载 stateDir/hooks,启动+实时扫描,域事件双名派发。
+  const hooksCfg = ((): HooksConfig => {
+    try {
+      return JSON.parse(readFileSync(join(stateDir, "hooks.json"), "utf8")) as HooksConfig;
+    } catch {
+      return {};
+    }
+  })();
+  const hooks = new HooksRunner({ dirs: [join(stateDir, "hooks"), ...(hooksCfg.load?.extraDirs ?? [])], config: hooksCfg });
+  const hookCount = hooks.load();
+  hooks.watch();
+  engine.onEvent((e) => {
+    void hooks.handleDomainEvent(e);
+  });
+  void hooks.dispatch({ type: "gateway", action: "startup", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
+  console.log(`hooks: ${hookCount} 个 hook(stateDir/hooks 文件夹承载,实时扫描热重载)`);
   engine.on("launch_worker", async (p) => {
     const assignment = engine.getAssignment(String(p.assignmentId));
     if (!assignment) return;
@@ -630,6 +646,8 @@ async function cmdStart(): Promise<void> {
   }
 
   const shutdown = (): void => {
+    void hooks.dispatch({ type: "gateway", action: "shutdown", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
+    hooks.stop();
     extHost?.stop();
     triage.stop();
     void supervisor.shutdown().finally(() => {

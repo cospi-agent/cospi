@@ -29,13 +29,16 @@
 | **多人自控** | `principals.json` 具名票：token→**已验证 user**（自报归因作废）、scope panel/chat/admin、日预算 hard 预检 429 + soft 每日报警、面板水位条 | `tools/quota-test.mjs`、`principals.example.json` |
 | **长跑治理** | 终态工单会话目录按 `COSPI_GC_DAYS`（默认 30）回收（产物保留）；L1 起 VM 前内存预检，不足排队不 OOM | `tools/gc-mem-test.mjs` |
 | **质量回归** | Router 会话折叠（纪要+最近 12 条，零模型成本、prompt 硬上界）+ eval 集：假 gw 脚本化 4 场景守决策形态（派单/澄清/远程算力/盘点直答） | `tools/router-fold-test.mjs`、`tools/router-eval-test.mjs` |
+| **Hooks** | 对齐 OpenClaw internal hooks：文件夹承载（HOOK.md+handler）、启动+实时热重载、事件双名（原生 `cospi:*` + 兼容 `command:new`/`message:sent`/`gateway:*`）、顺序 await 异常吞录；hook 目录从 OpenClaw 原样拷入即跑 | `tools/hooks-test.mjs`、`docs/hooks.md` |
 | **主动性** | Trigger 事件队列 + 两级过滤（规则 ignore 零模型调用 → 廉价模型 YES/NO → Router 复核）+ Watchdog（session mtime 进展证据，停顿免过滤直审）；`triage.json` 声明式配置 | `tools/trigger-test.mjs`、`triage.example.json` |
-| **外部对接** | magpie 资源分发（providers 两档零代码分支／skills 复制断链独占写／MCP 合并非覆盖）；GitHub issue 双向同步（origin 归并／防回声／HMAC／幂等回写重试不重复／冲突优先级：执行中内部为准）；日对账 ledger vs 网关结算层 | `extensions/magpie-plugin.ts`、`extensions/github-sync.ts`、CLI `reconcile` |
+| **外部对接** | magpie 资源分发（providers 两档零代码分支／skills 复制断链独占写且 worker 经 `settings.skills` 自动消费／MCP 合并非覆盖）；GitHub issue 双向同步（origin 归并／防回声／HMAC／幂等回写重试不重复／冲突优先级：执行中内部为准）；日对账 ledger vs 网关结算层 | `packages/magpie-plugin`（`@cospi/magpie-plugin`，npm 独立发包）、`extensions/github-sync.ts`、CLI `reconcile` |
+| **资产系统** | S3 形面 put/get/head/list/delete（key 穿越/绝对路径拒）；本地文件默认后端、S3 同接口可换；生命周期：过期即删→30 天冷存（仍可 get）→90 天删，boot+每日 sweep；AI 临时产出与网页归档一条命令落店 | `tools/assets-test.mjs`、CLI `assets` |
+| **任务看板** | shadcn 看板：8 阶段分列 + 票卡（耗时/调用/tokens/成本）+ 详情抽屉（阶段用时/报告/执行体/用量口径）+ 事件·触发·用量三表 + 预算水位；登录层走 `POST /v1/auth` cookie，401 弹层 | 浏览器实测、`webapp-channel-test.mjs` |
 | **排障链 L3 基线** | 案例集 5 例 + 重放台架：四停止条件/证据行号可解析（假行号判负）/降级铁律/人回合全链/票级硬顶台账执法；真模型模式出趋势表+单例成本；快照脱敏 canary 负向 | `tools/l3-replay.mjs`、`l3/cases/` |
 | **外部数据源** | 外部源落同一索引（source+acl 两维，磁盘清扫不误删外部行）；MCP 复用硬规则（stdio client+delta 契约）；identity 映射归中心未映射 fail-closed；增量游标+delta 删除+权限变更重写 acl；检索统一 `wiki_search(query, source?)` | `extensions/knowledge-sync.ts`、`tools/knowledge-test.mjs` |
 | **开发助手** | 破坏性四档（readonly/artifact/reversible/irreversible）；不可逆档 dry-run 两阶段+人批（**审批超时 fail-closed 按拒绝**）；review 换执行体硬闸（同 alias 拒）；`create_approval` 窄接口宿主校验 | `tools/devassist-test.mjs`、`approval-templates.json` 模式 |
 | **自我进化** | 不可自改清单硬拦（fail-closed）；重放对照纯函数（完成不回退底线）+better 率/误判率批统计；候选=同类第 n 次提名走 trigger 全链；隔离分支单条 revertable commit+人工合并+精确回滚；衰减/上限治理 | `packages/core/src/selfdev.ts`、`tools/selfdev-test.mjs` |
-| **工程质量** | CI 双 job：typecheck + 26 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/selfdev/plugin/otlp/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
+| **工程质量** | CI 双 job：typecheck + 29 组真链测试（auth/quota/audit/ext-v2/webapp-channel/mcp-smoke/repofs/deepwiki-gate/router×2/gc-mem/trigger/cf-runner/exec×2/triage/identity/acl/sync/l3/knowledge/devassist/selfdev/plugin/otlp/assets/skill-wiring/核心环）+ smoke 哨兵；CF 免费额度可跑测试版 | GitHub Actions |
 
 ## 未做（明示）
 

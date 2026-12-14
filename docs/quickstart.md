@@ -23,7 +23,8 @@ node packages/cli/src/main.ts doctor    # 自检：一行行确认就绪
 
 `doctor` 全 ✓ 后：
 
-- **面板**：浏览器开 `http://127.0.0.1:3470`——任务流转、stage 耗时、token 台账、wiki、聊天一页看全
+- **面板**：浏览器开 `http://127.0.0.1:3470`——shadcn 任务看板（阶段分列、票卡耗时/用量、详情抽屉、事件·触发·用量表、预算水位）+ wiki + 聊天一页看全
+- **资产**：`cospi assets put <key> <file>` 捕获 AI 临时产出/网页归档（S3 形面，过期自动归档清理，详见 [命令手册](./cli#资产)）
 - **第一条任务**：`node packages/cli/src/main.ts submit "整理这个仓库的结构并写一页摘要" --user me --channel cli`
 - **看结果**：`node packages/cli/src/main.ts ls` → `cospi show <ticket>`（时间线/归属/台账/报告）
 

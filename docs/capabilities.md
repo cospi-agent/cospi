@@ -39,6 +39,14 @@
 
 > 裁定（08 单）：三层次不混——事实→archive、流程→skill、禁忌→Policy 断言（文本无执行力，必须硬拦+测试钉死）；自修改走最保守档（VM+人工合并）——"这是它自己"更严因为递归污染基座。真实历史 L3 重放统计挂账。
 
+
+### 资产系统
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| S3 形资产面 | put/get/head/list/delete，key=逻辑路径（穿越/绝对/反斜杠一律拒）；本地文件默认后端，S3 后端同接口可换 | `assets-test.mjs` |
+| 生命周期 | expires_ts 过期即删 → 活跃超 30 天进冷存（仍可 get）→ 归档超 90 天删；boot + 每日 sweep | `assets-test.mjs` |
+| 产出捕获 | `cospi assets put <key> <file>` 捕获 AI 临时产出/网页归档，meta 记票归属与类型 | CLI `assets` |
 ### 外部数据源
 
 | 能力 | 说明 | 证据 |
@@ -129,6 +137,14 @@
 | webapp 默认渠道 | 面板即渠道：同一条 `send()` 落回 tab SSE；禁用自动回退直连 | 同上 |
 | QQ 官方机器人 | 含任务报告主动推送恰好一次 | `qqbot-mock-test.mjs` |
 | 任意 webhook 渠道 | ext `http` 能力面：插件自有路由，webhook 型渠道可自建 | `ext-v2-test.mjs` |
+
+### Hooks（对齐 OpenClaw）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 文件夹承载 | `stateDir/hooks/<name>/`（HOOK.md + handler），启动扫描 + 实时热重载（500ms 防抖），不重启 daemon | `hooks-test.mjs` |
+| 事件双名 | 恒发原生 `cospi:<域事件>`；语义对齐处映射 OpenClaw 名（command:new/message:sent/session:patch/gateway:*） | `hooks-test.mjs` |
+| 派发语义 | 顺序 await、异常吞录继续、超时放弃等待不取消副作用（OpenClaw internal hooks 对齐）；handler 签名/事件形/元数据同构，迁移零改码 | `hooks-test.mjs`、`docs/hooks.md` |
 
 ### 主动性与守护
 

@@ -31,6 +31,18 @@
 | `cospi triage ask --ticket <id> --question q --options a,b [--default a]` | 候选反问（必须给候选） |
 | `cospi triage reply --ticket <id> --choice x` | 人回执（含审批回合的"批准执行/拒绝"） |
 
+
+## 资产
+
+```bash
+cospi assets ls [prefix]                                 # 列资产（行首 A=已归档）
+cospi assets put <key> <file> [--ticket tkt_x] [--type mime] [--expires ISO]
+cospi assets get <key> [out]                             # 不给 out 直接打 stdout
+cospi assets rm <key>
+cospi assets sweep [--archive-days N] [--delete-days N]  # 归档/删除；daemon 每日自动跑
+```
+
+key=逻辑路径（S3 语义，拒绝 `../` 与绝对路径）；本地后端上对象与其子键前缀互斥（`a` 与 `a/b` 不能并存）。
 ## 知识与仓库
 
 | 命令 | 说明 |

@@ -12,3 +12,5 @@ export { resolveSecrets, hasInlineSecrets } from "./secrets.ts";
 
 export { LocalAssetStore, archivePage, putFile, DEFAULT_SWEEP } from "./assets.ts";
 export type { AssetStore, AssetMeta, AssetPutInput, SweepPolicy } from "./assets.ts";
+export { HooksRunner } from "./hooks.ts";
+export type { HookEvent, HookHandler, HooksConfig, HookEntry } from "./hooks.ts";
