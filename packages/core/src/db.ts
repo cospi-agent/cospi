@@ -115,6 +115,11 @@ export function migrate(db: DatabaseSync): void {
   if (!cols.some((c) => c.name === "visibility")) db.exec("ALTER TABLE ticket ADD COLUMN visibility TEXT NOT NULL DEFAULT 'owner'");
   // M16 外部同步(§43):origin=外部来源引用(github:owner/repo#N),双来源归并/回写定位用。
   if (!cols.some((c) => c.name === "origin")) db.exec("ALTER TABLE ticket ADD COLUMN origin TEXT");
+  // issue#13 资产版本票面记录:asset_sha=资产 commit SHA(CAS),asset_dirty=工作区脏标;dirty 闸按档执法。
+  if (!cols.some((c) => c.name === "asset_sha")) {
+    db.exec("ALTER TABLE ticket ADD COLUMN asset_sha TEXT");
+    db.exec("ALTER TABLE ticket ADD COLUMN asset_dirty INTEGER NOT NULL DEFAULT 0");
+  }
   // effects.once_key=幂等键:出站回写同一逻辑效果至多一行,失败重试复用原行(回写失败重试不重复生效)。
   const ec = db.prepare("PRAGMA table_info(effects)").all() as unknown as { name: string }[];
   if (!ec.some((c) => c.name === "once_key")) {

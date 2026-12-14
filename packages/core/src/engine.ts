@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { openDb } from "./db.ts";
+import { assetVersion, checkDirtyGate, ticketAssetStamp } from "./paths.ts";
 import { WikiIndex } from "./wiki.ts";
 import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
@@ -45,6 +46,9 @@ export interface SubmitInput {
   destructive?: "readonly" | "artifact" | "reversible" | "irreversible";
   /** M18 review 换执行体(§46):被审票 id。硬闸:alias 不得与被审票相同(写的人不能审自己的活,fail-closed)。 */
   reviewOf?: string;
+  /** issue#13 票面资产版本:提交时资产 commit SHA + dirty 标记(普通票打标跑;不可逆/自进化 dirty fail-closed)。 */
+  assetSha?: string;
+  assetDirty?: boolean;
 }
 
 export interface LedgerRecord {
@@ -100,6 +104,8 @@ export interface TicketRow {
   destructive: string;
   review_of: string | null;
   dryrun: string | null;
+  asset_sha: string | null;
+  asset_dirty: number;
 }
 
 export interface AssignmentRow {
@@ -325,6 +331,11 @@ export class Engine {
   }
 
   submit(input: SubmitInput): { ticketId: string; triggerId: string; assignmentId: string } {
+    // issue#13 dirty 闸:票面记资产 SHA + dirty;普通票打标跑,不可逆/自进化 dirty fail-closed。
+    const ver = assetVersion(this.stateDir);
+    checkDirtyGate(ver, input.destructive === "irreversible" ? "irreversible" : "normal");
+    input.assetSha ??= ticketAssetStamp(ver).assetSha;
+    input.assetDirty ??= ticketAssetStamp(ver).assetDirty;
     const user = input.user ?? "local";
     const channel = input.channel ?? "cli";
     const alias = input.alias ?? "worker";
@@ -345,13 +356,13 @@ export class Engine {
     try {
       this.db.prepare("INSERT INTO trigger_msg(id,ts,source,channel,sender,text) VALUES(?,?,?,?,?,?)")
         .run(triggerId, now(), channel, channel, user, input.text);
-      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens,person,visibility,origin,destructive,review_of,dryrun)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens,person,visibility,origin,destructive,review_of,dryrun,asset_sha,asset_dirty)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0",
           input.repo ?? null, input.execHint ?? null, input.caps?.length ? JSON.stringify(input.caps) : null,
           input.kind ?? null, input.maxCalls ?? null, input.maxTokens ?? null, input.person ?? null, input.public ? "public" : "owner",
           input.origin ?? null, input.destructive ?? "readonly", input.reviewOf ?? null,
-          input.destructive === "irreversible" ? "plan" : null);
+          input.destructive === "irreversible" ? "plan" : null, input.assetSha ?? null, input.assetDirty ? 1 : 0);
       this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, "open", now(), null);
       if (!noLocalWorker) {
         this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");

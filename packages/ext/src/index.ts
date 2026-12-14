@@ -320,12 +320,15 @@ export class ExtensionHost {
     const bare = !entry.module.startsWith(".") && !entry.module.startsWith("/") && !entry.module.endsWith(".ts");
     let mod: Loaded;
     if (entry.module.startsWith("@cospi/")) {
-      const bundled = resolve(this.stateDir, "..", "extensions", `${entry.module.slice("@cospi/".length).replace(/\.ts$/, "")}.ts`);
-      mod = existsSync(bundled) ? ((await import(pathToFileURL(bundled).href)) as Loaded) : ((await import(entry.module)) as Loaded);
+      const name = `${entry.module.slice("@cospi/".length).replace(/\.ts$/, "")}.ts`;
+      // issue#13 标准树:extensions/ 在资产树内(白名单);state 父级为旧布局兜底。
+      const candidates = [resolve(this.stateDir, "extensions", name), resolve(this.stateDir, "..", "extensions", name)];
+      const bundled = candidates.find((p) => existsSync(p));
+      mod = bundled ? ((await import(pathToFileURL(bundled).href)) as Loaded) : ((await import(entry.module)) as Loaded);
     } else {
       mod = bare
         ? ((await import(entry.module)) as Loaded)
-        : ((await import(pathToFileURL(resolve(this.stateDir, "..", entry.module)).href)) as Loaded);
+        : ((await import(pathToFileURL(resolve(this.stateDir, entry.module.startsWith("..") ? ".." : ".", entry.module)).href)) as Loaded);
     }
     if (typeof mod.default !== "function") throw new Error(`${entry.module} has no default setup export`);
     await mod.default(this.makeApi(name, entry), resolveSecrets(entry.config ?? {}));

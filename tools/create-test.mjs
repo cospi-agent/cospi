@@ -1,0 +1,115 @@
+// issue#13 验收:create 标准目录 / 写边界负向 / runtime 三区 GC / 按票隔离 / dirty 闸分层。
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import assert from "node:assert";
+import { PathGuard, PathEscapeError, DirtyGateError, assertLogicalPath, finalizeTicket, assetVersion, checkDirtyGate, ensureRuntime, readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST, RESIDENT_DIRS } from "../packages/core/src/index.ts";
+
+const cli = resolve("packages/cli/src/main.ts");
+const sandbox = join(tmpdir(), `cospi-create-test-${Date.now()}`);
+mkdirSync(sandbox, { recursive: true });
+const home = join(sandbox, "workspace");
+
+// ① create 生成目录树与 manifest;重复 create 拒绝
+{
+  execFileSync(process.execPath, [cli, "create"], { env: { ...process.env, COSPI_HOME: home }, stdio: "pipe" });
+  for (const d of TOP_LEVEL_WHITELIST) assert.ok(existsSync(join(home, d)), `create 应生成 ${d}/`);
+  assert.ok(existsSync(join(home, "workspaces", "_shared")), "workspaces/_shared 应生成");
+  const m = readManifest(home);
+  assert.ok(m && m.version === 1, "manifest 应在且可读");
+  assert.deepEqual([...m.topLevel].sort(), [...TOP_LEVEL_WHITELIST].sort(), "manifest 顶层白名单写死");
+  const ig = readFileSync(join(home, ".gitignore"), "utf8");
+  assert.ok(ig.includes("runtime/"), "runtime 不进 git");
+  assert.ok(ig.includes("daemon.secret"), "密钥不进 git");
+  assert.ok(existsSync(join(home, ".git")), "assets root 应 git 化");
+  for (const d of RESIDENT_DIRS) assert.ok(existsSync(join(home, "runtime", d)), `runtime 常驻区 ${d}`);
+  assert.ok(existsSync(join(home, "runtime", "worktrees")) && existsSync(join(home, "runtime", "tmp")), "runtime 三区就绪");
+  let rejected = false;
+  try {
+    execFileSync(process.execPath, [cli, "create"], { env: { ...process.env, COSPI_HOME: home }, stdio: "pipe" });
+  } catch {
+    rejected = true;
+  }
+  assert.ok(rejected, "重复 create 必须拒绝");
+  console.log("① create 标准目录 + manifest + 重复拒绝 ✓");
+}
+
+// ② 写边界负向:绝对路径 / .. / symlink 逃逸 / 挂载区只读
+{
+  const violations = [];
+  const guard = new PathGuard({ home, mounts: { vendor: join(sandbox, "vendor") }, onViolation: (v) => violations.push(v.reason) });
+  assert.throws(() => assertLogicalPath("/etc/passwd"), PathEscapeError, "绝对路径必须拒");
+  assert.throws(() => assertLogicalPath("a/../../b"), PathEscapeError, '".." 必须拒');
+  assert.throws(() => guard.assetPath("/etc/passwd"), PathEscapeError);
+  assert.throws(() => guard.assetPath("hooks/../../escape"), PathEscapeError);
+  // symlink 逃逸:home/link → sandbox/outside
+  mkdirSync(join(sandbox, "outside"), { recursive: true });
+  const link = join(home, "link");
+  if (!existsSync(link)) symlinkSync(join(sandbox, "outside"), link);
+  assert.throws(() => guard.assetPath("link/evil.txt"), PathEscapeError, "symlink 逃逸必须拒");
+  // 只读挂载:可读、写必拒
+  mkdirSync(join(sandbox, "vendor"), { recursive: true });
+  writeFileSync(join(sandbox, "vendor", "dep.txt"), "third-party");
+  assert.equal(readFileSync(guard.readPath("vendor/dep.txt"), "utf8"), "third-party", "挂载可读");
+  assert.throws(() => guard.assetPath("vendor/dep.txt"), PathEscapeError, "挂载区写必拒");
+  assert.ok(violations.length >= 3, "越界必须记事件");
+  console.log("② 写边界负向(绝对/.. /symlink/挂载写)✓");
+  rmSync(link, { force: true }); // 夹具清场:留着会让 ④ 的干净树前提不成立
+}
+
+// ③ runtime 三区:按票隔离 + 跨"重启"可复用 + 终态 GC(patch 存档、tmp 即删)
+{
+  const guard = new PathGuard({ home });
+  ensureRuntime(guard);
+  const a = guard.forTicket("tktA");
+  const b = guard.forTicket("tktB");
+  mkdirSync(a.workspace(), { recursive: true });
+  mkdirSync(a.tmp(), { recursive: true, mode: 0o700 });
+  writeFileSync(join(a.workspace(), "note.txt"), "A 的工作");
+  writeFileSync(join(a.tmp(), "scratch.bin"), "tmp");
+  // 票 A 写票 B 的分区必须被拒(跨票引用只能靠 .. 或裸 ticketId,均被边界挡下)
+  assert.throws(() => a.workspace("../tktB/steal.txt"), PathEscapeError, "票 A 不得写票 B");
+  assert.throws(() => guard.forTicket("tktA").tmp("../tktB/x"), PathEscapeError, "tmp 跨票同拒");
+  assert.ok(a.workspace().includes(join("worktrees", "tktA")), "票只落在自己分区");
+  // 跨"重启"可复用:新 guard 实例仍见同一分区
+  const guard2 = new PathGuard({ home });
+  assert.ok(existsSync(guard2.workspacePath("tktA")), "worktree 跨重启可复用");
+  // tktA worktree 造 git + 未提交改动(回收前 patch 必须能取回)
+  execFileSync("git", ["init", "-q"], { cwd: a.workspace() });
+  writeFileSync(join(a.workspace(), "file.txt"), "v1\n");
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "add", "-A"], { cwd: a.workspace() });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "base"], { cwd: a.workspace() });
+  writeFileSync(join(a.workspace(), "file.txt"), "v2-未提交\n");
+  const archive = new Map();
+  const r = finalizeTicket(guard, "tktA", {
+    diffPatch: (dir) => execFileSync("git", ["-C", dir, "diff"], { encoding: "utf8" }),
+    exportPatch: (patch, id) => archive.set(`gc/${id}.patch`, patch),
+  });
+  assert.ok(r.patchExported, "未提交改动必须导出 patch");
+  assert.ok((archive.get("gc/tktA.patch") ?? "").includes("v2-未提交"), "patch 能从 archive 取回");
+  assert.ok(!existsSync(guard.workspacePath("tktA")), "worktree 终态回收");
+  assert.ok(r.tmpDeleted && !existsSync(guard.tmpPath("tktA")), "tmp 终态即删");
+  console.log("③ 按票隔离 + 跨重启 + GC(patch 存档/tmp 即删)✓");
+}
+
+// ④ dirty 闸分层:普通票打标跑;不可逆 / 自进化 fail-closed
+{
+  const ver0 = assetVersion(home);
+  assert.equal(ver0.dirty, false, "干净树不打标");
+  assert.deepEqual(checkDirtyGate(ver0, "normal"), { runnable: true, flagged: false });
+  assert.deepEqual(checkDirtyGate(ver0, "irreversible"), { runnable: true, flagged: false }, "干净树各档都放行");
+  writeFileSync(join(home, "skills", "new-skill.md"), "dirty!");
+  const ver1 = assetVersion(home);
+  assert.equal(ver1.dirty, true, "改动后 dirty");
+  assert.deepEqual(checkDirtyGate(ver1, "normal"), { runnable: true, flagged: true }, "普通票打标继续");
+  assert.throws(() => checkDirtyGate(ver1, "irreversible"), DirtyGateError, "不可逆 dirty 必须拒");
+  assert.throws(() => checkDirtyGate(ver1, "selfdev"), DirtyGateError, "自进化 dirty 必须拒");
+  execFileSync("git", ["add", "-A"], { cwd: home });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "clean"], { cwd: home });
+  assert.equal(assetVersion(home).dirty, false, "commit 后恢复干净");
+  console.log("④ dirty 闸分层(normal 打标 / irreversible·selfdev fail-closed)✓");
+}
+
+rmSync(sandbox, { recursive: true, force: true });
+console.log("create-test: OK");

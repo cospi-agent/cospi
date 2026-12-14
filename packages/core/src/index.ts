@@ -14,3 +14,5 @@ export { LocalAssetStore, archivePage, putFile, DEFAULT_SWEEP } from "./assets.t
 export type { AssetStore, AssetMeta, AssetPutInput, SweepPolicy } from "./assets.ts";
 export { HooksRunner } from "./hooks.ts";
 export type { HookEvent, HookHandler, HooksConfig, HookEntry } from "./hooks.ts";
+export { PathGuard, TicketPaths, PathEscapeError, DirtyGateError, assertLogicalPath, writeAtomic, runtimeLayout, ensureRuntime, finalizeTicket, assetVersion, checkDirtyGate, ticketAssetStamp, buildManifest, readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST, RESIDENT_DIRS } from "./paths.ts";
+export type { Violation, PathGuardOptions, RuntimeLayout, FinalizeResult, AssetVersion, TicketTier, CreateManifest } from "./paths.ts";

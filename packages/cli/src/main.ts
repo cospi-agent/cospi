@@ -6,7 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, HooksRunner, type HooksConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, HooksRunner, PathGuard, finalizeTicket, buildManifest, readManifest, ensureRuntime, writeAtomic, assetVersion, MANIFEST_NAME, TOP_LEVEL_WHITELIST, type HooksConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor, materializeAgentDir } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
@@ -559,6 +559,37 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     }
   };
   setTimeout(sweepAssets, 30_000).unref();
+  // issue#13 runtime 三区 GC:终态票(ended/failed)回收——tmp 即删;worktree 未提交改动导出 patch 进 archive 后删。
+  const gcWorktrees = (): void => {
+    try {
+      const guard = new PathGuard({ home: stateDir, runtime: process.env.COSPI_RUNTIME ?? join(stateDir, "runtime") });
+      const terminal = engine.db.prepare("SELECT id FROM ticket WHERE stage IN ('ended','failed')").all() as unknown as { id: string }[];
+      for (const t of terminal) {
+        const r = finalizeTicket(guard, t.id, {
+          diffPatch: (dir) => {
+            try {
+              return execFileSync("git", ["-C", dir, "diff"], { encoding: "utf8" });
+            } catch {
+              return "";
+            }
+          },
+          exportPatch: (patch, ticketId) => {
+            const tmpPatch = join(guard.runtime, "cache", `${ticketId}.gc.patch`);
+            writeFileSync(tmpPatch, patch);
+            try {
+              putFile(assetStore, `gc/${ticketId}.patch`, tmpPatch, { ticket: ticketId, contentType: "text/x-patch" });
+            } finally {
+              rmSync(tmpPatch, { force: true });
+            }
+          },
+        });
+        if (r.worktreeRemoved) console.log(`gc: ticket ${t.id} 分区回收(patch ${r.patchExported ? "已存档" : "无"})`);
+      }
+    } catch (e) {
+      console.error("gc worktrees:", String(e).slice(0, 120));
+    }
+  };
+  setTimeout(gcWorktrees, 45_000).unref();
   setInterval(sweepAssets, 86_400_000).unref();
   const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels, execs, http: extHttp });
 
@@ -1571,8 +1602,9 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
 }
 
 switch (cmd) {
-  case "init":
-    cmdInit();
+  case "create":
+  case "init": // 旧名兼容:唯一创建入口是 create(收窄),init 只是别名。
+    cmdCreate();
     break;
   case "start":
     await cmdStart(flags);
@@ -1758,16 +1790,27 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
   }
 }
 
-function cmdInit(): void {
-  // 安装即用:初始化一个 state 目录(骨架 + gw 模板 + 内置插件),不需要 clone 仓库。
+function cmdCreate(): void {
+  // issue#13 唯一创建入口:标准目录 manifest + 两棵树(assets=git 仓 / runtime 不进 git)+ 写边界三区。
+  if (readManifest(stateDir)) {
+    console.error(`cospi create: ${stateDir} 已初始化(${MANIFEST_NAME} 在),拒绝重复创建`);
+    process.exit(1);
+  }
   mkdirSync(stateDir, { recursive: true });
   ensureGwConfig(gwPath);
-  for (const d of ["skills", "hooks", "assets", "workers"]) mkdirSync(join(stateDir, d), { recursive: true });
-  // 内置插件随包携带(prepublishOnly 暂存)→ 拷到 stateDir 旁 extensions/:三态解析第一支即用。
+  for (const d of TOP_LEVEL_WHITELIST) mkdirSync(join(stateDir, d), { recursive: true });
+  mkdirSync(join(stateDir, "workspaces", "_shared"), { recursive: true });
+  for (const d of ["assets", "workers"]) mkdirSync(join(stateDir, d), { recursive: true }); // 兼容:daemon 现行约定
+  const runtimeRoot = process.env.COSPI_RUNTIME ?? join(stateDir, "runtime");
+  const guard = new PathGuard({ home: stateDir, runtime: runtimeRoot });
+  ensureRuntime(guard); // runtime 三区:常驻(sessions/logs/cache/wiki)· worktrees/ · tmp/(0700)
+  writeAtomic(join(stateDir, MANIFEST_NAME), JSON.stringify(buildManifest("runtime"), null, 2) + "\n");
+  writeFileSync(join(stateDir, ".gitignore"), ["runtime/", "workers/", "assets/", "*.secret", "daemon.pid", "daemon.secret", "cospi.db", "cospi.db-*", "sessions/", "logs/"].join("\n") + "\n");
+  // 内置插件随包携带 → 标准树 extensions/(白名单);宿主解析树内优先。
   const builtin = join(import.meta.dirname, "..", "builtin");
   let copied = 0;
   if (existsSync(builtin)) {
-    const dest = resolve(stateDir, "..", "extensions");
+    const dest = join(stateDir, "extensions");
     mkdirSync(dest, { recursive: true });
     for (const f of readdirSync(builtin)) {
       if (!f.endsWith(".ts")) continue;
@@ -1775,9 +1818,20 @@ function cmdInit(): void {
       copied++;
     }
   }
-  console.log(`cospi init → ${stateDir}`);
-  console.log("  gw.json 已生成(默认 provider 模板,按需改;密钥用 env:KEY 引用或 cospi env set)");
-  console.log("  skills/ hooks/ assets/ workers/ 目录就绪");
-  if (copied) console.log(`  内置插件 ${copied} 个 → ${resolve(stateDir, "..", "extensions")}`);
-  console.log("下一步:cospi start 起 daemon → cospi doctor 自检 → 面板 http://127.0.0.1:3470");
+  // git 化:assets root 即 git 仓;写后 commit = 配置版本 CAS 起点。
+  let gitned = false;
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: stateDir });
+    execFileSync("git", ["add", "-A"], { cwd: stateDir });
+    execFileSync("git", ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-q", "-m", "cospi create: 标准目录初始提交"], { cwd: stateDir });
+    gitned = true;
+  } catch {
+    console.log("  git init/commit 未完成(无 git),目录照常就绪");
+  }
+  console.log(`cospi create → ${stateDir}`);
+  console.log(`  manifest: ${MANIFEST_NAME} · 顶层白名单 [${TOP_LEVEL_WHITELIST.join(", ")}] · runtime 不进 git`);
+  console.log("  runtime 三区:常驻(sessions/logs/cache/wiki) · worktrees/ · tmp/(0700)");
+  if (copied) console.log(`  内置插件 ${copied} 个 → ${join(stateDir, "extensions")}`);
+  if (gitned) console.log(`  git 仓就绪,资产版本 ${assetVersion(stateDir).sha}`);
+  console.log("下一步:cospi service start 起 daemon → cospi doctor 自检");
 }
