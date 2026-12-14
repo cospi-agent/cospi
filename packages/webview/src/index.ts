@@ -1,4 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { readFileSync, statSync } from "node:fs";
+import { join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import type { Engine } from "@cospi/core";
 import { principalOf } from "@cospi/core";
 import { openEventStream } from "./events.ts";
@@ -6,10 +10,6 @@ import { buildState } from "./state.ts";
 
 export type PanelRouter = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 
-const HTML_HEADERS = {
-  "content-type": "text/html; charset=utf-8",
-  "cache-control": "no-store",
-  "x-content-type-options": "nosniff",
 /** Vite 构建产物(pnpm --filter @cospi/webview build);未构建时给 503 提示而不是空页。 */
 const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url));
 const MIME: Record<string, string> = {
@@ -19,9 +19,76 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
+  ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
 };
+
+/** 文本类构建产物才值得 gzip;图片/字体已压缩,再压是白烧 CPU。 */
+const COMPRESSIBLE = new Set([".html", ".js", ".css", ".svg", ".json", ".map", ".txt"]);
+
+interface CachedAsset {
+  mtimeMs: number;
+  size: number;
+  raw: Buffer;
+  gzip?: Buffer;
+}
+
+/**
+ * dist/ 是构建产物、进程内不可变。按 (mtime,size) 缓存原文与 gzip 结果:
+ * 每请求只做一次 stat(微秒级),不再同步读 340KB 大盘、也避免压缩重复计算。
+ */
+const ASSET_CACHE = new Map<string, CachedAsset>();
+
+function loadAsset(file: string): CachedAsset | undefined {
+  let st;
+  try {
+    st = statSync(file);
+  } catch {
+    return undefined;
+  }
+  if (!st.isFile()) return undefined;
+  const hit = ASSET_CACHE.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
+  const raw = readFileSync(file);
+  const fresh: CachedAsset = { mtimeMs: st.mtimeMs, size: st.size, raw };
+  ASSET_CACHE.set(file, fresh);
+  return fresh;
+}
+
+function acceptsGzip(req: IncomingMessage): boolean {
+  const h = req.headers["accept-encoding"];
+  const v = Array.isArray(h) ? h.join(",") : h ?? "";
+  return /\bgzip\b/i.test(v);
+}
+
+/** 发一个 dist/ 文件;不存在返回 false(调用方决定回退 index 还是 503)。 */
+function serveAsset(req: IncomingMessage, res: ServerResponse, file: string): boolean {
+  const asset = loadAsset(file);
+  if (!asset) return false;
+  const ext = `.${(file.split(".").pop() ?? "").toLowerCase()}`;
+  const isIndex = file === join(DIST_DIR, "index.html");
+  const headers: Record<string, string | number> = {
+    "content-type": MIME[ext] ?? "application/octet-stream",
+    // 部署后 index.html 必须立刻失效,哈希资产可永久缓存。
+    "cache-control": isIndex ? "no-store" : "public, max-age=31536000, immutable",
+    "x-content-type-options": "nosniff",
+    vary: "accept-encoding",
+  };
+  let body = asset.raw;
+  if (acceptsGzip(req) && COMPRESSIBLE.has(ext) && asset.raw.length >= 1024) {
+    asset.gzip ??= gzipSync(asset.raw, { level: 6 });
+    body = asset.gzip;
+    headers["content-encoding"] = "gzip";
+  }
+  // 显式 length:浏览器可显示进度,也避免 chunked 传输的额外开销。
+  headers["content-length"] = String(body.length);
+  res.writeHead(200, headers);
+  res.end(req.method === "HEAD" ? undefined : body);
+  return true;
+}
 
 /**
  * Router for the task-flow panel under `/panel`: the single-page UI, its JSON
@@ -117,8 +184,14 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       return true;
     }
 
-    res.writeHead(200, HTML_HEADERS);
-    res.end(req.method === "HEAD" ? undefined : PANEL_HTML);
+    // 静态面:Vite 构建产物(dist/)。index.html no-store + gzip;哈希 assets 恒久缓存 + 进程内缓存。
+    // 未知前端路由回退 index.html(SPA 深链),未构建给 503 指路而不是空页。
+    const rel = path === "/panel" || path === "/panel/" ? "index.html" : normalize(path.slice("/panel/".length));
+    const safe = !rel.startsWith("..") && !rel.startsWith("/") && !rel.includes("\0");
+    if (safe && serveAsset(req, res, join(DIST_DIR, rel))) return true;
+    if (serveAsset(req, res, join(DIST_DIR, "index.html"))) return true;
+    res.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
+    res.end("panel assets not built: pnpm --filter @cospi/webview build");
     return true;
   };
 }
