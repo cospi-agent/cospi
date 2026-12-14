@@ -1,4 +1,4 @@
-import { schema, sql, desc, isNotNull, type AssignmentRow, type Engine, type Stage, type TicketRow } from "@cospi/core";
+import { Grants, loadResources, schema, sql, desc, isNotNull, type AssignmentRow, type Engine, type Stage, type TicketRow } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
 
 export interface StageStep {
@@ -78,6 +78,21 @@ export interface PanelStats {
   cost_external: number;
 }
 
+/** issue#15 资源面:悬空 grant(指向已删资源,调用拒绝,不静默)。 */
+export interface DanglingGrant {
+  subject: string;
+  resource_id: string;
+  level: string;
+}
+
+/** issue#15 资源面:catalog 覆盖状况,面板「资源」页消费。 */
+export interface ResourceSummary {
+  total: number;
+  assigned: number;
+  unassigned: string[];
+  dangling: DanglingGrant[];
+}
+
 export interface PanelState {
   generated_ts: string;
   stats: PanelStats;
@@ -88,6 +103,7 @@ export interface PanelState {
   triggers: TriggerView[];
   budgets: BudgetRow[];
   budgetTrend: BudgetTrendRow[];
+  resources: ResourceSummary;
   detail?: TicketDetail;
 }
 
@@ -232,6 +248,12 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   const trendAll = engine.budgetTrend(new Date(today - 6 * 86_400_000).toISOString());
   const trend = full ? trendAll : trendAll.filter((r) => r.user === scope!.user);
 
+  // issue#15 资源面:懒登记(同 wiki 检索的惰性重扫)——扫描结果进 catalog,授权行不动;双向检测随取随算。
+  const grants = new Grants(engine.db);
+  grants.syncCatalog(loadResources(engine.stateDir).all);
+  const catalogIds = grants.resources().map((r) => r.id);
+  const unassigned = grants.unassigned().map((r) => r.id);
+
   return {
     generated_ts: new Date().toISOString(),
     stats: {
@@ -251,6 +273,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     recentEvents: recentRows.reverse().map(toEvent),
     budgets: full ? budgets : budgets.filter((b) => b.user === scope!.user),
     budgetTrend: trend,
+    resources: { total: catalogIds.length, assigned: catalogIds.length - unassigned.length, unassigned, dangling: full ? grants.dangling() : [] },
     ...(full ? { triggers: engine.listTriggers(20).map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })) } : { triggers: [] }),
     ...(detail ? { detail } : {}),
   };

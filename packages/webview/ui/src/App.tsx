@@ -3,6 +3,7 @@ import {
   type BudgetRow,
   type EventRow,
   type PanelState,
+  type ResourceSummary,
   type TicketView,
   type TriggerView,
   type UsageGroup,
@@ -209,6 +210,63 @@ function UsageTable({ rows }: { rows: UsageGroup[] }) {
         ))}
       </TableBody>
     </Table>
+  );
+}
+
+function ResourcePanel({ summary }: { summary: ResourceSummary }) {
+  return (
+    <div className="grid gap-4">
+      <div className="grid gap-4 sm:grid-cols-3">
+        <StatCard label="资源总数" value={summary.total} />
+        <StatCard label="已分配(有 grant 覆盖)" value={summary.assigned} />
+        <StatCard label="未分配" value={summary.unassigned.length} sub="进了 catalog 但无任何 grant 覆盖" />
+      </div>
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-xs font-medium text-muted-foreground">未分配资源(无任何 grant 覆盖,含组 / *)</CardTitle>
+        </CardHeader>
+        <CardContent className="p-4 pt-0">
+          {summary.unassigned.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {summary.unassigned.map((id) => (
+                <Badge key={id} variant="secondary" className="font-mono">{id}</Badge>
+              ))}
+            </div>
+          ) : (
+            <div className="text-xs text-muted-foreground">无</div>
+          )}
+        </CardContent>
+      </Card>
+      {summary.dangling.length > 0 ? (
+        <Card>
+          <CardHeader className="p-4 pb-2">
+            <CardTitle className="text-xs font-medium text-destructive">悬空 grant(指向已删资源——调用拒绝,不静默)</CardTitle>
+          </CardHeader>
+          <CardContent className="p-4 pt-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>subject</TableHead>
+                  <TableHead>资源</TableHead>
+                  <TableHead>档位</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {summary.dangling.map((d, i) => (
+                  <TableRow key={`${d.subject}-${d.resource_id}-${i}`}>
+                    <TableCell className="font-mono text-xs">{d.subject}</TableCell>
+                    <TableCell className="font-mono text-xs">{d.resource_id}</TableCell>
+                    <TableCell>
+                      <Badge variant="destructive">{d.level}</Badge>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      ) : null}
+    </div>
   );
 }
 
@@ -535,6 +593,7 @@ export function App() {
           <TabsTrigger value="triggers">触发</TabsTrigger>
           <TabsTrigger value="usage">用量</TabsTrigger>
           <TabsTrigger value="plugins">插件</TabsTrigger>
+          <TabsTrigger value="resources">资源</TabsTrigger>
         </TabsList>
 
         <TabsContent value="board" className="mt-4">
@@ -578,6 +637,9 @@ export function App() {
         </TabsContent>
         <TabsContent value="plugins" className="mt-4">
           <PluginsPanel />
+        </TabsContent>
+        <TabsContent value="resources" className="mt-4">
+          <ResourcePanel summary={state.resources} />
         </TabsContent>
       </Tabs>
 

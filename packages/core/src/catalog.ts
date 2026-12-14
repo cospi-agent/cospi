@@ -1,5 +1,6 @@
 /** 资源总目录(issue#14:技能/工作流/外部工具一次扫描):消费方只读本模块,不各自再扫盘。 */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 export interface Resource {
@@ -8,6 +9,8 @@ export interface Resource {
   path: string;
   title?: string;
   description?: string;
+  /** 版本(mtime-hash,见 fileVersion);grant 指 id 不指版本,钉版本 pin 后置。 */
+  version?: string;
 }
 
 interface MdMeta {
@@ -46,6 +49,17 @@ function walkMd(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+/** 版本 = 源文件 mtime+size 的短哈希(mtime-hash;免 git 依赖,钉版本 pin 后置)。 */
+function fileVersion(p: string): string {
+  const st = statSync(p);
+  return createHash("sha256").update(`${st.mtimeMs}:${st.size}`).digest("hex").slice(0, 12);
+}
+
+/** 稳定 id(issue#15):`<type>:<扫描 id>`,如 skill:deploy、workflow:w1、mcp:github。 */
+export function resourceId(r: Pick<Resource, "type" | "id">): string {
+  return `${r.type}:${r.id}`;
+}
+
 /** 唯一扫描口:skills(递归 *.md)、workflows(带 WORKFLOW.md|workflow.json 的目录)、mcp(config/mcp.json)。 */
 export function loadResources(assetsRoot: string): { skills: Resource[]; workflows: Resource[]; mcp: Resource[]; all: Resource[] } {
   // skills:资产树 skills/ 下每个 *.md;id = 相对路径去扩展名。
@@ -58,6 +72,7 @@ export function loadResources(assetsRoot: string): { skills: Resource[]; workflo
       path: p,
       title: meta.name ?? meta.heading ?? meta.firstLine,
       description: meta.description ?? meta.firstLine,
+      version: fileVersion(p),
     };
   });
   skills.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -88,7 +103,7 @@ export function loadResources(assetsRoot: string): { skills: Resource[]; workflo
           /* 元数据坏文件:照登不出题面 */
         }
       }
-      workflows.push({ id: e.name, type: "workflow", path: dir, title, description });
+      workflows.push({ id: e.name, type: "workflow", path: dir, title, description, version: fileVersion(hasMd ? mdPath : jsonPath) });
     }
     workflows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
@@ -101,7 +116,7 @@ export function loadResources(assetsRoot: string): { skills: Resource[]; workflo
       const cfg = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers?: Record<string, { command?: string; args?: string[]; url?: string } | undefined> };
       for (const [key, v] of Object.entries(cfg.mcpServers ?? {})) {
         const cmd = [v?.command, ...(v?.args ?? [])].filter(Boolean).join(" ");
-        mcp.push({ id: key, type: "mcp", path: mcpPath, description: cmd || v?.url });
+        mcp.push({ id: key, type: "mcp", path: mcpPath, description: cmd || v?.url, version: fileVersion(mcpPath) });
       }
     } catch {
       /* 坏 mcp.json:当无 mcp 资源 */

@@ -108,6 +108,21 @@ export interface TriggerView {
   ticket_id: string | null;
 }
 
+/** issue#15 资源面:悬空 grant(指向已删资源,调用拒绝,不静默)。 */
+export interface DanglingGrant {
+  subject: string;
+  resource_id: string;
+  level: string;
+}
+
+/** issue#15 资源面:catalog 覆盖状况,「资源」页消费。 */
+export interface ResourceSummary {
+  total: number;
+  assigned: number;
+  unassigned: string[];
+  dangling: DanglingGrant[];
+}
+
 export interface EventRow {
   id: number;
   ts: string;
@@ -132,6 +147,7 @@ export interface PanelState {
   triggers: TriggerView[];
   budgets: BudgetRow[];
   budgetTrend: BudgetTrendRow[];
+  resources: ResourceSummary;
   detail?: TicketDetail;
 }
 

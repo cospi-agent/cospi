@@ -119,5 +119,21 @@ export function migrate(db: Db): void {
     status TEXT NOT NULL DEFAULT 'pending', created_ts TEXT NOT NULL,
     decided_ts TEXT, decided_by TEXT
   );
+  -- issue#15 资源授权:catalog / grant / 组;grant 独立于资源与人(资源增删不动授权)。
+  CREATE TABLE IF NOT EXISTS resource_catalog (
+    id TEXT PRIMARY KEY, type TEXT NOT NULL, path TEXT NOT NULL,
+    title TEXT, description TEXT, version TEXT,
+    created_ts TEXT NOT NULL, updated_ts TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS resource_grant (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject TEXT NOT NULL, resource_id TEXT NOT NULL, level TEXT NOT NULL,
+    created_ts TEXT NOT NULL, note TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_grant_subject_resource ON resource_grant(subject, resource_id);
+  CREATE TABLE IF NOT EXISTS person_group (
+    person_id TEXT NOT NULL, group_name TEXT NOT NULL, created_ts TEXT NOT NULL,
+    PRIMARY KEY (person_id, group_name)
+  );
   `);
 }

@@ -1,0 +1,4 @@
+#!/bin/sh
+# issue#15:提交前资源引用完整性——grant / 个人声明指向已删资源即拦(拒绝调用,不静默)。
+# 启用(资产仓库):git config core.hooksPath .githooks
+exec node tools/grant-audit.mjs

@@ -82,6 +82,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] wiki 检索：wiki/ 产物 FTS5（中文子串可查）+ Router 盘点注入（零 token 直答）
 - [x] 外部知识源：飞书/Notion 等经 MCP 复用接入，同一索引（source+acl 两维）、增量游标、权限变更感知、检索统一 `wiki_search(query, source?)`
 - [x] 个人工作区：memory/knowledge 双层（同一 SQLite vfs_node+FTS5 / 真文件+git 版本）、归属 fail-closed、`curate`→`review` 审批链（`_shared` 必审）、双源检索标 source、工作区可导出
+- [x] 资源授权与工作区视图：catalog/grant/组/懒建（默认拒绝、`read`/`use` 两档、grant 指 id 不指版本）、lower 只读视图 + upper 可写层（同名遮蔽、写只落上层）、双向检测（未分配资源上面板、悬空引用 pre-commit/CI 拦截）
 - [x] 多 agent 代码协调：托管仓库 worktree（`cospi/<ticket>` 分支）、git stack / GitButler 集成
 
 **计量审计与安全（全自建）**

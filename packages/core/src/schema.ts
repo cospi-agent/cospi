@@ -298,3 +298,39 @@ export const workspacePending = sqliteTable("workspace_pending", {
   decided_ts: text(),
   decided_by: text(),
 });
+
+// ---- issue#15 资源授权:catalog 单份 + grant 独立关系 + 组;资源不复制进个人目录 ----
+
+export const resourceCatalog = sqliteTable("resource_catalog", {
+  id: text().primaryKey(),
+  type: text().notNull(),
+  path: text().notNull(),
+  title: text(),
+  description: text(),
+  version: text(),
+  created_ts: text().notNull(),
+  updated_ts: text().notNull(),
+});
+
+export const resourceGrant = sqliteTable(
+  "resource_grant",
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    subject: text().notNull(),
+    resource_id: text().notNull(),
+    level: text().notNull(),
+    created_ts: text().notNull(),
+    note: text(),
+  },
+  (t) => [uniqueIndex("idx_grant_subject_resource").on(t.subject, t.resource_id)],
+);
+
+export const personGroup = sqliteTable(
+  "person_group",
+  {
+    person_id: text().notNull(),
+    group_name: text().notNull(),
+    created_ts: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.person_id, t.group_name] })],
+);

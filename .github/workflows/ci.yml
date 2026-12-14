@@ -19,6 +19,8 @@ jobs:
       - run: pnpm --filter @cospi/webview typecheck
       - name: concept audit (issue #14:core 零禁用词,file names+contents)
         run: node tools/concept-audit.mjs
+      - name: grant audit (issue #15:悬空 grant / 个人声明指向已删资源)
+        run: node tools/grant-audit.mjs
       - name: qqbot protocol mock (loopback gateway+REST)
         run: node tools/qqbot-mock-test.mjs
       - name: mcp facade mock (spawn server, JSON-RPC over stdio)
@@ -73,6 +75,8 @@ jobs:
         run: node tools/cf-runner-test.mjs
       - name: concept chain acceptance (cron 单路径 / 单一总线 / 单一加载器)
         run: node tools/concept-test.mjs
+      - name: resource grants (catalog/grant/组/懒建、lower-upper 视图、双向检测)
+        run: node tools/grant-test.mjs
 
   smoke:
     runs-on: ubuntu-latest
