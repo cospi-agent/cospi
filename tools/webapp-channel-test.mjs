@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
-import { DatabaseSync } from "node:sqlite";
+import { openDb } from "../packages/core/src/db.ts";
 import { ExtensionHost, ExtHttpRegistry } from "../packages/ext/src/index.ts";
 import { ChannelManager } from "../packages/channel/src/index.ts";
 
@@ -20,7 +20,7 @@ function assert(cond, msg) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const dir = mkdtempSync(join(tmpdir(), "webchan-"));
-const engine = { db: new DatabaseSync(join(dir, "engine.db")), submit: () => ({ ticketId: "tkt_fake" }), emit: () => {}, stateDir: dir, workersDir: dir };
+const engine = { db: openDb(join(dir, "engine.db")), submit: () => ({ ticketId: "tkt_fake" }), emit: () => {}, stateDir: dir, workersDir: dir };
 const chats = []; // fake router 收到的 body
 let replyText = "pong";
 

@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { and, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import type { Engine } from "./engine.ts";
+import * as schema from "./schema.ts";
 
 /**
  * OTLP 出库(§48):自建台账/事件/阶段耗时 → 任何 OTel 后端(Jaeger/Prometheus/Grafana/…)。
@@ -38,7 +40,7 @@ interface Cursor {
   tkt: number;
 }
 
-const TERMINAL = "('ready','failed','ended')";
+const TERMINAL = ["ready", "failed", "ended"] as const;
 
 /** traceId=32hex / spanId=16hex,ticket id 确定性派生(重发幂等)。 */
 function ids(seed: string): { traceId: string; spanId: string } {
@@ -46,7 +48,7 @@ function ids(seed: string): { traceId: string; spanId: string } {
   return { traceId: h.slice(0, 32), spanId: h.slice(32, 48) };
 }
 
-const attr = (key: string, v: string | number | boolean): { key: string; value: Record<string, unknown> } => ({
+const attr = (key: string, v: string | number | boolean | null): { key: string; value: Record<string, unknown> } => ({
   key,
   value: typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { boolValue: v } : Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v },
 });
@@ -112,16 +114,25 @@ export class OtlpExporter {
     if (this.cfg.traces !== false) {
       try {
         const done = this.engine.db
-          .prepare(`SELECT rowid AS rid, * FROM ticket WHERE rowid > ? AND stage IN ${TERMINAL} ORDER BY rowid`)
-          .all(cur.tkt) as unknown as ({ rid: number } & Record<string, unknown>)[];
+          .select({ rid: sql<number>`rowid`, ...getTableColumns(schema.ticket) })
+          .from(schema.ticket)
+          .where(and(sql`rowid > ${cur.tkt}`, inArray(schema.ticket.stage, TERMINAL)))
+          .orderBy(sql`rowid`)
+          .all();
         const resourceSpans = [];
         for (const t of done) {
           const stages = this.engine.db
-            .prepare("SELECT stage, ts, note FROM stage_history WHERE ticket_id=? ORDER BY id")
-            .all(String(t.id)) as unknown as { stage: string; ts: string; note: string | null }[];
+            .select({ stage: schema.stageHistory.stage, ts: schema.stageHistory.ts, note: schema.stageHistory.note })
+            .from(schema.stageHistory)
+            .where(eq(schema.stageHistory.ticket_id, String(t.id)))
+            .orderBy(schema.stageHistory.id)
+            .all();
           const asgs = this.engine.db
-            .prepare("SELECT id, status, created_ts, ended_ts, cost FROM assignment WHERE ticket_id=? ORDER BY created_ts")
-            .all(String(t.id)) as unknown as { id: string; status: string; created_ts: string; ended_ts: string | null; cost: number }[];
+            .select({ id: schema.assignment.id, status: schema.assignment.status, created_ts: schema.assignment.created_ts, ended_ts: schema.assignment.ended_ts, cost: schema.assignment.cost })
+            .from(schema.assignment)
+            .where(eq(schema.assignment.ticket_id, String(t.id)))
+            .orderBy(schema.assignment.created_ts)
+            .all();
           const root = ids(`ticket:${t.id}`);
           const endTs = String(t.updated_ts);
           const baseAttrs = [
@@ -189,14 +200,24 @@ export class OtlpExporter {
     if (this.cfg.metrics !== false) {
       try {
         const rows = this.engine.db
-          .prepare(`SELECT user, channel, purpose, model_class, transport,
-              COUNT(*) AS calls, COALESCE(SUM(tokens_in),0) AS tin, COALESCE(SUM(tokens_out),0) AS tout,
-              COALESCE(SUM(cache_read),0) AS cache, COALESCE(SUM(cost),0) AS cost
-            FROM usage_ledger GROUP BY user, channel, purpose, model_class, transport`)
-          .all() as unknown as Record<string, unknown>[];
+          .select({
+            user: schema.usageLedger.user,
+            channel: schema.usageLedger.channel,
+            purpose: schema.usageLedger.purpose,
+            model_class: schema.usageLedger.model_class,
+            transport: schema.usageLedger.transport,
+            calls: sql<number>`COUNT(*)`,
+            tin: sql<number>`COALESCE(SUM(${schema.usageLedger.tokens_in}),0)`,
+            tout: sql<number>`COALESCE(SUM(${schema.usageLedger.tokens_out}),0)`,
+            cache: sql<number>`COALESCE(SUM(${schema.usageLedger.cache_read}),0)`,
+            cost: sql<number>`COALESCE(SUM(${schema.usageLedger.cost}),0)`,
+          })
+          .from(schema.usageLedger)
+          .groupBy(schema.usageLedger.user, schema.usageLedger.channel, schema.usageLedger.purpose, schema.usageLedger.model_class, schema.usageLedger.transport)
+          .all();
         const now = nano(new Date().toISOString());
         const t0 = nano(new Date(0).toISOString());
-        const metric = (name: string, unit: string, key: string) => ({
+        const metric = (name: string, unit: string, key: "calls" | "tin" | "tout" | "cache" | "cost") => ({
           name,
           unit,
           sum: {
@@ -226,8 +247,10 @@ export class OtlpExporter {
         // lead_time 直方图:终态工单 created→updated
         const bounds = [1000, 5000, 30000, 120000, 600000, 3600000];
         const term = this.engine.db
-          .prepare(`SELECT created_ts, updated_ts, stage FROM ticket WHERE stage IN ${TERMINAL}`)
-          .all() as unknown as { created_ts: string; updated_ts: string; stage: string }[];
+          .select({ created_ts: schema.ticket.created_ts, updated_ts: schema.ticket.updated_ts, stage: schema.ticket.stage })
+          .from(schema.ticket)
+          .where(inArray(schema.ticket.stage, TERMINAL))
+          .all();
         const buckets = new Map<string, { counts: number[]; sum: number; count: number }>();
         for (const t of term) {
           const ms = new Date(t.updated_ts).getTime() - new Date(t.created_ts).getTime();
@@ -265,8 +288,12 @@ export class OtlpExporter {
     if (this.cfg.logs !== false) {
       try {
         const evs = this.engine.db
-          .prepare("SELECT rowid AS rid, ts, type, subject, data FROM domain_events WHERE rowid > ? ORDER BY rowid LIMIT 1000")
-          .all(cur.ev) as unknown as { rid: number; ts: string; type: string; subject: string | null; data: string }[];
+          .select({ rid: sql<number>`rowid`, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
+          .from(schema.domainEvents)
+          .where(sql`rowid > ${cur.ev}`)
+          .orderBy(sql`rowid`)
+          .limit(1000)
+          .all();
         if (evs.length) {
           await this.post("logs", {
             resourceLogs: [

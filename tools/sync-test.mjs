@@ -56,7 +56,7 @@ async function boot(extra = {}) {
 const reboot = async (extra) => {
   for (const h of hosts) h.stop();
   hosts = [];
-  engines[0].db.prepare("DELETE FROM ext_cron").run(); // 模拟到期:重启即追平
+  engines[0].db.$client.prepare("DELETE FROM ext_cron").run(); // 模拟到期:重启即追平
   return boot(extra);
 };
 
@@ -94,7 +94,7 @@ await reboot({ tier: "enterprise" });
 await sleep(50);
 ok(readJson(join(state1, "magpie", "providers.json"))?.gw === "company-gw", "tier=enterprise 走公司网关档(配置切换,无代码分支)");
 for (const h of hosts) h.stop();
-e1.db.close();
+e1.db.$client.close();
 
 // ================= B) github-sync:双向同步 =================
 const root2 = mkdtempSync(join(tmpdir(), "ghsync-"));
@@ -164,7 +164,7 @@ const tickUntil = async (pred, rounds = 8) => {
   }
   return pred();
 };
-const effectsOf = (once) => engine2.db.prepare("SELECT * FROM effects WHERE once_key=?").all(once);
+const effectsOf = (once) => engine2.db.$client.prepare("SELECT * FROM effects WHERE once_key=?").all(once);
 
 // L1 纯函数
 ok(decideConflict(undefined) === "ignore" && decideConflict("queued") === "close" && decideConflict("working") === "hold_internal" && decideConflict("ready") === "settled", "decideConflict 三情形");
@@ -182,7 +182,7 @@ ok(d1.s === 201 && !!t1, "带标 issue opened→建票");
 const row1 = engine2.ticketByOrigin("github:acme/app#1");
 ok(row1?.id === t1 && row1.user === "gh-user" && row1.channel === "github:acme/app", "票面 origin/user/channel 正确");
 ok((await hook("issues", issueEv(1, "opened"))).b.action === "merged", "同 origin 再到达=归并不建票(双来源)");
-ok(engine2.db.prepare("SELECT COUNT(*) c FROM ticket WHERE origin='github:acme/app#1'").get().c === 1, "同 issue 只有一张票");
+ok(engine2.db.$client.prepare("SELECT COUNT(*) c FROM ticket WHERE origin='github:acme/app#1'").get().c === 1, "同 issue 只有一张票");
 ok((await hook("issues", issueEv(2, "opened", "bot"))).b.action === "ignored", "活体防回声:bot 自发 opened 不派单");
 ok(engine2.ticketByOrigin("github:acme/app#2") === undefined, "防回声后无票");
 
@@ -196,7 +196,7 @@ engine2.tick();
 await sleep(120);
 const wRow = effectsOf(`gh:${t1}:working`)[0];
 ok(wRow?.status === "pending" && wRow?.last_error?.includes("500") && new Date(wRow.next_ts).getTime() > Date.now() - 500, "回写 500→退避重试排期(attempts 复用原行)");
-engine2.db.prepare("UPDATE effects SET next_ts=? WHERE once_key=?").run(new Date().toISOString(), `gh:${t1}:working`);
+engine2.db.$client.prepare("UPDATE effects SET next_ts=? WHERE once_key=?").run(new Date().toISOString(), `gh:${t1}:working`);
 failMode = false;
 ok(await tickUntil(() => comments.length === 2), "退避到期→重试成功");
 engine2.setStage(t1, "working"); // 同 stage 再触发
@@ -210,13 +210,13 @@ ok(c1.b?.verdict === "hold_internal" && c1.b?.applied === false && engine2.getTi
 const d2 = await hook("issues", issueEv(3, "opened"));
 const c3 = await hook("issues", issueEv(3, "closed"));
 ok(c3.b?.verdict === "close" && c3.b?.applied === true && engine2.getTicket(d2.b.ticketId).stage === "ended", "外部 close 遇未落地→关单");
-ok(engine2.db.prepare("SELECT COUNT(*) c FROM assignment WHERE ticket_id=? AND status='cancelled'").get(d2.b.ticketId).c === 1, "关单连带作废 pending assignment");
+ok(engine2.db.$client.prepare("SELECT COUNT(*) c FROM assignment WHERE ticket_id=? AND status='cancelled'").get(d2.b.ticketId).c === 1, "关单连带作废 pending assignment");
 ok((await hook("issues", { action: "closed", repository: { full_name: "acme/app" }, actor: { login: "h" }, issue: { number: 77, title: "t", labels: [] } })).b.verdict === "ignore", "无关联 issue 的 close=忽略");
 ok(await tickUntil(() => comments.some((c) => c.includes(":stage:ended"))), "ended 也回写(两来源归并后回写仍锚定同一票)");
 ok((await hook("issue_comment", { action: "created", sender: { login: "bot" }, repository: { full_name: "acme/app" }, issue: { number: 1, title: "t" } })).b.why.startsWith("echo"), "回写触发的评论 webhook=回声吞(闭环)");
 
 host2.stop();
-engine2.db.close();
+engine2.db.$client.close();
 gh.close();
 gh.closeAllConnections();
 front.close();
@@ -240,14 +240,14 @@ const runRecon = (home, settlePath, tol) => {
 const homeA = join(root3, "homeA");
 const ea = new Engine(homeA);
 ea.recordLedger({ gw_request_id: "r1", ts: new Date().toISOString(), user: "alice", channel: "gw", purpose: "worker", ticket: null, assignment: null, provider: "p", model_id: "m", model_class: "s", tokens_in: 1, tokens_out: 1, cache_read: 0, reasoning: 0, transport: "remote", status: "ok", latency_ms: 1, http_status: 200, cost: 0.98 });
-ea.db.close();
+ea.db.$client.close();
 const settle1 = join(root3, "settle-ok.json");
 writeFileSync(settle1, JSON.stringify([{ user: "alice", points: 1000 }])); // 结算 1.0 vs 台账 0.98
 const rA = runRecon(homeA, settle1, 0.5);
 ok(rA.code === 0 && /ok\s+alice/.test(rA.out) && rA.out.includes("diff=+0.0200"), "日对账:阈值内 diff 放行");
 // 超阈值→EXCEED + 非零退出(不静默改账)
 const homeB = join(root3, "homeB");
-new Engine(homeB).db.close(); // 无台账
+new Engine(homeB).db.$client.close(); // 无台账
 const settle2 = join(root3, "settle-bad.json");
 writeFileSync(settle2, JSON.stringify([{ user: "alice", points: 1000 }]));
 const rB = runRecon(homeB, settle2, 0.5);

@@ -55,19 +55,19 @@ const pg = eA.wiki.page("feishu", "doc1");
 ok(pg?.content.includes("zeta 外部正文") && pg?.title === "外部文档", "page() 外部行走 wiki_doc 回退");
 ok(eA.wiki.tree({ all: true })[0].pages[0].source === "feishu", "tree 带 source 标注");
 eA.wiki.removePage("feishu", "doc1");
-ok(eA.wiki.search("zeta", {}).length === 0 && eA.db.prepare("SELECT COUNT(*) c FROM wiki_acl WHERE repo='feishu' AND path='doc1'").get().c === 0, "removePage 删行连带 ACL");
+ok(eA.wiki.search("zeta", {}).length === 0 && eA.db.$client.prepare("SELECT COUNT(*) c FROM wiki_acl WHERE repo='feishu' AND path='doc1'").get().c === 0, "removePage 删行连带 ACL");
 ok(eA.wiki.syncCursor("feishu") === null, "游标初始为空");
 eA.wiki.setSyncCursor("feishu", "c0");
 ok(eA.wiki.syncCursor("feishu") === "c0", "游标读写");
-eA.db.close();
+eA.db.$client.close();
 
 // ---- B) knowledge-sync 插件:MCP 复用 + acl 映射 + 增量 ----
 const stateB = join(root, "stateB");
 const engine = new Engine(stateB);
 // identity 映射(归中心):alice 已认领,bob/ghost 未映射
 const now = new Date().toISOString();
-engine.db.prepare("INSERT INTO person(id,display,role,created_ts) VALUES('alice','Alice','user',?)").run(now);
-engine.db.prepare("INSERT INTO identity(provider,external_id,person_id,claimed_ts) VALUES('feishu','ou_alice','alice',?)").run(now);
+engine.db.$client.prepare("INSERT INTO person(id,display,role,created_ts) VALUES('alice','Alice','user',?)").run(now);
+engine.db.$client.prepare("INSERT INTO identity(provider,external_id,person_id,claimed_ts) VALUES('feishu','ou_alice','alice',?)").run(now);
 
 const payloadFile = join(root, "payload.json");
 writeFileSync(
@@ -130,7 +130,7 @@ ok(engine.wiki.syncCursor("feishu") === "c2", "二轮游标推进");
 engine.wiki.removePage("feishu", "doc2");
 ok(!existsSync(join(stateB, "wiki", "feishu", "doc2")), "外部行无文件(不落盘,索引即接口)");
 host2.stop();
-engine.db.close();
+engine.db.$client.close();
 rmSync(root, { recursive: true, force: true });
 
 if (fails) {

@@ -53,7 +53,7 @@ async function harness(script, triageOpts) {
     breakGw: () => (failNext = true),
     close: () => {
       gw.close();
-      engine.db.close();
+      engine.db.$client.close();
       rmSync(state, { recursive: true, force: true });
     },
   };
@@ -117,7 +117,7 @@ async function harness(script, triageOpts) {
   utimesSync(f, old, old); // 会话文件停在 10 分钟前 = 卡死信号
   h.engine.markAssignmentStarted(assignmentId, h.engine.stateDir, sessDir, 4242);
   // started_ts 回拨 10 分钟:停顿判定必须确定性(否则 started=now 与 stallMs=1 竞争)
-  h.engine.db.prepare("UPDATE assignment SET started_ts=? WHERE id=?").run(old.toISOString(), assignmentId);
+  h.engine.db.$client.prepare("UPDATE assignment SET started_ts=? WHERE id=?").run(old.toISOString(), assignmentId);
   await h.triage.tick();
   const wd = h.engine.listTriggers(10).find((r) => r.kind === "watchdog");
   ok(wd && wd.status === "routed" && wd.verdict_by === "watchdog", `watchdog 免过滤直审: ${JSON.stringify(wd)}`);

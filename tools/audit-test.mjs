@@ -91,6 +91,6 @@ const base = `http://127.0.0.1:${srv.address().port}`;
 }
 
 srv.close();
-engine.db.close();
+engine.db.$client.close();
 rmSync(state, { recursive: true, force: true });
 console.log("audit: all ok");

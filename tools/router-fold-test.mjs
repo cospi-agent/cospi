@@ -54,6 +54,6 @@ ok(msgs.filter((m) => m.role === "system").length === 1, "system 指令仍居首
 const digestLines = msgs[1].content.split("\n").slice(1);
 ok(digestLines.every((l) => l.length <= 66), "纪要单行应截断到 60 字级");
 gw.close();
-engine.db.close();
+engine.db.$client.close();
 rmSync(state, { recursive: true, force: true });
 console.log("router-fold: 全部通过");

@@ -20,7 +20,7 @@ const engine = new Engine(state);
 // 素材:一张 ready 票 + 一张 failed 票,各带台账与阶段
 const mkTicket = (user, okFlag, cost) => {
   const r = engine.submit({ text: `任务 ${user}`, user, channel: "cli" });
-  const aid = engine.db.prepare("SELECT id FROM assignment WHERE ticket_id=?").get(r.ticketId).id;
+  const aid = engine.db.$client.prepare("SELECT id FROM assignment WHERE ticket_id=?").get(r.ticketId).id;
   engine.finishAssignment(aid, okFlag, okFlag ? { result: "done", cost } : { error: "boom", cost });
   engine.recordLedger({
     gw_request_id: `otlp-${user}`, ts: new Date().toISOString(), user, channel: "cli", purpose: "worker",
@@ -88,7 +88,7 @@ ok(r2.metrics.startsWith("sent"), "metrics 累计照发(自愈口径)");
 // ---- 失败不丢:游标不前进,恢复后重发(幂等 id) ----
 {
   const third = engine.submit({ text: "第三张", user: "carol", channel: "cli" });
-  const aid = engine.db.prepare("SELECT id FROM assignment WHERE ticket_id=?").get(third.ticketId).id;
+  const aid = engine.db.$client.prepare("SELECT id FROM assignment WHERE ticket_id=?").get(third.ticketId).id;
   engine.finishAssignment(aid, true, { result: "ok" });
 }
 failTraces = true;
@@ -101,7 +101,7 @@ ok(r4.traces.includes("sent 1") && got.traces.length === before + 1, "恢复后�
 const carol = got.traces.at(-1).resourceSpans.flatMap((rs) => rs.scopeSpans.flatMap((ss) => ss.spans)).find((s) => s.name.startsWith("ticket "));
 ok(carol && /^[0-9a-f]{32}$/.test(carol.traceId), "重发 trace 形态不变(确定性 id)");
 
-engine.db.close();
+engine.db.$client.close();
 srv.close();
 srv.closeAllConnections();
 rmSync(root, { recursive: true, force: true });

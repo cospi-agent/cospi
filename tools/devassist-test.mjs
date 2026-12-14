@@ -20,7 +20,7 @@ engine.on("launch_worker", (p) => {
 });
 
 const assignmentOf = (ticketId) =>
-  engine.db.prepare("SELECT id FROM assignment WHERE ticket_id=? ORDER BY created_ts").all(ticketId);
+  engine.db.$client.prepare("SELECT id FROM assignment WHERE ticket_id=? ORDER BY created_ts").all(ticketId);
 const throwMsg = (fn) => {
   try {
     fn();
@@ -68,7 +68,7 @@ const t4row = engine.getTicket(t4);
 ok(t4row.dryrun === "approved" && t4row.stage === "queued", "批准→执行态");
 ok(assignmentOf(t4).length === 2, "批准后建第二个派遣(执行)");
 const aid2 = assignmentOf(t4)[1].id;
-ok(engine.db.prepare("SELECT COUNT(*) c FROM effects WHERE kind='launch_worker' AND status='pending' AND payload LIKE ?").get(`%"assignmentId":"${aid2}"%`).c === 1, "执行派遣挂 launch_worker(计划+执行两派遣各有其效果)");
+ok(engine.db.$client.prepare("SELECT COUNT(*) c FROM effects WHERE kind='launch_worker' AND status='pending' AND payload LIKE ?").get(`%"assignmentId":"${aid2}"%`).c === 1, "执行派遣挂 launch_worker(计划+执行两派遣各有其效果)");
 
 // 超时 fail-closed:审批不允许超时自动批准
 const t5 = dryFlow();
@@ -76,7 +76,7 @@ const t5 = dryFlow();
   const row = engine.getTicket(t5);
   const stack = JSON.parse(row.human);
   stack[stack.length - 1].deadline_ts = new Date(Date.now() - 1000).toISOString();
-  engine.db.prepare("UPDATE ticket SET human=? WHERE id=?").run(JSON.stringify(stack), t5);
+  engine.db.$client.prepare("UPDATE ticket SET human=? WHERE id=?").run(JSON.stringify(stack), t5);
 }
 ok(engine.recoverHumanTimeouts() >= 1, "过期审批人回合被回收");
 const t5row = engine.getTicket(t5);
@@ -91,11 +91,11 @@ const tools = createRouterTools(engine, "alice", "cli", audit);
 const ap = (template_id, fields) => tools.create_approval.execute({ template_id, fields });
 const good = await ap("deploy", { env: "staging", reason: "hotfix-42" });
 ok(good.ok === true && String(good.ref).startsWith("apr_"), "合法审批单→ref");
-ok(engine.db.prepare("SELECT COUNT(*) c FROM effects WHERE kind='create_approval'").get().c === 1, "入 effects 队列(公司集成插件消费)");
+ok(engine.db.$client.prepare("SELECT COUNT(*) c FROM effects WHERE kind='create_approval'").get().c === 1, "入 effects 队列(公司集成插件消费)");
 // once_key 幂等:同请求者+模板+字段的逻辑审批只入队一次(重放/重试不重复开单)
 await ap("deploy", { env: "staging", reason: "hotfix-42" });
 await ap("deploy", { env: "staging", reason: "hotfix-42" });
-ok(engine.db.prepare("SELECT COUNT(*) c FROM effects WHERE kind='create_approval'").get().c === 1, "once_key:同模板+字段重复提交只入队一次");
+ok(engine.db.$client.prepare("SELECT COUNT(*) c FROM effects WHERE kind='create_approval'").get().c === 1, "once_key:同模板+字段重复提交只入队一次");
 ok((await ap("deploy", { env: "prod" })).ok === false, "缺必填字段=拒");
 ok((await ap("deploy", { env: "dev", reason: "x" })).error?.includes("越界"), "枚举越界=拒");
 ok((await ap("deploy", { env: "staging", reason: "x", extra: "y" })).error?.includes("未知字段"), "未知字段=拒");
@@ -103,7 +103,7 @@ ok((await ap("nope", {})).error?.includes("未知模板"), "未知模板=拒");
 rmSync(join(state, "approval-templates.json"));
 ok((await ap("deploy", { env: "staging", reason: "x" })).ok === false, "无注册表=拒(热加载,删了就不认)");
 
-engine.db.close();
+engine.db.$client.close();
 rmSync(state, { recursive: true, force: true });
 if (fails) {
   console.log(`\n${fails} FAILURES`);

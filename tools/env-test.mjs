@@ -36,6 +36,6 @@ engine.envDelete("COSPI_TEST_TOKEN");
 assert.equal(process.env.COSPI_TEST_TOKEN, undefined);
 assert.equal(engine.envList().length, 0);
 
-engine.db.close();
+engine.db.$client.close();
 rmSync(stateDir, { recursive: true, force: true });
 console.log("env-test: OK");

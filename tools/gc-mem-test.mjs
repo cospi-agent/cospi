@@ -19,7 +19,7 @@ const engine = new Engine(state);
 const mk = (daysOld, stage) => {
   const { ticketId } = engine.submit({ text: "t", user: "g", channel: "gc" });
   engine.setStage(ticketId, stage);
-  if (daysOld > 0) engine.db.prepare("UPDATE ticket SET updated_ts=? WHERE id=?").run(new Date(Date.now() - daysOld * 86400000).toISOString(), ticketId);
+  if (daysOld > 0) engine.db.$client.prepare("UPDATE ticket SET updated_ts=? WHERE id=?").run(new Date(Date.now() - daysOld * 86400000).toISOString(), ticketId);
   mkdirSync(join(engine.workersDir, ticketId, "session"), { recursive: true });
   writeFileSync(join(engine.workersDir, ticketId, "session", "s.jsonl"), "{}");
   writeFileSync(join(engine.workersDir, ticketId, "artifact.bin"), "keepme");
@@ -54,6 +54,6 @@ await supNoSb.launch(spec).then(
 const supDef = new Supervisor(engine, join(state, "agent"), 4, {});
 ok(Number.isFinite(supDef["freeMem"]()), "默认 freeMem 应可用");
 
-engine.db.close();
+engine.db.$client.close();
 rmSync(state, { recursive: true, force: true });
 console.log("gc-mem: 全部通过");

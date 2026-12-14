@@ -43,7 +43,7 @@ ok(existsSync(join(state, "plugins", "hello.ts")), "文件落 <stateDir>/plugins
   await sleep(150);
   ok(readFileSync(join(state, "hello-loaded.txt"), "utf8") === "loaded:", "插件被真实装载(setup 执行)");
   host.stop();
-  engine.db.close();
+  engine.db.$client.close();
 }
 
 // 启停 + 卸载
@@ -126,7 +126,7 @@ ok(listPlugins(state).filter((p) => p.name === "greeter").length === 1, "升级�
   await sleep(150);
   ok(readFileSync(join(state, "greeter-loaded.txt"), "utf8") === "v2", "市场插件被真实装载");
   host.stop();
-  engine.db.close();
+  engine.db.$client.close();
 }
 
 // 市场没有的插件=明确报错
@@ -170,7 +170,7 @@ writeFileSync(join(state, "extensions.json"), JSON.stringify([
   await sleep(150);
   ok(readFileSync(join(state, "official-loaded.txt"), "utf8") === "yes", "@cospi/ 模块解析到仓库 extensions/(官方命名空间)");
   host.stop();
-  engine.db.close();
+  engine.db.$client.close();
 }
 srv.close();
 srv.closeAllConnections();
@@ -200,11 +200,11 @@ export default function setup(api) {
   const host = ExtensionHost.fromConfig({ stateDir: state, engine, http: new ExtHttpRegistry() });
   await host.start();
   await sleep(150);
-  ok(engine.db.prepare("SELECT COUNT(*) c FROM effects WHERE kind='producer:x'").get().c === 1, "插件效果带命名空间(<插件>:<kind>)");
-  ok(engine.db.prepare("SELECT COUNT(*) c FROM effects WHERE NOT kind LIKE 'producer:%' AND kind='x'").get().c === 0, "无裸 kind 泄出");
+  ok(engine.db.$client.prepare("SELECT COUNT(*) c FROM effects WHERE kind='producer:x'").get().c === 1, "插件效果带命名空间(<插件>:<kind>)");
+  ok(engine.db.$client.prepare("SELECT COUNT(*) c FROM effects WHERE NOT kind LIKE 'producer:%' AND kind='x'").get().c === 0, "无裸 kind 泄出");
   ok(existsSync(join(state, "producer-loaded.txt")) && !existsSync(join(state, "hijack-loaded.txt")), "onEffect('launch_worker') 保留字=装载即拒(防劫持调度面)");
   host.stop();
-  engine.db.close();
+  engine.db.$client.close();
 }
 if (fails) {
   console.log(`\n${fails} FAILURES`);

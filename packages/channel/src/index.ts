@@ -1,5 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
-import type { TicketRow } from "@cospi/core";
+import { schema, eq, and, sql, desc, type Db, type TicketRow } from "@cospi/core";
 
 /** One IM surface's outbound contract. Target ids are adapter-scoped (e.g. Feishu chat_id). */
 export interface ChannelAdapter {
@@ -39,19 +38,19 @@ export class ChannelManager implements ChannelBus {
   private readonly adapters = new Map<string, ChannelAdapter>();
   private readonly baseUrl: string;
   private readonly token?: string; // 内部凭据(daemon.secret):/v1/chat 闸必开,ingest 必须携带(issue#9 P0)
-  private readonly db: DatabaseSync;
+  private readonly db: Db;
 
-  constructor(opts: { baseUrl: string; db: DatabaseSync; token?: string }) {
+  constructor(opts: { baseUrl: string; db: Db; token?: string }) {
     this.baseUrl = opts.baseUrl;
     this.db = opts.db;
     this.token = opts.token;
     // im_notify v3(中危#10):PK=(ticket_id,assignment_id)——dry-run 重跑=新派遣=第二份报告照发;同派遣重试不重发。
     try {
-      const cols = this.db.prepare("PRAGMA table_info(im_notify)").all() as { name: string }[];
-      if (cols.length && !cols.some((c) => c.name === "assignment_id")) this.db.exec("DROP TABLE im_notify");
+      const cols = this.db.$client.prepare("PRAGMA table_info(im_notify)").all() as { name: string }[]; // ⚠ 不可移植点
+      if (cols.length && !cols.some((c) => c.name === "assignment_id")) this.db.$client.exec("DROP TABLE im_notify"); // ⚠ 不可移植点
     } catch { /* 表不存在 */ }
-    this.db.exec(`CREATE TABLE IF NOT EXISTS im_notify(ticket_id TEXT NOT NULL, assignment_id TEXT NOT NULL, sent_ts TEXT, claim_ts TEXT, PRIMARY KEY(ticket_id, assignment_id))`);
-    this.db.exec(`CREATE TABLE IF NOT EXISTS tool_history(assignment_id TEXT NOT NULL, seq INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER, ts TEXT NOT NULL)`);
+    this.db.$client.exec(`CREATE TABLE IF NOT EXISTS im_notify(ticket_id TEXT NOT NULL, assignment_id TEXT NOT NULL, sent_ts TEXT, claim_ts TEXT, PRIMARY KEY(ticket_id, assignment_id))`); // ⚠ 不可移植点
+    this.db.$client.exec(`CREATE TABLE IF NOT EXISTS tool_history(assignment_id TEXT NOT NULL, seq INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER, ts TEXT NOT NULL)`); // ⚠ 不可移植点
   }
 
   register(adapter: ChannelAdapter): void {
@@ -99,14 +98,16 @@ export class ChannelManager implements ChannelBus {
       : `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title}\n${ticket.report ?? ""}`.trim();
     // 幂等=每(票,派遣)一次:同派遣重试不重发;sent_ts NULL=上次失败,交由 effects 退避重试节奏再试。
     const claim = this.db
-      .prepare("INSERT OR IGNORE INTO im_notify(ticket_id,assignment_id,sent_ts,claim_ts) VALUES(?,?,NULL,?)")
-      .run(ticket.id, assignmentId, new Date().toISOString());
+      .insert(schema.imNotify)
+      .values({ ticket_id: ticket.id, assignment_id: assignmentId, sent_ts: null, claim_ts: new Date().toISOString() })
+      .onConflictDoNothing()
+      .run();
     if (Number(claim.changes) === 0) {
-      const row = this.db.prepare("SELECT sent_ts FROM im_notify WHERE ticket_id=? AND assignment_id=?").get(ticket.id, assignmentId) as { sent_ts: string | null } | undefined;
+      const row = this.db.select({ sent_ts: schema.imNotify.sent_ts }).from(schema.imNotify).where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId))).get();
       if (row?.sent_ts) return; // 已送达
     }
     const confirm = (): void => {
-      this.db.prepare("UPDATE im_notify SET sent_ts=? WHERE ticket_id=? AND assignment_id=?").run(new Date().toISOString(), ticket.id, assignmentId);
+      this.db.update(schema.imNotify).set({ sent_ts: new Date().toISOString() }).where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId))).run();
     };
     try {
       if (adapter.sendCard) {
@@ -123,7 +124,7 @@ export class ChannelManager implements ChannelBus {
       }
       confirm();
     } catch (e) {
-      this.db.prepare("DELETE FROM im_notify WHERE ticket_id=? AND assignment_id=?").run(ticket.id, assignmentId); // release
+      this.db.delete(schema.imNotify).where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId))).run(); // release
       throw e; // 抛给 effects 队列:退避重试(中危#10)——终态票报告不再永久丢失
     }
   }
@@ -131,15 +132,19 @@ export class ChannelManager implements ChannelBus {
   /** 卡片装配(issue#9 P2):stage.changed 要素齐备后这里零补查地拼 progressLines/toolTrace。 */
   private cardOf(t: TicketRow): ChannelCard {
     const terminal = t.stage === "ready" || t.stage === "ended" || t.stage === "failed";
-    const stages = this.db.prepare("SELECT stage, note FROM stage_history WHERE ticket_id=? ORDER BY rowid DESC LIMIT 5").all(t.id) as { stage: string; note: string | null }[];
+    const stages = this.db.select({ stage: schema.stageHistory.stage, note: schema.stageHistory.note }).from(schema.stageHistory).where(eq(schema.stageHistory.ticket_id, t.id)).orderBy(desc(schema.stageHistory.id)).limit(5).all();
     const tools = this.db
-      .prepare("SELECT tool, ok, duration_ms FROM tool_history WHERE assignment_id IN (SELECT id FROM assignment WHERE ticket_id=?) ORDER BY seq DESC LIMIT 8")
-      .all(t.id) as { tool: string; ok: number; duration_ms: number }[];
+      .select({ tool: schema.toolHistory.tool, ok: schema.toolHistory.ok, duration_ms: schema.toolHistory.duration_ms })
+      .from(schema.toolHistory)
+      .where(sql`${schema.toolHistory.assignment_id} IN (SELECT ${schema.assignment.id} FROM ${schema.assignment} WHERE ${schema.assignment.ticket_id} = ${t.id})`)
+      .orderBy(desc(schema.toolHistory.seq))
+      .limit(8)
+      .all();
     return {
       kind: t.stage === "failed" ? "error" : terminal ? "final" : "progress",
       body: t.report || t.brief || t.title,
-      progressLines: stages.reverse().map((s) => `${s.stage}${s.note ? ": " + s.note : ""}`),
-      toolTrace: tools.reverse().map((x) => `${x.ok ? "✓" : "✗"} ${x.tool} ${x.duration_ms}ms`),
+      progressLines: stages.reverse().map((s: { stage: string; note: string | null }) => `${s.stage}${s.note ? ": " + s.note : ""}`),
+      toolTrace: tools.reverse().map((x: { tool: string; ok: number; duration_ms: number | null }) => `${x.ok ? "✓" : "✗"} ${x.tool} ${x.duration_ms}ms`),
       footer: `${t.id} · ${t.stage}${t.user ? " · " + t.user : ""}`,
     };
   }

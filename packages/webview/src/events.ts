@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Engine } from "@cospi/core";
+import { schema, sql, gt, asc, type Engine } from "@cospi/core";
 
 /** One `domain_events` row, with `data` decoded from its JSON column. */
 export interface EventRow {
@@ -19,7 +19,6 @@ export interface RawEventRow {
   data: string | null;
 }
 
-const EVENT_SELECT = "SELECT id, ts, type, subject, data FROM domain_events";
 const BATCH_LIMIT = 200;
 const POLL_MS = 1000;
 const KEEPALIVE_MS = 15_000;
@@ -51,10 +50,9 @@ function sseHeaders(): Record<string, string> {
  */
 export function openEventStream(engine: Engine, req: IncomingMessage, res: ServerResponse): void {
   const db = engine.db;
-  const next = db.prepare(`${EVENT_SELECT} WHERE id > ? ORDER BY id ASC LIMIT ${BATCH_LIMIT}`);
   const header = req.headers["last-event-id"];
   const resumeFrom = Number.parseInt(Array.isArray(header) ? header[0] ?? "" : header ?? "", 10);
-  const tail = db.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM domain_events").get() as { id: number };
+  const tail = db.select({ id: sql<number>`COALESCE(MAX(${schema.domainEvents.id}), 0)` }).from(schema.domainEvents).get() as { id: number };
   let cursor = Number.isFinite(resumeFrom) && resumeFrom >= 0 ? resumeFrom : tail.id;
 
   res.writeHead(200, sseHeaders());
@@ -75,8 +73,13 @@ export function openEventStream(engine: Engine, req: IncomingMessage, res: Serve
     if (stopped || res.writableEnded) return;
     let rows: RawEventRow[];
     try {
-      // sqlite rows are loose records; same narrowing convention as core/engine typed()
-      rows = next.all(cursor) as unknown as RawEventRow[];
+      rows = db
+        .select({ id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
+        .from(schema.domainEvents)
+        .where(gt(schema.domainEvents.id, cursor))
+        .orderBy(asc(schema.domainEvents.id))
+        .limit(BATCH_LIMIT)
+        .all();
     } catch {
       stop();
       return;

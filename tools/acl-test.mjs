@@ -43,7 +43,7 @@ mgr.register({
 });
 const mk = (channel, pub) => {
   const r = engine.submit({ text: "排障产物", user: "alice", channel, public: pub });
-  engine.db.prepare("UPDATE ticket SET report='TOP-SECRET-REPORT', stage='ready' WHERE id=?").run(r.ticketId);
+  engine.db.$client.prepare("UPDATE ticket SET report='TOP-SECRET-REPORT', stage='ready' WHERE id=?").run(r.ticketId);
   return engine.getTicket(r.ticketId);
 };
 await mgr.notify(mk("qqbot:group:g1", false));
@@ -77,7 +77,7 @@ writeFileSync(join(home, "principals.json"), JSON.stringify({ "chat-tok": { user
 const boot = new Engine(home);
 boot.wiki.setAcl("demo", "priv.md", ["alice"]);
 const tAl2 = boot.submit({ text: "alice 活体票", user: "alice" });
-boot.db.close();
+boot.db.$client.close();
 const proc = spawn(process.execPath, ["packages/cli/src/main.ts", "start"], { cwd: ROOT, env: { ...process.env, COSPI_HOME: home, COSPI_TOKEN: "root-tok" }, stdio: "ignore" });
 const BASE = `http://127.0.0.1:${gw.port}`;
 const hdr = (t) => ({ authorization: `Bearer ${t}`, "content-type": "application/json" });
@@ -98,7 +98,7 @@ ok((await j(`/panel/audit?ticket=${tBob2}`, "chat-tok")).s === 200, "本人票�
 ok((await j("/panel/events", "chat-tok")).s === 403, "实时事件流要求 panel scope");
 proc.kill();
 
-engine.db.close();
+engine.db.$client.close();
 rmSync(state, { recursive: true, force: true });
 rmSync(home, { recursive: true, force: true });
 if (fails) { console.log(`\n${fails} FAILURES`); process.exit(1); }

@@ -46,7 +46,7 @@ async function scenario(script, { execs, wiki } = {}) {
   const router = new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${gw.address().port}/v1`, alias: "e", execs });
   const reply = await router.chat({ user: "eval", channel: "eval", session: "s" }, "__TEXT__");
   gw.close();
-  engine.db.close();
+  engine.db.$client.close();
   rmSync(state, { recursive: true, force: true });
   return { reply, captured };
 }

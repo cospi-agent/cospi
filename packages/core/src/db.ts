@@ -1,18 +1,27 @@
+// 数据库对接层(ORM):openDb 吐 drizzle 实例(node:sqlite 驱动,同步语义)——数据面查询一律走 query builder,
+// 换底层库(如 PostgreSQL)只换驱动与本文件 DDL。不可移植点(仅此三类,调用处标 ⚠):
+//   1) PRAGMA;2) DDL(建表/索引,F5 之类虚拟表);3) 事务括号(BEGIN IMMEDIATE 等)——走 db.$client 裸通道。
 import { DatabaseSync } from "node:sqlite";
+import { drizzle } from "drizzle-orm/node-sqlite";
+import * as schema from "./schema.ts";
 
-export function openDb(file: string, opts: { readOnly?: boolean } = {}): DatabaseSync {
-  const db = new DatabaseSync(file, opts.readOnly ? { readOnly: true } : {});
+export type Db = ReturnType<typeof openDb>;
+
+export function openDb(file: string, opts: { readOnly?: boolean } = {}) {
+  const raw = new DatabaseSync(file, opts.readOnly ? { readOnly: true } : {});
+  const db = drizzle({ client: raw, schema });
   if (opts.readOnly) {
-    db.exec("PRAGMA busy_timeout=5000;");
+    raw.exec("PRAGMA busy_timeout=5000;"); // ⚠ 不可移植点
     return db;
   }
-  db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+  raw.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;"); // ⚠ 不可移植点
   migrate(db);
   return db;
 }
 
-export function migrate(db: DatabaseSync): void {
-  db.exec(`
+/** 建表(⚠ DDL 不可移植点):破坏性更新无迁移链——结构以 schema.ts 为准,这里与之逐列对齐。 */
+export function migrate(db: Db): void {
+  db.$client.exec(`
   CREATE TABLE IF NOT EXISTS trigger_msg (
     id TEXT PRIMARY KEY, ts TEXT NOT NULL, source TEXT NOT NULL,
     channel TEXT, sender TEXT, text TEXT NOT NULL
@@ -22,10 +31,15 @@ export function migrate(db: DatabaseSync): void {
     stage TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
     user TEXT NOT NULL, channel TEXT NOT NULL, origin_trigger TEXT,
     model_alias TEXT NOT NULL DEFAULT 'worker', env_tier TEXT NOT NULL DEFAULT 'l0',
-    repo TEXT, report TEXT, report_ts TEXT
+    repo TEXT, report TEXT, report_ts TEXT,
+    exec_hint TEXT, caps TEXT, exec_attempts INTEGER NOT NULL DEFAULT 0,
+    kind TEXT, budget_calls INTEGER, budget_tokens INTEGER, report_json TEXT, human TEXT,
+    person TEXT, visibility TEXT NOT NULL DEFAULT 'owner', origin TEXT,
+    destructive TEXT NOT NULL DEFAULT 'readonly', review_of TEXT, dryrun TEXT,
+    asset_sha TEXT, asset_dirty INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS assignment (
-    id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES ticket(id),
+    id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL,
     created_ts TEXT NOT NULL, started_ts TEXT, ended_ts TEXT,
     status TEXT NOT NULL, cwd TEXT, session_dir TEXT, pid INTEGER,
     result TEXT, error TEXT,
@@ -39,7 +53,8 @@ export function migrate(db: DatabaseSync): void {
   CREATE TABLE IF NOT EXISTS effects (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
     payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-    attempts INTEGER NOT NULL DEFAULT 0, next_ts TEXT NOT NULL, last_error TEXT
+    attempts INTEGER NOT NULL DEFAULT 0, next_ts TEXT NOT NULL, last_error TEXT,
+    once_key TEXT
   );
   CREATE TABLE IF NOT EXISTS domain_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
@@ -51,7 +66,8 @@ export function migrate(db: DatabaseSync): void {
     provider TEXT, model_id TEXT, model_class TEXT,
     tokens_in INTEGER, tokens_out INTEGER, cache_read INTEGER, reasoning INTEGER,
     transport TEXT, status TEXT, latency_ms INTEGER, http_status INTEGER,
-    cost REAL NOT NULL DEFAULT 0
+    cost REAL NOT NULL DEFAULT 0,
+    basis TEXT NOT NULL DEFAULT 'settled'
   );
   CREATE TABLE IF NOT EXISTS trigger_queue (
     id TEXT PRIMARY KEY, ts TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL,
@@ -63,8 +79,9 @@ export function migrate(db: DatabaseSync): void {
   CREATE INDEX IF NOT EXISTS idx_ledger_ticket ON usage_ledger(ticket);
   CREATE INDEX IF NOT EXISTS idx_ledger_user_day ON usage_ledger(user, ts);
   CREATE INDEX IF NOT EXISTS idx_effects_due ON effects(status, next_ts);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_effects_once ON effects(once_key);
   CREATE TABLE IF NOT EXISTS exec_leases (
-    id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES ticket(id),
+    id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL,
     executor TEXT NOT NULL, created_ts TEXT NOT NULL, expires_ts TEXT NOT NULL,
     assignment_id TEXT, status TEXT NOT NULL DEFAULT 'active'
   );
@@ -87,47 +104,20 @@ export function migrate(db: DatabaseSync): void {
     code TEXT PRIMARY KEY, provider TEXT NOT NULL, external_id TEXT NOT NULL,
     created_ts TEXT NOT NULL, expires_ts TEXT NOT NULL, used_ts TEXT
   );
+  CREATE TABLE IF NOT EXISTS env_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_ts TEXT NOT NULL);
+  -- issue#12 个人工作区:memory 按人入库;curate 审批队列。
+  CREATE TABLE IF NOT EXISTS vfs_node (
+    person_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL,
+    content TEXT NOT NULL, summary TEXT, tags TEXT,
+    rev INTEGER NOT NULL DEFAULT 1, content_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_vfs_person_path ON vfs_node(person_id, path);
+  CREATE TABLE IF NOT EXISTS workspace_pending (
+    id TEXT PRIMARY KEY, person_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL,
+    content TEXT NOT NULL, summary TEXT, tags TEXT,
+    status TEXT NOT NULL DEFAULT 'pending', created_ts TEXT NOT NULL,
+    decided_ts TEXT, decided_by TEXT
+  );
   `);
-  // 旧库加列:CREATE IF NOT EXISTS 不补新字段,PRAGMA 探测后补。
-  const cols = db.prepare("PRAGMA table_info(ticket)").all() as unknown as { name: string }[];
-  if (!cols.some((c) => c.name === "repo")) db.exec("ALTER TABLE ticket ADD COLUMN repo TEXT");
-  // M11 拉取面:external 派单提示 / 能力声明 / 尝试计数;两本账 basis 列。
-  if (!cols.some((c) => c.name === "exec_hint")) {
-    db.exec("ALTER TABLE ticket ADD COLUMN exec_hint TEXT");
-    db.exec("ALTER TABLE ticket ADD COLUMN caps TEXT");
-    db.exec("ALTER TABLE ticket ADD COLUMN exec_attempts INTEGER NOT NULL DEFAULT 0");
-  }
-  // M12 排障链:票种 / 票级硬顶 / 结构化报告 / 人回合堆栈。
-  if (!cols.some((c) => c.name === "kind")) {
-    db.exec("ALTER TABLE ticket ADD COLUMN kind TEXT");
-    db.exec("ALTER TABLE ticket ADD COLUMN budget_calls INTEGER");
-    db.exec("ALTER TABLE ticket ADD COLUMN budget_tokens INTEGER");
-    db.exec("ALTER TABLE ticket ADD COLUMN report_json TEXT");
-    db.exec("ALTER TABLE ticket ADD COLUMN human TEXT");
-  }
-  const lcols = db.prepare("PRAGMA table_info(usage_ledger)").all() as unknown as { name: string }[];
-  if (!lcols.some((c) => c.name === "basis")) {
-    db.exec("ALTER TABLE usage_ledger ADD COLUMN basis TEXT NOT NULL DEFAULT 'settled'");
-  }
-  // M14:票面委托人(未映射=null,降权语义由呈现/检索侧执法)。
-  if (!cols.some((c) => c.name === "person")) db.exec("ALTER TABLE ticket ADD COLUMN person TEXT");
-  // M15:输出侧隔离(§33.5)——默认 owner,群内只发摘要;public 才允许全文外发。
-  if (!cols.some((c) => c.name === "visibility")) db.exec("ALTER TABLE ticket ADD COLUMN visibility TEXT NOT NULL DEFAULT 'owner'");
-  // M16 外部同步(§43):origin=外部来源引用(github:owner/repo#N),双来源归并/回写定位用。
-  if (!cols.some((c) => c.name === "origin")) db.exec("ALTER TABLE ticket ADD COLUMN origin TEXT");
-  // issue#13 资产版本票面记录:asset_sha=资产 commit SHA(CAS),asset_dirty=工作区脏标;dirty 闸按档执法。
-  if (!cols.some((c) => c.name === "asset_sha")) {
-    db.exec("ALTER TABLE ticket ADD COLUMN asset_sha TEXT");
-    db.exec("ALTER TABLE ticket ADD COLUMN asset_dirty INTEGER NOT NULL DEFAULT 0");
-  }
-  // effects.once_key=幂等键:出站回写同一逻辑效果至多一行,失败重试复用原行(回写失败重试不重复生效)。
-  const ec = db.prepare("PRAGMA table_info(effects)").all() as unknown as { name: string }[];
-  if (!ec.some((c) => c.name === "once_key")) {
-    db.exec("ALTER TABLE effects ADD COLUMN once_key TEXT");
-    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_effects_once ON effects(once_key) WHERE once_key IS NOT NULL");
-  }
-  // M18 07 单(§46):破坏性四档 + review 换执行体 + dry-run 状态机(plan/awaiting/approved/rejected)。
-  if (!cols.some((c) => c.name === "destructive")) db.exec("ALTER TABLE ticket ADD COLUMN destructive TEXT NOT NULL DEFAULT 'readonly'");
-  if (!cols.some((c) => c.name === "review_of")) db.exec("ALTER TABLE ticket ADD COLUMN review_of TEXT");
-  if (!cols.some((c) => c.name === "dryrun")) db.exec("ALTER TABLE ticket ADD COLUMN dryrun TEXT");
 }

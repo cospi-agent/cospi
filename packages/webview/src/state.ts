@@ -1,4 +1,4 @@
-import type { AssignmentRow, Engine, Stage, TicketRow } from "@cospi/core";
+import { schema, sql, desc, isNotNull, type AssignmentRow, type Engine, type Stage, type TicketRow } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
 
 export interface StageStep {
@@ -153,11 +153,16 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
 
   const usageByTicket = new Map<string, TicketUsage>();
   const usageRows = engine.db
-    .prepare(
-      `SELECT ticket, COUNT(*) AS calls, COALESCE(SUM(tokens_in),0) AS tokens_in,
-        COALESCE(SUM(tokens_out),0) AS tokens_out, COALESCE(SUM(cost),0) AS cost
-       FROM usage_ledger WHERE ticket IS NOT NULL GROUP BY ticket`,
-    )
+    .select({
+      ticket: schema.usageLedger.ticket,
+      calls: sql<number>`COUNT(*)`,
+      tokens_in: sql<number>`COALESCE(SUM(${schema.usageLedger.tokens_in}), 0)`,
+      tokens_out: sql<number>`COALESCE(SUM(${schema.usageLedger.tokens_out}), 0)`,
+      cost: sql<number>`COALESCE(SUM(${schema.usageLedger.cost}), 0)`,
+    })
+    .from(schema.usageLedger)
+    .where(isNotNull(schema.usageLedger.ticket))
+    .groupBy(schema.usageLedger.ticket)
     .all() as unknown as (TicketUsage & { ticket: string })[];
   for (const r of usageRows) {
     usageByTicket.set(r.ticket, { calls: r.calls, tokens_in: r.tokens_in, tokens_out: r.tokens_out, cost: r.cost });
@@ -210,8 +215,11 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   }
 
   const recentRows = (engine.db
-    .prepare("SELECT id, ts, type, subject, data FROM domain_events ORDER BY id DESC LIMIT 50")
-    .all() as unknown as RawEventRow[]).filter((r) => full || (r.subject !== null && r.subject.startsWith("ticket:") && listed.has(r.subject.slice(7))));
+    .select({ id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
+    .from(schema.domainEvents)
+    .orderBy(desc(schema.domainEvents.id))
+    .limit(50)
+    .all()).filter((r: RawEventRow) => full || (r.subject !== null && r.subject.startsWith("ticket:") && listed.has(r.subject.slice(7))));
 
   let detail: TicketDetail | undefined;
   if (ticketId !== undefined && ticketId !== "") {

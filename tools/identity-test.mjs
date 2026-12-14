@@ -49,15 +49,15 @@ ok(!engine.claimBind(code, "Bad ID!").ok, "person id 白名单拦『Bad ID!』")
 ok(engine.claimBind(code, "alice").ok, "认领绑定成功(person 自动建)");
 ok(engine.resolvePerson("qq", "openid-1") === "alice", "认领后解析=person");
 ok(!engine.claimBind(code, "bob").ok, "同码二用拒(一次性)");
-ok(engine.db.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='identity.claim'").get().n === 1, "identity.claim 留痕");
+ok(engine.db.$client.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='identity.claim'").get().n === 1, "identity.claim 留痕");
 const c2 = engine.claimIssue("qq", "openid-1");
 const c3 = engine.claimIssue("qq", "openid-1");
 ok(!engine.claimBind(c2.code, "carol").ok, "重发即废旧码");
-engine.db.prepare("UPDATE claim_code SET expires_ts='2020-01-01T00:00:00.000Z' WHERE code=?").run(c3.code);
+engine.db.$client.prepare("UPDATE claim_code SET expires_ts='2020-01-01T00:00:00.000Z' WHERE code=?").run(c3.code);
 ok(!engine.claimBind(c3.code, "carol").ok, "过期码拒");
 ok(engine.revokeIdentity("qq", "openid-1").ok && engine.resolvePerson("qq", "openid-1") === null, "解绑后解析=null");
 ok(!engine.revokeIdentity("qq", "openid-1").ok, "本就未绑定,再解绑拒");
-ok(engine.db.prepare("SELECT COUNT(*) n FROM identity WHERE provider='qq' AND external_id='openid-1' AND revoked_ts IS NOT NULL").get().n === 1, "解绑不删行(revoked_ts 留痕)");
+ok(engine.db.$client.prepare("SELECT COUNT(*) n FROM identity WHERE provider='qq' AND external_id='openid-1' AND revoked_ts IS NOT NULL").get().n === 1, "解绑不删行(revoked_ts 留痕)");
 const t = engine.submit({ text: "身份票测试", user: "alice@webapp", person: "alice" });
 ok(engine.getTicket(t.ticketId).person === "alice", "票面 person 持久化");
 
@@ -87,7 +87,7 @@ const auto = engine.oauthPerson("oauth-sub-8", true);
 const mapped = await call(jw2);
 ok(auto !== null && mapped.body.user === auto.user && mapped.body.scope === "chat", "auto-project person 后同 sub 直登 person");
 ok(engine.resolvePerson("oauth", "oauth-sub-8") === auto?.user && engine.persons().some((p) => p.id === auto?.user), "auto-project 落 identity+person");
-engine.db.prepare("UPDATE person SET role='admin' WHERE id=?").run("alice");
+engine.db.$client.prepare("UPDATE person SET role='admin' WHERE id=?").run("alice");
 const jw3 = good({ sub: "boss", exp: live + 60 });
 engine.claimBind(engine.claimIssue("oauth", "boss").code, "alice");
 const adm = await call(jw3);
@@ -95,7 +95,7 @@ ok(adm.body.user === "alice" && adm.body.scope === "admin", "person role=admin�
 ok((await call("a.b.c")).status === 401, "伪三段串验不过=401");
 
 app.close();
-engine.db.close();
+engine.db.$client.close();
 rmSync(state, { recursive: true, force: true });
 if (fails) { console.log(`\n${fails} FAILURES`); process.exit(1); }
 console.log("\nidentity-test: all green");

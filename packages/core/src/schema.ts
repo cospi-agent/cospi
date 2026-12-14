@@ -1,0 +1,300 @@
+// 数据面 schema(drizzle,issue ORM 对接):列名保持 snake_case = 现 SQL 行形状零漂移。
+// 唯一真相源:换底层库(如 PostgreSQL)时由本文件重生成 DDL;散落的 PRAGMA/FTS5/事务括号除外(db.ts 注释标为不可移植点)。
+import { sqliteTable, text, integer, real, uniqueIndex, index, primaryKey } from "drizzle-orm/sqlite-core";
+
+export const triggerMsg = sqliteTable("trigger_msg", {
+  id: text().primaryKey(),
+  ts: text().notNull(),
+  source: text().notNull(),
+  channel: text(),
+  sender: text(),
+  text: text().notNull(),
+});
+
+export const ticket = sqliteTable("ticket", {
+  id: text().primaryKey(),
+  created_ts: text().notNull(),
+  updated_ts: text().notNull(),
+  stage: text().notNull(),
+  title: text().notNull(),
+  brief: text().notNull(),
+  user: text().notNull(),
+  channel: text().notNull(),
+  origin_trigger: text(),
+  model_alias: text().notNull().default("worker"),
+  env_tier: text().notNull().default("l0"),
+  repo: text(),
+  report: text(),
+  report_ts: text(),
+  exec_hint: text(),
+  caps: text(),
+  exec_attempts: integer().notNull().default(0),
+  kind: text(),
+  budget_calls: integer(),
+  budget_tokens: integer(),
+  report_json: text(),
+  human: text(),
+  person: text(),
+  visibility: text().notNull().default("owner"),
+  origin: text(),
+  destructive: text().notNull().default("readonly"),
+  review_of: text(),
+  dryrun: text(),
+  // issue#13 票面资产版本(commit SHA + dirty 标记,dirty 闸按档执法)
+  asset_sha: text(),
+  asset_dirty: integer().notNull().default(0),
+});
+
+export const assignment = sqliteTable(
+  "assignment",
+  {
+    id: text().primaryKey(),
+    ticket_id: text().notNull(),
+    created_ts: text().notNull(),
+    started_ts: text(),
+    ended_ts: text(),
+    status: text().notNull(),
+    cwd: text(),
+    session_dir: text(),
+    pid: integer(),
+    result: text(),
+    error: text(),
+    tokens_in: integer().notNull().default(0),
+    tokens_out: integer().notNull().default(0),
+    cost: real().notNull().default(0),
+  },
+  (t) => [index("idx_assign_ticket").on(t.ticket_id)],
+);
+
+export const stageHistory = sqliteTable("stage_history", {
+  id: integer().primaryKey({ autoIncrement: true }),
+  ticket_id: text().notNull(),
+  stage: text().notNull(),
+  ts: text().notNull(),
+  note: text(),
+});
+
+export const effects = sqliteTable(
+  "effects",
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    kind: text().notNull(),
+    payload: text().notNull(),
+    status: text().notNull().default("pending"),
+    attempts: integer().notNull().default(0),
+    next_ts: text().notNull(),
+    last_error: text(),
+    // 幂等键:出站回写同一逻辑效果至多一行,失败重试复用原行(NULL 互不撞,与原 partial unique 等价)
+    once_key: text(),
+  },
+  (t) => [uniqueIndex("idx_effects_once").on(t.once_key), index("idx_effects_due").on(t.status, t.next_ts)],
+);
+
+export const domainEvents = sqliteTable("domain_events", {
+  id: integer().primaryKey({ autoIncrement: true }),
+  ts: text().notNull(),
+  type: text().notNull(),
+  subject: text(),
+  data: text(),
+});
+
+export const usageLedger = sqliteTable(
+  "usage_ledger",
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    gw_request_id: text().notNull(),
+    ts: text().notNull(),
+    user: text(),
+    channel: text(),
+    purpose: text(),
+    ticket: text(),
+    assignment: text(),
+    provider: text(),
+    model_id: text(),
+    model_class: text(),
+    tokens_in: integer(),
+    tokens_out: integer(),
+    cache_read: integer(),
+    reasoning: integer(),
+    transport: text(),
+    status: text(),
+    latency_ms: integer(),
+    http_status: integer(),
+    cost: real().notNull().default(0),
+    // 两本账口径:settled / reported_external / unreported——汇总不得把 unreported 当 0
+    basis: text().notNull().default("settled"),
+  },
+  (t) => [index("idx_ledger_ticket").on(t.ticket), index("idx_ledger_user_day").on(t.user, t.ts)],
+);
+
+export const triggerQueue = sqliteTable(
+  "trigger_queue",
+  {
+    id: text().primaryKey(),
+    ts: text().notNull(),
+    source: text().notNull(),
+    kind: text().notNull(),
+    key: text(),
+    text: text().notNull(),
+    status: text().notNull().default("pending"),
+    verdict: text(),
+    verdict_by: text(),
+    ticket_id: text(),
+    next_ts: text(),
+  },
+  (t) => [index("idx_trigger_pending").on(t.status, t.next_ts)],
+);
+
+export const execLeases = sqliteTable(
+  "exec_leases",
+  {
+    id: text().primaryKey(),
+    ticket_id: text().notNull(),
+    executor: text().notNull(),
+    created_ts: text().notNull(),
+    expires_ts: text().notNull(),
+    assignment_id: text(),
+    status: text().notNull().default("active"),
+  },
+  (t) => [index("idx_lease_ticket").on(t.ticket_id, t.status), index("idx_lease_expiry").on(t.status, t.expires_ts)],
+);
+
+export const execHealth = sqliteTable("exec_health", {
+  executor: text().primaryKey(),
+  last_seen: text().notNull(),
+});
+
+// M14 身份基座:委托人 + 多对一身份映射 + 一次性认领码。
+export const person = sqliteTable("person", {
+  id: text().primaryKey(),
+  display: text(),
+  role: text().notNull().default("user"),
+  created_ts: text().notNull(),
+});
+
+export const identity = sqliteTable(
+  "identity",
+  {
+    provider: text().notNull(),
+    external_id: text().notNull(),
+    person_id: text(),
+    note: text(),
+    claimed_ts: text(),
+    revoked_ts: text(),
+  },
+  (t) => [primaryKey({ columns: [t.provider, t.external_id] }), index("idx_identity_person").on(t.person_id)],
+);
+
+export const claimCode = sqliteTable("claim_code", {
+  code: text().primaryKey(),
+  provider: text().notNull(),
+  external_id: text().notNull(),
+  created_ts: text().notNull(),
+  expires_ts: text().notNull(),
+  used_ts: text(),
+});
+
+// ---- 模块散表(原在各自模块建;schema 归一到这里,建表仍由各模块裸通道执行) ----
+
+export const envKv = sqliteTable("env_kv", {
+  key: text().primaryKey(),
+  value: text().notNull(),
+  updated_ts: text().notNull(),
+});
+
+export const toolHistory = sqliteTable("tool_history", {
+  assignment_id: text().notNull(),
+  seq: integer().notNull(),
+  tool: text().notNull(),
+  ok: integer().notNull(),
+  duration_ms: integer(),
+  ts: text().notNull(),
+});
+
+export const imNotify = sqliteTable("im_notify", {
+  ticket_id: text().notNull(),
+  assignment_id: text().notNull(),
+  sent_ts: text(),
+  claim_ts: text(),
+});
+
+export const extCron = sqliteTable("ext_cron", {
+  name: text().primaryKey(),
+  next_ts: text().notNull(),
+});
+
+export const routerMessage = sqliteTable("router_message", {
+  session_id: text().notNull(),
+  seq: integer().notNull(),
+  role: text().notNull(),
+  content: text().notNull(),
+  ts: text().notNull(),
+});
+
+export const wikiMeta = sqliteTable("wiki_meta", {
+  repo: text().notNull(),
+  path: text().notNull(),
+  title: text().notNull(),
+  size: integer().notNull(),
+  // 磁盘 mtime 毫秒数(建表 DDL 为 REAL,行值恒为 number)
+  mtime: real().notNull(),
+  source: text().notNull().default("deepwiki"),
+});
+
+export const wikiDoc = sqliteTable("wiki_doc", {
+  repo: text().notNull(),
+  path: text().notNull(),
+  title: text().notNull(),
+  body: text().notNull(),
+});
+
+// M15 检索期隔离(§33.5):页级 ACL。无行=public。
+export const wikiAcl = sqliteTable(
+  "wiki_acl",
+  {
+    repo: text().notNull(),
+    path: text().notNull(),
+    acl: text().notNull(),
+    source: text().notNull().default("deepwiki"),
+  },
+  (t) => [primaryKey({ columns: [t.repo, t.path] })],
+);
+
+export const syncCursor = sqliteTable("sync_cursor", {
+  source: text().primaryKey(),
+  cursor: text().notNull(),
+  ts: text().notNull(),
+});
+
+// ---- issue#12 个人工作区:memory 类按人入库(vfs_node + FTS5);curate 审批队列 ----
+
+export const vfsNode = sqliteTable(
+  "vfs_node",
+  {
+    person_id: text().notNull(),
+    path: text().notNull(),
+    kind: text().notNull(),
+    content: text().notNull(),
+    summary: text(),
+    tags: text(),
+    rev: integer().notNull().default(1),
+    content_hash: text().notNull(),
+    created_at: text().notNull(),
+    updated_at: text().notNull(),
+  },
+  (t) => [uniqueIndex("idx_vfs_person_path").on(t.person_id, t.path)],
+);
+
+export const workspacePending = sqliteTable("workspace_pending", {
+  id: text().primaryKey(),
+  person_id: text().notNull(),
+  path: text().notNull(),
+  kind: text().notNull(),
+  content: text().notNull(),
+  summary: text(),
+  tags: text(),
+  status: text().notNull().default("pending"),
+  created_ts: text().notNull(),
+  decided_ts: text(),
+  decided_by: text(),
+});

@@ -2,8 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { DatabaseSync } from "node:sqlite";
-import { resolveSecrets, validatePermissions, DEFAULT_EXT_PERMISSIONS, type Engine, type Permission } from "@cospi/core";
+import { resolveSecrets, validatePermissions, DEFAULT_EXT_PERMISSIONS, schema, eq, type Db, type Engine, type Permission } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/ext 拿得到已验证身份,不必直依赖 core
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
 
@@ -222,7 +221,7 @@ function isoPlus(seconds: number): string {
 
 export class ExtensionHost {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly db: DatabaseSync;
+  private readonly db: Db;
   private readonly engine: Engine;
   private readonly stateDir: string;
   private readonly entries: ExtEntry[];
@@ -248,7 +247,7 @@ export class ExtensionHost {
     this.execs = opts.execs;
     this.http = opts.http;
     this.db = opts.engine.db;
-    this.db.exec(`CREATE TABLE IF NOT EXISTS ext_cron(name TEXT PRIMARY KEY, next_ts TEXT NOT NULL)`);
+    this.db.$client.exec(`CREATE TABLE IF NOT EXISTS ext_cron(name TEXT PRIMARY KEY, next_ts TEXT NOT NULL)`); // ⚠ 不可移植点
   }
 
   /** Reads <stateDir>/extensions.json; undefined when absent or nothing enabled. */
@@ -444,12 +443,12 @@ export class ExtensionHost {
           } catch (e) {
             console.error(`ext ${jobName}: job failed:`, e);
           }
-          host.db.prepare("UPDATE ext_cron SET next_ts=? WHERE name=?").run(isoPlus(seconds), jobName);
+          host.db.update(schema.extCron).set({ next_ts: isoPlus(seconds) }).where(eq(schema.extCron.name, jobName)).run();
           arm();
         };
-        const stored = host.db.prepare("SELECT next_ts FROM ext_cron WHERE name=?").get(jobName) as { next_ts: string } | undefined;
+        const stored = host.db.select({ next_ts: schema.extCron.next_ts }).from(schema.extCron).where(eq(schema.extCron.name, jobName)).get();
         if (!stored) {
-          host.db.prepare("INSERT INTO ext_cron(name,next_ts) VALUES(?,?)").run(jobName, isoPlus(seconds));
+          host.db.insert(schema.extCron).values({ name: jobName, next_ts: isoPlus(seconds) }).run();
           void run(); // overdue by construction: first ever occurrence fires at boot
         } else {
           arm(); // persisted next_ts governs; restart never re-fires within one period
@@ -490,7 +489,7 @@ export class ExtensionHost {
   }
 
   private nextOf(jobName: string, seconds: number): string {
-    const row = this.db.prepare("SELECT next_ts FROM ext_cron WHERE name=?").get(jobName) as { next_ts: string } | undefined;
+    const row = this.db.select({ next_ts: schema.extCron.next_ts }).from(schema.extCron).where(eq(schema.extCron.name, jobName)).get();
     if (!row) return isoPlus(seconds);
     return row.next_ts;
   }

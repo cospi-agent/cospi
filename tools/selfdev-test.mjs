@@ -59,14 +59,14 @@ ok(cap.kept.join() === "b,a" && cap.archived.join() === "c", "库规模上限:�
   for (let i = 1; i <= 3; i++) engine.addTrigger({ source: "watchdog", kind: "watch:stall", text: `stall #${i}`, key: `k${i}` });
   const r3 = engine.selfdevTick("watch:stall", 3);
   ok(r3.due && r3.count === 3, "同类第 3 次→候选提名");
-  const ev = engine.db.prepare("SELECT COUNT(*) c FROM domain_events WHERE type='selfdev.candidate'").get();
+  const ev = engine.db.$client.prepare("SELECT COUNT(*) c FROM domain_events WHERE type='selfdev.candidate'").get();
   ok(ev.c === 1, "提名=域事件恰好一条(走 trigger 全链)");
   for (let i = 4; i <= 5; i++) engine.addTrigger({ source: "watchdog", kind: "watch:stall", text: `stall #${i}`, key: `k${i}` });
   ok(engine.selfdevTick("watch:stall", 3).due === false, "第 4/5 次不提名(不打扰)");
   engine.addTrigger({ source: "watchdog", kind: "watch:stall", text: "stall #6", key: "k6" });
   ok(engine.selfdevTick("watch:stall", 3).due === true, "第 6 次再次提名");
-  ok(engine.db.prepare("SELECT COUNT(*) c FROM domain_events WHERE type='selfdev.candidate'").get().c === 2, "两次提名两条事件");
-  engine.db.close();
+  ok(engine.db.$client.prepare("SELECT COUNT(*) c FROM domain_events WHERE type='selfdev.candidate'").get().c === 2, "两次提名两条事件");
+  engine.db.$client.close();
   rmSync(state, { recursive: true, force: true });
 }
 

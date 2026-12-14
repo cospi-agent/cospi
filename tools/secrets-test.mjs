@@ -75,7 +75,7 @@ export default function setup(api, config) {
   const { readFileSync: rf } = await import("node:fs");
   ok(rf(join(state, "cfg-resolved.txt"), "utf8") === "sk-live-abc123", "插件 config 经 env: 解析(setup 收到实值)");
   host.stop();
-  engine.db.close();
+  engine.db.$client.close();
 }
 
 rmSync(root, { recursive: true, force: true });

@@ -6,7 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, HooksRunner, PathGuard, finalizeTicket, buildManifest, readManifest, ensureRuntime, writeAtomic, assetVersion, MANIFEST_NAME, TOP_LEVEL_WHITELIST, type HooksConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, HooksRunner, PathGuard, finalizeTicket, buildManifest, readManifest, ensureRuntime, writeAtomic, assetVersion, MANIFEST_NAME, TOP_LEVEL_WHITELIST, schema, sql, and, inArray, isNotNull, like, type HooksConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor, materializeAgentDir } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
@@ -563,7 +563,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   const gcWorktrees = (): void => {
     try {
       const guard = new PathGuard({ home: stateDir, runtime: process.env.COSPI_RUNTIME ?? join(stateDir, "runtime") });
-      const terminal = engine.db.prepare("SELECT id FROM ticket WHERE stage IN ('ended','failed')").all() as unknown as { id: string }[];
+      const terminal = engine.db.select({ id: schema.ticket.id }).from(schema.ticket).where(inArray(schema.ticket.stage, ["ended", "failed"])).all();
       for (const t of terminal) {
         const r = finalizeTicket(guard, t.id, {
           diffPatch: (dir) => {
@@ -737,7 +737,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       engine.stopLoop();
       server.close();
       rmSync(pidPath, { force: true });
-      engine.db.close();
+      engine.db.$client.close();
       process.exit(0);
     });
   };
@@ -865,7 +865,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
       engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
       console.log(`acl ${target} → ${acl === "public" ? "public" : acl.join(",")} (offline)`);
     } finally {
-      engine.db.close();
+      engine.db.$client.close();
     }
     return;
   }
@@ -1011,7 +1011,7 @@ function cmdIdentity(args: string[]): void {
       process.exitCode = 1;
     }
   } finally {
-    engine.db.close();
+    engine.db.$client.close();
   }
 }
 
@@ -1084,7 +1084,7 @@ function cmdLs(stage?: string): void {
   for (const t of engine.listTickets(stage)) {
     console.log(`${t.id}  ${t.stage.padEnd(7)} ${t.model_alias.padEnd(7)} ${t.user.padEnd(10)} ${t.created_ts.slice(11, 19)}  ${t.title}`);
   }
-  engine.db.close();
+  engine.db.$client.close();
 }
 
 function cmdShow(id: string): void {
@@ -1150,7 +1150,7 @@ function cmdShow(id: string): void {
     console.log("--- report ---");
     console.log(t.report);
   }
-  engine.db.close();
+  engine.db.$client.close();
 }
 
 function cmdUsage(): void {
@@ -1163,7 +1163,7 @@ function cmdUsage(): void {
   for (const d of engine.stageDurations().slice(-14)) {
     console.log(`  ${d.ticket_id}  ${d.stage.padEnd(7)} +${fmtMs(d.ms)}`);
   }
-  engine.db.close();
+  engine.db.$client.close();
 }
 
 /**
@@ -1192,8 +1192,11 @@ function cmdReconcile(flags: Record<string, string>): void {
   const engine = new Engine(stateDir, { readOnly: true });
   try {
     const rows = engine.db
-      .prepare("SELECT user, SUM(cost) AS cost FROM usage_ledger WHERE ts LIKE ? AND user IS NOT NULL GROUP BY user")
-      .all(`${day}%`) as unknown as { user: string; cost: number }[];
+      .select({ user: schema.usageLedger.user, cost: sql<number>`SUM(${schema.usageLedger.cost})` })
+      .from(schema.usageLedger)
+      .where(and(like(schema.usageLedger.ts, `${day}%`), isNotNull(schema.usageLedger.user)))
+      .groupBy(schema.usageLedger.user)
+      .all() as unknown as { user: string; cost: number }[];
     const ledger = new Map(rows.map((r) => [r.user, r.cost]));
     const settle = new Map<string, number>();
     for (const s of settlement) settle.set(s.user, (settle.get(s.user) ?? 0) + s.points / rate);
@@ -1210,7 +1213,7 @@ function cmdReconcile(flags: Record<string, string>): void {
     }
     if (exceeded) process.exitCode = 1;
   } finally {
-    engine.db.close();
+    engine.db.$client.close();
   }
 }
 
@@ -1221,7 +1224,7 @@ function cmdTriage(args: string[], flags: Record<string, string>): void {
     const ticket = engine.getTicket(flags.ticket ?? args[1] ?? "");
     if (!ticket) {
       console.error("无此票(宿主裁决需读票面预算与台账)");
-      engine.db.close();
+      engine.db.$client.close();
       process.exitCode = 1;
       return;
     }
@@ -1230,7 +1233,7 @@ function cmdTriage(args: string[], flags: Record<string, string>): void {
       state = JSON.parse(flags.json ?? "{}") as Record<string, number>;
     } catch {
       console.error("--json 需为对象");
-      engine.db.close();
+      engine.db.$client.close();
       process.exitCode = 1;
       return;
     }
@@ -1248,7 +1251,7 @@ function cmdTriage(args: string[], flags: Record<string, string>): void {
       { max_calls: ticket.budget_calls ?? 60, max_tokens: ticket.budget_tokens ?? 400_000 },
     );
     console.log(JSON.stringify({ ...decision, used: usage, budget: { calls: ticket.budget_calls ?? 60, tokens: ticket.budget_tokens ?? 400_000 } }));
-    engine.db.close();
+    engine.db.$client.close();
     return;
   }
   if (sub === "ask" || sub === "reply") {
@@ -1487,16 +1490,22 @@ function cmdDoctor(): void {
       /* 无清单=无插件 */
     }
     row("extensions", exts.length ? exts.join(", ") : "none enabled");
-    const c = engine.db.prepare(
-      "SELECT (SELECT COUNT(*) FROM ticket) AS t, (SELECT COUNT(*) FROM ticket WHERE stage NOT IN ('ready','failed','ended')) AS active, (SELECT COUNT(*) FROM usage_ledger) AS l, (SELECT COUNT(*) FROM wiki_meta) AS w",
-    ).get() as { t: number; active: number; l: number; w: number };
+    const c = engine.db
+      .select({
+        t: sql<number>`(SELECT COUNT(*) FROM ${schema.ticket})`,
+        active: sql<number>`(SELECT COUNT(*) FROM ${schema.ticket} WHERE ${schema.ticket.stage} NOT IN ('ready','failed','ended'))`,
+        l: sql<number>`(SELECT COUNT(*) FROM ${schema.usageLedger})`,
+        w: sql<number>`(SELECT COUNT(*) FROM ${schema.wikiMeta})`,
+      })
+      .from(sql`(SELECT 1)`)
+      .get() as { t: number; active: number; l: number; w: number };
     row("tickets", `${c.t} total (${c.active} active)`);
     row("ledger/wiki", `${c.l} rows / ${c.w} pages`);
     row("skills", existsSync(join(stateDir, "skills")) ? "skills/ ✓" : "none");
     row("otlp", existsSync(join(stateDir, "otlp.json")) ? "otlp.json ✓(出库启用)" : "未配置(OTLP 出库关闭)");
     console.log("\n就绪判据:doctor 无缺项 + `cospi ls` 列得出工单。迁移/升级详见 docs/upgrade.md");
   } finally {
-    engine.db.close();
+    engine.db.$client.close();
   }
 }
 
@@ -1806,7 +1815,7 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
         process.exitCode = 1;
       }
     } finally {
-      engine.db.close();
+      engine.db.$client.close();
     }
   }
 }

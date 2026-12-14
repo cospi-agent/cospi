@@ -76,7 +76,7 @@ const chat = (auth, attrUser) =>
 {
   const r = await chat("bob-tok", "alice");
   ok(r.status === 200, `bob 首次调用应放行, got ${r.status}`);
-  const rows = engine.db.prepare("SELECT user,purpose,cost FROM usage_ledger WHERE user='bob'").all();
+  const rows = engine.db.$client.prepare("SELECT user,purpose,cost FROM usage_ledger WHERE user='bob'").all();
   ok(rows.length === 1 && rows[0].user === "bob", `归因必须票面=bob(冒充作废): ${JSON.stringify(rows)}`);
   ok(Math.abs(rows[0].cost - 0.02) < 1e-9, `成本入账 ${rows[0].cost}`);
   ok(Math.abs(engine.dayCost("bob") - 0.02) < 1e-9, "dayCost 同步");
@@ -85,14 +85,14 @@ const chat = (auth, attrUser) =>
 {
   ok((await chat("bob-tok")).status === 200, "第二次(0.04<hard)应放行");
   // soft 0.03 已被第二次越过:domain_events 恰一条
-  const softs = engine.db.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject='user:bob'").get();
+  const softs = engine.db.$client.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject='user:bob'").get();
   ok(softs.n === 1, `soft 报警每日恰一条, got ${softs.n}`);
   ok((await chat("bob-tok")).status === 200, "第三次(0.04<hard 预检时)放行,允许最后一笔越顶");
   const r = await chat("bob-tok");
   ok(r.status === 429, `hard 0.05 已越(0.06),第四次应 429, got ${r.status}`);
   ok(JSON.stringify(await r.json()).includes("预算"), "429 说明含预算");
-  ok(engine.db.prepare("SELECT COUNT(*) AS n FROM usage_ledger WHERE user='bob'").get().n === 3, "被拒调用不进 ledger(零模型流量)");
-  ok(softs.n === 1 && engine.db.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject='user:bob'").get().n === 1, "soft 仍一条");
+  ok(engine.db.$client.prepare("SELECT COUNT(*) AS n FROM usage_ledger WHERE user='bob'").get().n === 3, "被拒调用不进 ledger(零模型流量)");
+  ok(softs.n === 1 && engine.db.$client.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject='user:bob'").get().n === 1, "soft 仍一条");
 }
 // 3 scope:panel 票能看面板、碰模型端点 403
 {
@@ -105,7 +105,7 @@ const chat = (auth, attrUser) =>
 {
   const r = await chat("root-tok", "whoever");
   ok(r.status === 200, "legacy 票放行");
-  const row = engine.db.prepare("SELECT user FROM usage_ledger WHERE purpose='test' ORDER BY id DESC LIMIT 1").get();
+  const row = engine.db.$client.prepare("SELECT user FROM usage_ledger WHERE purpose='test' ORDER BY id DESC LIMIT 1").get();
   ok(row.user === "whoever", `legacy 不覆盖自报归因: ${JSON.stringify(row)}`);
 }
 // 5 cookie 流转:bob 换 cookie → 面板可看;check 回显票面 user
@@ -121,6 +121,6 @@ const chat = (auth, attrUser) =>
 
 srv.close();
 upstream.close();
-engine.db.close();
+engine.db.$client.close();
 rmSync(state, { recursive: true, force: true });
 console.log("quota: all ok");

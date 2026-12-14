@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
-import { DatabaseSync } from "node:sqlite";
+import { openDb } from "../packages/core/src/db.ts";
 import { ExtensionHost, ExecRegistry } from "../packages/ext/src/index.ts";
 import { createRouterTools } from "../packages/router/src/tools.ts";
 
@@ -54,7 +54,7 @@ const entries1 = [
 
 const state1 = join(dir, "state1");
 mkdirSync(state1, { recursive: true });
-const engine = { db: new DatabaseSync(":memory:"), submit: () => ({ ticketId: "tkt_fake" }), emit: () => {}, stateDir: dir, workersDir: dir };
+const engine = { db: openDb(":memory:"), submit: () => ({ ticketId: "tkt_fake" }), emit: () => {}, stateDir: dir, workersDir: dir };
 
 function registryFor(stateDir, entries) {
   mkdirSync(stateDir, { recursive: true });

@@ -1,8 +1,7 @@
-import type { DatabaseSync } from "node:sqlite";
 import { Agent } from "@mastra/core/agent";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ModelMessage } from "ai";
-import type { Engine } from "@cospi/core";
+import type { Db, Engine } from "@cospi/core";
 import { RouterStore, type RouterMessage } from "./store.ts";
 import { createRouterTools, type ExecToolBus, type ToolAuditEntry } from "./tools.ts";
 
@@ -36,7 +35,7 @@ export interface ChatReply {
 
 export interface RouterOptions {
   engine: Engine;
-  db: DatabaseSync;
+  db: Db;
   /** Gateway base, e.g. http://127.0.0.1:3470/v1 — router model calls go through our own gw, metered like everything else. */
   gwBaseUrl: string;
   alias?: string;

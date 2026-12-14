@@ -106,7 +106,7 @@ function replayCase(c) {
       const t = engine.getTicket(ticketId);
       const stack = JSON.parse(t.human);
       stack[stack.length - 1].deadline_ts = new Date(Date.now() - 1000).toISOString();
-      engine.db.prepare("UPDATE ticket SET human=? WHERE id=?").run(JSON.stringify(stack), ticketId);
+      engine.db.$client.prepare("UPDATE ticket SET human=? WHERE id=?").run(JSON.stringify(stack), ticketId);
       const n = engine.recoverHumanTimeouts();
       const after = JSON.parse(engine.getTicket(ticketId).human);
       ok(n === 1 && after[after.length - 1].assumed === true && after[after.length - 1].answer === c.ask.options[0], "反问超时→默认选项继续并标 assumed(显式标注假设)");
@@ -136,7 +136,7 @@ function replayCase(c) {
     ok(!snap.includes("sk-liveCANARY0001") && !snap.includes("203.0.113.9"), "快照 canary 密钥/IP 已脱敏(负向)");
     ok(hits.key >= 1 && hits.ip >= 1, `脱敏命中可审计(key=${hits.key}, ip=${hits.ip})`);
   }
-  engine.db.close();
+  engine.db.$client.close();
   rmSync(state, { recursive: true, force: true });
 }
 

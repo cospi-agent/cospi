@@ -63,7 +63,7 @@ ok(String(r3body?.error?.message ?? "").includes("票级调用上限"), "429 拒
 // ---- L2:报告降级留痕 ----
 const rr = engine.reportJsonSet(tk.ticketId, { findings: [{ claim: "有证", status: "confirmed", evidence: [{ type: "log", ref: "x:1", quote: "q" }] }, { claim: "无证", status: "confirmed", evidence: [] }], retained: 1 });
 ok(rr.ok && rr.demoted === 1, "reportJsonSet 降级 1 条无证据 claim");
-const dlev = engine.db.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='triage.demoted' AND subject=?").get(`ticket:${tk.ticketId}`);
+const dlev = engine.db.$client.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='triage.demoted' AND subject=?").get(`ticket:${tk.ticketId}`);
 ok(dlev.n === 1, "triage.demoted 域事件恰一条");
 ok(engine.ticketShow(tk.ticketId).ticket.kind === "triage", "票面 kind=triage 持久化");
 
@@ -87,7 +87,7 @@ const cliOut = JSON.parse(cli.stdout.trim().split("\n").pop());
 ok(cliOut.used.calls === 2 && cliOut.budget.calls === 2, "CLI decide 台账 calls=2、票面预算 calls=2(被拒次不记账)");
 ok(cliOut.reason === "budget" || cliOut.action === "conclude", "CLI decide 判超限收口(台账不信任模型自报)");
 
-engine.db.close();
+engine.db.$client.close();
 gw.close();
 upstream.close();
 rmSync(state, { recursive: true, force: true });
