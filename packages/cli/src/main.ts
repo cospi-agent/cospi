@@ -464,6 +464,12 @@ function panelBudgets(engine: Engine, principals: () => Record<string, Principal
 async function cmdStart(): Promise<void> {
   const engine = new Engine(stateDir);
   let config: GwConfig = ensureGwConfig(gwPath);
+  // 双启动守卫(高危#10):先查活再生成 secret——重复 start 覆盖 daemon.secret 会让运行中 daemon 内部调用全体 401。
+  const alivePid = daemonAlive();
+  if (alivePid) {
+    console.error(`cospi daemon 已在运行(pid ${alivePid}),拒绝重复启动`);
+    process.exit(1);
+  }
   // 本地/内部凭据(§49,issue#9 P0):每启生成 daemon.secret(0600)——注入全部内部调用方(worker models.json / Router / MCP / CLI),闸必开后内部调用不再 401。
   const secretPath = join(stateDir, "daemon.secret");
   const localSecret = randomBytes(32).toString("hex");

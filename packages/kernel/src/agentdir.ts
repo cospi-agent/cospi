@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -44,12 +44,14 @@ export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, 
       },
     },
   };
-  writeFileSync(join(dir, "models.json"), JSON.stringify(models, null, 2));
+  writeFileSync(join(dir, "models.json"), JSON.stringify(models, null, 2), { mode: 0o600 });
+  chmodSync(join(dir, "models.json"), 0o600); // 高危#10:apiKey 在内;mode 只对新建生效,老文件补 chmod
   const settings = {
     defaultProvider: "cospi",
     defaultModel: aliases.includes("worker") ? "worker" : (aliases[0] ?? "worker"),
     // settings.skills 显式列技能目录(pi settings-schema: skills: string[])——worker 起步即进 <available_skills>。
     ...(skillsDir ? { skills: [skillsDir] } : {}),
   };
-  writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2));
+  writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2), { mode: 0o600 });
+  chmodSync(join(dir, "settings.json"), 0o600);
 }
