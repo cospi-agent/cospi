@@ -1,9 +1,20 @@
 {
-  "name": "@cospi/cli",
+  "name": "cospi",
   "version": "0.1.0",
+  "description": "cospi — 省 token 的个人数字员工平台:cospi init 初始化目录,cospi start 起 daemon,全程可查可管可迁移",
   "type": "module",
   "bin": {
     "cospi": "./src/main.ts"
+  },
+  "files": [
+    "src",
+    "builtin"
+  ],
+  "scripts": {
+    "prepublishOnly": "node ../../tools/stage-builtin.mjs"
+  },
+  "engines": {
+    "node": ">=23.6"
   },
   "dependencies": {
     "@cospi/core": "workspace:*",
@@ -14,6 +25,15 @@
     "@cospi/kernel": "workspace:*",
     "@cospi/router": "workspace:*",
     "@cospi/webview": "workspace:*"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mizuka-wu/cospi.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://mizuka-wu.github.io/cospi/",
+  "bugs": {
+    "url": "https://github.com/mizuka-wu/cospi/issues"
   },
   "license": "MIT"
 }

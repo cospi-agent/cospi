@@ -19,7 +19,6 @@ export interface HookEvent {
   sessionKey: string;
   context: Record<string, unknown>;
   timestamp: Date;
-  /** 仅特定 producer 消费的回复位(对齐 OpenClaw:messages.push 后由 producer 拼接) */
   messages: string[];
 }
 
@@ -28,6 +27,8 @@ export type HookHandler = (event: HookEvent) => void | Promise<void>;
 export interface HookEntry {
   name: string;
   events: string[];
+  /** 定时触发(cron 由 workflow/hooks 承载):`@every 30s` 或 5 段 cron 子集(分 时 日 月 周;支持 *、星斜 n、a-b、列表)。 */
+  schedule?: string;
   handler: HookHandler;
   path: string;
 }
@@ -42,7 +43,7 @@ export interface HooksConfig {
 
 const HANDLER_FILES = ["handler.ts", "handler.js", "index.ts", "index.js"];
 
-function parseHookMd(text: string): { name?: string; description?: string; events: string[] } {
+function parseHookMd(text: string): { name?: string; description?: string; events: string[]; schedule?: string } {
   const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
   const name = fm.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
   const description = fm.match(/^description:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
@@ -54,7 +55,8 @@ function parseHookMd(text: string): { name?: string; description?: string; event
     const line = fm.match(/^events:\s*(.+)$/m)?.[1] ?? "";
     events = line.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
   }
-  return { name, description, events };
+  const schedule = fm.match(/^schedule:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
+  return { name, description, events, schedule };
 }
 
 export class HooksRunner {
@@ -96,7 +98,7 @@ export class HooksRunner {
           continue;
         }
         // 同步 import 不可用:loader 保持异步缓存语义——load() 只登记路径,handler 惰性解析(见 resolve)。
-        found.set(name, { name, events: meta.events, handler: undefined as unknown as HookHandler, path: handlerFile });
+        found.set(name, { name, events: meta.events, handler: undefined as unknown as HookHandler, path: handlerFile, schedule: meta.schedule });
       }
     }
     this.entries = [...found.values()];
@@ -176,8 +178,37 @@ export class HooksRunner {
     return this.entries.map(({ name, events, path }) => ({ name, events, path }));
   }
 
+  /** 定时调度(cron 由 workflow/hooks 承载):@every 走毫秒间隔,cron 子集按分钟匹配;tick 内 fire-once 去重。 */
+  private schedTimer: ReturnType<typeof setInterval> | undefined;
+  private lastFired = new Map<string, number | string>();
+  startScheduler(): void {
+    if (this.config.enabled === false) return;
+    this.schedTimer = setInterval(() => {
+      const now = new Date();
+      const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
+      for (const e of this.entries) {
+        if (!e.schedule) continue;
+        const ev: HookEvent = { type: "cron", action: e.name, sessionKey: `cron:${e.name}`, context: { schedule: e.schedule }, timestamp: now, messages: [] };
+        const everyMs = parseEvery(e.schedule);
+        if (everyMs) {
+          const last = Number(this.lastFired.get(e.name) ?? 0);
+          if (now.getTime() - last >= everyMs) {
+            this.lastFired.set(e.name, now.getTime());
+            void this.dispatch(ev);
+          }
+        } else if (cronMatches(e.schedule, now)) {
+          if (this.lastFired.get(e.name) === minuteKey) continue;
+          this.lastFired.set(e.name, minuteKey);
+          void this.dispatch(ev);
+        }
+      }
+    }, 5_000);
+    this.schedTimer.unref?.();
+  }
+
   stop(): void {
     clearTimeout(this.rescanTimer);
+    clearInterval(this.schedTimer);
     for (const w of this.watchers) w.close();
     this.watchers = [];
   }
@@ -189,3 +220,33 @@ const COMPAT: Record<string, { type: string; action: string }[]> = {
   "report.delivered": [{ type: "message", action: "sent" }],
   "exec.reported": [{ type: "session", action: "patch" }],
 };
+
+/** `@every 30s|5m|1h` → 毫秒;非该形返回 undefined。 */
+function parseEvery(s: string): number | undefined {
+  const m = s.match(/^@every\s+(\d+)\s*(s|m|h)$/i);
+  if (!m) return undefined;
+  return Number(m[1]) * (m[2].toLowerCase() === "s" ? 1000 : m[2].toLowerCase() === "m" ? 60_000 : 3_600_000);
+}
+
+/** 5 段 cron 子集(分 时 日 月 周):*、星斜 n(每 n 单位)、a、a-b、a-b/n、逗号列表;周 0=周日。 */
+function cronMatches(expr: string, d: Date): boolean {
+  const parts = expr.trim().split(/\s+/);
+  if (parts.length !== 5) return false;
+  const hit = (spec: string, val: number, lo0: number, hi0: number): boolean =>
+    spec.split(",").some((raw) => {
+      const seg = raw.replace(/^\*\/(\d+)$/, `0-${hi0}/$1`);
+      const [range, stepS] = seg.split("/");
+      const step = stepS ? Number(stepS) : 1;
+      const [a, b] = range.split("-").map(Number);
+      const lo = Number.isFinite(a) ? a : lo0;
+      const hi = range.includes("-") && Number.isFinite(b) ? b : Number.isFinite(a) ? a : hi0;
+      return val >= lo && val <= hi && (val - lo) % step === 0;
+    });
+  return (
+    hit(parts[0], d.getMinutes(), 0, 59) &&
+    hit(parts[1], d.getHours(), 0, 23) &&
+    hit(parts[2], d.getDate(), 1, 31) &&
+    hit(parts[3], d.getMonth() + 1, 1, 12) &&
+    hit(parts[4], d.getDay(), 0, 6)
+  );
+}

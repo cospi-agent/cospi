@@ -24,6 +24,8 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - run: npx tsc --noEmit
+      - run: pnpm --filter @cospi/webview build
+      - run: node tools/stage-builtin.mjs
       - name: pack check (what ships)
         run: pnpm pack --dry-run
         working-directory: packages/magpie-plugin
@@ -54,3 +56,17 @@ jobs:
         run: pnpm --registry https://registry.npmjs.org deprecate magpie-plugin 'renamed to @cospi/magpie-plugin' || true
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
+      - name: publish core packages (dependency order)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
+        run: |
+          for pkg in core repofs channel ext modelgw router kernel mcp webview cli; do
+            name=$(node -p "require('./packages/$pkg/package.json').name")
+            ver=$(node -p "require('./packages/$pkg/package.json').version")
+            if [ "$(npm view "$name@$ver" version 2>/dev/null)" = "$ver" ]; then
+              echo "$name@$ver 已在 npm,跳过"
+              continue
+            fi
+            echo "publish $name@$ver"
+            pnpm --filter "./packages/$pkg" publish --access public --no-git-checks --registry https://registry.npmjs.org
+          done

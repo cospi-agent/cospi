@@ -62,5 +62,18 @@ runner.stop();
 const runner2 = new HooksRunner({ dirs: [hooksDir], config: { entries: { "echo-hook": { enabled: false } } } });
 assert.equal(runner2.load(), 2, "禁用项被跳过(echo 不装,bom/late 装)");
 
+// ⑦ cron 调度:@every 1s hook 被调度器点名(cron 由 workflow/hooks 承载)
+addHook("tick-hook", ["cron"]);
+writeFileSync(join(hooksDir, "tick-hook", "HOOK.md"), '---\nname: tick-hook\ndescription: "cron tick"\nschedule: "@every 1s"\nmetadata: { "openclaw": { "events": ["cron"] } }\n---\n# tick\n');
+globalThis.__hookLog = [];
+const runner3 = new HooksRunner({ dirs: [hooksDir], config: {} });
+runner3.load();
+runner3.startScheduler();
+await new Promise((r) => setTimeout(r, 6500));
+runner3.stop();
+const ticks = globalThis.__hookLog.filter((e) => e.type === "cron" && e.action === "tick-hook");
+assert.ok(ticks.length >= 1, `cron 调度应触发(实际 ${ticks.length})`);
+assert.equal(ticks[0].sessionKey, "cron:tick-hook", "cron 事件形");
+
 rmSync(stateDir, { recursive: true, force: true });
 console.log("hooks-test: OK");

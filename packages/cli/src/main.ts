@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -572,6 +572,7 @@ async function cmdStart(): Promise<void> {
   const hooks = new HooksRunner({ dirs: [join(stateDir, "hooks"), ...(hooksCfg.load?.extraDirs ?? [])], config: hooksCfg });
   const hookCount = hooks.load();
   hooks.watch();
+  hooks.startScheduler(); // cron 由 workflow/hooks 承载:schedule 声明即定时触发
   engine.onEvent((e) => {
     void hooks.handleDomainEvent(e);
   });
@@ -1434,6 +1435,9 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
 }
 
 switch (cmd) {
+  case "init":
+    cmdInit();
+    break;
   case "start":
     await cmdStart();
     break;
@@ -1498,7 +1502,7 @@ switch (cmd) {
     await cmdPlugin(positional, flags);
     break;
   default:
-    console.log("usage: cospi <start|stop|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
+    console.log("usage: cospi init|start|stop|doctor|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
 
@@ -1613,4 +1617,28 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
       engine.db.close();
     }
   }
+}
+
+function cmdInit(): void {
+  // 安装即用:初始化一个 state 目录(骨架 + gw 模板 + 内置插件),不需要 clone 仓库。
+  mkdirSync(stateDir, { recursive: true });
+  ensureGwConfig(gwPath);
+  for (const d of ["skills", "hooks", "assets", "workers"]) mkdirSync(join(stateDir, d), { recursive: true });
+  // 内置插件随包携带(prepublishOnly 暂存)→ 拷到 stateDir 旁 extensions/:三态解析第一支即用。
+  const builtin = join(import.meta.dirname, "..", "builtin");
+  let copied = 0;
+  if (existsSync(builtin)) {
+    const dest = resolve(stateDir, "..", "extensions");
+    mkdirSync(dest, { recursive: true });
+    for (const f of readdirSync(builtin)) {
+      if (!f.endsWith(".ts")) continue;
+      copyFileSync(join(builtin, f), join(dest, f));
+      copied++;
+    }
+  }
+  console.log(`cospi init → ${stateDir}`);
+  console.log("  gw.json 已生成(默认 provider 模板,按需改;密钥用 env:KEY 引用或 cospi env set)");
+  console.log("  skills/ hooks/ assets/ workers/ 目录就绪");
+  if (copied) console.log(`  内置插件 ${copied} 个 → ${resolve(stateDir, "..", "extensions")}`);
+  console.log("下一步:cospi start 起 daemon → cospi doctor 自检 → 面板 http://127.0.0.1:3470");
 }

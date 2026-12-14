@@ -99,28 +99,32 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 把下面整段发给有 shell 的 coding agent（或人照着跑）：
 
 ```text
-请部署 cospi（个人数字员工平台；Node ≥ 23.6 + pnpm，TypeScript 零构建直跑）：
+请部署 cospi（个人数字员工平台；Node ≥ 23.6，npm 直装、免 clone，TypeScript 零构建直跑）：
 
-1. git clone https://github.com/mizuka-wu/cospi && cd cospi
-2. corepack enable && pnpm install
-3. mkdir -p .cospi && cp docs/gw.example.json .cospi/gw.json
-   在 gw.json 填 OpenAI 兼容端点与 API key（providers 一 key 一归属分账；tiers.router=对话主模型，tiers.aux=廉价小模型）
-4. node packages/cli/src/main.ts start
-5. node packages/cli/src/main.ts doctor      # 自检，全部就绪再继续
-6. node packages/cli/src/main.ts submit "测试任务：整理仓库结构并写一页摘要" --user me --channel cli
-7. node packages/cli/src/main.ts ls && node packages/cli/src/main.ts show <ticket>   # 验证全链
+1. npm i -g cospi              # 全局安装,得到 cospi 命令
+2. cospi init                  # 初始化目录:.cospi/ 骨架 + gw.json 模板 + 内置插件拷到 extensions/
+3. 编辑 .cospi/gw.json 填 OpenAI 兼容端点与 API key（providers 一 key 一归属分账；tiers.router=对话主模型，tiers.aux=廉价小模型）
+   密钥推荐:cospi env set GITHUB_TOKEN <值>,gw.json/插件配置里写 "env:GITHUB_TOKEN" 引用(缺失 fail-closed)
+4. cospi start
+5. cospi doctor                # 自检,全部就绪再继续
+6. cospi submit "测试任务：整理仓库结构并写一页摘要" --user me --channel cli
+7. cospi ls && cospi show <ticket>   # 验证全链
 
 可选（按需）：
 - 对外服务：启动前 export COSPI_TOKEN=<随机令牌>（全路由要 Bearer/cookie）；多人使用编辑
   .cospi/principals.json 给每人发令牌（模板 docs/principals.example.json，scope/日预算）
-- 插件（飞书/QQ/知识源/GitHub 同步/归档等）：cp docs/extensions.example.json .cospi/extensions.json，按需 enabled
-- 升级：stop → git pull → pnpm install → start（schema 开机自动迁移，只增不改）
+- 插件（飞书/QQ/知识源/GitHub 同步/归档等）：init 已拷内置插件到 extensions/，编辑
+  .cospi/extensions.json 按需 enabled（自装插件 npm i 后写包名）
+- hooks：stateDir/hooks/<name>/ 放 HOOK.md + handler（从 OpenClaw 迁移目录原样拷入即用）
+- 升级：npm i -g cospi@latest（schema 开机自动迁移，只增不改）
 - 备份/换机：cospi backup → 目标机 cospi restore（state 目录一个整包）
 
 文档：docs/quickstart.md（上手）· docs/integration.md（接入测试）· docs/upgrade.md（迁移与更新）
-      docs/config.md（配置）· docs/cli.md（命令）
+      docs/config.md（配置）· docs/cli.md（命令）· docs/hooks.md（hooks）
 验收判据：doctor 无缺项；工单走到 ready；usage 出现台账行；面板 http://127.0.0.1:3470 可开。
 ```
+
+> 开发者/贡献者：`git clone https://github.com/mizuka-wu/cospi && pnpm install`，`node packages/cli/src/main.ts` 即同等命令。
 
 ## License
 

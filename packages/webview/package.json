@@ -5,6 +5,10 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "files": [
+    "src",
+    "dist"
+  ],
   "scripts": {
     "dev": "vite ui",
     "build": "vite build ui",
