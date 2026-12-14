@@ -13,7 +13,7 @@ import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, DEFAULT_MARKETPLACE_URL, installPlugin, inspectPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
 
 const stateDir = resolve(process.env.COSPI_HOME ?? ".cospi");
 const gwPath = join(stateDir, "gw.json");
@@ -406,6 +406,77 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
     if (req.method === "DELETE") {
       engine.envDelete(url.searchParams.get("key") ?? "");
       sendJson(res, 200, { ok: true });
+      return true;
+    }
+    sendJson(res, 405, { error: "method not allowed" });
+    return true;
+  }
+
+  if (url.pathname === "/v1/admin/plugin") {
+    // 插件市场/安装管理:GET=商店目录+已装清单;POST 写操作需 admin/legacy(闸已鉴权,这里卡写权)。
+    const sd = engine.stateDir;
+    if (req.method === "GET") {
+      try {
+        const m = await listMarketplace({ stateDir: sd });
+        sendJson(res, 200, { market_url: m.url, market_is_default: m.isDefault, market: m.plugins, installed: listPlugins(sd) });
+      } catch (e) {
+        const u = marketUrl(sd);
+        sendJson(res, 200, { market_url: u, market_is_default: u === DEFAULT_MARKETPLACE_URL, market: [], market_error: String(e instanceof Error ? e.message : e), installed: listPlugins(sd) });
+      }
+      return true;
+    }
+    if (req.method === "POST") {
+      const p = principalOf(req);
+      if (!p || (p.scope !== "admin" && p.legacy !== true)) {
+        sendJson(res, 403, { error: "admin scope required" });
+        return true;
+      }
+      let raw: Record<string, unknown>;
+      try {
+        raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON body" });
+        return true;
+      }
+      const op = String(raw.op ?? "");
+      const name = String(raw.name ?? "");
+      try {
+        if (op === "install") {
+          if (!name) {
+            sendJson(res, 400, { error: "name required" });
+            return true;
+          }
+          const rs = await installPlugin({ stateDir: sd, spec: name });
+          sendJson(res, 200, { ok: true, installed: rs.map((r) => r.entry), warnings: rs.flatMap((r) => r.warnings) });
+          return true;
+        }
+        if (op === "enable" || op === "disable") {
+          if (!setEnabled(sd, name, op === "enable")) {
+            sendJson(res, 404, { error: `没有插件: ${name}` });
+            return true;
+          }
+          sendJson(res, 200, { ok: true });
+          return true;
+        }
+        if (op === "remove") {
+          const r = removePlugin(sd, name);
+          if (!r.removed) {
+            sendJson(res, 404, { error: `没有插件: ${name}` });
+            return true;
+          }
+          sendJson(res, 200, { ok: true, fileRemoved: r.fileRemoved });
+          return true;
+        }
+        if (op === "market") {
+          // url=null 或 "default" → 回到内置官方市场
+          const u = raw.url === null || raw.url === "default" ? null : String(raw.url ?? "");
+          sendJson(res, 200, { ok: true, market_url: setMarketUrl(sd, u) });
+          return true;
+        }
+        sendJson(res, 400, { error: `unknown op: ${op}` });
+      } catch (e) {
+        sendJson(res, 400, { error: String(e instanceof Error ? e.message : e) });
+      }
       return true;
     }
     sendJson(res, 405, { error: "method not allowed" });
@@ -1627,7 +1698,7 @@ function cmdRestore(file: string, force: boolean): void {
   console.log(`restore → ${stateDir};跑 \`cospi doctor\` 自检`);
 }
 
-/** 插件管理:插件住 <stateDir>/plugins/ 随 state 迁移;安装源=本地文件/目录 或插件市场(--from marketplace.json URL)。 */
+/** 插件管理:插件住 <stateDir>/plugins/ 随 state 迁移;安装源=本地文件/目录 或当前商店(缺省内置官方市场,`cospi plugin market` 切换,--from 即时换源)。 */
 async function cmdPlugin(args: string[], flags: Record<string, string>): Promise<void> {
   const sub = args[0] ?? "";
   const from = flags.from;
@@ -1635,7 +1706,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
     if (sub === "list") {
       const rows = listPlugins(stateDir);
       if (!rows.length) {
-        console.log("(无插件;安装: cospi plugin install <本地.ts|目录|市场名> [--from <marketplace.json URL>])");
+        console.log("(无插件;安装: cospi plugin install <本地.ts|目录|市场名>;商店: cospi plugin market)");
         return;
       }
       for (const p of rows) {
@@ -1644,9 +1715,26 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       }
       return;
     }
+    if (sub === "market") {
+      if (flags.reset !== undefined || args[1] === "default") {
+        console.log(`market → ${setMarketUrl(stateDir, null)}(已回到内置官方市场)`);
+        return;
+      }
+      if (args[1]) {
+        console.log(`market → ${setMarketUrl(stateDir, args[1])}(state/market.json)`);
+        return;
+      }
+      const m = await listMarketplace({ stateDir, from });
+      console.log(`market: ${m.url}${m.isDefault ? " (内置官方市场)" : " (state/market.json 切换)"}`);
+      const installed = new Set(listPlugins(stateDir).map((p) => p.name));
+      for (const p of m.plugins) {
+        console.log(`  ${installed.has(p.name) ? "[已装]" : "[   ]"} ${(p.name ?? "").padEnd(16)} ${(p.version ?? "-").padEnd(8)} ${p.description ?? ""}`);
+      }
+      return;
+    }
     if (sub === "install") {
       const spec = args[1];
-      if (!spec) throw new Error("用法: cospi plugin install <本地.ts|本地目录|市场插件名> [--from <marketplace.json URL>]");
+      if (!spec) throw new Error("用法: cospi plugin install <本地.ts|本地目录|市场插件名> [--from <marketplace.json URL>](市场名缺省走当前商店)");
       for (const r of await installPlugin({ stateDir, spec, from })) {
         for (const w of r.warnings) console.log(`  · ${w}`);
         console.log(`installed ${r.entry.name} → ${r.path}`);
@@ -1677,7 +1765,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
     if (sub === "inspect") {
       const spec = args[1];
       if (!spec) throw new Error("用法: cospi plugin inspect <本地.ts|市场插件名> [--from <marketplace.json URL>]");
-      const m = await inspectPlugin({ spec, from });
+      const m = await inspectPlugin({ spec, from, stateDir });
       console.log(`  name        ${m.name}`);
       if (m.version) console.log(`  version     ${m.version}`);
       if (m.description) console.log(`  description ${m.description}`);
@@ -1685,7 +1773,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       console.log(`  source      ${m.source}`);
       return;
     }
-    console.log("usage: cospi plugin <list|install <spec> [--from url]|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");
+    console.log("usage: cospi plugin <list|market [url|--reset]|install <spec> [--from url]|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");
     process.exitCode = sub ? 1 : 0;
   } catch (e) {
     console.error("plugin:", String((e as Error)?.message ?? e));

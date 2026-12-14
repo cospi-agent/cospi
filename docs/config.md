@@ -63,6 +63,15 @@
 - 内置插件：`webapp`（面板渠道）、`console`、`feishu`、`qqbot`、`cfworker`（远程算力）、`archive`（审计归档）、`@cospi/magpie-plugin`（资源分发，独立发包）、`github-sync`（issue 双向）、`knowledge-sync`（知识源）。
 - 生效：启动时装载（`enabled=false` 即卸）；装载失败只影响该插件。完整样例 `docs/extensions.example.json`；**自己写插件见 [插件开发指南](./plugin-dev)**。
 
+## market.json —— 插件商店地址（可选）
+
+```jsonc
+{ "url": "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }
+```
+
+- 缺省内置官方商店（[cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)）；本文件=切换结果（`cospi plugin market <url>` 或面板「插件」页写入）。
+- `cospi plugin market --reset` 删本文件回内置；生效即改即用（装插件/拉商店目录时读）。
+
 ## approval-templates.json —— 审批模板（可选）
 
 ```jsonc

@@ -129,11 +129,13 @@ host.stop();
 ```bash
 cospi plugin install ./my-plugin.ts                        # 本地单文件
 cospi plugin install ./my-plugins-dir/                     # 本地目录=批量装 *.ts
-cospi plugin install greeter --from https://…/marketplace.json   # 插件市场
-cospi plugin inspect greeter --from https://…/marketplace.json   # 只看不装（权限/版本/来源）
+cospi plugin install greeter                               # 市场名=当前商店（内置官方市场，--from 可省）
+cospi plugin install greeter --from https://…/marketplace.json   # 即时换源（不动已切换的商店）
+cospi plugin inspect greeter                               # 只看不装（权限/版本/来源）
 cospi plugin list                                          # 已装：启停态/权限/来源/版本
 cospi plugin disable greeter | enable greeter              # 启停（重启 daemon 生效）
 cospi plugin remove greeter                                # 卸载（登记+文件）
+cospi plugin market [url|--reset]                          # 商店：目录 / 切换 / 回内置官方市场
 ```
 
 - **升级=重装同名**（文件覆盖 + 版本更新，不产生重复登记）。
@@ -167,4 +169,4 @@ cospi plugin remove greeter                                # 卸载（登记+文
 
 样例：[docs/marketplace.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/marketplace.example.json)。
 
-官方插件市场：[cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)——一个 GitHub 仓库=一个市场，根 `marketplace.json` 即插件列表：`cospi plugin install <name> --from https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json`；写插件/上架用它的 [`templates/plugin`](https://github.com/cospi-agent/marketplace/tree/main/templates/plugin) 起步。
+官方插件市场：[cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)——一个 GitHub 仓库=一个市场，根 `marketplace.json` 即插件列表，**已内置为默认商店**：`cospi plugin install <name>` 直接装；`cospi plugin market <url>`（或面板「插件」页）切换商店、`--reset` 回内置；写插件/上架用它的 [`templates/plugin`](https://github.com/cospi-agent/marketplace/tree/main/templates/plugin) 起步。

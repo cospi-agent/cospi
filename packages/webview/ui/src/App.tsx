@@ -272,6 +272,168 @@ function EnvPanel() {
   );
 }
 
+interface MarketPlugin {
+  name: string;
+  version?: string;
+  description?: string;
+  permissions: string[];
+  author?: string;
+}
+
+interface InstalledPlugin {
+  module: string;
+  name?: string;
+  enabled?: boolean;
+  permissions?: string[];
+  source?: { kind: string; ref: string; version?: string };
+  installed: boolean;
+}
+
+interface PluginAdmin {
+  market_url: string;
+  market_is_default: boolean;
+  market: MarketPlugin[];
+  market_error?: string;
+  installed: InstalledPlugin[];
+}
+
+function PluginsPanel() {
+  const [data, setData] = React.useState<PluginAdmin | null>(null);
+  const [draft, setDraft] = React.useState("");
+  const [msg, setMsg] = React.useState("");
+  const refresh = React.useCallback(() => {
+    fetch("/v1/admin/plugin")
+      .then((r) => r.json())
+      .then((b: PluginAdmin) => {
+        setData(b);
+        setDraft("");
+      })
+      .catch(() => setData(null));
+  }, []);
+  React.useEffect(() => {
+    refresh();
+  }, [refresh]);
+  const post = async (body: Record<string, unknown>, okMsg: string): Promise<void> => {
+    const r = await fetch("/v1/admin/plugin", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const out = (await r.json().catch(() => ({}))) as { error?: string };
+    setMsg(r.ok ? okMsg : `失败:${r.status} ${out.error ?? ""}`);
+    refresh();
+  };
+  const installedNames = new Set((data?.installed ?? []).map((p) => p.name ?? ""));
+  return (
+    <div className="grid gap-4">
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">商店地址{data?.market_is_default ? "（内置官方市场）" : "（已切换）"}</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-3 p-4 pt-0">
+          <div className="font-mono text-xs text-muted-foreground">{data?.market_url ?? "…"}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={draft}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)}
+              placeholder="新商店地址（marketplace.json URL）"
+              className="h-9 w-96 rounded-md border bg-background px-3 text-sm"
+            />
+            <Button size="sm" onClick={() => void post({ op: "market", url: draft }, `商店已切换 → ${draft}`)}>切换</Button>
+            <Button size="sm" variant="outline" onClick={() => void post({ op: "market", url: "default" }, "已回到内置官方市场")}>恢复默认</Button>
+            {msg ? <span className="text-xs text-muted-foreground">{msg}</span> : null}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">市场插件</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-3 p-4 pt-0">
+          {data?.market_error ? <div className="text-xs text-destructive">商店不可达:{data.market_error}</div> : null}
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>插件</TableHead>
+                <TableHead>版本</TableHead>
+                <TableHead>说明</TableHead>
+                <TableHead>权限</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(data?.market ?? []).map((p) => (
+                <TableRow key={p.name}>
+                  <TableCell className="font-mono text-xs">
+                    {p.name}
+                    {p.author ? <span className="ml-1 text-muted-foreground">by {p.author}</span> : null}
+                  </TableCell>
+                  <TableCell className="text-xs tabular-nums">{p.version ?? "-"}</TableCell>
+                  <TableCell className="max-w-md text-xs text-muted-foreground">{p.description ?? ""}</TableCell>
+                  <TableCell className="text-xs">{(p.permissions ?? []).join(", ") || "-"}</TableCell>
+                  <TableCell className="text-right">
+                    <Button size="sm" onClick={() => void post({ op: "install", name: p.name }, `已安装 ${p.name}（重启 daemon 生效）`)}>
+                      {installedNames.has(p.name) ? "更新" : "安装"}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!data?.market.length && (
+                <TableRow>
+                  <TableCell colSpan={5} className="text-center text-xs text-muted-foreground">（空）</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">已装插件（启停/卸载后重启 daemon 生效）</CardTitle>
+        </CardHeader>
+        <CardContent className="p-4 pt-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>插件</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead>权限</TableHead>
+                <TableHead>来源</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(data?.installed ?? []).map((p) => (
+                <TableRow key={p.module}>
+                  <TableCell className="font-mono text-xs">{p.name ?? p.module}</TableCell>
+                  <TableCell>
+                    <Badge variant="outline">{p.enabled ? (p.installed ? "启用" : "启用·文件缺失") : "停用"}</Badge>
+                  </TableCell>
+                  <TableCell className="text-xs">{(p.permissions ?? []).join(", ") || "-"}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {p.source ? `${p.source.kind}${p.source.version ? `@${p.source.version}` : ""}` : "builtin"}
+                  </TableCell>
+                  <TableCell className="space-x-1 text-right">
+                    <Button size="sm" variant="ghost" onClick={() => void post({ op: p.enabled ? "disable" : "enable", name: p.name }, p.enabled ? `已停用 ${p.name}` : `已启用 ${p.name}`)}>
+                      {p.enabled ? "停用" : "启用"}
+                    </Button>
+                    <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void post({ op: "remove", name: p.name }, `已卸载 ${p.name}`)}>
+                      卸载
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!data?.installed.length && (
+                <TableRow>
+                  <TableCell colSpan={5} className="text-center text-xs text-muted-foreground">（无插件）</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 export function App() {
   const [state, setState] = React.useState<PanelState | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -372,6 +534,7 @@ export function App() {
           <TabsTrigger value="events">事件</TabsTrigger>
           <TabsTrigger value="triggers">触发</TabsTrigger>
           <TabsTrigger value="usage">用量</TabsTrigger>
+          <TabsTrigger value="plugins">插件</TabsTrigger>
         </TabsList>
 
         <TabsContent value="board" className="mt-4">
@@ -412,6 +575,9 @@ export function App() {
         </TabsContent>
         <TabsContent value="env" className="mt-4">
           <EnvPanel />
+        </TabsContent>
+        <TabsContent value="plugins" className="mt-4">
+          <PluginsPanel />
         </TabsContent>
       </Tabs>
 

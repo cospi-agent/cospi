@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 /**
  * 插件管理(§48):插件**留在本地**——用户插件住 `<stateDir>/plugins/`,随 state 目录一起备份/迁移;
  * 仓库里的 `plugins/` 只是内置参照。安装源两态:本地目录(文件/目录批量)或插件市场(JSON registry)。
+ * 市场地址内置官方商店(DEFAULT_MARKETPLACE_URL),`state/market.json` 可切换,`--from` 即时换源。
  *
  * 市场契约(marketplace.json):
  *   { "name": "...", "plugins": [ { name, version?, description?, permissions: string[],
@@ -45,6 +46,44 @@ export interface MarketplacePlugin {
 export interface MarketplaceIndex {
   name?: string;
   plugins: MarketplacePlugin[];
+}
+
+/** 内置官方插件市场;state/market.json 的 url 可切换(面板/CLI 均可改),url=null 回到内置。 */
+export const DEFAULT_MARKETPLACE_URL = "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json";
+
+/** 本地路径形 spec(不存在时报"路径不存在",而不是去市场里找):文件名/相对/绝对/家目录/Windows 路径。 */
+const PATH_SPEC_RE = /^(?:[./~]|[A-Za-z]:)|\.ts$|\\/;
+
+/** 当前商店地址:state/market.json 优先,缺失/损坏=回到内置官方市场。 */
+export function marketUrl(stateDir: string): string {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(join(stateDir, "market.json"), "utf8"));
+    if (raw && typeof raw === "object" && "url" in raw && typeof raw.url === "string" && raw.url) return raw.url;
+  } catch {
+    // 缺失或损坏即回内置:这里取默认值,不做校验(校验在 setMarketUrl)
+  }
+  return DEFAULT_MARKETPLACE_URL;
+}
+
+/** 切换商店地址:url=null 回到内置;落 state/market.json(随 state 备份/迁移)。 */
+export function setMarketUrl(stateDir: string, url: string | null): string {
+  const file = join(stateDir, "market.json");
+  if (url === null) {
+    rmSync(file, { force: true });
+    return DEFAULT_MARKETPLACE_URL;
+  }
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new Error(`商店地址不是合法 URL: ${url}`);
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`商店地址需为 http(s) URL: ${url}`);
+  mkdirSync(stateDir, { recursive: true });
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ url }, null, 2));
+  renameSync(tmp, file);
+  return url;
 }
 
 /** 插件名:普通名或 `@scope/name` 命名空间(官方前缀 `@cospi/`);文件名一律去 scope。 */
@@ -140,6 +179,13 @@ async function fetchBytes(url: string): Promise<Buffer> {
   return Buffer.from(await res.arrayBuffer());
 }
 
+/** 商店目录:拉当前商店(--from 即时换源)的 marketplace.json,供 CLI/面板陈列。 */
+export async function listMarketplace(opts: { stateDir: string; from?: string }): Promise<{ url: string; isDefault: boolean; plugins: MarketplacePlugin[] }> {
+  const url = opts.from ?? marketUrl(opts.stateDir);
+  const index = JSON.parse((await fetchBytes(url)).toString("utf8")) as MarketplaceIndex;
+  return { url, isDefault: url === DEFAULT_MARKETPLACE_URL, plugins: index.plugins ?? [] };
+}
+
 export interface InstallResult {
   entry: PluginEntry;
   path: string;
@@ -147,7 +193,7 @@ export interface InstallResult {
 }
 
 /**
- * 安装:spec=本地 .ts 文件 / 本地目录(批量) / 市场插件名(配 from=marketplace.json URL)。
+ * 安装:spec=本地 .ts 文件 / 本地目录(批量) / 市场插件名(from 换源,缺省=当前商店地址)。
  * 市场条目带 sha256 时校验;重装同名=升级覆盖。
  */
 export async function installPlugin(opts: { stateDir: string; spec: string; from?: string }): Promise<InstallResult[]> {
@@ -174,12 +220,13 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     return out;
   }
 
-  // ② 市场:from 必须是 marketplace.json URL
-  if (!from) throw new Error(`本地路径不存在:${spec};市场安装需要 --from <marketplace.json URL>`);
-  const index = JSON.parse((await fetchBytes(from)).toString("utf8")) as MarketplaceIndex;
+  // ② 市场:显式 from 优先,缺省走当前商店(内置官方市场;state/market.json 可切换)
+  if (!from && PATH_SPEC_RE.test(spec)) throw new Error(`本地路径不存在:${spec}`);
+  const market = from ?? marketUrl(stateDir);
+  const index = JSON.parse((await fetchBytes(market)).toString("utf8")) as MarketplaceIndex;
   const hit = index.plugins?.find((p) => p.name === spec);
-  if (!hit) throw new Error(`市场 ${index.name ?? from} 里没有插件: ${spec}(有:${(index.plugins ?? []).map((p) => p.name).join(", ") || "空"})`);
-  const fileUrl = hit.entry ?? (hit.file ? new URL(hit.file, from).href : undefined);
+  if (!hit) throw new Error(`市场 ${index.name ?? market} 里没有插件: ${spec}(有:${(index.plugins ?? []).map((p) => p.name).join(", ") || "空"})`);
+  const fileUrl = hit.entry ?? (hit.file ? new URL(hit.file, market).href : undefined);
   if (!fileUrl) throw new Error(`市场条目缺 entry/file: ${spec}`);
   const bytes = await fetchBytes(fileUrl);
   if (hit.sha256) {
@@ -191,7 +238,7 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
   }
   const entry = installFile(stateDir, hit.name, fileUrl, bytes, hit.permissions ?? [], {
     kind: "marketplace",
-    ref: from,
+    ref: market,
     version: hit.version,
   });
   if (hit.description) warnings.push(`${hit.name} ${hit.version ?? ""}: ${hit.description}`);
@@ -200,8 +247,8 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
 }
 
 /** 只看不装:市场条目或本地文件的元信息(权限/版本/来源)。 */
-export async function inspectPlugin(opts: { spec: string; from?: string }): Promise<{ name: string; version?: string; description?: string; permissions: string[]; source: string }> {
-  const { spec, from } = opts;
+export async function inspectPlugin(opts: { spec: string; from?: string; stateDir?: string }): Promise<{ name: string; version?: string; description?: string; permissions: string[]; source: string }> {
+  const { spec, from, stateDir } = opts;
   if (existsSync(spec)) {
     const text = readFileSync(spec, "utf8");
     const perms = /permissions\s*:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? "";
@@ -211,9 +258,10 @@ export async function inspectPlugin(opts: { spec: string; from?: string }): Prom
       source: `local: ${spec}`,
     };
   }
-  if (!from) throw new Error(`本地路径不存在:${spec};市场查询需要 --from <marketplace.json URL>`);
-  const index = JSON.parse((await fetchBytes(from)).toString("utf8")) as MarketplaceIndex;
+  if (!from && PATH_SPEC_RE.test(spec)) throw new Error(`本地路径不存在:${spec}`);
+  const market = from ?? (stateDir ? marketUrl(stateDir) : DEFAULT_MARKETPLACE_URL);
+  const index = JSON.parse((await fetchBytes(market)).toString("utf8")) as MarketplaceIndex;
   const hit = index.plugins?.find((p) => p.name === spec);
   if (!hit) throw new Error(`市场里没有插件: ${spec}`);
-  return { name: hit.name, version: hit.version, description: hit.description, permissions: hit.permissions ?? [], source: `marketplace: ${from}` };
+  return { name: hit.name, version: hit.version, description: hit.description, permissions: hit.permissions ?? [], source: `marketplace: ${market}` };
 }

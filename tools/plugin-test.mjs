@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
-import { installPlugin, inspectPlugin, listPlugins, removePlugin, setEnabled } from "../packages/plugin/src/manager.ts";
+import { DEFAULT_MARKETPLACE_URL, installPlugin, inspectPlugin, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl } from "../packages/plugin/src/manager.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -137,6 +137,20 @@ try {
   missErr = String(e.message);
 }
 ok(missErr.includes("没有插件"), "市场缺件=明确报错");
+
+// ---- 内置市场 + 商店切换(state/market.json) ----
+ok(marketUrl(state) === DEFAULT_MARKETPLACE_URL, "缺省商店=内置官方市场");
+ok(setMarketUrl(state, mktUrl) === mktUrl && marketUrl(state) === mktUrl, "market.json 切换商店地址");
+const r5 = await installPlugin({ stateDir: state, spec: "greeter" });
+ok(r5[0].entry.name === "greeter" && r5[0].entry.source.ref === mktUrl && r5[0].entry.source.version === "1.3.0", "安装无 --from=走当前商店(溯源记商店地址)");
+ok(setMarketUrl(state, null) === DEFAULT_MARKETPLACE_URL && marketUrl(state) === DEFAULT_MARKETPLACE_URL, "回到内置官方市场");
+let badErr = "";
+try {
+  setMarketUrl(state, "not a url");
+} catch (e) {
+  badErr = String(e.message);
+}
+ok(badErr.includes("不是合法 URL"), "非法商店地址=拒绝写入");
 
 // ---- @cospi/ 命名空间:scoped 名安装 + 官方模块解析 ----
 {
