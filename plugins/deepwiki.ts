@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtApi } from "@cospi/ext";
+import type { PluginApi } from "@cospi/plugin";
 
 interface RepoSpec {
   name: string;
@@ -18,7 +18,7 @@ interface DeepwikiConfig {
  * cron + git 自拼装插件:定期 clone/pull 托管仓库,派 worker 生成/更新中文 wiki。
  * 产物落 <stateDir>/wiki/<repo>/,ticket 渠道 "cron:deepwiki" 全程可审计。
  */
-export default function setup(api: ExtApi, config: DeepwikiConfig): void {
+export default function setup(api: PluginApi, config: DeepwikiConfig): void {
   const repos = config.repos ?? [];
   if (repos.length === 0) {
     api.log("no repos configured");

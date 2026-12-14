@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
-import { principalOf } from "@cospi/ext";
-import type { ExtApi } from "@cospi/ext";
+import { principalOf } from "@cospi/plugin";
+import type { PluginApi } from "@cospi/plugin";
 
 interface WebappConfig {
   /** 审计归属用户名(默认 webuser;渠道固定为 `web:<session>`) */
@@ -15,7 +15,7 @@ const SESSION_RE = /^[\w.-]{1,64}$/;
  * 出站 send() → 该 session 的 SSE 流(对话回复与 im_notify 任务报告同一通道)。
  * api.http 只为 web 提供两条自有路由(SSE 事件流 + 入站 POST),协议细节不出插件。
  */
-export default function setup(api: ExtApi, config: WebappConfig): void {
+export default function setup(api: PluginApi, config: WebappConfig): void {
   const user = config.user ?? "webuser";
   const subs = new Map<string, Set<ServerResponse>>();
 

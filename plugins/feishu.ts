@@ -1,5 +1,5 @@
 import * as lark from "@larksuiteoapi/node-sdk";
-import type { ExtApi } from "@cospi/ext";
+import type { PluginApi } from "@cospi/plugin";
 
 interface FeishuConfig {
   app_id: string;
@@ -20,7 +20,7 @@ interface ReceivePayload {
  * 应用后台:事件订阅选"长连接",订阅 im.message.receive_v1,
  * 权限 im:message(读)+ im:message:send_as_bot(发)。
  */
-export default function setup(api: ExtApi, config: FeishuConfig): void {
+export default function setup(api: PluginApi, config: FeishuConfig): void {
   if (!config.app_id || !config.app_secret) throw new Error("feishu: app_id/app_secret required");
   const client = new lark.Client({ appId: config.app_id, appSecret: config.app_secret });
   /** chat_id -> latest inbound message_id, so replies thread under it. */

@@ -2,10 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, type Db, type Engine, type Permission } from "@cospi/core";
+export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
+import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
 
 /**
- * Extension protocol v2. The v1 surface (submit/cron/channel/onStop/log/stateDir) is
+ * Plugin protocol v2. The v1 surface (submit/cron/channel/onStop/log/stateDir) is
  * unchanged; v2 layers three declarations on top of it:
  * - `permissions`: capability whitelist, hard-gated. Every gated api.* member throws when
  *   undeclared; entries without the field keep the v1 trio (see DEFAULT_PERMISSIONS).
@@ -23,6 +26,7 @@ export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, ty
 
 /** v1 compat: undeclared entries keep the legacy trio; anything newer (exec…) must be declared. */
 // 能力名表与校验器与 hooks 共用(perms.ts,封闭);未写 permissions 的扩展沿用 v1 组。
+const DEFAULT_PERMISSIONS: Permission[] = DEFAULT_PLUGIN_PERMISSIONS;
 
 export interface ExecRunInput {
   code: string;
@@ -67,15 +71,16 @@ export class ExecRegistry {
   }
 }
 
-export type ExtHttpHandler = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean | Promise<boolean>;
+export type PluginHttpHandler = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean | Promise<boolean>;
 
 /**
  * Exact-match route table mounted into the daemon admin chain before the panel router
  * falls through. Paths are namespaced per plugin by api.http (`/v1/ext/<name>/<path>`).
  */
-  private readonly routes = new Map<string, ExtHttpHandler>();
+export class PluginHttpRegistry {
+  private readonly routes = new Map<string, PluginHttpHandler>();
 
-  register(method: "GET" | "POST", path: string, handler: ExtHttpHandler): void {
+  register(method: "GET" | "POST", path: string, handler: PluginHttpHandler): void {
     const key = `${method} ${path}`;
     if (this.routes.has(key)) throw new Error(`ext http route "${key}" already registered`);
     this.routes.set(key, handler);
@@ -100,6 +105,7 @@ function effectKind(plugin: string, kind: string): string {
 }
 
 /** Narrow surface handed to every extension; gated members throw unless declared. */
+export interface PluginApi {
   /** permission "submit" */
   submit(input: { text: string; user?: string; channel?: string; alias?: string; origin?: string; public?: boolean }): { ticketId: string };
   /**
@@ -149,6 +155,7 @@ function effectKind(plugin: string, kind: string): string {
    */
   trigger(input: { kind: string; text: string; source?: string; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean };
   /**
+   * permission "cron". Run `job` every `seconds`. Next-fire time persists in plugin_cron,
    * so a daemon restart never double-fires within one period; overdue jobs run once at boot.
    */
   every(seconds: number, job: () => Promise<void>): void;
@@ -173,7 +180,7 @@ function effectKind(plugin: string, kind: string): string {
    * port. Return true once the response is (or will be) written — SSE handlers keep `res`
    * open and still return true immediately.
    */
-  http(def: { method: "GET" | "POST"; path: string; handler: ExtHttpHandler }): void;
+  http(def: { method: "GET" | "POST"; path: string; handler: PluginHttpHandler }): void;
   /** `provides()` exports of the plugins named in this entry's `requires`, keyed by name. */
   deps: Record<string, unknown>;
   /** Daemon-shutdown hook; hooks run in reverse order of registration. */
@@ -182,22 +189,14 @@ function effectKind(plugin: string, kind: string): string {
   stateDir: string;
 }
 
-
-  /** Module path relative to daemon cwd (or absolute). Must default-export a setup fn. */
-  module: string;
-  name?: string;
-  enabled?: boolean;
-  config?: unknown;
-  /** v2: extension names this entry depends on; drives load order and api.deps */
-  requires?: string[];
-  /** v2: declared capability whitelist; absent = v1 trio (submit/cron/channel) */
-  permissions?: string[];
-}
+export type PluginSetup = (api: PluginApi, config: any) => void | Promise<void>;
+export type PluginProvides = () => unknown | Promise<unknown>;
 
 /**
  * Kernel surface the host needs for api.channel — @cospi/channel's ChannelManager
  * satisfies it structurally; typing it narrowly keeps ext free of a channel dependency.
  */
+export interface PluginChannelBus {
   register(adapter: { name: string; send(target: string, text: string): Promise<void> }): void;
   ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
 }
@@ -209,11 +208,15 @@ function isoPlus(seconds: number): string {
   return new Date(Date.now() + seconds * 1000).toISOString();
 }
 
+export class PluginHost {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly db: Db;
   private readonly engine: Engine;
   private readonly stateDir: string;
+  private readonly entries: PluginEntry[];
+  private readonly channels: PluginChannelBus | undefined;
   private readonly execs: ExecRegistry | undefined;
+  private readonly http: PluginHttpRegistry | undefined;
   private readonly services = new Map<string, unknown>();
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
   private seq = 0;
@@ -221,7 +224,10 @@ function isoPlus(seconds: number): string {
   private constructor(opts: {
     stateDir: string;
     engine: Engine;
+    entries: PluginEntry[];
+    channels?: PluginChannelBus;
     execs?: ExecRegistry;
+    http?: PluginHttpRegistry;
   }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
@@ -230,20 +236,29 @@ function isoPlus(seconds: number): string {
     this.execs = opts.execs;
     this.http = opts.http;
     this.db = opts.engine.db;
+    this.db.$client.exec(`CREATE TABLE IF NOT EXISTS plugin_cron(name TEXT PRIMARY KEY, next_ts TEXT NOT NULL)`); // ⚠ 不可移植点
   }
 
+  /** Reads <stateDir>/plugins.json; undefined when absent or nothing enabled. */
   static fromConfig(opts: {
     stateDir: string;
     engine: Engine;
+    channels?: PluginChannelBus;
     execs?: ExecRegistry;
+    http?: PluginHttpRegistry;
+  }): PluginHost | undefined {
+    const file = join(opts.stateDir, "plugins.json");
     if (!existsSync(file)) return undefined;
+    let entries: PluginEntry[];
     try {
+      entries = JSON.parse(readFileSync(file, "utf8")) as PluginEntry[];
     } catch (e) {
-      console.error(`extensions: bad ${file}:`, e);
+      console.error(`plugins: bad ${file}:`, e);
       return undefined;
     }
     const live = entries.filter((x) => x.enabled && x.module);
     if (live.length === 0) return undefined;
+    return new PluginHost({ ...opts, entries: live });
   }
 
   /**
@@ -252,6 +267,7 @@ function isoPlus(seconds: number): string {
    * as "missing dependency" and the remaining entries still load.
    */
   async start(): Promise<void> {
+    const byName = new Map<string, PluginEntry>();
     for (const entry of this.entries) byName.set(entry.name ?? entry.module, entry);
     const status = new Map<string, "loading" | "ok" | "fail">();
 
@@ -285,14 +301,17 @@ function isoPlus(seconds: number): string {
     }
   }
 
-    // 三态解析:`@cospi/<name>`=官方内置(仓库 extensions/<name>.ts,存在即用;否则按包名);
+  private async loadOne(name: string, entry: PluginEntry): Promise<void> {
+    // Plugin loading from a runtime registry: specifier comes from plugins.json, static import impossible.
+    // 三态解析:`@cospi/<name>`=官方内置(仓库 plugins/<name>.ts,存在即用;否则按包名);
     // 路径(.ts/./ 开头)=state 父级相对/绝对;其余=独立发包插件的包名(如 `magpie-plugin`),走 node_modules。
+    type Loaded = { default?: PluginSetup; provides?: PluginProvides };
     const bare = !entry.module.startsWith(".") && !entry.module.startsWith("/") && !entry.module.endsWith(".ts");
     let mod: Loaded;
     if (entry.module.startsWith("@cospi/")) {
       const name = `${entry.module.slice("@cospi/".length).replace(/\.ts$/, "")}.ts`;
-      // issue#13 标准树:extensions/ 在资产树内(白名单);state 父级为旧布局兜底。
-      const candidates = [resolve(this.stateDir, "extensions", name), resolve(this.stateDir, "..", "extensions", name)];
+      // issue#13 标准树:plugins/ 在资产树内(白名单);state 父级为旧布局兜底。
+      const candidates = [resolve(this.stateDir, "plugins", name), resolve(this.stateDir, "..", "plugins", name)];
       const bundled = candidates.find((p) => existsSync(p));
       mod = bundled ? ((await import(pathToFileURL(bundled).href)) as Loaded) : ((await import(entry.module)) as Loaded);
     } else {
@@ -320,6 +339,7 @@ function isoPlus(seconds: number): string {
     this.stopHooks.length = 0;
   }
 
+  private makeApi(name: string, entry: PluginEntry): PluginApi {
     const host = this;
     const granted = new Set(validatePermissions(entry.permissions ?? DEFAULT_PERMISSIONS) as string[]); // 未知能力 → 装载失败
     const deny = (perm: string): never => {
@@ -364,6 +384,7 @@ function isoPlus(seconds: number): string {
         if (!granted.has("events")) deny("events");
         host.engine.onEvent(fn);
       },
+      get knowledge(): PluginApi["knowledge"] {
         if (!granted.has("knowledge")) deny("knowledge");
         const wiki = host.engine.wiki;
         return {
