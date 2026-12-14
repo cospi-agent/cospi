@@ -101,6 +101,7 @@ export default function setup(api: ExtApi, cfg: GhConfig): void {
 
   api.onEffect("gh_writeback", async (p) => {
     const res = await fetch(`${base}/repos/${p.repo}/issues/${p.issue}/comments`, {
+      signal: AbortSignal.timeout(30_000),
       method: "POST",
       headers: {
         "content-type": "application/json",

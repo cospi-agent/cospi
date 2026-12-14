@@ -259,7 +259,7 @@ export function App() {
               className="w-full rounded-md border bg-background px-3 py-2 text-sm"
               placeholder="daemon.secret"
             />
-            <Button className="w-full" onClick={() => void login(token).then((ok) => (ok ? refresh() : setError("登录失败:token 不对")))}>
+            <Button className="w-full" onClick={() => void login(token).then((ok) => (ok ? refresh() : setError("登录失败:token 不对"))).catch((e) => setError(`登录失败:${String(e)}`))}>
               登录
             </Button>
           </CardContent>

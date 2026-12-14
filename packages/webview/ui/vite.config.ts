@@ -14,6 +14,7 @@ export default defineConfig({
   server: {
     // dev 时直连 daemon 数据面(prod 由 daemon 同源托管,无需代理)
     proxy: {
+      "/v1/auth": "http://127.0.0.1:3470",
       "/panel/state": "http://127.0.0.1:3470",
       "/panel/events": "http://127.0.0.1:3470",
       "/panel/audit": "http://127.0.0.1:3470",

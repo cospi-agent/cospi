@@ -42,9 +42,12 @@ function skillsInventory(): string {
       } catch {
         continue;
       }
-      const pick = (k: string): string => head.match(new RegExp(`^${k}:\\s*(.+)$`, "m"))?.[1]?.replace(/^["']|["']$/g, "").trim() ?? "";
-      const name = pick("name") || (e.isDirectory() ? e.name : e.name.replace(/\.md$/, ""));
-      const desc = pick("description");
+      // 注入面收窄(低危#10):只认 --- 围栏内 frontmatter,控制字符剥离+长度封顶——第三方 SKILL.md 不再是「文件→prompt」免审通道。
+      const fm = head.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+      const pick = (k: string, cap: number): string =>
+        (fm.match(new RegExp(`^${k}:\\s*(.+)$`, "m"))?.[1] ?? "").replace(/\p{C}/gu, "").trim().replace(/^["']|["']$/g, "").slice(0, cap);
+      const name = pick("name", 80) || (e.isDirectory() ? e.name : e.name.replace(/\.md$/, ""));
+      const desc = pick("description", 200);
       lines.push(`- ${name}${desc ? `: ${desc}` : ""}（读 ${file}）`);
     }
   } catch { /* 无技能目录 */ }
@@ -1290,13 +1293,20 @@ function cmdRestore(file: string, force: boolean): void {
     return;
   }
   // 归档顶层目录名必须与当前 state 目录名一致,否则会解进错误的目录(迁移场景见 docs/upgrade.md)。
-  const top = (execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split("\n").filter(Boolean)[0] ?? "").split("/")[0];
+  // 成员穿越防护(低危#10):先列成员拒绝 ../ 与绝对路径,再解包(--no-absolute-names 双保险)。
+  const tarMembers = execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split("\n").filter(Boolean);
+  if (tarMembers.some((m) => m.startsWith("/") || m.split("/").includes(".."))) {
+    console.error("restore: 备包含路径穿越成员,拒绝解包");
+    process.exitCode = 1;
+    return;
+  }
+  const top = (tarMembers[0] ?? "").split("/")[0];
   if (top !== basename(stateDir)) {
     console.error(`备份内容是 "${top}/",与当前 state 目录名 "${basename(stateDir)}" 不一致:把 COSPI_HOME 指到同名目录再还原(见 docs/upgrade.md §2)`);
     process.exitCode = 1;
     return;
   }
-  execFileSync("tar", ["-xzf", file, "-C", resolve(stateDir, "..")], { stdio: "inherit" });
+  execFileSync("tar", ["-xzf", file, "-C", resolve(stateDir, ".."), "--no-absolute-names"], { stdio: "inherit" });
   console.log(`restore → ${stateDir};跑 \`cospi doctor\` 自检`);
 }
 

@@ -43,6 +43,7 @@ export default function setup(api: ExtApi, config: QqbotConfig): void {
   async function getToken(): Promise<string> {
     if (token && Date.now() < token.until) return token.value;
     const res = await fetch(tokenUrl, {
+      signal: AbortSignal.timeout(30_000),
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ appId: config.app_id, clientSecret: config.app_secret }),
@@ -99,6 +100,7 @@ export default function setup(api: ExtApi, config: QqbotConfig): void {
   async function post(pathname: string, body: Record<string, unknown>, retried = false): Promise<void> {
     const tok = await getToken();
     const res = await fetch(apiBase + pathname, {
+      signal: AbortSignal.timeout(30_000),
       method: "POST",
       headers: { authorization: `QQBot ${tok}`, "content-type": "application/json" },
       body: JSON.stringify(body),

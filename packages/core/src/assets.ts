@@ -71,6 +71,13 @@ export class LocalAssetStore implements AssetStore {
     const k = safeKey(key);
     const buf = typeof data === "string" ? Buffer.from(data, "utf8") : data;
     const file = this.dataPath(k, false);
+    // key 前缀互斥(低危#10):本地文件后端上对象 "a" 与 "a/b" 不能并存——探测后给明确错误,不裸抛 ENOTDIR(S3 后端无此约束)。
+    let cur = this.objects;
+    for (const part of k.split("/").slice(0, -1)) {
+      cur = join(cur, part);
+      if (existsSync(cur) && statSync(cur).isFile()) throw new Error(`asset key 前缀冲突: ${k} 与已存对象不能并存(本地文件后端限制)`);
+    }
+    if (existsSync(file) && statSync(file).isDirectory()) throw new Error(`asset key 前缀冲突: ${k} 是已存在的目录前缀`);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, buf);
     const m: AssetMeta = {

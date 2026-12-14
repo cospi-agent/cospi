@@ -134,7 +134,7 @@ export class Supervisor {
         provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...processEnvTyped(), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) },
+        env: { ...pickWorkerEnv(processEnvTyped()), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) },
       });
     } else {
       client = new RpcClient({

@@ -225,6 +225,11 @@ export class Engine {
         rmSync(dir, { recursive: true, force: true });
         n++;
       }
+      // 表清理(低危#10):im_notify/tool_history 随终态票清掉,不再无上限累积(表未建时静默)。
+      try {
+        this.db.prepare("DELETE FROM im_notify WHERE ticket_id=?").run(r.id);
+        this.db.prepare("DELETE FROM tool_history WHERE assignment_id IN (SELECT id FROM assignment WHERE ticket_id=?)").run(r.id);
+      } catch { /* 表未建(无渠道/无工具历史) */ }
     }
     return n;
   }

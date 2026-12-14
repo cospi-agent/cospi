@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { principalOf, setPrincipal, type Principal } from "@cospi/core";
 import { verifyJwt, type OAuthConfig } from "./oauth.ts";
 
@@ -55,10 +56,13 @@ export function makeAuthGate(
     const c = (req.headers.cookie ?? "").match(/(?:^|;\s*)cospi_token=([^;]*)/);
     return c ? safeDecode(c[1]) : undefined;
   };
+  // 常数时间比较(低危#10):逐字节等值比较可被计时侧信道猜出;比定长哈希。
+  const eqSafe = (a: string, b: string): boolean =>
+    timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
   const resolve = (t: string | undefined): Principal | undefined => {
     if (!t) return undefined;
-    if (token && t === token) return { user: "local", scope: "admin", legacy: true };
-    if (localSecret && t === localSecret) return { user: "local", scope: "admin", legacy: true };
+    if (token && eqSafe(t, token)) return { user: "local", scope: "admin", legacy: true };
+    if (localSecret && eqSafe(t, localSecret)) return { user: "local", scope: "admin", legacy: true };
     const def = principals()[t];
     if (def) return { user: def.user, scope: def.scope ?? "chat", hardCny: def.hard_cny, softCny: def.soft_cny };
     const cfg = oauth.config();
@@ -107,7 +111,16 @@ export function makeAuthGate(
           }
         };
         const chunks: Buffer[] = [];
-        req.on("data", (c: Buffer) => chunks.push(c));
+        let authBodySize = 0;
+        req.on("data", (c: Buffer) => {
+          authBodySize += c.length;
+          if (authBodySize > 65536) {
+            req.destroy();
+            json(res, 413, { error: "body too large" });
+            return;
+          }
+          chunks.push(c);
+        });
         req.on("end", () => done(Buffer.concat(chunks)));
         req.on("error", () => json(res, 400, { error: "body read failed" }));
         return true;
