@@ -106,7 +106,8 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     if (req.method !== "GET" && req.method !== "HEAD") return false;
 
     const p = principalOf(req);
-    const full = !p || p.scope === "admin" || p.legacy === true;
+    // panel=只读观察角色=全量读(M8 取齐:观察员看板恒空的矛盾以「panel 视为 full 读」收口);chat/降权=仅本人。
+    const full = !p || p.scope === "admin" || p.scope === "panel" || p.legacy === true;
     const scope = { user: p?.user ?? "local", full };
 
     if (isAudit) {
@@ -172,7 +173,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     if (path === "/panel/events") {
       if (!full) {
         res.writeHead(403, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "live event stream requires panel scope" }));
+        res.end(JSON.stringify({ error: "live event stream requires panel/admin scope" }));
         return true;
       }
       if (req.headers.accept !== undefined && !req.headers.accept.includes("text/event-stream")) {

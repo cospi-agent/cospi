@@ -6,7 +6,7 @@ import { verifyJwt, type OAuthConfig } from "./oauth.ts";
 /** principals.json 的票面:`{ "<token>": { user, scope?, hard_cny?, soft_cny? } }`。传函数=热改不重启。 */
 export interface PrincipalDef {
   user: string;
-  /** panel=只能看面板;chat=可对话派单(默认);admin=全部 */
+  /** panel=只读观察(看板全量只读,不能派单对话);chat=可对话派单(默认,只看本人数据);admin=全部 */
   scope?: "panel" | "chat" | "admin";
   /** 日预算硬顶(元):达到即模型调用 429 */
   hard_cny?: number;

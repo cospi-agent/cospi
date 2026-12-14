@@ -1,7 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 
-export function openDb(file: string): DatabaseSync {
-  const db = new DatabaseSync(file);
+export function openDb(file: string, opts: { readOnly?: boolean } = {}): DatabaseSync {
+  const db = new DatabaseSync(file, opts.readOnly ? { readOnly: true } : {});
+  if (opts.readOnly) {
+    db.exec("PRAGMA busy_timeout=5000;");
+    return db;
+  }
   db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
   migrate(db);
   return db;

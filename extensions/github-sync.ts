@@ -99,6 +99,8 @@ export default function setup(api: ExtApi, cfg: GhConfig): void {
     });
   });
 
+  // 刻意设计(低危#10 注记):webhook 挂在 bearer 闸后——仅内网/隧道注入 Authorization 后可达。
+  // 直连公网 GitHub 请前置一个注入 Bearer 的小代理(或后续提供 HMAC 自证通道)。
   api.onEffect("gh_writeback", async (p) => {
     const res = await fetch(`${base}/repos/${p.repo}/issues/${p.issue}/comments`, {
       signal: AbortSignal.timeout(30_000),

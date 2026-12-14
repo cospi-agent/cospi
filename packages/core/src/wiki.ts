@@ -68,23 +68,25 @@ export class WikiIndex {
   private readonly db: DatabaseSync;
   private readonly dir: string;
 
-  constructor(db: DatabaseSync, wikiDir: string) {
+  constructor(db: DatabaseSync, wikiDir: string, opts: { readOnly?: boolean } = {}) {
     this.db = db;
     this.dir = wikiDir;
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS wiki_meta(repo TEXT, path TEXT, title TEXT, size INTEGER, mtime REAL, PRIMARY KEY(repo,path));
-      CREATE VIRTUAL TABLE IF NOT EXISTS wiki_doc USING fts5(repo UNINDEXED, path UNINDEXED, title, body, tokenize='trigram');
-      -- M15 检索期隔离(§33.5):一份索引 + ACL 维度。无行=public(deepwiki 存量零变化)。
-      CREATE TABLE IF NOT EXISTS wiki_acl (
-        repo TEXT, path TEXT, acl TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'deepwiki',
-        PRIMARY KEY (repo, path)
-      );
-    `);
-    // M18 外部源(§45):meta.source 区分文件行(deepwiki,参与磁盘清扫)与外部行(不参与);
-    // sync_cursor=各源增量游标,重启不丢。
-    const mc = db.prepare("PRAGMA table_info(wiki_meta)").all() as unknown as { name: string }[];
-    if (!mc.some((c) => c.name === "source")) db.exec("ALTER TABLE wiki_meta ADD COLUMN source TEXT NOT NULL DEFAULT 'deepwiki'");
-    db.exec("CREATE TABLE IF NOT EXISTS sync_cursor(source TEXT PRIMARY KEY, cursor TEXT NOT NULL, ts TEXT NOT NULL)");
+    if (!opts.readOnly) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS wiki_meta(repo TEXT, path TEXT, title TEXT, size INTEGER, mtime REAL, PRIMARY KEY(repo,path));
+        CREATE VIRTUAL TABLE IF NOT EXISTS wiki_doc USING fts5(repo UNINDEXED, path UNINDEXED, title, body, tokenize='trigram');
+        -- M15 检索期隔离(§33.5):一份索引 + ACL 维度。无行=public(deepwiki 存量零变化)。
+        CREATE TABLE IF NOT EXISTS wiki_acl (
+          repo TEXT, path TEXT, acl TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'deepwiki',
+          PRIMARY KEY (repo, path)
+        );
+      `);
+      // M18 外部源(§45):meta.source 区分文件行(deepwiki,参与磁盘清扫)与外部行(不参与);
+      // sync_cursor=各源增量游标,重启不丢。
+      const mc = db.prepare("PRAGMA table_info(wiki_meta)").all() as unknown as { name: string }[];
+      if (!mc.some((c) => c.name === "source")) db.exec("ALTER TABLE wiki_meta ADD COLUMN source TEXT NOT NULL DEFAULT 'deepwiki'");
+      db.exec("CREATE TABLE IF NOT EXISTS sync_cursor(source TEXT PRIMARY KEY, cursor TEXT NOT NULL, ts TEXT NOT NULL)");
+    }
   }
 
   /** Bring the index in sync with the files on disk. Cheap when nothing changed. */

@@ -881,7 +881,7 @@ function cmdIntegrate(args: string[], flags: Record<string, string>): void {
 }
 
 function cmdIdentity(args: string[]): void {
-  const engine = new Engine(stateDir);
+  const engine = new Engine(stateDir, { readOnly: true }); // 只读命令(低危#10):不跑迁移、不占写锁
   const op = args[0];
   try {
     if (!op || op === "list") {
@@ -979,7 +979,7 @@ async function cmdCf(args: string[], flags: Record<string, string>): Promise<voi
 }
 
 function cmdLs(stage?: string): void {
-  const engine = new Engine(stateDir);
+  const engine = new Engine(stateDir, { readOnly: true });
   for (const t of engine.listTickets(stage)) {
     console.log(`${t.id}  ${t.stage.padEnd(7)} ${t.model_alias.padEnd(7)} ${t.user.padEnd(10)} ${t.created_ts.slice(11, 19)}  ${t.title}`);
   }
@@ -987,7 +987,7 @@ function cmdLs(stage?: string): void {
 }
 
 function cmdShow(id: string): void {
-  const engine = new Engine(stateDir);
+  const engine = new Engine(stateDir, { readOnly: true });
   const v = engine.ticketShow(id);
   if (!v.ticket) {
     console.error(`no ticket ${id}`);
@@ -1053,7 +1053,7 @@ function cmdShow(id: string): void {
 }
 
 function cmdUsage(): void {
-  const engine = new Engine(stateDir);
+  const engine = new Engine(stateDir, { readOnly: true });
   console.log("user × channel × purpose × class × transport × basis");
   for (const r of engine.usageSummary()) {
     console.log(`  ${r.user.padEnd(10)} ${r.channel.padEnd(6)} ${r.purpose.padEnd(13)} ${String(r.model_class).padEnd(5)} ${r.transport.padEnd(8)} ${r.basis.padEnd(18)} calls=${String(r.calls).padStart(3)} in=${String(r.tokens_in).padStart(7)} out=${String(r.tokens_out).padStart(5)} cost=${r.cost.toFixed(4)}`);
@@ -1088,7 +1088,7 @@ function cmdReconcile(flags: Record<string, string>): void {
     process.exitCode = 1;
     return;
   }
-  const engine = new Engine(stateDir);
+  const engine = new Engine(stateDir, { readOnly: true });
   try {
     const rows = engine.db
       .prepare("SELECT user, SUM(cost) AS cost FROM usage_ledger WHERE ts LIKE ? AND user IS NOT NULL GROUP BY user")
@@ -1116,7 +1116,7 @@ function cmdReconcile(flags: Record<string, string>): void {
 function cmdTriage(args: string[], flags: Record<string, string>): void {
   const sub = args[0] ?? "";
   if (sub === "decide") {
-    const engine = new Engine(stateDir);
+    const engine = new Engine(stateDir, { readOnly: true });
     const ticket = engine.getTicket(flags.ticket ?? args[1] ?? "");
     if (!ticket) {
       console.error("无此票(宿主裁决需读票面预算与台账)");
@@ -1216,12 +1216,12 @@ function daemonAlive(): number | null {
 
 /** 接入/升级自检:只读报告 state 目录/配置/进程/库状态——迁移与接入的第一道验证。 */
 function cmdDoctor(): void {
-  const engine = new Engine(stateDir); // 打开即自动迁移(additive-only),schema 永远最新
+  const engine = new Engine(stateDir, { readOnly: true }); // 只读自检(低危#10):迁移归 daemon 启动,doctor 不再旁路写
   try {
     const alive = daemonAlive();
     const row = (label: string, v: string) => console.log(`  ${label.padEnd(13)} ${v}`);
     console.log(`cospi doctor — state: ${stateDir}`);
-    row("schema", "auto-migrated at open ✓");
+    row("schema", "只读可查 ✓(迁移归 daemon 启动,doctor 不动库)");
     row("daemon", alive ? `running (pid ${alive}, port ${readGwPort()})` : "stopped");
     let gwNote = "";
     if (existsSync(gwPath)) {

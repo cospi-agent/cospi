@@ -167,13 +167,13 @@ export class Engine {
   private listeners: ((e: { ts: string; type: string; subject: string; data: unknown }) => void)[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
 
-  constructor(stateDir: string) {
+  constructor(stateDir: string, opts: { readOnly?: boolean } = {}) {
     this.stateDir = stateDir;
     mkdirSync(stateDir, { recursive: true });
     this.workersDir = join(stateDir, "workers");
     mkdirSync(this.workersDir, { recursive: true });
-    this.db = openDb(join(stateDir, "cospi.db"));
-    this.wiki = new WikiIndex(this.db, join(stateDir, "wiki"));
+    this.db = openDb(join(stateDir, "cospi.db"), opts);
+    this.wiki = new WikiIndex(this.db, join(stateDir, "wiki"), opts);
     this.on("deliver_report", async (p) => {
       const ticketId = String(p.ticketId);
       this.db.prepare("UPDATE ticket SET report_ts=?, updated_ts=? WHERE id=?").run(now(), now(), ticketId);
@@ -1177,10 +1177,14 @@ export class Engine {
   }
 
   // ------- read views -------
-  listTickets(stage?: string): TicketRow[] {
-    return stage
-      ? typedAll<TicketRow>(this.db.prepare("SELECT * FROM ticket WHERE stage=? ORDER BY created_ts DESC LIMIT 100"), stage)
-      : typedAll<TicketRow>(this.db.prepare("SELECT * FROM ticket ORDER BY created_ts DESC LIMIT 100"));
+  listTickets(stage?: string, forUser?: string | null): TicketRow[] {
+    // 过滤下推(低危#10):WHERE user/person 进 SQL——否则非全量主体在别人票挤满 LIMIT 100 时看不到自己的。
+    const where: string[] = [];
+    const params: string[] = [];
+    if (stage) { where.push("stage=?"); params.push(stage); }
+    if (forUser) { where.push("(user=? OR person=?)"); params.push(forUser, forUser); }
+    return typedAll<TicketRow>(
+      this.db.prepare(`SELECT * FROM ticket ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_ts DESC LIMIT 100`), ...params);
   }
 
   ticketShow(ticketId: string): { ticket: TicketRow | undefined; assignments: AssignmentRow[]; timeline: { stage: Stage; ts: string; note: string | null }[]; usage: { calls: number; tokens_in: number; tokens_out: number; cache_read: number; cost: number }; by_basis: { basis: string; calls: number; tokens_in: number; tokens_out: number; cache_read: number; cost: number }[] } {

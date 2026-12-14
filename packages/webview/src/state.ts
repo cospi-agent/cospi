@@ -138,7 +138,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   // §33.6 泄漏面:chat/降权主体只见本人票;跨 user 聚合(用量/趋势/事件)对其关闭——panel/admin/legacy 全量。
   const tickets: TicketRow[] = full
     ? engine.listTickets()
-    : engine.listTickets().filter((t) => t.user === scope!.user || t.person === scope!.user);
+    : engine.listTickets(undefined, scope!.user); // 过滤下推 SQL(低危#10):不再被别人的 100 条挤掉
   const listed = new Set(tickets.map((t) => t.id));
 
   const allDurations = engine.stageDurations();
