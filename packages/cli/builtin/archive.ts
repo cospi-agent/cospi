@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { openDb, schema, eq, gt, sql, asc } from "@cospi/core";
+import { DatabaseSync } from "node:sqlite";
 import type { PluginApi } from "@cospi/plugin";
 
 interface ArchiveConfig {
@@ -63,27 +63,24 @@ export default function setup(api: PluginApi, config: ArchiveConfig): void {
     const cursor: Cursor = existsSync(cursorFile)
       ? (JSON.parse(readFileSync(cursorFile, "utf8")) as Cursor)
       : { event_rowid: 0, usage_rowid: 0, ts: "1970-01-01T00:00:00.000Z" };
-    const db = openDb(join(api.stateDir, "cospi.db"), { readOnly: true });
+    const db = new DatabaseSync(join(api.stateDir, "cospi.db"), { readOnly: true });
     let touched = 0;
     try {
       // tickets: full snapshot (row + stage timeline), rewritten when updated
-      const tickets = db.select({ id: schema.ticket.id }).from(schema.ticket).where(gt(schema.ticket.updated_ts, cursor.ts)).all();
+      const tickets = db.prepare("SELECT id FROM ticket WHERE updated_ts > ?").all(cursor.ts) as { id: string }[];
       if (tickets.length > 0) {
         mkdirSync(join(dir, "tickets"), { recursive: true });
         for (const t of tickets) {
-          const row = db.select().from(schema.ticket).where(eq(schema.ticket.id, t.id)).get();
-          const stage_history = db.select({ stage: schema.stageHistory.stage, ts: schema.stageHistory.ts, note: schema.stageHistory.note }).from(schema.stageHistory).where(eq(schema.stageHistory.ticket_id, t.id)).orderBy(asc(schema.stageHistory.id)).all();
-          writeFileSync(join(dir, "tickets", `${t.id}.json`), JSON.stringify({ ...row, stage_history }, null, 1) + "\n");
+          const row = db.prepare("SELECT * FROM ticket WHERE id=?").get(t.id);
+          const stage_history = db.prepare("SELECT stage, ts, note FROM stage_history WHERE ticket_id=? ORDER BY id").all(t.id);
+          writeFileSync(join(dir, "tickets", `${t.id}.json`), JSON.stringify({ ...(row as object), stage_history }, null, 1) + "\n");
         }
         touched += tickets.length;
       }
       // Router conversations: merge per session by (session,seq) — idempotent append
       const msgs = db
-        .select({ session_id: schema.routerMessage.session_id, seq: schema.routerMessage.seq, role: schema.routerMessage.role, content: schema.routerMessage.content, ts: schema.routerMessage.ts })
-        .from(schema.routerMessage)
-        .where(gt(schema.routerMessage.ts, cursor.ts))
-        .orderBy(asc(schema.routerMessage.session_id), asc(schema.routerMessage.seq))
-        .all();
+        .prepare("SELECT session_id, seq, role, content, ts FROM router_message WHERE ts > ? ORDER BY session_id, seq")
+        .all(cursor.ts) as { session_id: string; seq: number }[];
       if (msgs.length > 0) {
         mkdirSync(join(dir, "router"), { recursive: true });
         const bySession = new Map<string, typeof msgs>();
@@ -103,44 +100,15 @@ export default function setup(api: PluginApi, config: ArchiveConfig): void {
         touched += msgs.length;
       }
       const events = db
-        .select({ rid: sql<number>`rowid`, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
-        .from(schema.domainEvents)
-        .where(sql`rowid > ${cursor.event_rowid}`)
-        .orderBy(sql`rowid`)
-        .all() as { rid: number; ts: string; type: string; subject: string; data: string }[];
+        .prepare("SELECT rowid AS rid, ts, type, subject, data FROM domain_events WHERE rowid > ? ORDER BY rowid")
+        .all(cursor.event_rowid) as { rid: number; ts: string; type: string; subject: string; data: string }[];
       if (events.length > 0) {
         appendByDay(join(dir, "events"), [events.map((e) => ({ ts: e.ts, type: e.type, subject: e.subject, data: JSON.parse(e.data) }))]);
         touched += events.length;
       }
       const usage = db
-        .select({
-          rid: sql<number>`rowid`,
-          id: schema.usageLedger.id,
-          gw_request_id: schema.usageLedger.gw_request_id,
-          ts: schema.usageLedger.ts,
-          user: schema.usageLedger.user,
-          channel: schema.usageLedger.channel,
-          purpose: schema.usageLedger.purpose,
-          ticket: schema.usageLedger.ticket,
-          assignment: schema.usageLedger.assignment,
-          provider: schema.usageLedger.provider,
-          model_id: schema.usageLedger.model_id,
-          model_class: schema.usageLedger.model_class,
-          tokens_in: schema.usageLedger.tokens_in,
-          tokens_out: schema.usageLedger.tokens_out,
-          cache_read: schema.usageLedger.cache_read,
-          reasoning: schema.usageLedger.reasoning,
-          transport: schema.usageLedger.transport,
-          status: schema.usageLedger.status,
-          latency_ms: schema.usageLedger.latency_ms,
-          http_status: schema.usageLedger.http_status,
-          cost: schema.usageLedger.cost,
-          basis: schema.usageLedger.basis,
-        })
-        .from(schema.usageLedger)
-        .where(sql`rowid > ${cursor.usage_rowid}`)
-        .orderBy(sql`rowid`)
-        .all() as { rid: number; ts: string }[];
+        .prepare("SELECT rowid AS rid, * FROM usage_ledger WHERE rowid > ? ORDER BY rowid")
+        .all(cursor.usage_rowid) as { rid: number; ts: string }[];
       if (usage.length > 0) {
         appendByDay(join(dir, "usage"), [usage]);
         touched += usage.length;
@@ -171,17 +139,14 @@ export default function setup(api: PluginApi, config: ArchiveConfig): void {
         }
         api.log(`archived ${touched} items -> git commit`);
       }
-      const maxRowid = (table: typeof schema.domainEvents | typeof schema.usageLedger): number => {
-        const row = db.select({ m: sql<number>`COALESCE(MAX(rowid), 0)` }).from(table).get();
-        return row!.m; // 聚合查询恒有一行
-      };
+      const maxOf = (sql: string): number => (db.prepare(sql).get() as { m: number }).m;
       writeFileSync(cursorFile, JSON.stringify({
-        event_rowid: maxRowid(schema.domainEvents),
-        usage_rowid: maxRowid(schema.usageLedger),
+        event_rowid: maxOf("SELECT COALESCE(MAX(rowid),0) AS m FROM domain_events"),
+        usage_rowid: maxOf("SELECT COALESCE(MAX(rowid),0) AS m FROM usage_ledger"),
         ts: new Date().toISOString(),
       } satisfies Cursor));
     } finally {
-      db.$client.close();
+      db.close();
     }
   });
 }

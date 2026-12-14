@@ -53,14 +53,17 @@ jobs:
       - name: deprecate old unscoped name
         continue-on-error: true
         # npm deprecate 在 npm11 上有 null-object 崩溃(包里的 0.0.0-stage 空壳残桩),走 pnpm 自有实现
-        run: pnpm --registry https://registry.npmjs.org deprecate magpie-plugin 'renamed to @cospi/magpie-plugin' || true
+        run: |
+          pnpm --registry https://registry.npmjs.org deprecate magpie-plugin 'renamed to @cospi/magpie-plugin' || true
+          pnpm --registry https://registry.npmjs.org deprecate cospi 'renamed to @cospi/cli' || true
+          pnpm --registry https://registry.npmjs.org deprecate @cospi/ext 'renamed to @cospi/plugin' || true
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
       - name: publish core packages (dependency order)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
         run: |
-          for pkg in core repofs channel ext modelgw router kernel mcp webview cli; do
+          for pkg in core repofs channel plugin modelgw router kernel mcp webview cli; do
             name=$(node -p "require('./packages/$pkg/package.json').name")
             ver=$(node -p "require('./packages/$pkg/package.json').version")
             if [ "$(npm view "$name@$ver" version 2>/dev/null)" = "$ver" ]; then
