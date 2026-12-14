@@ -155,6 +155,9 @@ function typedAll<T>(stmt: StatementSync, ...params: (string | number | null)[])
   return stmt.all(...params) as T[];
 }
 
+/** env 残影:只显尾 4 位+长度——「只能设不能读」的显示面。 */
+const envHint = (v: string): string => `••••${v.slice(-4)}(${v.length}字)`;
+
 export class Engine {
   db: DatabaseSync;
   stateDir: string;
@@ -1204,6 +1207,41 @@ export class Engine {
         COALESCE(SUM(cache_read),0) AS cache_read, COALESCE(SUM(cost),0) AS cost
         FROM usage_ledger WHERE ticket=? GROUP BY 1 ORDER BY 1`), ticketId);
     return { ticket, assignments, timeline, usage, by_basis: byBasis };
+  }
+
+  // ------- env KV(运行环境变量:只能设不能读,列表只给残影) -------
+  private ensureEnvKv(): void {
+    this.db.exec("CREATE TABLE IF NOT EXISTS env_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_ts TEXT NOT NULL)");
+  }
+
+  /** 设置运行环境变量:落库 + 即时进 process.env(新 worker/hooks/插件/进程内即刻生效)。 */
+  envSet(key: string, value: string): { ok: true; hint: string } {
+    this.ensureEnvKv();
+    this.db.prepare("INSERT INTO env_kv(key,value,updated_ts) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ts=excluded.updated_ts")
+      .run(key, value, now());
+    process.env[key] = value;
+    return { ok: true, hint: envHint(value) };
+  }
+
+  /** 列表只回残影(尾 4 位+长度)——值只能设不能读,任何出口都不得回明文。 */
+  envList(): { key: string; hint: string; updated_ts: string }[] {
+    this.ensureEnvKv();
+    return typedAll<{ key: string; value: string; updated_ts: string }>(this.db.prepare("SELECT key,value,updated_ts FROM env_kv ORDER BY key"))
+      .map((r) => ({ key: r.key, hint: envHint(r.value), updated_ts: r.updated_ts }));
+  }
+
+  envDelete(key: string): boolean {
+    this.ensureEnvKv();
+    delete process.env[key];
+    return this.db.prepare("DELETE FROM env_kv WHERE key=?").run(key).changes > 0;
+  }
+
+  /** 启动注入:库内变量进 process.env(store 权威);env:KEY 解析、worker、插件全部即刻生效。 */
+  envApply(): number {
+    this.ensureEnvKv();
+    const rows = typedAll<{ key: string; value: string }>(this.db.prepare("SELECT key,value FROM env_kv"));
+    for (const r of rows) process.env[r.key] = r.value;
+    return rows.length;
   }
 
   usageSummary(user?: string): { user: string; channel: string; purpose: string; model_class: string | null; transport: string; basis: string; calls: number; tokens_in: number; tokens_out: number; cost: number }[] {

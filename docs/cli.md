@@ -32,6 +32,16 @@
 | `cospi triage reply --ticket <id> --choice x` | 人回执（含审批回合的"批准执行/拒绝"） |
 
 
+## 运行环境变量（只能设、不能读）
+
+```bash
+cospi env ls                                  # 只列 key + 残影（尾4位+长度），不回明文
+cospi env set <KEY> <value>                   # 写入并即时生效（env:KEY 解析、worker、插件全部可见）
+cospi env rm <KEY>
+```
+
+面板「环境变量」页同款语义（写需 admin 票面）；`env:KEY` 配置引用读这里（缺失仍 fail-closed）。
+
 ## 资产
 
 ```bash

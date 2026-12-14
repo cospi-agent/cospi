@@ -212,6 +212,66 @@ function UsageTable({ rows }: { rows: UsageGroup[] }) {
   );
 }
 
+function EnvPanel() {
+  const [rows, setRows] = React.useState<{ key: string; hint: string; updated_ts: string }[]>([]);
+  const [key, setKey] = React.useState("");
+  const [value, setValue] = React.useState("");
+  const [msg, setMsg] = React.useState("");
+  const refresh = React.useCallback(() => {
+    fetch("/v1/admin/env").then((r) => r.json()).then((b: { rows?: { key: string; hint: string; updated_ts: string }[] }) => setRows(b.rows ?? [])).catch(() => setRows([]));
+  }, []);
+  React.useEffect(() => {
+    refresh();
+  }, [refresh]);
+  const write = async (): Promise<void> => {
+    const r = await fetch("/v1/admin/env", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key, value }) });
+    setMsg(r.ok ? "已写入并生效(值只设不回显)" : `失败:${r.status} ${await r.text()}`);
+    setValue("");
+    refresh();
+  };
+  const rm = async (k: string): Promise<void> => {
+    await fetch(`/v1/admin/env?key=${encodeURIComponent(k)}`, { method: "DELETE" });
+    refresh();
+  };
+  return (
+    <Card>
+      <CardHeader className="p-4 pb-2">
+        <CardTitle className="text-sm">运行环境变量（只能设、不能读——列表只给残影）</CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-3 p-4 pt-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <input value={key} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setKey(e.target.value)} placeholder="KEY（如 GITHUB_TOKEN）" className="h-9 rounded-md border bg-background px-3 text-sm" />
+          <input value={value} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setValue(e.target.value)} type="password" placeholder="值（不回显）" className="h-9 rounded-md border bg-background px-3 text-sm" />
+          <Button size="sm" onClick={() => void write()}>写入并生效</Button>
+          {msg ? <span className="text-xs text-muted-foreground">{msg}</span> : null}
+        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>KEY</TableHead>
+              <TableHead>残影</TableHead>
+              <TableHead>更新</TableHead>
+              <TableHead className="text-right">操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r.key}>
+                <TableCell className="font-mono text-xs">{r.key}</TableCell>
+                <TableCell className="font-mono text-xs text-muted-foreground">{r.hint}</TableCell>
+                <TableCell className="text-xs text-muted-foreground">{fmtTime(r.updated_ts)}</TableCell>
+                <TableCell className="text-right">
+                  <Button variant="ghost" size="sm" onClick={() => void rm(r.key)}>删除</Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function App() {
   const [state, setState] = React.useState<PanelState | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -308,6 +368,7 @@ export function App() {
       <Tabs defaultValue="board" className="p-6">
         <TabsList>
           <TabsTrigger value="board">看板</TabsTrigger>
+          <TabsTrigger value="env">环境变量</TabsTrigger>
           <TabsTrigger value="events">事件</TabsTrigger>
           <TabsTrigger value="triggers">触发</TabsTrigger>
           <TabsTrigger value="usage">用量</TabsTrigger>
@@ -348,6 +409,9 @@ export function App() {
         </TabsContent>
         <TabsContent value="usage" className="mt-4">
           <UsageTable rows={state.usageSummary} />
+        </TabsContent>
+        <TabsContent value="env" className="mt-4">
+          <EnvPanel />
         </TabsContent>
       </Tabs>
 

@@ -374,6 +374,43 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
     sendJson(res, 200, { ok: true, target, acl });
     return true;
   }
+  if (url.pathname === "/v1/admin/env") {
+    // env KV(只能设不能读):GET 只回残影;POST/DELETE 需 admin/legacy(闸已鉴权,这里卡写权)。
+    if (req.method === "GET") {
+      sendJson(res, 200, { rows: engine.envList() });
+      return true;
+    }
+    const envP = principalOf(req);
+    if (!envP || (envP.scope !== "admin" && envP.legacy !== true)) {
+      sendJson(res, 403, { error: "admin scope required" });
+      return true;
+    }
+    if (req.method === "POST") {
+      let raw: Record<string, unknown>;
+      try {
+        raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON body" });
+        return true;
+      }
+      const key = String(raw.key ?? "");
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+        sendJson(res, 400, { error: "key 需为环境变量名形([A-Za-z_][A-Za-z0-9_]*)" });
+        return true;
+      }
+      const r = engine.envSet(key, String(raw.value ?? ""));
+      sendJson(res, 200, { ok: true, hint: r.hint });
+      return true;
+    }
+    if (req.method === "DELETE") {
+      engine.envDelete(url.searchParams.get("key") ?? "");
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    sendJson(res, 405, { error: "method not allowed" });
+    return true;
+  }
+
   if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
     const stage = url.searchParams.get("stage") ?? undefined;
     const tp = principalOf(req);
@@ -540,6 +577,8 @@ async function cmdStart(): Promise<void> {
   });
   void hooks.dispatch({ type: "gateway", action: "startup", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
   console.log(`hooks: ${hookCount} 个 hook(stateDir/hooks 文件夹承载,实时扫描热重载)`);
+  const envCount = engine.envApply();
+  if (envCount > 0) console.log(`env: ${envCount} 个库内变量已注入运行环境`);
   engine.on("launch_worker", async (p) => {
     const assignment = engine.getAssignment(String(p.assignmentId));
     if (!assignment) return;
@@ -1422,6 +1461,9 @@ switch (cmd) {
   case "usage":
     cmdUsage();
     break;
+  case "env":
+    await cmdEnv(positional, flags);
+    break;
   case "assets":
     cmdAssets(positional, flags);
     break;
@@ -1511,4 +1553,64 @@ function cmdAssets(args: string[], flags: Record<string, string>): void {
   }
   console.error("用法: cospi assets <ls [prefix]|put <key> <file>|get <key> [out]|rm <key>|sweep [--archive-days N] [--delete-days N]>");
   process.exitCode = 1;
+}
+
+async function cmdEnv(args: string[], flags: Record<string, string>): Promise<void> {
+  // 运行环境变量:只能设不能读(ls 只给残影)。HTTP 优先(单写者),daemon 不在才离线直写。
+  const sub = args[0] ?? "ls";
+  const port = gwFilePort() ?? readGwPort();
+  const token = cliToken();
+  const headers = { "content-type": "application/json", authorization: `Bearer ${token}` };
+  try {
+    if (sub === "ls") {
+      const r = await fetch(`http://127.0.0.1:${port}/v1/admin/env`, { headers });
+      const body = (await r.json()) as { rows: { key: string; hint: string; updated_ts: string }[] };
+      for (const row of body.rows ?? []) console.log(`${row.key.padEnd(28)} ${row.hint}  ${row.updated_ts}`);
+      return;
+    }
+    if (sub === "set") {
+      const key = args[1] ?? "";
+      const value = flags.value ?? args.slice(2).join(" ");
+      if (!key || !value) {
+        console.error("用法: cospi env set <KEY> <value>  (或 --value v)");
+        process.exitCode = 1;
+        return;
+      }
+      const r = await fetch(`http://127.0.0.1:${port}/v1/admin/env`, { method: "POST", headers, body: JSON.stringify({ key, value }) });
+      const body = (await r.json()) as { ok?: boolean; hint?: string; error?: string };
+      if (!r.ok) {
+        console.error(`env set 失败:${body.error ?? r.status}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`${key} = ${body.hint} (已生效)`);
+      return;
+    }
+    if (sub === "rm") {
+      const r = await fetch(`http://127.0.0.1:${port}/v1/admin/env?key=${encodeURIComponent(args[1] ?? "")}`, { method: "DELETE", headers });
+      console.log(r.ok ? `rm ${args[1]}` : `env rm 失败:${r.status}`);
+      return;
+    }
+    console.error("用法: cospi env <ls|set <KEY> <value>|rm <KEY>>(值只能设不能读)");
+    process.exitCode = 1;
+  } catch {
+    // daemon 不可达:离线直写(此时无其他写者)
+    const engine = new Engine(stateDir, { readOnly: sub === "ls" });
+    try {
+      if (sub === "ls") {
+        for (const row of engine.envList()) console.log(`${row.key.padEnd(28)} ${row.hint}  ${row.updated_ts}`);
+      } else if (sub === "set" && args[1]) {
+        const value = flags.value ?? args.slice(2).join(" ");
+        console.log(`${args[1]} = ${engine.envSet(args[1], value).hint} (已生效·offline)`);
+      } else if (sub === "rm" && args[1]) {
+        engine.envDelete(args[1]);
+        console.log(`rm ${args[1]} (offline)`);
+      } else {
+        console.error("用法: cospi env <ls|set <KEY> <value>|rm <KEY>>");
+        process.exitCode = 1;
+      }
+    } finally {
+      engine.db.close();
+    }
+  }
 }
