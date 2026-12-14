@@ -50,6 +50,6 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
       - name: deprecate old unscoped name
         continue-on-error: true
-        run: npm deprecate magpie-plugin "renamed to @cospi/magpie-plugin" --registry https://registry.npmjs.org || true
+        run: npm deprecate 'magpie-plugin@*' 'renamed to cospi scoped package' || true
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
