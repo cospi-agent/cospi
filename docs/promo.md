@@ -18,7 +18,7 @@ cospi 的一页自我介绍——文字版在 [快速上手](./quickstart)，下
 | --- | --- | --- |
 | 封面 | 省 token 的数字员工 | ![封面](/promo/promo-cover.png) |
 | 流水 | 四段流水，每一段都有账 | ![流水](/promo/promo-pipeline.png) |
-| 能力域 | 一个平台，八大能力域 | ![能力域](/promo/promo-matrix.png) |
+| 能力域 | 一个平台，十大能力域 | ![能力域](/promo/promo-matrix.png) |
 | 收束 | 三件事，让它敢托管真实工作 | ![收束](/promo/promo-takeaway.png) |
 
 图片源文件在仓库 `docs/public/promo/`（1080×1440 PNG），发布时可直接下载使用。
@@ -31,6 +31,7 @@ cospi 的一页自我介绍——文字版在 [快速上手](./quickstart)，下
 > · 五维台账（用户×渠道×用途×模型×传输）+ OTLP 出数，不依赖任何外部观测
 > · 破坏性四档审批：不可逆的动作先出 dry-run 清单，人批了才执行
 > · 插件自己写、市场装、随数据整包迁移
+> · shadcn 任务看板、S3 形资产面；OpenClaw hooks 目录原样拷入即用
 >
 > 部署只要把 README 里的 Prompt 丢给任意 agent。
 > github.com/mizuka-wu/cospi
