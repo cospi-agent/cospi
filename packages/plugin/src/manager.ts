@@ -54,24 +54,53 @@ export const DEFAULT_MARKETPLACE_URL = "https://raw.githubusercontent.com/cospi-
 /** 本地路径形 spec(不存在时报"路径不存在",而不是去市场里找):文件名/相对/绝对/家目录/Windows 路径。 */
 const PATH_SPEC_RE = /^(?:[./~]|[A-Za-z]:)|\.ts$|\\/;
 
-/** 当前商店地址:state/market.json 优先,缺失/损坏=回到内置官方市场。 */
-export function marketUrl(stateDir: string): string {
-  try {
-    const raw: unknown = JSON.parse(readFileSync(join(stateDir, "market.json"), "utf8"));
-    if (raw && typeof raw === "object" && "url" in raw && typeof raw.url === "string" && raw.url) return raw.url;
-  } catch {
-    // 缺失或损坏即回内置:这里取默认值,不做校验(校验在 setMarketUrl)
-  }
-  return DEFAULT_MARKETPLACE_URL;
+/** 市场源(多源并存):官方内置 + 自建可同挂;`state/sources.json` 持久,旧 `state/market.json` 单 URL 自动迁移为 custom 源。 */
+export interface MarketSource {
+  name: string;
+  url: string;
+  /** 内置官方源:remove=重置回内置地址,不可真正移除。 */
+  official?: boolean;
 }
 
-/** 切换商店地址:url=null 回到内置;落 state/market.json(随 state 备份/迁移)。 */
-export function setMarketUrl(stateDir: string, url: string | null): string {
-  const file = join(stateDir, "market.json");
-  if (url === null) {
-    rmSync(file, { force: true });
-    return DEFAULT_MARKETPLACE_URL;
+interface SourcesConfig {
+  default: string;
+  sources: MarketSource[];
+}
+
+const SOURCES_FILE = "sources.json";
+const SOURCE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const OFFICIAL: MarketSource = { name: "official", url: DEFAULT_MARKETPLACE_URL, official: true };
+
+function readSources(stateDir: string | undefined): SourcesConfig {
+  if (!stateDir) return { default: "official", sources: [OFFICIAL] };
+  try {
+    const raw = JSON.parse(readFileSync(join(stateDir, SOURCES_FILE), "utf8")) as SourcesConfig;
+    if (Array.isArray(raw.sources) && raw.sources.length) {
+      const sources = raw.sources.filter((s) => s && typeof s.name === "string" && typeof s.url === "string");
+      const def = sources.some((s) => s.name === raw.default) ? raw.default : "official";
+      return { default: def, sources: sources.some((s) => s.name === "official") ? sources : [OFFICIAL, ...sources] };
+    }
+  } catch {
+    /* 缺失/损坏走迁移或默认 */
   }
+  // 旧单 URL 市场(state/market.json)→ 迁移为 custom 源:换过源的安装保持既有行为
+  try {
+    const legacy = JSON.parse(readFileSync(join(stateDir, "market.json"), "utf8")) as { url?: string };
+    if (legacy.url) return { default: "custom", sources: [OFFICIAL, { name: "custom", url: legacy.url }] };
+  } catch {
+    /* 无旧配置 */
+  }
+  return { default: "official", sources: [OFFICIAL] };
+}
+
+function writeSources(stateDir: string, cfg: SourcesConfig): void {
+  mkdirSync(stateDir, { recursive: true });
+  const tmp = join(stateDir, `${SOURCES_FILE}.tmp`);
+  writeFileSync(tmp, JSON.stringify(cfg, null, 2));
+  renameSync(tmp, join(stateDir, SOURCES_FILE));
+}
+
+function validUrl(url: string): string {
   let u: URL;
   try {
     u = new URL(url);
@@ -79,10 +108,72 @@ export function setMarketUrl(stateDir: string, url: string | null): string {
     throw new Error(`商店地址不是合法 URL: ${url}`);
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`商店地址需为 http(s) URL: ${url}`);
-  mkdirSync(stateDir, { recursive: true });
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ url }, null, 2));
-  renameSync(tmp, file);
+  return url;
+}
+
+/** 全部市场源 + 当前默认源名(多源并存)。 */
+export function listSources(stateDir: string): { default: string; sources: MarketSource[] } {
+  return readSources(stateDir);
+}
+
+/** 登记/更新市场源(按名 upsert);官方源可换址但不可改名。 */
+export function addSource(stateDir: string, name: string, url: string): MarketSource {
+  if (!SOURCE_NAME_RE.test(name)) throw new Error(`源名不合法(小写字母/数字/._- 开头): ${name}`);
+  const cfg = readSources(stateDir);
+  const src: MarketSource = { name, url: validUrl(url) };
+  const i = cfg.sources.findIndex((s) => s.name === name);
+  if (i >= 0) cfg.sources[i] = { ...cfg.sources[i], url: src.url };
+  else cfg.sources.push(src);
+  writeSources(stateDir, cfg);
+  return cfg.sources[i >= 0 ? i : cfg.sources.length - 1];
+}
+
+/** 移除市场源:official=重置回内置地址;移除默认源则回落 official。 */
+export function removeSource(stateDir: string, name: string): boolean {
+  const cfg = readSources(stateDir);
+  const i = cfg.sources.findIndex((s) => s.name === name);
+  if (i < 0) return false;
+  if (name === "official") {
+    cfg.sources[i] = { ...OFFICIAL };
+  } else {
+    cfg.sources.splice(i, 1);
+    if (cfg.default === name) cfg.default = "official";
+  }
+  writeSources(stateDir, cfg);
+  return true;
+}
+
+/** 设默认源(必须在册)。 */
+export function setDefaultSource(stateDir: string, name: string): void {
+  const cfg = readSources(stateDir);
+  if (!cfg.sources.some((s) => s.name === name)) throw new Error(`未登记的市场源: ${name}(在册:${cfg.sources.map((s) => s.name).join(", ")})`);
+  cfg.default = name;
+  writeSources(stateDir, cfg);
+}
+
+/** 商店地址:source=源名或完整 URL(URL 直通=--from 即时换源);缺省=默认源。 */
+export function marketUrl(stateDir: string, source?: string): string {
+  const cfg = readSources(stateDir);
+  if (!source) return cfg.sources.find((s) => s.name === cfg.default)?.url ?? DEFAULT_MARKETPLACE_URL;
+  const named = cfg.sources.find((s) => s.name === source);
+  if (named) return named.url;
+  try {
+    return validUrl(source);
+  } catch {
+    throw new Error(`未知市场源: ${source}(在册:${cfg.sources.map((s) => s.name).join(", ")})`);
+  }
+}
+
+/** 兼容旧面:url=登记 custom 源并设默认;null=回官方内置。 */
+export function setMarketUrl(stateDir: string, url: string | null): string {
+  if (url === null) {
+    removeSource(stateDir, "custom");
+    const cfg = readSources(stateDir);
+    if (cfg.sources.some((s) => s.name === "official")) setDefaultSource(stateDir, "official");
+    return DEFAULT_MARKETPLACE_URL;
+  }
+  addSource(stateDir, "custom", url);
+  setDefaultSource(stateDir, "custom");
   return url;
 }
 
@@ -234,6 +325,57 @@ async function fetchBytes(url: string, limits?: FetchLimits): Promise<Buffer> {
   }
 }
 
+
+
+/** 商店目录:--from 可给源名或 URL;缺省=默认源。 */
+export async function listMarketplace(opts: { stateDir: string; from?: string; limits?: FetchLimits }): Promise<{ url: string; source: string; isDefault: boolean; plugins: MarketplacePlugin[] }> {
+  const cfg = readSources(opts.stateDir);
+  const named = opts.from && cfg.sources.some((s) => s.name === opts.from);
+  const url = marketUrl(opts.stateDir, opts.from);
+  const index = JSON.parse((await fetchBytes(url, opts.limits)).toString("utf8")) as MarketplaceIndex;
+  return { url, source: named ? (opts.from as string) : opts.from ? "(url)" : cfg.default, isDefault: url === DEFAULT_MARKETPLACE_URL, plugins: index.plugins ?? [] };
+}
+
+/** 全源合并目录(多源并存):每条目标 source;同名条目默认源优先;单源故障不拖垮其余。 */
+export async function listMarketplaceAll(opts: { stateDir: string; limits?: FetchLimits }): Promise<{
+  sources: { name: string; url: string; ok: boolean; error?: string }[];
+  plugins: (MarketplacePlugin & { source: string })[];
+}> {
+  const cfg = readSources(opts.stateDir);
+  const sources: { name: string; url: string; ok: boolean; error?: string }[] = [];
+  const seen = new Map<string, MarketplacePlugin & { source: string }>();
+  for (const s of cfg.sources) {
+    try {
+      const index = JSON.parse((await fetchBytes(s.url, opts.limits)).toString("utf8")) as MarketplaceIndex;
+      for (const p of index.plugins ?? []) {
+        const prev = seen.get(p.name);
+        if (!prev || s.name === cfg.default) seen.set(p.name, { ...p, source: s.name });
+      }
+      sources.push({ name: s.name, url: s.url, ok: true });
+    } catch (e) {
+      sources.push({ name: s.name, url: s.url, ok: false, error: String((e as Error)?.message ?? e).slice(0, 120) });
+    }
+  }
+  return { sources, plugins: [...seen.values()] };
+}
+
+/** 市场寻源:from=源名/URL 只查该处;否则默认源优先、其余在册源依次找,先命中先返回(多源并存,单源故障不拖垮)。 */
+async function findOnMarket(opts: { stateDir?: string; spec: string; from?: string; limits?: FetchLimits }): Promise<{ hit: MarketplacePlugin; market: string; source: string }> {
+  const cfg = readSources(opts.stateDir);
+  const order = opts.from ? [{ name: opts.from, url: marketUrl(opts.stateDir ?? "", opts.from) }] : [...cfg.sources.filter((s) => s.name === cfg.default), ...cfg.sources.filter((s) => s.name !== cfg.default)];
+  for (const s of order) {
+    let index: MarketplaceIndex;
+    try {
+      index = JSON.parse((await fetchBytes(s.url, opts.limits)).toString("utf8")) as MarketplaceIndex;
+    } catch (e) {
+      if (opts.from) throw e; // 显式指定的源拉不到=明确报错
+      continue;
+    }
+    const hit = index.plugins?.find((p) => p.name === opts.spec);
+    if (hit) return { hit, market: s.url, source: s.name };
+  }
+  throw new Error(`在册市场(${order.map((s) => s.name).join(", ")})都没有插件: ${opts.spec}`);
+}
 
 export interface InstallResult {
   entry: PluginEntry;

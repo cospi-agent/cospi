@@ -53,6 +53,13 @@ const serve = async (token) => {
     const entry = await fetch(base + "/panel");
     ok(entry.status === 200, "面板入口(闸下零数据 HTML)必须豁免,否则 token 层无从弹出");
     ok((await (await fetch(base + "/panel", { headers: { authorization: "Bearer wrong" } })).status) === 200, "面板入口坏 token 也应给 HTML");
+    // SPA 迁移后登录层在构建产物里:哈希资产若被闸住,页面永远进不去登录框(自锁)。
+    ok((await (await fetch(base + "/panel/assets/index-abc123.js")).status) === 200, "面板 JS 资产必须豁免(静态面零数据)");
+    ok((await (await fetch(base + "/panel/assets/index-abc123.css")).status) === 200, "面板样式资产必须豁免");
+    // 数据面绝不能跟着资产一起漏出去。
+    ok((await (await fetch(base + "/panel/state")).status) === 401, "/panel/state 仍须在闸内");
+    ok((await (await fetch(base + "/panel/audit?ticket=x")).status) === 401, "/panel/audit 仍须在闸内");
+    ok((await (await fetch(base + "/panel/events")).status) === 401, "/panel/events 仍须在闸内");
   }
   const chk2 = await (await fetch(base + "/v1/auth/check", { headers: { cookie } })).json();
   ok(chk2.ok === true, "check 带 cookie 应 ok");
