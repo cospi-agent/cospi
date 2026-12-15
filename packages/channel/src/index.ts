@@ -1,4 +1,4 @@
-import { schema, eq, and, sql, desc, type Db, type TicketRow } from "@cospi/core";
+import { schema, eq, and, sql, desc, type Db, type TicketRow, type ChannelCard } from "@cospi/core";
 
 /** One IM surface's outbound contract. Target ids are adapter-scoped (e.g. Feishu chat_id). */
 export interface ChannelAdapter {
@@ -12,14 +12,8 @@ export interface ChannelAdapter {
   capabilities?: ("dm" | "group" | "media")[];
 }
 
-/** 卡片载荷(issue#9 P2):渠道自行渲染;progress=执行中、final=完成、error=失败。 */
-export interface ChannelCard {
-  kind: "progress" | "final" | "error";
-  body: string;
-  progressLines?: string[];
-  toolTrace?: string[];
-  footer?: string;
-}
+/** 卡片载荷(issue#9 P2)单一真源在 core(订阅/通知面);此处保留对外名 @cospi/channel → ChannelCard。 */
+export type { ChannelCard } from "@cospi/core";
 
 /** Kernel-facing surface PluginHost needs — ChannelManager satisfies it structurally. */
 export interface ChannelBus {

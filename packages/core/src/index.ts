@@ -22,7 +22,7 @@ export type { VfsKind, CurateKind, VfsNodeRow, WorkspaceHit, PendingRow } from "
 export { EventBus, Scheduler, parseEvery, cronMatches, isEventSource } from "./events.ts";
 export type { SysEvent, EventSource, Schedule, OccurrenceState, OccurrenceJournal, OverlapPolicy, ScheduleStore, Subscriber, BusStats } from "./events.ts";
 export { Subscriptions } from "./subscription.ts";
-export type { SubHandler, SubCtx, SubEngine, SubConfig, Subscription } from "./subscription.ts";
+export type { SubHandler, SubCtx, SubEngine, SubConfig, Subscription, ChannelCard } from "./subscription.ts";
 export { loadResources, resourceId, fileVersion } from "./catalog.ts";
 export type { Resource } from "./catalog.ts";
 export { Grants, ResourceResolver, importGrantsFile } from "./grants.ts";

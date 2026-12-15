@@ -2,8 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal } from "@cospi/core";
+import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
+export type { ChannelCard } from "@cospi/core"; // 卡片载荷型(单一真源 core):渠道插件 sendCard 直接可用
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, type MarketSource, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
 
@@ -173,6 +174,8 @@ export interface PluginApi {
   channel(def: {
     name: string;
     send(target: string, text: string): Promise<void>;
+    /** 富卡片(可选):实现则 notify 发卡,未实现降级纯文本零回归;载荷型 ChannelCard 由 @cospi/plugin 再导出。 */
+    sendCard?(target: string, card: ChannelCard): Promise<void>;
     /** 无状态翻译(§33.4):入站事件 → 渠道身份;映射归中心 identity 表。返回 null=本事件无人称(系统消息)。 */
     resolveSender?(e: { target: string; user: string; text: string; raw?: unknown }): { provider: string; external_id: string } | null;
     /** target 形态翻译:dm=私聊、group=群(输出侧隔离 33.5 的输入)。 */
@@ -203,7 +206,7 @@ export type PluginProvides = () => unknown | Promise<unknown>;
  * satisfies it structurally; typing it narrowly keeps ext free of a channel dependency.
  */
 export interface PluginChannelBus {
-  register(adapter: { name: string; send(target: string, text: string): Promise<void> }): void;
+  register(adapter: { name: string; send(target: string, text: string): Promise<void>; sendCard?(target: string, card: ChannelCard): Promise<void> }): void;
   ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
 }
 

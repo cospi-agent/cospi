@@ -406,3 +406,12 @@ function eventKnown(ev: string): boolean {
   if (fam === "cospi") return DOMAIN_EVENT_TYPES.includes(act);
   return SUB_FAMILIES[fam] === true; // 兼容族精确名由渠道/桥在运行期派发
 }
+
+/** 卡片载荷(issue#9 P2;单一真源,channel/plugin 再导出):渠道自行渲染;progress=执行中、final=完成、error=失败。 */
+export interface ChannelCard {
+  kind: "progress" | "final" | "error";
+  body: string;
+  progressLines?: string[];
+  toolTrace?: string[];
+  footer?: string;
+}
