@@ -5,20 +5,21 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, EventBus, Scheduler, Subscriptions, decideNext, principalOf, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, loadResources, isEventSource, schema, sql, and, inArray, isNotNull, like, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, schema, sql, and, inArray, isNotNull, like, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor, materializeAgentDir } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, DEFAULT_MARKETPLACE_URL, installPlugin, inspectPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
-import { buildManifest, readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单)归 cli:core 不点名用户目录
+import { ExecRegistry, PluginHttpRegistry, PluginHost, installPlugin, inspectPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
+import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, scaffoldRepo } from "./scaffold.ts";
+import { adminRouter } from "./routes.ts";
+import { skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 
-const stateDir = resolve(process.env.COSPI_HOME ?? ".cospi");
+const stateDir = resolveStateDir(); // P0-1:COSPI_HOME → 含 cospi.json 的最近祖先(create 建的仓库根)→ 兼容 .cospi
 const gwPath = join(stateDir, "gw.json");
 const pidPath = join(stateDir, "daemon.pid");
 
@@ -32,29 +33,14 @@ function gwFilePort(): number | null {
   return existsSync(gwPath) ? readGwPort() : null;
 }
 
-/** 技能清单段(内核 v8):stateDir/skills 的 name+description 起步即见,按需 read 全文;与 pi <available_skills> 互为保险。 */
-function skillsInventory(): string {
-  const lines: string[] = [];
-  try {
-    // 单一资源装载器(core catalog):skills/workflows/mcp 同一次扫描,消费方不再各自 readdir。
-    // 注入面收窄(低危#10):控制字符剥离+引号剥除+长度封顶——第三方 SKILL.md 不再是「文件→prompt」免审通道。
-    for (const r of loadResources(stateDir).skills) {
-      const [nameRaw, descRaw] = [r.title ?? r.id, r.description ?? ""].map((s) => s.replace(/\p{C}/gu, "").trim().replace(/^["']|["']$/g, ""));
-      lines.push(`- ${nameRaw.slice(0, 80)}${descRaw ? `: ${descRaw.slice(0, 200)}` : ""}（读 ${r.path}）`);
-    }
-  } catch { /* 无技能目录 */ }
-  if (!lines.length) return "";
-  return `\n\n【可用技能(任务匹配先 read 其 SKILL.md 全文再动手;工具调用用绝对路径)】\n${lines.join("\n")}`;
-}
-
-function workerPrompt(brief: string, ticketId: string, kind?: string | null, dryrun?: string | null, plan?: string | null): string {
+function workerPrompt(brief: string, ticketId: string, kind: string | null | undefined, dryrun: string | null | undefined, plan: string | null | undefined, skills: string): string {
   let base = `You are a cospi worker for ticket ${ticketId}.
 
 Task:
 ${brief}
 
 Complete the task autonomously in the current directory. When done, reply with a final report: what was done, which files changed, how you verified it.`;
-  base += skillsInventory();
+  base += skills; // P0-4:技能清单按票过滤(skills.ts,与共享技能目录同一收口)
   if (dryrun === "plan") {
     // M18 不可逆档 dry-run(§46):报告即清单——先清单后人批,批了才准动。
     base += `
@@ -84,456 +70,6 @@ ${plan}`;
    人选默认或超时按默认继续并在报告标 assumed=true。`;
 }
 
-const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8MiB(issue#9 P3):与 modelgw 同限
-
-function readReqBody(req: IncomingMessage): Promise<Buffer> {
-  const { promise, resolve: done, reject } = Promise.withResolvers<Buffer>();
-  const chunks: Buffer[] = [];
-  let size = 0;
-  req.on("data", (c: Buffer) => {
-    size += c.length;
-    if (size > MAX_BODY_BYTES) {
-      req.destroy();
-      reject(new Error("body too large"));
-      return;
-    }
-    chunks.push(c);
-  });
-  req.on("end", () => done(Buffer.concat(chunks)));
-  req.on("error", reject);
-  return promise;
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify(body));
-}
-
-async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
-  /** 具名票 → 已验证 user;legacy/无票 → undefined(沿用自报,存量零变化) */
-  const verifiedUser = (req: IncomingMessage): string | undefined => {
-    const p = principalOf(req);
-    return p && !p.legacy ? p.user : undefined;
-  };
-  if (req.method === "POST" && url.pathname === "/v1/chat") {
-    if (!router) {
-      sendJson(res, 503, { error: "router alias not configured in gw.json" });
-      return true;
-    }
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const message = typeof raw.message === "string" ? raw.message : "";
-    if (!message) {
-      sendJson(res, 400, { error: "message required" });
-      return true;
-    }
-    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
-    let user = verifiedUser(req) ?? str(raw.user) ?? "local";
-    let person: string | undefined;
-    const ident = raw.identity as { provider?: unknown; external_id?: unknown } | undefined;
-    if (typeof ident?.provider === "string" && typeof ident?.external_id === "string") {
-      // §33.4 翻译归插件、映射归中心:未知身份先落账(降权),命中映射才换 person。
-      engine.identityNote(ident.provider, ident.external_id, "chat");
-      const pid = engine.resolvePerson(ident.provider, ident.external_id);
-      if (pid) {
-        person = pid;
-        if (!verifiedUser(req)) user = pid; // 票面/OAuth 已验证身份优先;IM 自报 user 由 person 顶替
-      }
-    }
-    try {
-      const r = await router.chat(
-        { session: str(raw.session) ?? "default", user, channel: str(raw.channel) ?? "chat", person },
-        message,
-      );
-      sendJson(res, 200, r);
-    } catch (e) {
-      sendJson(res, 502, { error: e instanceof Error ? e.message : String(e) });
-    }
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/admin/submit") {
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const text = typeof raw.text === "string" ? raw.text : "";
-    if (!text) {
-      sendJson(res, 400, { error: "text required" });
-      return true;
-    }
-    const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-    let person: string | undefined;
-    const ident = raw.identity as { provider?: unknown; external_id?: unknown } | undefined;
-    if (typeof ident?.provider === "string" && typeof ident?.external_id === "string") {
-      engine.identityNote(ident.provider, ident.external_id, "submit");
-      person = engine.resolvePerson(ident.provider, ident.external_id) ?? undefined;
-    }
-    const r = engine.submit({
-      text, user: verifiedUser(req) ?? str(raw.user), channel: str(raw.channel), alias: str(raw.alias),
-      envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),
-      execHint: raw.execHint === "external" || raw.execHint === "human" ? raw.execHint : undefined,
-      caps: Array.isArray(raw.caps) ? raw.caps.map(String) : undefined,
-      kind: raw.kind === "triage" ? "triage" : undefined,
-      maxCalls: typeof raw.maxCalls === "number" && raw.maxCalls > 0 ? raw.maxCalls : undefined,
-      maxTokens: typeof raw.maxTokens === "number" && raw.maxTokens > 0 ? raw.maxTokens : undefined,
-      person,
-      public: raw.public === true,
-      destructive: raw.destructive === "artifact" || raw.destructive === "reversible" || raw.destructive === "irreversible" ? raw.destructive : undefined,
-      reviewOf: str(raw.reviewOf),
-    });
-    sendJson(res, 201, { ok: true, ...r });
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/admin/identity") {
-    // 身份管理=admin/legacy 专属(chat/降权票连认领码都发不了)。
-    const p = principalOf(req);
-    if (!(p && (p.scope === "admin" || p.legacy))) {
-      sendJson(res, 403, { error: "identity admin requires admin scope" });
-      return true;
-    }
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const str = (v: unknown): string => (typeof v === "string" ? v : "");
-    const op = str(raw.op);
-    if (op === "list") {
-      sendJson(res, 200, { ok: true, persons: engine.persons(), identities: engine.identities(), pending: engine.pendingIdentities() });
-      return true;
-    }
-    if (op === "issue") {
-      if (!str(raw.provider) || !str(raw.external_id)) {
-        sendJson(res, 400, { error: "provider/external_id required" });
-        return true;
-      }
-      sendJson(res, 200, { ok: true, ...engine.claimIssue(str(raw.provider), str(raw.external_id)) });
-      return true;
-    }
-    if (op === "bind") {
-      const r = engine.claimBind(str(raw.code), str(raw.person));
-      sendJson(res, r.ok ? 200 : 400, r);
-      return true;
-    }
-    if (op === "revoke") {
-      const r = engine.revokeIdentity(str(raw.provider), str(raw.external_id));
-      sendJson(res, r.ok ? 200 : 400, r);
-      return true;
-    }
-    sendJson(res, 400, { error: `unknown op: ${op || "(empty)"}` });
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/trigger") {
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const text = typeof raw.text === "string" ? raw.text : "";
-    const kind = typeof raw.kind === "string" ? raw.kind : "";
-    if (!text || !kind) {
-      sendJson(res, 400, { error: "kind and text required" });
-      return true;
-    }
-    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
-    const source = str(raw.source) ?? "manual";
-    if (!isEventSource(source)) {
-      sendJson(res, 400, { error: `unknown source "${source}"(事件源:manual|webhook|cron|domain|watchdog|channel)` });
-      return true;
-    }
-    const r = engine.addTrigger({ source, kind, text, key: str(raw.key) });
-    sendJson(res, 201, { ok: true, ...r });
-    return true;
-  }
-  if (req.method === "GET" && url.pathname === "/v1/exec/poll") {
-    const caps = (url.searchParams.get("caps") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-    sendJson(res, 200, { tasks: engine.execPoll(caps, Number(url.searchParams.get("limit") ?? "5"), url.searchParams.get("executor") ?? undefined) });
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/exec/claim") {
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
-    const caps = Array.isArray(raw.caps) ? raw.caps.map(String) : [];
-    const r = engine.execClaim(
-      str(raw.executor) ?? verifiedUser(req) ?? "anon",
-      String(raw.ticket_id ?? ""), caps,
-      typeof raw.ttl_ms === "number" && raw.ttl_ms > 0 ? raw.ttl_ms : undefined,
-    );
-    sendJson(res, r.ok ? 200 : 409, r);
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/exec/heartbeat") {
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const r = engine.execHeartbeat(String(raw.lease_id ?? ""));
-    sendJson(res, r.ok ? 200 : 410, r);
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/exec/report") {
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const usage = (typeof raw.usage === "object" && raw.usage !== null ? raw.usage : undefined) as
-      { tokens_in?: number; tokens_out?: number; cost?: number } | undefined;
-    const r = engine.execReport(String(raw.lease_id ?? ""), raw.ok !== false, {
-      result: typeof raw.result === "string" ? raw.result : undefined,
-      error: typeof raw.error === "string" ? raw.error : undefined,
-      usage,
-    });
-    sendJson(res, r.ok ? 200 : 409, r.ok ? r : { ...r, error: "late report rejected (see exec.late_report event)" });
-    return true;
-  }
-  if (req.method === "GET" && url.pathname === "/v1/usage") {
-    // chat scope 只见本人;admin/legacy 可看全量或指定 user(MCP usage_query 走这条)。
-    const p = principalOf(req);
-    let user = verifiedUser(req);
-    if (p && (p.scope === "admin" || p.legacy)) {
-      const q = url.searchParams.get("user");
-      if (q) user = q;
-    }
-    sendJson(res, 200, { rows: engine.usageSummary(user ?? undefined) });
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/triage/ask") {
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const options = Array.isArray(raw.options) ? raw.options.map(String) : [];
-    const r = engine.askHuman(String(raw.ticket_id ?? ""), {
-      question: typeof raw.question === "string" ? raw.question : "",
-      options,
-      defaultOption: typeof raw.default_option === "string" ? raw.default_option : undefined,
-      deadlineHours: typeof raw.deadline_hours === "number" ? raw.deadline_hours : undefined,
-    });
-    sendJson(res, r.ok ? 200 : 400, r);
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/triage/reply") {
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const r = engine.replyHuman(String(raw.ticket_id ?? ""), String(raw.choice ?? ""));
-    sendJson(res, r.ok ? 200 : 400, r);
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/admin/wiki-acl") {
-    // CLI wiki --acl 的单写者入口(issue#9 P1):CLI 不再直写 SQLite。
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
-      return true;
-    }
-    const target = String(raw.target ?? "");
-    const slash = target.indexOf("/");
-    const aclRaw = raw.acl;
-    const acl = aclRaw === "public" ? ("public" as const) : Array.isArray(aclRaw) ? aclRaw.map(String).filter(Boolean) : [];
-    if (slash <= 0 || (acl !== "public" && !acl.length)) {
-      sendJson(res, 400, { error: "target 需为 <repo>/<path.md>,acl 需为 public 或非空名单" });
-      return true;
-    }
-    engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
-    sendJson(res, 200, { ok: true, target, acl });
-    return true;
-  }
-  if (url.pathname === "/v1/admin/env") {
-    // env KV(只能设不能读):GET 只回残影;POST/DELETE 需 admin/legacy(闸已鉴权,这里卡写权)。
-    if (req.method === "GET") {
-      sendJson(res, 200, { rows: engine.envList() });
-      return true;
-    }
-    const envP = principalOf(req);
-    if (!envP || (envP.scope !== "admin" && envP.legacy !== true)) {
-      sendJson(res, 403, { error: "admin scope required" });
-      return true;
-    }
-    if (req.method === "POST") {
-      let raw: Record<string, unknown>;
-      try {
-        raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-      } catch {
-        sendJson(res, 400, { error: "invalid JSON body" });
-        return true;
-      }
-      const key = String(raw.key ?? "");
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-        sendJson(res, 400, { error: "key 需为环境变量名形([A-Za-z_][A-Za-z0-9_]*)" });
-        return true;
-      }
-      const r = engine.envSet(key, String(raw.value ?? ""));
-      sendJson(res, 200, { ok: true, hint: r.hint });
-      return true;
-    }
-    if (req.method === "DELETE") {
-      engine.envDelete(url.searchParams.get("key") ?? "");
-      sendJson(res, 200, { ok: true });
-      return true;
-    }
-    sendJson(res, 405, { error: "method not allowed" });
-    return true;
-  }
-
-  if (url.pathname === "/v1/admin/plugin") {
-    // 插件市场/安装管理:GET=商店目录+已装清单;POST 写操作需 admin/legacy(闸已鉴权,这里卡写权)。
-    const sd = engine.stateDir;
-    if (req.method === "GET") {
-      try {
-        const m = await listMarketplace({ stateDir: sd });
-        sendJson(res, 200, { market_url: m.url, market_is_default: m.isDefault, market: m.plugins, installed: listPlugins(sd) });
-      } catch (e) {
-        const u = marketUrl(sd);
-        sendJson(res, 200, { market_url: u, market_is_default: u === DEFAULT_MARKETPLACE_URL, market: [], market_error: String(e instanceof Error ? e.message : e), installed: listPlugins(sd) });
-      }
-      return true;
-    }
-    if (req.method === "POST") {
-      const p = principalOf(req);
-      if (!p || (p.scope !== "admin" && p.legacy !== true)) {
-        sendJson(res, 403, { error: "admin scope required" });
-        return true;
-      }
-      let raw: Record<string, unknown>;
-      try {
-        raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-      } catch {
-        sendJson(res, 400, { error: "invalid JSON body" });
-        return true;
-      }
-      const op = String(raw.op ?? "");
-      const name = String(raw.name ?? "");
-      try {
-        if (op === "install") {
-          if (!name) {
-            sendJson(res, 400, { error: "name required" });
-            return true;
-          }
-          const rs = await installPlugin({ stateDir: sd, spec: name });
-          sendJson(res, 200, { ok: true, installed: rs.map((r) => r.entry), warnings: rs.flatMap((r) => r.warnings) });
-          return true;
-        }
-        if (op === "enable" || op === "disable") {
-          if (!setEnabled(sd, name, op === "enable")) {
-            sendJson(res, 404, { error: `没有插件: ${name}` });
-            return true;
-          }
-          sendJson(res, 200, { ok: true });
-          return true;
-        }
-        if (op === "remove") {
-          const r = removePlugin(sd, name);
-          if (!r.removed) {
-            sendJson(res, 404, { error: `没有插件: ${name}` });
-            return true;
-          }
-          sendJson(res, 200, { ok: true, fileRemoved: r.fileRemoved });
-          return true;
-        }
-        if (op === "market") {
-          // url=null 或 "default" → 回到内置官方市场
-          const u = raw.url === null || raw.url === "default" ? null : String(raw.url ?? "");
-          sendJson(res, 200, { ok: true, market_url: setMarketUrl(sd, u) });
-          return true;
-        }
-        sendJson(res, 400, { error: `unknown op: ${op}` });
-      } catch (e) {
-        sendJson(res, 400, { error: String(e instanceof Error ? e.message : e) });
-      }
-      return true;
-    }
-    sendJson(res, 405, { error: "method not allowed" });
-    return true;
-  }
-
-  if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
-    const stage = url.searchParams.get("stage") ?? undefined;
-    const tp = principalOf(req);
-    const own = tp && tp.scope !== "admin" && tp.legacy !== true;
-    const rows = engine.listTickets(stage);
-    sendJson(res, 200, { tickets: own ? rows.filter((t) => t.user === tp!.user || t.person === tp!.user) : rows });
-    return true;
-  }
-  if (req.method === "GET" && url.pathname === "/v1/admin/ticket") {
-    const tp = principalOf(req);
-    const show = engine.ticketShow(url.searchParams.get("id") ?? "");
-    if (tp && tp.scope !== "admin" && tp.legacy !== true && show.ticket && show.ticket.user !== tp.user && show.ticket.person !== tp.user) {
-      sendJson(res, 404, { error: "no such ticket (for this principal)" });
-      return true;
-    }
-    sendJson(res, 200, show);
-    return true;
-  }
-  if (req.method === "GET" && url.pathname === "/v1/wiki/search") {
-    const q = url.searchParams.get("q") ?? "";
-    if (!q) {
-      sendJson(res, 400, { error: "q required" });
-      return true;
-    }
-    const wp = principalOf(req);
-    const wall = !!wp && (wp.scope === "admin" || wp.legacy === true);
-    const repo = url.searchParams.get("repo") ?? undefined;
-    const src = url.searchParams.get("source") ?? undefined;
-    sendJson(res, 200, { query: q, hits: engine.wiki.search(q, { repo, limit: Number(url.searchParams.get("limit") ?? "20"), person: wp?.user, all: wall, source: src }) });
-    return true;
-  }
-  if (req.method === "GET" && url.pathname === "/v1/wiki/tree") {
-    const wp = principalOf(req);
-    sendJson(res, 200, { repos: engine.wiki.tree({ person: wp?.user, all: !!wp && (wp.scope === "admin" || wp.legacy === true) }) });
-    return true;
-  }
-  if (req.method === "GET" && url.pathname === "/v1/wiki/page") {
-    const repo = url.searchParams.get("repo") ?? "";
-    const path = url.searchParams.get("path") ?? "";
-    const wp = principalOf(req);
-    if (!engine.wiki.viewable(repo, path, wp?.user, !!wp && (wp.scope === "admin" || wp.legacy === true))) {
-      sendJson(res, 403, { error: "acl: page not viewable by this principal" });
-      return true;
-    }
-    const p = engine.wiki.page(repo, path);
-    if (!p) {
-      sendJson(res, 404, { error: "page not found" });
-      return true;
-    }
-    sendJson(res, 200, p);
-    return true;
-  }
-  return false;
-}
 
 function fmtMs(ms: number | null): string {
   return ms === null ? "-" : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
@@ -586,12 +122,14 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     console.error(`cospi daemon 已在运行(pid ${alivePid}),拒绝重复启动`);
     process.exit(1);
   }
-  // 本地/内部凭据(§49,issue#9 P0):每启生成 daemon.secret(0600)——注入全部内部调用方(worker models.json / Router / MCP / CLI),闸必开后内部调用不再 401。
+  // 本地/内部凭据(§49,issue#9 P0):每启生成 daemon.secret(0600)——只归 CLI/面板/admin,绝不下发执行体(P0-5)。
   const secretPath = join(stateDir, "daemon.secret");
   const localSecret = randomBytes(32).toString("hex");
   writeFileSync(secretPath, localSecret, { mode: 0o600 });
   chmodSync(secretPath, 0o600);
-  const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases), localSecret);
+  // P0-5:执行体凭据另铸 worker 票面(scope 只到任务面:模型调用+poll/claim/heartbeat/report)——models.json/worker env 拿的是它。
+  const workerToken = engine.mintWorkerToken("worker");
+  const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases), workerToken);
   const sandbox = process.env.COSPI_SANDBOX
     ? {
         venvPy: process.env.COSPI_QS_PY ?? join(homedir(), ".local/share/cospi/qs-venv/bin/python"),
@@ -604,14 +142,20 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     sandbox,
     aliases: Object.keys(config.aliases),
     memFloorMb: Number(process.env.COSPI_MEM_FLOOR_MB ?? "2048"),
-    internalToken: localSecret,
+    internalToken: workerToken,
+    gwPort: config.port,
   });
   // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
   const execs = new ExecRegistry();
   // 插件自有 HTTP 路由(/v1/plugin/<plugin>/…):webapp 渠道等 webhook 型接入的入站面
   const pluginHttp = new PluginHttpRegistry();
-  // M9 具名票面:token→已验证身份+scope+预算(文件改动即时生效,不用重启)
-  const principals = () => loadPrincipals(stateDir);
+  // M9 具名票面:token→已验证身份+scope+预算(文件改动即时生效,不用重启)。P0-5:worker 工作票面并入(scope 只到任务面)。
+  const principals = (): Record<string, PrincipalDef> => ({
+    ...loadPrincipals(stateDir),
+    ...Object.fromEntries(engine.workerTokens().map((t): [string, PrincipalDef] => [t.token, { user: t.user, scope: "worker" }])),
+  });
+  // P0-4:技能注入/共享技能目录按票过滤(grants);默认策略 gw.json grants.defaultPolicy(缺省 deny)。
+  const grants = new Grants(engine.db, { defaultPolicy: config.grants?.defaultPolicy ?? "deny" });
   const panelRouter = mountPanel(engine, { budgets: () => panelBudgets(engine, principals) });
   const router = config.aliases.router
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs, apiKey: localSecret })
@@ -691,16 +235,20 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     const ticket = engine.getTicket(assignment.ticket_id);
     if (!ticket) return;
     if (ticket.exec_hint === "external" || ticket.exec_hint === "human") return; // 防御:外部/人执行体绝不起本地 worker
+    // P0-4:prompt 技能清单与内核技能视图同一收口(grants 按票过滤);P0-5:计划段(dry-run plan/awaiting)工具面物理只读。
+    const person = ticket.person ?? null;
     await supervisor.launch({
       assignmentId: assignment.id,
       ticketId: ticket.id,
       user: ticket.user,
       channel: ticket.channel,
       alias: ticket.model_alias,
-      prompt: workerPrompt(ticket.brief, ticket.id, ticket.kind, ticket.dryrun, ticket.report),
+      prompt: workerPrompt(ticket.brief, ticket.id, ticket.kind, ticket.dryrun, ticket.report, skillsInventory(stateDir, person, grants)),
       timeoutMs,
       envTier: ticket.env_tier === "l1" ? "l1" : "l0",
       repo: ticket.repo ?? undefined,
+      skills: skillView(stateDir, person, grants),
+      planPhase: ticket.dryrun === "plan" || ticket.dryrun === "awaiting",
     });
   });
 
@@ -767,7 +315,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   });
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));
-  console.log(`cospi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
+  console.log(`cospi daemon on 127.0.0.1:${config.port} · root ${stateDir} · recovered ${recovered}`);
   console.log(`auth: 本地密钥 daemon.secret 生效(0600;CLI 自动携带,面板登录填该文件内容)${process.env.COSPI_TOKEN ? " · COSPI_TOKEN 共享票并行" : ""}`);
   {
     const defs = principals();
@@ -1601,7 +1149,7 @@ function cmdDoctor(): void {
   try {
     const alive = daemonAlive();
     const row = (label: string, v: string) => console.log(`  ${label.padEnd(13)} ${v}`);
-    console.log(`cospi doctor — state: ${stateDir}`);
+    console.log(`cospi doctor — root: ${stateDir}`);
     row("schema", "只读可查 ✓(迁移归 daemon 启动,doctor 不动库)");
     row("daemon", alive ? `running (pid ${alive}, port ${readGwPort()})` : "stopped");
     let gwNote = "";
@@ -1983,7 +1531,8 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
 
 /** cospi create:唯一的仓库创建入口——问包管理器 → 生成工程(依赖 @cospi/core,scripts 走 @cospi/cli)→ 资产标准树 + runtime 三区 + git。 */
 async function cmdCreate(flags: Record<string, string>, positional: string[]): Promise<void> {
-  const target = resolve(positional[0] ?? stateDir);
+  // P0-1:create 建在哪,根就在哪——无位置参数=就地建(cwd 即仓库根,不再错位建进 .cospi);COSPI_HOME 仍是绝对覆写。
+  const target = resolve(positional[0] ?? process.env.COSPI_HOME ?? ".");
   if (readManifest(target)) {
     console.error(`cospi create: ${target} 已初始化(${MANIFEST_NAME} 在),拒绝重复创建`);
     process.exit(1);
@@ -1995,8 +1544,14 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   const pm = isPm(flags.pm) ? flags.pm : ((await askPm()) ?? detectPm());
   const install = flags.install !== undefined ? true : flags["no-install"] !== undefined ? false : process.stdin.isTTY === true;
   const { next } = scaffoldRepo(target, { pm, install, coreVersion, cliVersion });
+  // P0-4 默认放行基线:`*`→`*` use 一行 grant,新仓库开箱可用;撤销即按 grants 收紧(面板/审计重新见未分配)。
+  const seedDb = openDb(join(target, "cospi.db"));
+  new Grants(seedDb).grant("*", "*", "use", "create 默认放行基线(撤销即按 grants 收紧)");
+  seedDb.$client.close();
   console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@^${coreVersion})`);
+  console.log(`  运行根:${target}(cospi start/doctor 从含 cospi.json 的树解析,子目录内亦同根)`);
   console.log(`  标准树:${MANIFEST_NAME} + 顶层[${TOP_LEVEL_WHITELIST.join(", ")}] + runtime 三区(不进 git)`);
   for (const n of next) console.log(`  · ${n}`);
   if (positional[0]) console.log(`  进仓库:cd ${positional[0]} && ${pm} install && cospi start`);
+  else console.log(`  启动:${pm} install 后 cospi start(当前目录即仓库根)`);
 }

@@ -1,0 +1,530 @@
+// daemon HTTP 面(adminRouter):从 main.ts 拆出(单一收口,可测)。
+// P0-3 归因出身铁律:identity/user 只来自 ①已验证票面(principalOf)或 ②受信渠道面(legacy 共享票上的
+// resolveSender / 门面 person 声明)——自报字段仅 legacy 共享票照旧(存量零变化),其余一概不采信。
+// 查看视角 ?person=(MCP 门面 COSPI_MCP_PERSON 每请求带):即使 admin/legacy 也照此收窄(读泄漏收口)。
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { isEventSource, principalOf, type Engine, type TicketRow } from "@cospi/core";
+import type { Router } from "@cospi/router";
+import {
+  DEFAULT_MARKETPLACE_URL, installPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl,
+} from "@cospi/plugin";
+
+const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8MiB(issue#9 P3):与 modelgw 同限
+
+function readReqBody(req: IncomingMessage): Promise<Buffer> {
+  const { promise, resolve: done, reject } = Promise.withResolvers<Buffer>();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  req.on("data", (c: Buffer) => {
+    size += c.length;
+    if (size > MAX_BODY_BYTES) {
+      req.destroy();
+      reject(new Error("body too large"));
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on("end", () => done(Buffer.concat(chunks)));
+  req.on("error", reject);
+  return promise;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+/** 已验证具名票 → 票面 user(自报作废);legacy 共享票 / 无票 → undefined(自报是否采信见 selfReportTrusted)。 */
+function verifiedUser(req: IncomingMessage): string | undefined {
+  const p = principalOf(req);
+  return p && !p.legacy ? p.user : undefined;
+}
+
+/** 受信内部面:仅 legacy 共享票(daemon.secret/COSPI_TOKEN=CLI/渠道 adapter/MCP 门面)。 */
+function selfReportTrusted(req: IncomingMessage): boolean {
+  return principalOf(req)?.legacy === true;
+}
+
+/** 票面 person 声明:受信面照收(resolveSender/门面声明);具名票只认本人,不能替别人声明。 */
+function claimedPerson(req: IncomingMessage, raw: Record<string, unknown>): string | undefined {
+  const v = typeof raw.person === "string" && raw.person ? raw.person : undefined;
+  if (v === undefined) return undefined;
+  if (selfReportTrusted(req)) return v;
+  const u = verifiedUser(req);
+  return u !== undefined && v === u ? u : undefined;
+}
+
+/** 查看视角(?person=):admin/legacy 也照此收窄;具名非 admin 票不能借 person 看别人——夹回本人票面。 */
+function viewerPerson(req: IncomingMessage, url: URL): string | undefined {
+  const q = url.searchParams.get("person");
+  if (!q) return undefined;
+  const p = principalOf(req);
+  if (p && !p.legacy && p.scope !== "admin") return p.user;
+  return q;
+}
+
+export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+  if (req.method === "POST" && url.pathname === "/v1/chat") {
+    if (!router) {
+      sendJson(res, 503, { error: "router alias not configured in gw.json" });
+      return true;
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const message = typeof raw.message === "string" ? raw.message : "";
+    if (!message) {
+      sendJson(res, 400, { error: "message required" });
+      return true;
+    }
+    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+    // P0-3:已验证票面 user 强制(自报作废);legacy 受信渠道面自报照旧;无票不采信自报。
+    let user = verifiedUser(req) ?? (selfReportTrusted(req) ? str(raw.user) : undefined) ?? "local";
+    let person = claimedPerson(req, raw);
+    const ident = raw.identity as { provider?: unknown; external_id?: unknown } | undefined;
+    if (selfReportTrusted(req) && typeof ident?.provider === "string" && typeof ident?.external_id === "string") {
+      // §33.4 翻译归插件、映射归中心(受信渠道 resolveSender 入站):未知身份先落账(降权),命中映射才换 person。
+      engine.identityNote(ident.provider, ident.external_id, "chat");
+      const pid = engine.resolvePerson(ident.provider, ident.external_id);
+      if (pid) {
+        person = pid;
+        user = pid; // 受信渠道面:IM 自报 user 由 person 顶替
+      }
+    }
+    try {
+      const r = await router.chat(
+        { session: str(raw.session) ?? "default", user, channel: str(raw.channel) ?? "chat", person },
+        message,
+      );
+      sendJson(res, 200, r);
+    } catch (e) {
+      sendJson(res, 502, { error: e instanceof Error ? e.message : String(e) });
+    }
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/admin/submit") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const text = typeof raw.text === "string" ? raw.text : "";
+    if (!text) {
+      sendJson(res, 400, { error: "text required" });
+      return true;
+    }
+    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+    // P0-3 person 出身 = resolvePerson(identity) ?? body person,同样只走受信面/本人。
+    let person = claimedPerson(req, raw);
+    const ident = raw.identity as { provider?: unknown; external_id?: unknown } | undefined;
+    if (selfReportTrusted(req) && typeof ident?.provider === "string" && typeof ident?.external_id === "string") {
+      engine.identityNote(ident.provider, ident.external_id, "submit");
+      person = engine.resolvePerson(ident.provider, ident.external_id) ?? person;
+    }
+    const r = engine.submit({
+      text, user: verifiedUser(req) ?? (selfReportTrusted(req) ? str(raw.user) : undefined), channel: str(raw.channel), alias: str(raw.alias),
+      envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),
+      execHint: raw.execHint === "external" || raw.execHint === "human" ? raw.execHint : undefined,
+      caps: Array.isArray(raw.caps) ? raw.caps.map(String) : undefined,
+      kind: raw.kind === "triage" ? "triage" : undefined,
+      maxCalls: typeof raw.maxCalls === "number" && raw.maxCalls > 0 ? raw.maxCalls : undefined,
+      maxTokens: typeof raw.maxTokens === "number" && raw.maxTokens > 0 ? raw.maxTokens : undefined,
+      person,
+      public: raw.public === true,
+      destructive: raw.destructive === "artifact" || raw.destructive === "reversible" || raw.destructive === "irreversible" ? raw.destructive : undefined,
+      reviewOf: str(raw.reviewOf),
+    });
+    sendJson(res, 201, { ok: true, ...r });
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/admin/identity") {
+    // 身份管理=admin/legacy 专属(chat/降权票连认领码都发不了)。
+    const p = principalOf(req);
+    if (!(p && (p.scope === "admin" || p.legacy))) {
+      sendJson(res, 403, { error: "identity admin requires admin scope" });
+      return true;
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const str = (v: unknown): string => (typeof v === "string" ? v : "");
+    const op = str(raw.op);
+    if (op === "list") {
+      sendJson(res, 200, { ok: true, persons: engine.persons(), identities: engine.identities(), pending: engine.pendingIdentities() });
+      return true;
+    }
+    if (op === "issue") {
+      if (!str(raw.provider) || !str(raw.external_id)) {
+        sendJson(res, 400, { error: "provider/external_id required" });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, ...engine.claimIssue(str(raw.provider), str(raw.external_id)) });
+      return true;
+    }
+    if (op === "bind") {
+      // P0-3 所有权:具名票只许绑本人(person 与票面不符 → 403 + identity.bind_forbidden 留痕);admin/legacy 例外。
+      const r = engine.claimBind(str(raw.code), str(raw.person), {
+        caller: p && !p.legacy ? p.user : undefined,
+        admin: !!p && (p.legacy || p.scope === "admin"),
+      });
+      sendJson(res, r.ok ? 200 : r.forbidden ? 403 : 400, r);
+      return true;
+    }
+    if (op === "revoke") {
+      const r = engine.revokeIdentity(str(raw.provider), str(raw.external_id));
+      sendJson(res, r.ok ? 200 : 400, r);
+      return true;
+    }
+    sendJson(res, 400, { error: `unknown op: ${op || "(empty)"}` });
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/trigger") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const text = typeof raw.text === "string" ? raw.text : "";
+    const kind = typeof raw.kind === "string" ? raw.kind : "";
+    if (!text || !kind) {
+      sendJson(res, 400, { error: "kind and text required" });
+      return true;
+    }
+    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+    const source = str(raw.source) ?? "manual";
+    if (!isEventSource(source)) {
+      sendJson(res, 400, { error: `unknown source "${source}"(事件源:manual|webhook|cron|domain|watchdog|channel)` });
+      return true;
+    }
+    const r = engine.addTrigger({ source, kind, text, key: str(raw.key) });
+    sendJson(res, 201, { ok: true, ...r });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/exec/poll") {
+    const caps = (url.searchParams.get("caps") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    // P0-3:executor 出身同 claim(已验证票面优先;legacy 自报)。
+    const executor = verifiedUser(req) ?? (selfReportTrusted(req) ? url.searchParams.get("executor") ?? undefined : undefined);
+    sendJson(res, 200, { tasks: engine.execPoll(caps, Number(url.searchParams.get("limit") ?? "5"), executor) });
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/exec/claim") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+    const caps = Array.isArray(raw.caps) ? raw.caps.map(String) : [];
+    // P0-3 执行体名:已验证票面优先(自报作废);body 名仅 legacy 共享票照旧,且留痕 self_reported。
+    const verified = verifiedUser(req);
+    const selfReportedExec = str(raw.executor);
+    const executor = verified ?? (selfReportTrusted(req) ? selfReportedExec : undefined) ?? "anon";
+    const r = engine.execClaim(
+      executor,
+      String(raw.ticket_id ?? ""), caps,
+      typeof raw.ttl_ms === "number" && raw.ttl_ms > 0 ? raw.ttl_ms : undefined,
+      { selfReported: verified === undefined && selfReportedExec !== undefined },
+    );
+    if (r.ok) {
+      // P0-5:claim 随租约发 worker 票面(scope 只到任务面)——执行体此后不再持宽票(daemon.secret 只归 CLI/面板/admin)。
+      sendJson(res, 200, { ...r, token: engine.mintWorkerToken(executor, r.leaseId) });
+    } else {
+      sendJson(res, 409, r);
+    }
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/exec/heartbeat") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    // P0-3 所有权:租约只许其 executor(已验证)心跳。
+    const r = engine.execHeartbeat(String(raw.lease_id ?? ""), undefined, { caller: verifiedUser(req) });
+    if (!r.ok && "forbidden" in r && r.forbidden) {
+      sendJson(res, 403, { ok: false, error: "lease ownership mismatch (see exec.lease_forbidden event)" });
+      return true;
+    }
+    sendJson(res, r.ok ? 200 : 410, r);
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/exec/report") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const usage = (typeof raw.usage === "object" && raw.usage !== null ? raw.usage : undefined) as
+      { tokens_in?: number; tokens_out?: number; cost?: number } | undefined;
+    // P0-3 所有权:回写必须来自该租约的 executor(已验证)——不符 403 + exec.report_forbidden 留痕,不静默。
+    const r = engine.execReport(String(raw.lease_id ?? ""), raw.ok !== false, {
+      result: typeof raw.result === "string" ? raw.result : undefined,
+      error: typeof raw.error === "string" ? raw.error : undefined,
+      usage,
+    }, { caller: verifiedUser(req) });
+    if (!r.ok && r.rejected === "forbidden") {
+      sendJson(res, 403, { ok: false, error: "lease ownership mismatch (see exec.report_forbidden event)" });
+      return true;
+    }
+    sendJson(res, r.ok ? 200 : 409, r.ok ? r : { ...r, error: "late report rejected (see exec.late_report event)" });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/usage") {
+    // chat scope 只见本人;admin/legacy 可看全量或指定 user;?person= 收窄到该人(admin/legacy 也照收口)。
+    const p = principalOf(req);
+    let user = verifiedUser(req);
+    if (p && (p.scope === "admin" || p.legacy)) {
+      const q = url.searchParams.get("user");
+      if (q) user = q;
+    }
+    const person = viewerPerson(req, url);
+    if (person) user = person;
+    sendJson(res, 200, { rows: engine.usageSummary(user ?? undefined) });
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/triage/ask") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const options = Array.isArray(raw.options) ? raw.options.map(String) : [];
+    const r = engine.askHuman(String(raw.ticket_id ?? ""), {
+      question: typeof raw.question === "string" ? raw.question : "",
+      options,
+      defaultOption: typeof raw.default_option === "string" ? raw.default_option : undefined,
+      deadlineHours: typeof raw.deadline_hours === "number" ? raw.deadline_hours : undefined,
+    });
+    sendJson(res, r.ok ? 200 : 400, r);
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/triage/reply") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const r = engine.replyHuman(String(raw.ticket_id ?? ""), String(raw.choice ?? ""));
+    sendJson(res, r.ok ? 200 : 400, r);
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/admin/wiki-acl") {
+    // CLI wiki --acl 的单写者入口(issue#9 P1):CLI 不再直写 SQLite。
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const target = String(raw.target ?? "");
+    const slash = target.indexOf("/");
+    const aclRaw = raw.acl;
+    const acl = aclRaw === "public" ? ("public" as const) : Array.isArray(aclRaw) ? aclRaw.map(String).filter(Boolean) : [];
+    if (slash <= 0 || (acl !== "public" && !acl.length)) {
+      sendJson(res, 400, { error: "target 需为 <repo>/<path.md>,acl 需为 public 或非空名单" });
+      return true;
+    }
+    engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
+    sendJson(res, 200, { ok: true, target, acl });
+    return true;
+  }
+  if (url.pathname === "/v1/admin/env") {
+    // env KV(只能设不能读):GET 只回残影;POST/DELETE 需 admin/legacy(闸已鉴权,这里卡写权)。
+    if (req.method === "GET") {
+      sendJson(res, 200, { rows: engine.envList() });
+      return true;
+    }
+    const envP = principalOf(req);
+    if (!envP || (envP.scope !== "admin" && envP.legacy !== true)) {
+      sendJson(res, 403, { error: "admin scope required" });
+      return true;
+    }
+    if (req.method === "POST") {
+      let raw: Record<string, unknown>;
+      try {
+        raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON body" });
+        return true;
+      }
+      const key = String(raw.key ?? "");
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+        sendJson(res, 400, { error: "key 需为环境变量名形([A-Za-z_][A-Za-z0-9_]*)" });
+        return true;
+      }
+      const r = engine.envSet(key, String(raw.value ?? ""));
+      sendJson(res, 200, { ok: true, hint: r.hint });
+      return true;
+    }
+    if (req.method === "DELETE") {
+      engine.envDelete(url.searchParams.get("key") ?? "");
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    sendJson(res, 405, { error: "method not allowed" });
+    return true;
+  }
+
+  if (url.pathname === "/v1/admin/plugin") {
+    // 插件市场/安装管理:GET=商店目录+已装清单;POST 写操作需 admin/legacy(闸已鉴权,这里卡写权)。
+    const sd = engine.stateDir;
+    if (req.method === "GET") {
+      try {
+        const m = await listMarketplace({ stateDir: sd });
+        sendJson(res, 200, { market_url: m.url, market_is_default: m.isDefault, market: m.plugins, installed: listPlugins(sd) });
+      } catch (e) {
+        const u = marketUrl(sd);
+        sendJson(res, 200, { market_url: u, market_is_default: u === DEFAULT_MARKETPLACE_URL, market: [], market_error: String(e instanceof Error ? e.message : e), installed: listPlugins(sd) });
+      }
+      return true;
+    }
+    if (req.method === "POST") {
+      const p = principalOf(req);
+      if (!p || (p.scope !== "admin" && p.legacy !== true)) {
+        sendJson(res, 403, { error: "admin scope required" });
+        return true;
+      }
+      let raw: Record<string, unknown>;
+      try {
+        raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON body" });
+        return true;
+      }
+      const op = String(raw.op ?? "");
+      const name = String(raw.name ?? "");
+      try {
+        if (op === "install") {
+          if (!name) {
+            sendJson(res, 400, { error: "name required" });
+            return true;
+          }
+          const rs = await installPlugin({ stateDir: sd, spec: name });
+          sendJson(res, 200, { ok: true, installed: rs.map((r) => r.entry), warnings: rs.flatMap((r) => r.warnings) });
+          return true;
+        }
+        if (op === "enable" || op === "disable") {
+          if (!setEnabled(sd, name, op === "enable")) {
+            sendJson(res, 404, { error: `没有插件: ${name}` });
+            return true;
+          }
+          sendJson(res, 200, { ok: true });
+          return true;
+        }
+        if (op === "remove") {
+          const r = removePlugin(sd, name);
+          if (!r.removed) {
+            sendJson(res, 404, { error: `没有插件: ${name}` });
+            return true;
+          }
+          sendJson(res, 200, { ok: true, fileRemoved: r.fileRemoved });
+          return true;
+        }
+        if (op === "market") {
+          // url=null 或 "default" → 回到内置官方市场
+          const u = raw.url === null || raw.url === "default" ? null : String(raw.url ?? "");
+          sendJson(res, 200, { ok: true, market_url: setMarketUrl(sd, u) });
+          return true;
+        }
+        sendJson(res, 400, { error: `unknown op: ${op}` });
+      } catch (e) {
+        sendJson(res, 400, { error: String(e instanceof Error ? e.message : e) });
+      }
+      return true;
+    }
+    sendJson(res, 405, { error: "method not allowed" });
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
+    const stage = url.searchParams.get("stage") ?? undefined;
+    const tp = principalOf(req);
+    const own = tp && tp.scope !== "admin" && tp.legacy !== true;
+    const person = viewerPerson(req, url);
+    const rows: TicketRow[] = engine.listTickets(stage).filter((t) =>
+      (person === undefined || t.person === person || t.visibility === "public") &&
+      (!own || t.user === tp!.user || t.person === tp!.user));
+    sendJson(res, 200, { tickets: rows });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/admin/ticket") {
+    const tp = principalOf(req);
+    const person = viewerPerson(req, url);
+    const show = engine.ticketShow(url.searchParams.get("id") ?? "");
+    const t = show.ticket;
+    const visible = !!t &&
+      (person === undefined || t.person === person || t.visibility === "public") &&
+      (!tp || tp.scope === "admin" || tp.legacy === true || t.user === tp.user || t.person === tp.user);
+    if (!visible) {
+      sendJson(res, 404, { error: "no such ticket (for this principal)" });
+      return true;
+    }
+    sendJson(res, 200, show);
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/wiki/search") {
+    const q = url.searchParams.get("q") ?? "";
+    if (!q) {
+      sendJson(res, 400, { error: "q required" });
+      return true;
+    }
+    const wp = principalOf(req);
+    // ?person= 即收窄(含 admin/legacy):门面每请求带人,不再全量漏私有页。
+    const person = viewerPerson(req, url);
+    const wall = person === undefined && !!wp && (wp.scope === "admin" || wp.legacy === true);
+    const repo = url.searchParams.get("repo") ?? undefined;
+    const src = url.searchParams.get("source") ?? undefined;
+    sendJson(res, 200, { query: q, hits: engine.wiki.search(q, { repo, limit: Number(url.searchParams.get("limit") ?? "20"), person: person ?? wp?.user, all: wall, source: src }) });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/wiki/tree") {
+    const wp = principalOf(req);
+    const person = viewerPerson(req, url);
+    const wall = person === undefined && !!wp && (wp.scope === "admin" || wp.legacy === true);
+    sendJson(res, 200, { repos: engine.wiki.tree({ person: person ?? wp?.user, all: wall }) });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/wiki/page") {
+    const repo = url.searchParams.get("repo") ?? "";
+    const path = url.searchParams.get("path") ?? "";
+    const wp = principalOf(req);
+    // 与 search/tree 同闸(?person= 收窄):清单收窄了正文照给=泄漏原样在。
+    const person = viewerPerson(req, url);
+    const wall = person === undefined && !!wp && (wp.scope === "admin" || wp.legacy === true);
+    if (!engine.wiki.viewable(repo, path, person ?? wp?.user, wall)) {
+      sendJson(res, 403, { error: "acl: page not viewable by this principal" });
+      return true;
+    }
+    const p = engine.wiki.page(repo, path);
+    if (!p) {
+      sendJson(res, 404, { error: "page not found" });
+      return true;
+    }
+    sendJson(res, 200, p);
+    return true;
+  }
+  return false;
+}

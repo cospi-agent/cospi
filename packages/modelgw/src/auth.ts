@@ -6,9 +6,8 @@ import { verifyJwt, type OAuthConfig } from "./oauth.ts";
 /** principals.json 的票面:`{ "<token>": { user, scope?, hard_cny?, soft_cny? } }`。传函数=热改不重启。 */
 export interface PrincipalDef {
   user: string;
-  /** panel=只读观察(看板全量只读,不能派单对话);chat=可对话派单(默认,只看本人数据);admin=全部 */
-  scope?: "panel" | "chat" | "admin";
-  /** 日预算硬顶(元):达到即模型调用 429 */
+  /** panel=只读观察(看板全量只读,不能派单对话);chat=可对话派单(默认,只看本人数据);admin=全部;worker=执行体工作票面(只到任务面) */
+  scope?: "panel" | "chat" | "admin" | "worker";
   hard_cny?: number;
   /** 日预算软线(元):越过当日报警一次 */
   soft_cny?: number;
@@ -20,9 +19,16 @@ export interface AuthGate {
   handle(req: IncomingMessage, res: ServerResponse, url: URL): boolean;
 }
 
-const SCOPE_RANK = { panel: 1, chat: 2, admin: 3 } as const;
+// worker(执行体工作票面)只到任务面:模型端点 + /v1/exec/*(poll/claim/heartbeat/report)——
+// /v1/admin、插件、配置写口、派单一律拒(即使票面在场);panel/chat/admin 的面不变。
+const SCOPE_RANK = { worker: 0, panel: 1, chat: 2, admin: 3 } as const;
 
-/** health/auth/面板 HTML 已在 server 层豁免到这里;其余按 scope 等级卡。 */
+/** worker 票面可达的任务面(白名单,fail-closed:不列=拒)。 */
+function workerAllowed(path: string): boolean {
+  return path === "/v1/chat/completions" || path === "/v1/models" || path.startsWith("/v1/exec/");
+}
+
+/** health/auth/面板 HTML 已在 server 层豁免到这里;其余按 scope 等级卡(worker 走白名单)。 */
 function rankOfPath(path: string): number {
   if (path === "/panel" || path.startsWith("/panel/")) return 1;
   return 2; // 其余(模型端点/submit/chat/wiki/插件路由)至少 chat 级
@@ -130,7 +136,7 @@ export function makeAuthGate(
         json(res, 401, { error: "unauthorized", hint: "Authorization: Bearer <token> 或先 POST /v1/auth 换 cookie" });
         return true;
       }
-      if (SCOPE_RANK[p.scope] < rankOfPath(url.pathname)) {
+      if (p.scope === "worker" ? !workerAllowed(url.pathname) : SCOPE_RANK[p.scope] < rankOfPath(url.pathname)) {
         json(res, 403, { error: `scope "${p.scope}" cannot access this surface` });
         return true;
       }

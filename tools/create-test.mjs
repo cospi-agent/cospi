@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert";
-import { PathGuard, PathEscapeError, DirtyGateError, assertLogicalPath, finalizeTicket, assetVersion, checkDirtyGate, ensureRuntime, RESIDENT_DIRS } from "../packages/core/src/index.ts";
-import { readManifest, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "../packages/cli/src/manifest.ts";
+import { PathGuard, PathEscapeError, DirtyGateError, assertLogicalPath, finalizeTicket, assetVersion, checkDirtyGate, ensureRuntime, RESIDENT_DIRS, Grants, openDb } from "../packages/core/src/index.ts";
+import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "../packages/cli/src/manifest.ts";
 import { RepoFs } from "../packages/repofs/src/index.ts";
 
 const cli = resolve("packages/cli/src/main.ts");
@@ -140,6 +140,26 @@ const home = join(sandbox, "workspace");
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "clean"], { cwd: home });
   assert.equal(assetVersion(home).dirty, false, "commit 后恢复干净");
   console.log("④ dirty 闸分层(normal 打标 / irreversible·selfdev fail-closed)✓");
+}
+
+// ⑤ P0-1/P0-4:运行根对齐 + create 种子放行基线
+{
+  const seedDb = openDb(join(home, "cospi.db"));
+  const seedGrants = new Grants(seedDb);
+  assert.ok(seedGrants.grants().some((g) => g.subject === "*" && g.resource_id === "*" && g.level === "use"), "create 种子默认放行基线");
+  assert.deepEqual(seedGrants.dangling(), [], "通配行恒不悬空");
+  seedDb.$client.close();
+  // 无位置参数=create 就地建(cwd 即仓库根,不再错位建进 .cospi)
+  const bare = join(sandbox, "bare");
+  mkdirSync(bare, { recursive: true });
+  const envNoHome = { ...process.env };
+  delete envNoHome.COSPI_HOME;
+  execFileSync(process.execPath, [cli, "create"], { cwd: bare, env: envNoHome, stdio: "pipe" });
+  assert.ok(existsSync(join(bare, "cospi.json")) && existsSync(join(bare, "package.json")), "bare create 建在 cwd");
+  assert.equal(resolveStateDir(bare, {}), bare, "bare 根=cwd");
+  assert.equal(resolveStateDir(join(bare, "workspaces"), {}), bare, "子目录解析同一棵树(启动绝不错位)");
+  assert.equal(resolveStateDir(bare, { COSPI_HOME: home }), home, "COSPI_HOME 绝对覆写");
+  console.log("⑤ 根对齐 + create 种子基线 ✓");
 }
 
 rmSync(sandbox, { recursive: true, force: true });

@@ -2,10 +2,11 @@
 // 资源只在 catalog 存一份(resource_catalog,稳定 id + version);授权是独立关系记录
 // resource_grant(subject → resource_id, level);人与授权解耦——grant 可先指向未认领 person,
 // workspace 懒建(首写才建,本模块零文件系统写入)。
-// subject:`person:<id>` / `group:<@name>` / `*`(任意已认别 person);两档 level:`read` | `use`,
-// use 满足 read,read 不满足 use。默认策略显式(ctor defaultPolicy,默认 "deny");subject 在检查期
-// 才解析(懒):组成员即时生效,授权条目不动。悬空即拒:dangling grant / 不在 catalog 的
-// resource_id 一律 allows=false——拒绝调用,不静默。
+// subject:`person:<id>` / `group:<@name>` / `*`(任意主体,含未认领/匿名——create 默认放行基线盖到它);
+// resource_id 也可为 `*`(资源通配,issue#15 小扩展:一行放行基线盖全部资源,撤销即重新收紧)。
+// 两档 level:`read` | `use`,use 满足 read,read 不满足 use。默认策略显式(ctor defaultPolicy,默认 "deny");
+// subject 在检查期才解析(懒):组成员即时生效,授权条目不动。悬空即拒:dangling grant / 不在 catalog 的
+// resource_id 一律 allows=false——拒绝调用,不静默(`*` 通配行恒不悬空)。
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "./db.ts";
 import { resourceCatalog, resourceGrant, personGroup } from "./schema.ts";
@@ -178,13 +179,16 @@ export class Grants {
 
   // ---------- 检查期解析(懒)与两个方向检测 ----------
 
-  /** 检查期解析 subject:person 精确 + `*` + 所在组;identity 无关(grant 键在 person id,认领只是映射)。 */
-  private matching(personId: string, resourceId: string): GrantRow[] {
-    const groups = this.db.select({ g: personGroup.group_name }).from(personGroup).where(eq(personGroup.person_id, personId)).all()
-      .map((r) => normalizeSubject(`group:${r.g}`));
-    const subjects = ["*", `person:${personId}`, ...groups];
+  /** 检查期解析 subject:person 精确 + `*` + 所在组;identity 无关(grant 键在 person id,认领只是映射)。
+   *  资源侧命中 = 精确 resource_id 或 `*` 通配行;null person 只吃 `*` subject(匿名基线)。 */
+  private matching(personId: string | null, resourceId: string): GrantRow[] {
+    const groups = personId === null
+      ? []
+      : this.db.select({ g: personGroup.group_name }).from(personGroup).where(eq(personGroup.person_id, personId)).all()
+        .map((r) => normalizeSubject(`group:${r.g}`));
+    const subjects = ["*", ...(personId === null ? [] : [`person:${personId}`]), ...groups];
     return this.db.select().from(resourceGrant)
-      .where(and(eq(resourceGrant.resource_id, resourceId), inArray(resourceGrant.subject, subjects)))
+      .where(and(inArray(resourceGrant.resource_id, [resourceId, "*"]), inArray(resourceGrant.subject, subjects)))
       .all()
       .map((r) => ({ id: r.id, subject: r.subject, resource_id: r.resource_id, level: r.level as GrantLevel, created_ts: r.created_ts, note: r.note }));
   }
@@ -193,10 +197,8 @@ export class Grants {
   levelFor(personId: string | null, resourceId: string): GrantLevel | null {
     if (!this.resource(resourceId)) return null;
     let best: GrantLevel | null = null;
-    if (personId !== null) {
-      for (const g of this.matching(personId, resourceId)) {
-        if (best === null || RANK[g.level] > RANK[best]) best = g.level;
-      }
+    for (const g of this.matching(personId, resourceId)) {
+      if (best === null || RANK[g.level] > RANK[best]) best = g.level;
     }
     // 默认策略显式:public 给任何人(含 null person)read 基线;use 仍要显式 grant。
     if (best === null && this.defaultPolicy === "public") return "read";
@@ -208,19 +210,23 @@ export class Grants {
     return l !== null && RANK[l] >= RANK[level];
   }
 
-  /** 悬空 grant:resource_id 已不在 catalog(删资源后的引用完整性)。 */
+  /** 悬空 grant:resource_id 已不在 catalog(删资源后的引用完整性)。`*` 通配行恒不悬空。 */
   dangling(): DanglingGrant[] {
     const ids = new Set(this.db.select({ id: resourceCatalog.id }).from(resourceCatalog).all().map((r) => r.id));
-    return this.grants().filter((g) => !ids.has(g.resource_id)).map(({ subject, resource_id, level }) => ({ subject, resource_id, level }));
+    return this.grants().filter((g) => g.resource_id !== "*" && !ids.has(g.resource_id)).map(({ subject, resource_id, level }) => ({ subject, resource_id, level }));
   }
 
-  /** 未分配:catalog 里没有被任何 grant 覆盖的资源(有任何 subject 行即算覆盖,含组 / `*`)。 */
+  /** 未分配:catalog 里没有被任何 grant 覆盖的资源(有任何 subject 行即算覆盖,含组 / `*`;资源通配 `*` 行盖全部)。 */
   unassigned(): Resource[] {
-    const covered = new Set(this.db.select({ r: resourceGrant.resource_id }).from(resourceGrant).all().map((x) => x.r));
+    const rows = this.db.select({ r: resourceGrant.resource_id }).from(resourceGrant).all().map((x) => x.r);
+    if (rows.some((r) => r === "*")) return []; // 资源通配行=全部已分配(撤销即重新浮出)
+    const covered = new Set(rows);
     return this.resources().filter((r) => !covered.has(r.id));
   }
 
+  /** 覆盖判定:精确 resource_id 或资源通配 `*` 行即算覆盖。 */
   covered(resourceId: string): boolean {
-    return this.db.select({ id: resourceGrant.id }).from(resourceGrant).where(eq(resourceGrant.resource_id, resourceId)).get() !== undefined;
+    return this.db.select({ id: resourceGrant.id }).from(resourceGrant)
+      .where(inArray(resourceGrant.resource_id, [resourceId, "*"])).get() !== undefined;
   }
 }

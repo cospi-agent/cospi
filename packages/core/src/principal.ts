@@ -14,8 +14,8 @@ export interface Principal {
   softCny?: number;
   /** true=COSPI_TOKEN 共享票:有权但不覆盖自报归因(存量零变化) */
   legacy?: boolean;
-  /** 访问面用途:panel=可看;chat=可对话/派单;admin=可改配置 */
-  scope: "panel" | "chat" | "admin";
+  /** 访问面用途:panel=可看;chat=可对话/派单;admin=可改配置;worker=执行体工作票面(只到任务面:模型调用+poll/claim/heartbeat/report) */
+  scope: "panel" | "chat" | "admin" | "worker";
 }
 
 const SYM = "__cospiPrincipal";

@@ -12,6 +12,7 @@ import { WorkView } from "../packages/core/src/workview.ts";
 import { WorkspaceStore } from "../packages/core/src/workspace.ts";
 import { Engine, ensureRuntime, PathGuard } from "../packages/core/src/index.ts";
 import { buildState } from "../packages/webview/src/state.ts";
+import { skillView, skillsInventory } from "../packages/cli/src/skills.ts";
 
 const root = mkdtempSync(join(tmpdir(), "cospi-grant-"));
 const home = join(root, "state");
@@ -183,6 +184,45 @@ const s3 = buildState(engine);
 assert.ok(s3.resources.dangling.some((d) => d.subject === "person:x" && d.resource_id === "skill:only"), "悬空 grant 上面板");
 assert.deepEqual(buildState(engine, undefined, [], { user: "u", full: false }).resources.dangling, [], "降权主体不带悬空 subject(§33.6)");
 console.log("⑩ 面板资源面(未分配计数 + 悬空,实时刷新)✓");
+
+// ⑪ 资源通配 `*`(issue#15 小扩展):一行基线盖全部资源与匿名;撤销即重新收紧;通配行恒不悬空
+grants.grant("*", "*", "use", "默认放行基线");
+assert.equal(grants.allows(null, "skill:review", "use"), true, "通配基线盖匿名调用方");
+assert.equal(grants.allows("nobody", "skill:extra", "read"), true, "通配基线盖全部资源(use 满足 read)");
+assert.deepEqual(grants.unassigned(), [], "通配覆盖=无未分配");
+assert.equal(grants.covered("skill:notes"), true, "覆盖判定认通配行");
+assert.equal(grants.dangling().some((d) => d.resource_id === "*"), false, "通配行恒不悬空");
+grants.revoke("*", "*");
+assert.ok(grants.unassigned().some((r) => r.id === "skill:extra"), "撤销通配 → 未分配重新浮出");
+assert.equal(grants.allows(null, "skill:review", "use"), false, "撤销后回到默认策略(deny)");
+console.log("⑪ 资源通配基线(盖全部/撤销收紧/恒不悬空)✓");
+
+// ⑫ 技能注入按票过滤(P0-4):prompt 清单与共享技能目录同一收口,不再全量可见
+{
+  const home3 = join(root, "skills-filter");
+  mkdirSync(join(home3, "skills"), { recursive: true });
+  writeFileSync(join(home3, "skills", "alpha.md"), "# alpha\nalpha 技能正文");
+  writeFileSync(join(home3, "skills", "beta.md"), "# beta\nbeta 技能正文");
+  const db3 = openDb(join(home3, "cospi.db"));
+  const g3 = new Grants(db3);
+  g3.syncCatalog(loadResources(home3).all);
+  const inv0 = skillsInventory(home3, "carol", g3);
+  assert.ok(!inv0.includes("alpha") && !inv0.includes("beta"), "deny 默认:无 grant → 零技能注入");
+  g3.grant("person:carol", "skill:alpha", "read");
+  const inv1 = skillsInventory(home3, "carol", g3);
+  assert.ok(inv1.includes("alpha") && !inv1.includes("beta"), "prompt 只注入 grant 允许的技能");
+  const v1 = skillView(home3, "carol", g3);
+  assert.deepEqual(v1.allow, ["alpha.md"], "共享技能目录视图同过滤(只落允许文件)");
+  assert.equal(v1.restricted, true, "被收窄 → 内核注入过滤视图");
+  assert.deepEqual(skillView(home3, "mallory", g3).allow, [], "无 grant 他人零可见");
+  g3.grant("*", "*", "use");
+  const inv2 = skillsInventory(home3, "carol", g3);
+  assert.ok(inv2.includes("alpha") && inv2.includes("beta"), "种子通配基线 → 全量可见(新仓库开箱可用)");
+  assert.equal(skillView(home3, "carol", g3).restricted, false, "全放行=不收窄(普通票行为不变)");
+  assert.equal(skillView(home3, null, g3).restricted, false, "匿名同 `*` 基线");
+  db3.$client.close();
+  console.log("⑫ 技能注入按票过滤(prompt+共享目录同一收口)✓");
+}
 
 engine.db.$client.close();
 db.$client.close();

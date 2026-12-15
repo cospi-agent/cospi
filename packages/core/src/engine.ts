@@ -281,14 +281,23 @@ export class Engine {
 
   /** 逐工具轨迹(issue#9 P2):卡片 toolTrace 与复盘共用;seq=作业内工具序号(从 1 起)。 */
   private toolHistoryReady = false;
+
+  /** P0-5 计划段兜底名单:写/执行类工具(pi 内建 write/edit/bash/powershell + codemode 脚本面)。 */
+  static readonly PLAN_BLOCKED_TOOLS: Record<string, true> = { write: true, edit: true, bash: true, powershell: true, codemode: true };
+
   logTool(assignmentId: string, seq: number, tool: string, ok: boolean, durationMs: number): void {
     if (!this.toolHistoryReady) {
       this.db.$client.exec(`CREATE TABLE IF NOT EXISTS tool_history(assignment_id TEXT NOT NULL, seq INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER, ts TEXT NOT NULL)`); // ⚠ 不可移植点
       this.toolHistoryReady = true;
     }
+    // P0-5 计划段(dry-run plan/awaiting)物理兜底:写/执行类工具不记成功 + 留痕——提示词不是执法。
+    const a = this.getAssignment(assignmentId);
+    const t = a ? this.getTicket(a.ticket_id) : undefined;
+    const blocked = (t?.dryrun === "plan" || t?.dryrun === "awaiting") && Engine.PLAN_BLOCKED_TOOLS[tool.toLowerCase()] === true;
     this.db.insert(schema.toolHistory)
-      .values({ assignment_id: assignmentId, seq, tool, ok: ok ? 1 : 0, duration_ms: Math.max(0, durationMs), ts: now() })
+      .values({ assignment_id: assignmentId, seq, tool, ok: ok && !blocked ? 1 : 0, duration_ms: Math.max(0, durationMs), ts: now() })
       .run();
+    if (blocked) this.emit("tool.plan_blocked", `assignment:${assignmentId}`, { ticket: a?.ticket_id ?? null, tool, seq });
   }
 
   toolHistory(assignmentId: string, limit = 20): { seq: number; tool: string; ok: boolean; durationMs: number }[] {
@@ -343,7 +352,12 @@ export class Engine {
    */
   closeTicket(ticketId: string, note: string): boolean {
     const t = this.getTicket(ticketId);
-    if (!t || (t.stage !== "open" && t.stage !== "queued")) return false;
+    if (!t) return false;
+    if (t.stage !== "open" && t.stage !== "queued") {
+      // P0-3 所有权闸:执行中(assignment/lease 在手)的票不许外部关单——拒绝也留痕,不静默。
+      this.emit("ticket.close_forbidden", `ticket:${ticketId}`, { stage: t.stage, note });
+      return false;
+    }
     this.db.$client.exec("BEGIN"); // ⚠ 不可移植点
     try {
       this.db.update(schema.assignment)
@@ -833,7 +847,7 @@ export class Engine {
   }
 
   /** 单行 CAS:并发双 claim 恰好一成功,其余 409(taken)。disabled/stale/forbidden(busy)=名册硬闸。 */
-  execClaim(executor: string, ticketId: string, executorCaps: string[], ttlMs = Engine.LEASE_TTL_MS):
+  execClaim(executor: string, ticketId: string, executorCaps: string[], ttlMs = Engine.LEASE_TTL_MS, opts: { selfReported?: boolean } = {}):
     { ok: true; leaseId: string; expiresAt: string } | { ok: false; conflict: "no_ticket" | "stage" | "taken" | "caps" | "disabled" | "busy" | "stale" | "forbidden" } {
     this.db.$client.exec("BEGIN IMMEDIATE"); // ⚠ 不可移植点
     try {
@@ -900,7 +914,7 @@ export class Engine {
         .run();
       this.db.$client.exec("COMMIT"); // ⚠ 不可移植点
       this.setStage(ticketId, "working", `claimed by ${executor}`);
-      this.emit("exec.claimed", `ticket:${ticketId}`, { executor, lease: leaseId });
+      this.emit("exec.claimed", `ticket:${ticketId}`, { executor, lease: leaseId, ...(opts.selfReported ? { self_reported: true } : {}) });
       return { ok: true, leaseId, expiresAt };
     } catch (e) {
       try {
@@ -910,9 +924,14 @@ export class Engine {
     }
   }
 
-  execHeartbeat(leaseId: string, ttlMs = Engine.LEASE_TTL_MS): { ok: true; expiresAt: string } | { ok: false; gone: true } {
+  /** 心跳续租:P0-3 所有权闸——租约只许其 executor(已验证身份)续;不符 403 留痕,不静默。 */
+  execHeartbeat(leaseId: string, ttlMs = Engine.LEASE_TTL_MS, opts: { caller?: string } = {}): { ok: true; expiresAt: string } | { ok: false; gone: true } | { ok: false; forbidden: true } {
     const l = this.db.select().from(schema.execLeases).where(eq(schema.execLeases.id, leaseId)).get();
     if (!l || l.status !== "active") return { ok: false, gone: true };
+    if (opts.caller !== undefined && opts.caller !== l.executor) {
+      this.emit("exec.lease_forbidden", `ticket:${l.ticket_id}`, { lease: leaseId, executor: l.executor, caller: opts.caller });
+      return { ok: false, forbidden: true };
+    }
     if (l.expires_ts <= now()) {
       this.reclaimLease(l); // 心跳撞见过期=同一回收路径(attempt++/回 queued),不得只标状态
       return { ok: false, gone: true };
@@ -922,13 +941,18 @@ export class Engine {
     return { ok: true, expiresAt };
   }
 
-  /** 迟到回写(租约过期/已消费/未知)一律拒绝并留痕——已重新派发的票不得被旧结果覆盖。 */
-  execReport(leaseId: string, ok: boolean, data: { result?: string; error?: string; usage?: { tokens_in?: number; tokens_out?: number; cost?: number } }):
-    { ok: true } | { ok: false; rejected: "late" } {
+  /** 迟到回写(租约过期/已消费/未知)一律拒绝并留痕——已重新派发的票不得被旧结果覆盖。
+   *  P0-3 所有权闸:回写必须来自该租约的 executor(已验证身份)——不符 403 留痕,不静默。 */
+  execReport(leaseId: string, ok: boolean, data: { result?: string; error?: string; usage?: { tokens_in?: number; tokens_out?: number; cost?: number } }, opts: { caller?: string } = {}):
+    { ok: true } | { ok: false; rejected: "late" } | { ok: false; rejected: "forbidden" } {
     const l = this.db.select().from(schema.execLeases).where(eq(schema.execLeases.id, leaseId)).get();
     if (!l || l.status !== "active" || l.expires_ts <= now()) {
       this.emit("exec.late_report", `ticket:${l?.ticket_id ?? "unknown"}`, { lease: leaseId, reason: l ? l.status : "unknown_lease" });
       return { ok: false, rejected: "late" };
+    }
+    if (opts.caller !== undefined && opts.caller !== l.executor) {
+      this.emit("exec.report_forbidden", `ticket:${l.ticket_id}`, { lease: leaseId, executor: l.executor, caller: opts.caller });
+      return { ok: false, rejected: "forbidden" };
     }
     // 原子收口(issue#9 P3):先落终态与台账、最后置 consumed——中途抛错整体回滚,租约仍在,
     // 由 watchdog 回收路径一致接手;绝不留「票卡 working 且无租约」的半态。
@@ -955,6 +979,7 @@ export class Engine {
         });
       }
       this.db.update(schema.execLeases).set({ status: "consumed" }).where(eq(schema.execLeases.id, leaseId)).run();
+      this.dropWorkerTokens(leaseId); // 租约收口即废其绑定工作票面
       this.db.$client.exec("COMMIT"); // ⚠ 不可移植点
     } catch (e) {
       this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
@@ -993,6 +1018,27 @@ export class Engine {
       this.setStage(l.ticket_id, "queued", `lease reclaimed (attempt ${attempts})`);
       this.emit("exec.lease_reclaimed", `ticket:${l.ticket_id}`, { lease: l.id, attempt: attempts });
     }
+  }
+
+  // ------- P0-5 执行体工作票面:worker scope 只到任务面(daemon.secret 不再下发执行体) -------
+
+  /** 铸执行体凭据(scope=worker):宿主票随 daemon 单份(再铸即废旧),租约票绑定 lease(收口即废)。 */
+  mintWorkerToken(user: string, leaseId?: string | null): string {
+    if (leaseId) this.db.delete(schema.workerToken).where(eq(schema.workerToken.lease_id, leaseId)).run();
+    else this.db.delete(schema.workerToken).where(isNull(schema.workerToken.lease_id)).run();
+    const token = randomBytes(32).toString("hex");
+    this.db.insert(schema.workerToken).values({ token, user, scope: "worker", lease_id: leaseId ?? null, created_ts: now() }).run();
+    return token;
+  }
+
+  /** 现存工作票面(token→user):鉴权闸 principals 合并用,每次现读。 */
+  workerTokens(): { token: string; user: string }[] {
+    return this.db.select({ token: schema.workerToken.token, user: schema.workerToken.user }).from(schema.workerToken).all();
+  }
+
+  /** 租约收口即废其绑定票面。 */
+  private dropWorkerTokens(leaseId: string): void {
+    this.db.delete(schema.workerToken).where(eq(schema.workerToken.lease_id, leaseId)).run();
   }
 
   pendingTriggers(limit = 8): TriggerQueueRow[] {
@@ -1301,9 +1347,14 @@ export class Engine {
     return { code, expiresTs };
   }
 
-  /** 绑码:验码(未用过+未过期)→ person 自动建立 → 绑定 + `identity.claim` 留痕。 */
-  claimBind(code: string, personId: string): { ok: boolean; error?: string } {
+  /** 绑码:验码(未用过+未过期)→ person 自动建立 → 绑定 + `identity.claim` 留痕。
+   *  P0-3 所有权闸:已验证调用者只许绑本人(caller===personId);admin/legacy 例外——不符 403 留痕,不静默。 */
+  claimBind(code: string, personId: string, opts: { caller?: string; admin?: boolean } = {}): { ok: boolean; error?: string; forbidden?: boolean } {
     if (!Engine.PERSON_ID_RE.test(personId)) return { ok: false, error: `person id 不合白名单:${personId}` };
+    if (opts.caller !== undefined && opts.admin !== true && opts.caller !== personId) {
+      this.emit("identity.bind_forbidden", `person:${personId}`, { caller: opts.caller, person: personId });
+      return { ok: false, forbidden: true, error: "只许认领本人身份(person 与已验证票面不符)" };
+    }
     const row = this.db.select({ provider: schema.claimCode.provider, external_id: schema.claimCode.external_id, expires_ts: schema.claimCode.expires_ts, used_ts: schema.claimCode.used_ts })
       .from(schema.claimCode)
       .where(eq(schema.claimCode.code, code.trim().toUpperCase()))

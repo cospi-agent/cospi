@@ -90,6 +90,12 @@ export function migrate(db: Db): void {
   CREATE TABLE IF NOT EXISTS exec_health (
     executor TEXT PRIMARY KEY, last_seen TEXT NOT NULL
   );
+  -- P0-5 执行体工作票面(worker scope 只到任务面;宿主票随 daemon 单份,租约票随收口作废)。
+  CREATE TABLE IF NOT EXISTS worker_token (
+    token TEXT PRIMARY KEY, user TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'worker', lease_id TEXT, created_ts TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_worker_token_lease ON worker_token(lease_id);
   -- M14 身份基座(§33.2):委托人 + 多对一身份映射 + 一次性认领码。
   CREATE TABLE IF NOT EXISTS person (
     id TEXT PRIMARY KEY, display TEXT, role TEXT NOT NULL DEFAULT 'user', created_ts TEXT NOT NULL

@@ -45,6 +45,10 @@ export interface WorkerSpec {
   envTier?: "l0" | "l1";
   /** 托管仓库名:worker cwd 改为该仓库的 cospi/<ticket> worktree,结束后脏改动自动收口提交。 */
   repo?: string;
+  /** P0-4:grant 过滤后的技能面(src=stateDir/skills;allow=相对文件集;restricted=被收窄 → per-launch agent dir 注入过滤视图)。 */
+  skills?: { src: string; allow: string[]; restricted: boolean };
+  /** P0-5 计划段(ticket.dryrun ∈ plan/awaiting):写/执行工具物理不给(pi defaultTools 只读收窄)。 */
+  planPhase?: boolean;
 }
 
 /**
@@ -61,12 +65,13 @@ export class Supervisor {
   private freeMem: () => number;
   private memFloor: number;
   private internalToken: string;
+  private gwPort: number | undefined;
 
   constructor(
     engine: Engine,
     agentDir: string,
     maxSlots = 4,
-    opts: { sandbox?: SandboxConfig; aliases?: string[]; memFloorMb?: number; freeMem?: () => number; internalToken?: string } = {},
+    opts: { sandbox?: SandboxConfig; aliases?: string[]; memFloorMb?: number; freeMem?: () => number; internalToken?: string; gwPort?: number } = {},
   ) {
     this.engine = engine;
     this.agentDir = agentDir;
@@ -75,7 +80,20 @@ export class Supervisor {
     this.aliases = opts.aliases ?? ["worker"];
     this.memFloor = (opts.memFloorMb ?? 2048) * 1048576;
     this.internalToken = opts.internalToken ?? "";
+    this.gwPort = opts.gwPort;
     this.freeMem = opts.freeMem ?? ((): number => freemem());
+  }
+
+  /** per-launch agent dir:models 同构共享 dir;技能面按 grants 过滤(skillsAllow),计划段工具面只读。 */
+  private sealedAgentDir(dir: string, spec: WorkerSpec): string {
+    const port = this.gwPort ?? this.sandbox?.gwPort;
+    if (!port) throw new Error("per-launch agent dir 需要网关端口(Supervisor opts.gwPort)");
+    writeAgentDir(dir, "127.0.0.1", port, this.aliases, this.internalToken, {
+      skillsDir: spec.skills?.src,
+      skillsAllow: spec.skills?.allow,
+      readOnlyTools: spec.planPhase === true,
+    });
+    return dir;
   }
 
   get busyCount(): number {
@@ -132,7 +150,9 @@ export class Supervisor {
       if (this.freeMem() < this.memFloor) {
         throw new BusyError(`host free memory ${(this.freeMem() / 1048576) | 0}MB < floor ${(this.memFloor / 1048576) | 0}MB, L1 deferred`);
       }
-      writeAgentDir(join(cwd, ".agentdir"), "10.0.2.101", this.sandbox.gwPort, this.aliases, this.internalToken);
+      writeAgentDir(join(cwd, ".agentdir"), "10.0.2.101", this.sandbox.gwPort, this.aliases, this.internalToken, {
+        readOnlyTools: spec.planPhase === true, // 计划段同宿主:写/执行工具物理不给
+      });
       client = new RpcClient({
         cliPath: sandboxLauncherPath(),
         cwd,
@@ -142,13 +162,17 @@ export class Supervisor {
         env: { ...pickWorkerEnv(processEnvTyped()), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) },
       });
     } else {
+      // P0-4/P0-5:技能面被 grants 收窄或计划段 → per-launch agent dir(过滤技能视图 / 只读工具面);
+      // 否则沿用共享 dir(全量技能=grant 放行,行为不变)。执行体凭据=worker 票面(internalToken),不再持 daemon.secret。
+      const sealed = spec.planPhase === true || spec.skills?.restricted === true;
+      const agentDir = sealed ? this.sealedAgentDir(join(cwd, ".agentdir"), spec) : this.agentDir;
       client = new RpcClient({
         cliPath: piCliPath(),
         cwd,
         provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...pickWorkerEnv(processEnvTyped()), PI_CODING_AGENT_DIR: this.agentDir, COSPI_ATTR: attribution },
+        env: { ...pickWorkerEnv(processEnvTyped()), PI_CODING_AGENT_DIR: agentDir, COSPI_ATTR: attribution },
       });
     }
     this.running.set(spec.assignmentId, client);

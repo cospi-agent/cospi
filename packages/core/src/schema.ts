@@ -164,6 +164,15 @@ export const execHealth = sqliteTable("exec_health", {
   last_seen: text().notNull(),
 });
 
+// P0-5 执行体工作票面:daemon 启动铸的 worker 凭据(scope 只到任务面),exec claim 返回的租约绑定票。
+export const workerToken = sqliteTable("worker_token", {
+  token: text().primaryKey(),
+  user: text().notNull(),
+  scope: text().notNull().default("worker"),
+  lease_id: text(),
+  created_ts: text().notNull(),
+});
+
 // M14 身份基座:委托人 + 多对一身份映射 + 一次性认领码。
 export const person = sqliteTable("person", {
   id: text().primaryKey(),

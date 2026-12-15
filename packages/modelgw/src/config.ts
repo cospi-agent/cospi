@@ -17,6 +17,8 @@ export interface AliasConfig {
 export interface GwConfig {
   port: number;
   default_alias: string;
+  /** P0-4:资源授权默认策略(缺省 deny)——skills 注入/共享技能目录过滤用;面板沿用 core 默认。 */
+  grants?: { defaultPolicy?: "deny" | "public" };
   aliases: Record<string, AliasConfig>;
 }
 
@@ -69,7 +71,13 @@ function parseGwConfig(text: string): GwConfig {
     if (!isAliasConfig(v)) throw new Error(`gw.json: bad alias ${k}`);
     aliases[k] = v;
   }
-  return resolveSecrets({ port: o.port, default_alias: o.default_alias, aliases });
+  const rawGrants: unknown = o.grants;
+  let grants: GwConfig["grants"] = undefined;
+  if (rawGrants && typeof rawGrants === "object" && "defaultPolicy" in rawGrants) {
+    const dp: unknown = rawGrants.defaultPolicy;
+    if (dp === "public" || dp === "deny") grants = { defaultPolicy: dp };
+  }
+  return resolveSecrets({ port: o.port, default_alias: o.default_alias, aliases, ...(grants ? { grants } : {}) });
 }
 
 export function ensureGwConfig(path: string): GwConfig {
