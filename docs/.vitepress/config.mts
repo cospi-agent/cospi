@@ -1,57 +1,111 @@
 import { defineConfig } from "vitepress";
 
 export default defineConfig({
-  lang: "zh-CN",
   base: "/cospi/",
   title: "cospi",
-  description: "省 token 的数字员工——Router/Worker 双层个人 agent 助手，自建计量审计、渠道插件、三档算力",
   cleanUrls: true,
   lastUpdated: true,
   srcExclude: ["**/*.example.json"],
+  locales: {
+    root: {
+      label: "简体中文",
+      lang: "zh-CN",
+      description: "以 Git 与本地文件为唯一真源的个人与团队数字员工（Super-Agent）底座",
+      themeConfig: {
+        nav: [
+          { text: "首页", link: "/" },
+          { text: "快速上手", link: "/quickstart" },
+          { text: "架构", link: "/architecture" },
+          { text: "插件与扩展", link: "/plugin-dev" },
+          { text: "多机协同", link: "/multi-node" },
+          { text: "市场", link: "https://github.com/cospi-agent/marketplace" },
+        ],
+        sidebar: [
+          {
+            text: "快速开始",
+            items: [
+              { text: "首页 · 能力全景", link: "/" },
+              { text: "快速上手（5 分钟）", link: "/quickstart" },
+              { text: "介绍与推广", link: "/promo" },
+              { text: "接入测试指南", link: "/integration" },
+              { text: "数据迁移与更新", link: "/upgrade" },
+            ],
+          },
+          {
+            text: "核心参考",
+            items: [
+              { text: "总体架构图", link: "/architecture" },
+              { text: "CLI 参考", link: "/cli" },
+              { text: "配置手册", link: "/config" },
+              { text: "插件与 pi 扩展开发", link: "/plugin-dev" },
+              { text: "Hooks 指南", link: "/hooks" },
+              { text: "多机同步与主从协同", link: "/multi-node" },
+              { text: "能力清单与差距", link: "/capabilities" },
+            ],
+          },
+          {
+            text: "深度文档",
+            items: [
+              { text: "设计宪法（DESIGN）", link: "/DESIGN" },
+              { text: "调研报告（RESEARCH）", link: "/RESEARCH" },
+            ],
+          },
+        ],
+        outline: { level: [2, 3], label: "本页目录" },
+        editLink: {
+          pattern: "https://github.com/cospi-agent/cospi/edit/main/docs/:path",
+          text: "在 GitHub 上编辑此页",
+        },
+        docFooter: { prev: "上一页", next: "下一页" },
+        lastUpdated: { text: "最后更新于" },
+      },
+    },
+    en: {
+      label: "English",
+      lang: "en-US",
+      link: "/en/",
+      description: "A Git-and-local-file-first Super-Agent foundation for individuals and teams",
+      themeConfig: {
+        nav: [
+          { text: "Home", link: "/en/" },
+          { text: "Quick Start", link: "/en/quickstart" },
+          { text: "Architecture (ZH)", link: "/architecture" },
+          { text: "Plugins (ZH)", link: "/plugin-dev" },
+          { text: "Marketplace", link: "https://github.com/cospi-agent/marketplace" },
+        ],
+        sidebar: [
+          {
+            text: "Getting Started",
+            items: [
+              { text: "Overview", link: "/en/" },
+              { text: "Quick Start (5 min)", link: "/en/quickstart" },
+            ],
+          },
+          {
+            text: "Deep Reference (Chinese)",
+            items: [
+              { text: "Architecture Diagram", link: "/architecture" },
+              { text: "CLI Reference", link: "/cli" },
+              { text: "Configuration Guide", link: "/config" },
+              { text: "Plugin & pi Extension Dev", link: "/plugin-dev" },
+              { text: "Hooks Guide", link: "/hooks" },
+              { text: "Multi-Node & Hub-Node", link: "/multi-node" },
+              { text: "Backup & Upgrade", link: "/upgrade" },
+              { text: "Design Constitution (DESIGN)", link: "/DESIGN" },
+            ],
+          },
+        ],
+        outline: { level: [2, 3], label: "On this page" },
+        editLink: {
+          pattern: "https://github.com/cospi-agent/cospi/edit/main/docs/:path",
+          text: "Edit this page on GitHub",
+        },
+      },
+    },
+  },
   themeConfig: {
     logo: undefined,
-    nav: [
-      { text: "首页", link: "/" },
-      { text: "快速上手", link: "/quickstart" },
-      { text: "介绍与推广", link: "/promo" },
-      { text: "接入测试", link: "/integration" },
-      { text: "迁移与更新", link: "/upgrade" },
-      { text: "架构图", link: "/architecture" },
-      { text: "能力与差距", link: "/capabilities" },
-      { text: "完整设计", link: "/DESIGN" },
-      { text: "调研报告", link: "/RESEARCH" },
-    ],
-    sidebar: [
-      {
-        text: "上手",
-        items: [
-          { text: "首页 · 能力矩阵", link: "/" },
-          { text: "快速上手（5 分钟）", link: "/quickstart" },
-          { text: "接入测试指南（8 个接入点）", link: "/integration" },
-          { text: "数据迁移与更新", link: "/upgrade" },
-        ],
-      },
-      {
-        text: "参考",
-        items: [
-          { text: "CLI 参考", link: "/cli" },
-          { text: "配置手册", link: "/config" },
-          { text: "总体架构图", link: "/architecture" },
-          { text: "插件开发指南", link: "/plugin-dev" },
-          { text: "能力清单与数字员工差距", link: "/capabilities" },
-        ],
-      },
-      {
-        text: "深度",
-        items: [
-          { text: "完整设计（DESIGN §1–47）", link: "/DESIGN" },
-          { text: "调研报告", link: "/RESEARCH" },
-        ],
-      },
-    ],
-    socialLinks: [{ icon: "github", link: "https://github.com/mizuka-wu/cospi" }],
-    outline: { level: [2, 3], label: "本页目录" },
+    socialLinks: [{ icon: "github", link: "https://github.com/cospi-agent/cospi" }],
     search: { provider: "local" },
-    editLink: { pattern: "https://github.com/mizuka-wu/cospi/edit/main/docs/:path", text: "在 GitHub 编辑" },
   },
 });
