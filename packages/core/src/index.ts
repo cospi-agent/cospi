@@ -22,7 +22,7 @@ export { EventBus, Scheduler, parseEvery, cronMatches, isEventSource } from "./e
 export type { SysEvent, EventSource, Schedule } from "./events.ts";
 export { Subscriptions } from "./subscription.ts";
 export type { SubHandler, SubCtx, SubEngine, SubConfig, Subscription } from "./subscription.ts";
-export { loadResources, resourceId } from "./catalog.ts";
+export { loadResources, resourceId, fileVersion } from "./catalog.ts";
 export type { Resource } from "./catalog.ts";
 export { Grants, ResourceResolver, importGrantsFile } from "./grants.ts";
 export type { GrantLevel, GrantRow, DanglingGrant, DefaultPolicy, ResourceInput, ResourceAction, GrantsTruth, GrantsFile, GrantsFileEntry } from "./grants.ts";
@@ -30,6 +30,6 @@ export { resolveRuntime, DURABILITY } from "./runtime.ts";
 export type { RuntimeContext } from "./runtime.ts";
 export { WorkView, lowerResourcePath } from "./workview.ts";
 export type { LowerEntry, UpperView, WorkspaceView } from "./workview.ts";
-export { PathGuard, TicketPaths, PathEscapeError, DirtyGateError, assertLogicalPath, writeAtomic, runtimeLayout, ensureRuntime, finalizeTicket, assetVersion, checkDirtyGate, ticketAssetStamp, RESIDENT_DIRS } from "./paths.ts";
-export type { Violation, PathGuardOptions, RuntimeLayout, FinalizeResult, AssetVersion, TicketTier } from "./paths.ts";
+export { PathGuard, TicketPaths, PathEscapeError, DirtyGateError, CasConflictError, ArchiveError, assertLogicalPath, writeAtomic, writeCas, runtimeLayout, ensureRuntime, finalizeTicket, readArchive, assetVersion, checkDirtyGate, ticketAssetStamp, RESIDENT_DIRS } from "./paths.ts";
+export type { Violation, PathGuardOptions, RuntimeLayout, FinalizeResult, FinalizeOptions, AssetVersion, AssetState, TicketTier, ArchiveFile } from "./paths.ts";
 export { PERMISSIONS, DEFAULT_PLUGIN_PERMISSIONS, validatePermissions, type Permission } from "./perms.ts";

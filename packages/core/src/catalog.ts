@@ -1,6 +1,6 @@
 /** 资源总目录(issue#14:技能/工作流/外部工具一次扫描):消费方只读本模块,不各自再扫盘。 */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 export interface Resource {
@@ -9,7 +9,7 @@ export interface Resource {
   path: string;
   title?: string;
   description?: string;
-  /** 版本(mtime-hash,见 fileVersion);grant 指 id 不指版本,钉版本 pin 后置。 */
+  /** 版本(内容 hash,见 fileVersion);grant 指 id 不指版本,钉版本 pin 后置。 */
   version?: string;
 }
 
@@ -49,10 +49,13 @@ function walkMd(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-/** 版本 = 源文件 mtime+size 的短哈希(mtime-hash;免 git 依赖,钉版本 pin 后置)。 */
-function fileVersion(p: string): string {
-  const st = statSync(p);
-  return createHash("sha256").update(`${st.mtimeMs}:${st.size}`).digest("hex").slice(0, 12);
+/** 版本 = 源文件内容 sha256 短哈希(touch 不改版,同大小改正文必改版);读不出 → "unreadable" 显式标记(绝不拿 mtime 冒充)。 */
+export function fileVersion(p: string): string {
+  try {
+    return createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 12);
+  } catch {
+    return "unreadable";
+  }
 }
 
 /** 稳定 id(issue#15):`<type>:<扫描 id>`,如 skill:deploy、workflow:w1、mcp:github。 */

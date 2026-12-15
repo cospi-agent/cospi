@@ -27,11 +27,11 @@ const db = openDb(join(home, "cospi.db"));
 const grants = new Grants(db);
 grants.syncCatalog(loadResources(home).all);
 
-// ① catalog 登记:稳定 id(`<type>:<扫描 id>`)+ version(mtime-hash)
+// ① catalog 登记:稳定 id(`<type>:<扫描 id>`)+ version(内容 hash)
 const deploy = grants.resource("skill:deploy");
 assert.ok(deploy, "catalog id = <type>:<扫描 id>,如 skill:deploy");
 assert.equal(typeof deploy.version, "string");
-assert.ok(deploy.version.length > 0, "version = 源文件 mtime-hash");
+assert.ok(deploy.version.length > 0, "version = 源文件内容 hash");
 assert.ok(grants.resource("skill:review") && grants.resource("skill:notes") && grants.resource("skill:extra"));
 console.log("① catalog 登记(稳定 id + version)✓");
 
