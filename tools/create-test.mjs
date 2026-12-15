@@ -2,11 +2,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import assert from "node:assert";
 import { PathGuard, PathEscapeError, DirtyGateError, assertLogicalPath, finalizeTicket, assetVersion, checkDirtyGate, ensureRuntime, RESIDENT_DIRS, Grants, openDb } from "../packages/core/src/index.ts";
 import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "../packages/cli/src/manifest.ts";
 import { RepoFs } from "../packages/repofs/src/index.ts";
+import { applyManagedFiles } from "../packages/cli/src/scaffold.ts";
 
 const cli = resolve("packages/cli/src/main.ts");
 const sandbox = join(tmpdir(), `cospi-create-test-${Date.now()}`);
@@ -166,6 +167,77 @@ const home = join(sandbox, "workspace");
   assert.equal(resolveStateDir(join(bare, "workspaces"), {}), bare, "子目录解析同一棵树(启动绝不错位)");
   assert.equal(resolveStateDir(bare, { COSPI_HOME: home }), home, "COSPI_HOME 绝对覆写");
   console.log("⑤ 根对齐 + create 种子基线 ✓");
+}
+
+// ⑥ issue#32 内置开发基座:create 开箱自带 AGENTS.md、skills/×3、config/mcp.json(内容含关键锚点)
+{
+  const agents = readFileSync(join(home, "AGENTS.md"), "utf8");
+  for (const a of [
+    // 工程结构契约
+    "顶层白名单", "runtime/", "密钥不进 git", "PathGuard",
+    // 五词主链
+    "Trigger", "Ticket", "Assignment", "Stage", "Effects",
+    // 扩展开发规范与资源目录
+    "PluginApi", "HOOK.md", "AbortSignal", "skills/", "workflows/", "config/mcp.json",
+    // 安全红线
+    "不可自改", "明文密钥",
+    // 提交前验收清单
+    "cospi doctor", "cospi hooks doctor", "grant-audit", "插件测试",
+  ])
+    assert.ok(agents.includes(a), `AGENTS.md 含锚点「${a}」`);
+  const skillAnchors = {
+    "skills/plugin-dev.md": ["PluginApi", "最小模板", "权限声明", "热测试", "卸载"],
+    "skills/hook-workflow-dev.md": ["HOOK.md", "事件名表", "schedule", "写口"],
+    "skills/evolve-workflow.md": ["分支", "MR", "回归结果", "回滚"],
+  };
+  for (const [rel, anchors] of Object.entries(skillAnchors)) {
+    const text = readFileSync(join(home, rel), "utf8");
+    for (const a of anchors) assert.ok(text.includes(a), `${rel} 含锚点「${a}」`);
+  }
+  const mcp = JSON.parse(readFileSync(join(home, "config", "mcp.json"), "utf8"));
+  const server = mcp.mcpServers?.cospi;
+  assert.ok(server, "config/mcp.json 应有 mcpServers.cospi");
+  assert.ok(JSON.stringify(mcp).includes("@cospi/mcp"), "mcp.json 指向 @cospi/mcp 门面(stdio)");
+  assert.ok(server.args.every((a) => !isAbsolute(a)), "mcp.json args 相对工程根解析,不写死绝对路径");
+  assert.ok(server.args.join(" ").includes("node_modules/@cospi/mcp"), "mcp.json args 指向 @cospi/mcp 入口");
+  assert.ok(String(server._note).includes("daemon.secret") && String(server._note).includes("0600"), "mcp.json 鉴权说明指向 daemon.secret(0600)");
+  console.log("⑥ issue#32 内置开发基座三件套 + 关键锚点 ✓");
+}
+
+// ⑦ issue#32 受管文件 hash 保护:用户改写 AGENTS.md 后重跑 create/升级落盘不覆盖(保用户稿,同 M16 语义)
+{
+  const draft = "# 我的开发契约(用户稿)\n\n这行不能被覆盖。\n";
+  writeFileSync(join(home, "AGENTS.md"), draft);
+  const r1 = applyManagedFiles(home);
+  assert.ok(r1.kept.includes("AGENTS.md"), "用户改写的受管文件标记保留");
+  assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8"), draft, "重跑落盘保用户稿");
+  assert.ok(readFileSync(join(home, "skills", "plugin-dev.md"), "utf8").includes("PluginApi"), "未改写受管文件保持模板内容");
+  const rec = JSON.parse(readFileSync(join(home, "config", "managed.json"), "utf8"));
+  assert.ok(rec.files["AGENTS.md"], "内容 hash 记录在案(config/managed.json)");
+  const r2 = applyManagedFiles(home);
+  assert.ok(r2.kept.includes("AGENTS.md"), "基线不漂移:用户稿持续受保护");
+  assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8"), draft, "二次重跑仍保用户稿");
+  let rejected = false;
+  try {
+    execFileSync(process.execPath, [cli, "create"], { env: { ...process.env, COSPI_HOME: home }, stdio: "pipe" });
+  } catch {
+    rejected = true;
+  }
+  assert.ok(rejected, "重复 create 拒绝行为保持现状");
+  assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8"), draft, "重跑 create 不覆盖用户稿");
+  console.log("⑦ issue#32 受管文件 hash 保护(用户改写不覆盖/基线在案)✓");
+}
+
+// ⑧ issue#32 stage-builtin:暂存产物含全部模板,输出清单列出受管文件
+{
+  const staged = join(sandbox, "stage-builtin-out");
+  const out = execFileSync(process.execPath, ["tools/stage-builtin.mjs", staged], { encoding: "utf8" });
+  for (const rel of ["templates/AGENTS.md", "templates/skills/plugin-dev.md", "templates/skills/hook-workflow-dev.md", "templates/skills/evolve-workflow.md", "templates/config/mcp.json"]) {
+    assert.ok(existsSync(join(staged, rel)), `stage-builtin 产物含 ${rel}`);
+    assert.ok(out.includes(rel), `stage-builtin 清单列出 ${rel}`);
+  }
+  assert.ok(readdirSync(staged).some((f) => f.endsWith(".ts")), "stage-builtin 产物仍含内置插件");
+  console.log("⑧ issue#32 stage-builtin 产物含全部模板 + 受管清单 ✓");
 }
 
 rmSync(sandbox, { recursive: true, force: true });

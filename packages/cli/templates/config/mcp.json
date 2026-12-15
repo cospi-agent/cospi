@@ -1,14 +1,14 @@
 {
   "mcpServers": {
     "cospi": {
-      "command": "cospi",
-      "args": ["mcp"],
+      "command": "node",
+      "args": ["node_modules/@cospi/mcp/src/main.ts"],
       "env": {
+        "COSPI_HOME": ".",
         "COSPI_MCP_USER": "local-agent",
-        "COSPI_MCP_PERSON": "",
-        "COSPI_TOKEN": "env:COSPI_TOKEN"
+        "COSPI_MCP_PERSON": ""
       },
-      "_note": "瘦面四工具:submit_task/task_status/wiki_search/usage_query。鉴权:工程根 daemon.secret 或 env:COSPI_TOKEN;person 留空=降权,填 person id 获得该人可见范围。"
+      "_note": "@cospi/mcp 门面(stdio,瘦面四工具:submit_task/task_status/wiki_search/usage_query)。args 为相对工程根的解析,不写死绝对源码路径(需 <pm> install 装上 @cospi/mcp;MCP 客户端以工程根为 cwd 启动)。鉴权:COSPI_HOME=. 使门面回读工程根 daemon.secret(0600,不进 git);亦可显式传 COSPI_TOKEN 覆盖。COSPI_MCP_PERSON 留空=降权(只见 public),填 person id 获得该人可见范围。"
     }
   }
 }

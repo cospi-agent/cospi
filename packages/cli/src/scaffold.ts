@@ -2,7 +2,8 @@
 // scripts 走 @cospi/cli 启动)+ 资产标准树(manifest 白名单)+ runtime 三区 + git(写后 commit=CAS)。
 // 包管理器:交互式问(npm/pnpm/yarn/bun);非 TTY 或带 --pm 时按给定值,不安装只留下一步指引。
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
@@ -35,6 +36,80 @@ export const PRE_COMMIT_HOOK = [
   "exit 0",
   "",
 ].join("\n");
+
+/** issue#32:受管内置文件基线账(rel → 上次由 create 写入的内容 sha256)。现文件 hash 与基线不符=用户改写,升级/重复落盘一律保留(M16 hash 保护语义)。 */
+export const MANAGED_RECORD = "config/managed.json";
+
+const sha256 = (buf: Buffer): string => createHash("sha256").update(buf).digest("hex");
+
+/** 内置模板根:源码布局(packages/cli/templates)优先,发包布局(builtin/templates,stage-builtin 暂存)兜底。 */
+function templateRoot(): string {
+  for (const r of [join(import.meta.dirname, "..", "templates"), join(import.meta.dirname, "..", "builtin", "templates")]) {
+    if (existsSync(r)) return r;
+  }
+  throw new Error("内置模板缺失(packages/cli/templates 与 builtin/templates 均不在):@cospi/cli 安装损坏,拒绝生成半套仓库");
+}
+
+/** 受管内置文件清单:开发基座模板(AGENTS.md、skills/×3、config/mcp.json)+ 随包内置插件(→ 标准树 plugins/)。 */
+function builtinManagedFiles(): { rel: string; src: string }[] {
+  const root = templateRoot();
+  const files = [
+    { rel: "AGENTS.md", src: join(root, "AGENTS.md") },
+    { rel: "skills/plugin-dev.md", src: join(root, "skills", "plugin-dev.md") },
+    { rel: "skills/hook-workflow-dev.md", src: join(root, "skills", "hook-workflow-dev.md") },
+    { rel: "skills/evolve-workflow.md", src: join(root, "skills", "evolve-workflow.md") },
+    { rel: "config/mcp.json", src: join(root, "config", "mcp.json") },
+  ];
+  const builtin = join(import.meta.dirname, "..", "builtin");
+  if (existsSync(builtin)) for (const f of readdirSync(builtin)) if (f.endsWith(".ts")) files.push({ rel: "plugins/" + f, src: join(builtin, f) });
+  return files;
+}
+
+export interface ManagedResult {
+  written: string[];
+  /** 内容 hash 与在案基线不符=用户改写(或无可信基线):保留用户稿,基线不动(后续升级持续受保护)。 */
+  kept: string[];
+}
+
+/**
+ * 受管内置文件落盘(create 落盘与升级重放同一入口):现内容 hash = 在案基线才可覆盖(升级换新版),
+ * 否则视为用户改写一律保留;写入后基线记入 config/managed.json(基线=我们写入的内容 hash,同 M16 语义)。
+ */
+export function applyManagedFiles(home: string): ManagedResult {
+  const recordPath = join(home, MANAGED_RECORD);
+  const record: Record<string, string> = {};
+  try {
+    const raw: unknown = JSON.parse(readFileSync(recordPath, "utf8"));
+    if (raw && typeof raw === "object" && "files" in raw) {
+      const files: unknown = raw.files;
+      if (files && typeof files === "object") for (const [k, v] of Object.entries(files)) if (typeof v === "string") record[k] = v;
+    }
+  } catch {
+    /* 无基线/账损坏:按无可信基线保守处理——现存文件视为用户稿,不覆盖 */
+  }
+  const written: string[] = [];
+  const kept: string[] = [];
+  let changed = false;
+  for (const { rel, src } of builtinManagedFiles()) {
+    const content = readFileSync(src);
+    const h = sha256(content);
+    const dest = join(home, rel);
+    if (existsSync(dest)) {
+      const cur = sha256(readFileSync(dest));
+      if (cur !== record[rel]) {
+        kept.push(rel); // 用户改写(含无基线):保用户稿
+        continue;
+      }
+      if (cur === h) continue; // 已是模板内容,无需重写
+    }
+    writeAtomic(dest, content);
+    record[rel] = h;
+    changed = true;
+    written.push(rel);
+  }
+  if (changed) writeAtomic(recordPath, JSON.stringify({ version: 1, files: record }, null, 2) + "\n");
+  return { written, kept };
+}
 
 export function isPm(v: string | undefined): v is PackageManager {
   return !!v && (PACKAGE_MANAGERS as string[]).includes(v);
@@ -87,7 +162,7 @@ function toolchainRange(name: string, fallback: string): string {
   return fallback;
 }
 
-/** 生成仓库本体(幂等不做:调用方先拒重复 create)。 */
+/** 生成仓库本体(整树幂等不做:调用方先拒重复 create;受管内置文件单独可重放,见 applyManagedFiles)。 */
 export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult {
   const home = resolve(target);
   const created: string[] = [];
@@ -113,6 +188,8 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
     dependencies: { "@cospi/core": `^${opts.coreVersion}` },
     devDependencies: {
       "@cospi/cli": `^${opts.cliVersion ?? opts.coreVersion}`,
+      // issue#32:config/mcp.json 指向 node_modules/@cospi/mcp(相对工程根解析),须随工程安装才能起 MCP 门面。
+      "@cospi/mcp": `^${opts.cliVersion ?? opts.coreVersion}`,
       // issue#28:tsconfig types:["node"] 需要这两个显式在场,生成工程 pm install 后即可 typecheck。
       typescript: toolchainRange("typescript", "^7.0.0"),
       "@types/node": toolchainRange("@types/node", "^26.0.0"),
@@ -170,17 +247,9 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
   );
   push(".gitignore");
 
-  // ⑤ 内置插件拷贝(随包携带)→ 标准树 plugins/。
-  const builtin = join(import.meta.dirname, "..", "builtin");
-  if (existsSync(builtin)) {
-    const dest = join(home, "plugins");
-    mkdirSync(dest, { recursive: true });
-    for (const f of readdirSync(builtin)) {
-      if (!f.endsWith(".ts")) continue;
-      copyFileSync(join(builtin, f), join(dest, f));
-      push("plugins/" + f);
-    }
-  }
+  // ⑤ 内置开发基座落盘(issue#32:AGENTS.md + skills/×3 + config/mcp.json)+ 内置插件(随包携带)→ 标准树。
+  //    受管文件内容 hash 记账(config/managed.json):升级/重复落盘不覆盖用户改过的受管文件(同 M16 语义)。
+  for (const rel of applyManagedFiles(home).written) push(rel);
 
   // ⑥ git 化:assets root 即 git 仓;写后 commit = 配置版本 CAS 起点。
   try {

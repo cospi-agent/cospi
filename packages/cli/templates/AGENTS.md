@@ -11,9 +11,9 @@
 
 ## 2. 概念主链（五词，别再造词）
 
-`Event{source: manual|webhook|cron|domain|watchdog|channel}` → `Trigger`（筛选开不开票）→ `Ticket`（唯一任务单元）→ `Executor`（带 caps 的执行体，含 human）→ `Report`（+ ledger 两本账）。
+`Trigger`（trigger_msg：事件入过滤队列，source: manual|webhook|cron|domain|watchdog|channel）→ `Ticket`（唯一任务单元）→ `Assignment`（一次执行派遣：执行体带 caps，含 human）→ `Stage`（stage_history 状态推进流水）→ `Effects`（幂等出站副作用，`once_key` 去重）。
 
-其余都是修饰词：skill=注入上下文的说明、MCP=外部 tool 来源、hook=事件订阅、plugin=装载代码的容器、channel=event source+回推、workspace=按 person 的数据目录。**新东西先归位**：它是 event source、executor，还是 tool？三者不沾就不加。**概念预算**：+1 必须并 1。
+其余都是修饰词：skill=注入上下文的说明、MCP=外部 tool 来源、hook=事件订阅、plugin=装载代码的容器、channel=event source+回推、workspace=按 person 的数据目录。**资源目录三处**（资源总目录一次扫描）：`skills/`（递归 *.md）、`workflows/<name>/`（`WORKFLOW.md`|`workflow.json`）、`config/mcp.json`。**新东西先归位**：它是 event source、执行体，还是 tool？三者不沾就不加。**概念预算**：+1 必须并 1。
 
 ## 3. 插件开发规范（plugin v2）
 
@@ -41,9 +41,8 @@
 ```bash
 cospi doctor                 # 根/配置/进程/库自检
 cospi hooks doctor           # 悬空订阅体检
-node tools/grant-audit.mjs   # 悬空 grant / 个人声明指向已删资源
-node tools/concept-audit.mjs # core 零禁用词
-# 改了什么就跑对应件:tools/*-test.mjs 全登记在 .github/workflows/ci.yml(漏登即红)
+cospi audit                  # grant-audit：悬空授权 / 暂存删资源 / 缺真源清单（纯读，pre-commit 同款）
+cospi plugin inspect <name>  # 插件测试：改了 plugins/、hooks/ 即装载链自检（配合 cospi doctor）
 ```
 
 破坏性四档：`readonly / artifact / reversible / irreversible`——落分支=artifact；并主干/发版/改生产配置=irreversible，必须 dry-run + 人批。**绝不自动合并主干**。
