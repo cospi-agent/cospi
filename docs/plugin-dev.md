@@ -129,13 +129,16 @@ host.stop();
 ```bash
 cospi plugin install ./my-plugin.ts                        # 本地单文件
 cospi plugin install ./my-plugins-dir/                     # 本地目录=批量装 *.ts
-cospi plugin install greeter                               # 市场名=当前商店（内置官方市场，--from 可省）
-cospi plugin install greeter --from https://…/marketplace.json   # 即时换源（不动已切换的商店）
+cospi plugin install greeter                               # 市场名=默认源起按名寻源（--from 可省）
+cospi plugin install greeter --from mine                   # 指定源名（或 URL 即时换源，不动在册源）
 cospi plugin inspect greeter                               # 只看不装（权限/版本/来源）
 cospi plugin list                                          # 已装：启停态/权限/来源/版本
 cospi plugin disable greeter | enable greeter              # 启停（重启 daemon 生效）
 cospi plugin remove greeter                                # 卸载（登记+文件）
-cospi plugin market [url|--reset]                          # 商店：目录 / 切换 / 回内置官方市场
+cospi plugin market [--all]                                # 市场目录（--all 全源合并，每件标 @源名）
+cospi plugin source                                        # 在册源清单（官方内置 + 自建并存，[默认] 标记）
+cospi plugin source add mine https://…/marketplace.json    # 登记自建源（落 state/sources.json）
+cospi plugin source use mine | remove mine                 # 设默认源 / 移除（official=重置内置）
 ```
 
 - **升级=重装同名**（文件覆盖 + 版本更新，不产生重复登记）。

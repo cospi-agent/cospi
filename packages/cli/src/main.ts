@@ -5,7 +5,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, proposeEvolution, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
@@ -373,6 +373,11 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     console.error("otlp: 配置读取失败,跳过导出:", String(e).slice(0, 120));
   }
 
+  // issue#34 运行期零变更守卫:巡检/归档/清理/转 MR(#33 onPropose→proposeEvolution);COSPI_DRIFT_MODE=auto 为无人值守托管开自动清理(缺省 prompt 只提示)
+  const driftGuard = createDriftGuard(engine, {
+    onPropose: (o) => proposeEvolution(engine, o),
+    mode: process.env.COSPI_DRIFT_MODE === "auto" ? "auto" : "prompt",
+  });
   const server = createGwServer({
     config,
     reload: () => {
@@ -397,7 +402,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     }, localSecret),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
-      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore()), // issue#26(a):工作区写走 daemon 命令面(单写者)
+      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {
