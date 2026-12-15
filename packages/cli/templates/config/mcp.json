@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "cospi": {
+      "command": "cospi",
+      "args": ["mcp"],
+      "env": {
+        "COSPI_MCP_USER": "local-agent",
+        "COSPI_MCP_PERSON": "",
+        "COSPI_TOKEN": "env:COSPI_TOKEN"
+      },
+      "_note": "瘦面四工具:submit_task/task_status/wiki_search/usage_query。鉴权:工程根 daemon.secret 或 env:COSPI_TOKEN;person 留空=降权,填 person id 获得该人可见范围。"
+    }
+  }
+}
