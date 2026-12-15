@@ -429,7 +429,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **飞书选型**:WebSocket 长连接(`@larksuiteoapi/node-sdk` WSClient)——家庭/内网 daemon 无公网回调地址即可收事件;回复优先 `im.message.reply` 挂回原消息,无上下文时退化为 `im.message.create(chat_id)`。open_id→用户名映射表放渠道配置,审计用户名与 IM 账号解耦。
 - **回推恰好一次**:`deliver_report` effect 触发 `notify()` → `im_notify(ticket_id PRIMARY KEY)` INSERT OR IGNORE 先占位再发送;发送失败删占位,后续事件可重试。崩溃重放 report 时占位仍在,不会重复轰炸 IM。
 - **QQ 机器人**(首选渠道):官方 OpenAPI v2——token(`bots.qq.com/app/getAppAccessToken`,提前 5min 刷新、401 弃缓存重试)、网关 WS(Hello→心跳/Identify(intents=1<<25, shard [0,1])→READY;op7 重连/op9 Invalid Session 清 token 重鉴权;指数退避 1s→60s)、私聊 `c2c:<user_openid>`/群@ `group:<group_openid>`。出站 55min 窗口内挂 `msg_id`+递增 `msg_seq` 被动回复、长文 1800 字切块,超窗转主动端点。`token_url/api_base/ws_url` 全部可覆写→CI 用回环 mock(`tools/qqbot-mock-test.mjs`:手写 RFC6455 最小子集服务器)跑完整协议链,无需真实账号。
-- **边界**:入站仅 text 消息、只认 sender_type=user、剥 @ 提及;富文本/图片留待插件。plugins.json 缺失或全禁用 → daemon 无渠道运行(CI 即此路径)。`@larksuiteoapi/node-sdk` 挪为仓库根 devDep——extensions/ 下模块按 node 解析规则从根 node_modules 取运行时依赖,渠道插件本体零内核 import(仅 type-only)。
+- **边界**:入站仅 text 消息、只认 sender_type=user、剥 @ 提及;富文本/图片留待插件。plugins.json 缺失或全禁用 → daemon 无渠道运行(CI 即此路径)。`@larksuiteoapi/node-sdk` 挪为仓库根 devDep——plugins/ 下模块按 node 解析规则从根 node_modules 取运行时依赖,渠道插件本体零内核 import(仅 type-only)。
 
 ---
 

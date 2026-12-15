@@ -117,7 +117,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 可选（按需）：
 - 对外服务：启动前 export COSPI_TOKEN=<随机令牌>（全路由要 Bearer/cookie）；多人使用编辑
   .cospi/principals.json 给每人发令牌（模板 docs/principals.example.json，scope/日预算）
-- 插件（飞书/QQ/知识源/GitHub 同步/归档等）：init 已拷内置插件到 extensions/，编辑
+- 插件（飞书/QQ/知识源/GitHub 同步/归档等）：create 已拷内置插件到 plugins/，编辑
   .cospi/plugins.json 按需 enabled（自装插件 npm i 后写包名）
 - 进程管理：`cospi service start|stop|restart|status|logs [-n N]`（daemon.pid 管理，日志 .cospi/daemon.log）；开机自启 `cospi service install`（macOS LaunchAgent / Linux systemd user unit），移除 `cospi service uninstall`
 - hooks：stateDir/hooks/<name>/ 放 HOOK.md + handler（从 OpenClaw 迁移目录原样拷入即用）

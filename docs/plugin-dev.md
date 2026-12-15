@@ -58,7 +58,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 ## 3. 完整最小示例：日报提醒插件
 
 ```ts
-// extensions/daily-brief.ts —— 每天 9:00 把昨日台账摘要发到指定渠道
+// plugins/daily-brief.ts —— 每天 9:00 把昨日台账摘要发到指定渠道
 import type { PluginApi } from "../packages/ext/src/index.ts";
 
 export default function setup(api: PluginApi, config: { target: string; at_hour?: number }): void {
@@ -98,7 +98,7 @@ import { join } from "node:path";
 const state = mkdtempSync(join(tmpdir(), "myplugin-"));
 const engine = new Engine(state);
 writeFileSync(join(state, "plugins.json"), JSON.stringify([
-  { module: join(process.cwd(), "extensions/my-plugin.ts"), name: "my-plugin",
+  { module: join(process.cwd(), "plugins/my-plugin.ts"), name: "my-plugin",
     enabled: true, permissions: ["submit", "cron"], config: { /* … */ } },
 ]));
 const host = PluginHost.fromConfig({ stateDir: state, engine, http: new PluginHttpRegistry() });
