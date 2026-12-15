@@ -31,7 +31,7 @@ export { resolveRuntime, DURABILITY } from "./runtime.ts";
 export type { RuntimeContext } from "./runtime.ts";
 export { WorkView, lowerResourcePath } from "./workview.ts";
 export type { LowerEntry, UpperView, WorkspaceView } from "./workview.ts";
-export { PathGuard, TicketPaths, PathEscapeError, DirtyGateError, CasConflictError, ArchiveError, assertLogicalPath, writeAtomic, writeCas, runtimeLayout, ensureRuntime, finalizeTicket, readArchive, assetVersion, checkDirtyGate, ticketAssetStamp, RESIDENT_DIRS } from "./paths.ts";
+export { PathGuard, TicketPaths, PathEscapeError, DirtyGateError, CasConflictError, ArchiveError, assertLogicalPath, isFlatName, FLAT_NAME_RE, writeAtomic, writeCas, runtimeLayout, ensureRuntime, finalizeTicket, readArchive, assetVersion, checkDirtyGate, ticketAssetStamp, RESIDENT_DIRS } from "./paths.ts";
 export type { Violation, PathGuardOptions, RuntimeLayout, FinalizeResult, FinalizeOptions, AssetVersion, AssetState, TicketTier, ArchiveFile } from "./paths.ts";
 export { PERMISSIONS, DEFAULT_PLUGIN_PERMISSIONS, validatePermissions, type Permission } from "./perms.ts";
 

@@ -34,6 +34,13 @@ export class DirtyGateError extends Error {
 
 export type Violation = { rel: string; reason: string };
 
+/** 扁平安全名(落位文件名/资源段用):字母数字开头,只收 [a-z0-9._-],≤64——拒绝 `/`、`\`、`..` 与空名(路径穿越面)。 */
+export const FLAT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
+export function isFlatName(name: unknown): name is string {
+  return typeof name === "string" && FLAT_NAME_RE.test(name);
+}
+
 /** 逻辑相对路径校验:拒绝绝对路径与任何 ".." 段(空段与 "." 忽略)。 */
 export function assertLogicalPath(rel: string): string {
   if (!rel || isAbsolute(rel) || /^[a-zA-Z]:[\\/]/.test(rel)) throw new PathEscapeError(rel, "绝对路径不收");

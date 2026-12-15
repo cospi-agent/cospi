@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { PI_EXT_CONFIG_FILE } from "./agentdir.ts";
 
 /** quicksand-backed L1 execution: one VM per assignment, gateway-only network. */
 export interface SandboxConfig {
@@ -21,6 +22,8 @@ export interface SandboxLaunchInput {
   hostTicketDir: string;
   timeoutMs: number;
   attribution: string;
+  /** issue#49:有配置注入时给客体下发 COSPI_PI_EXT_CONFIG(9p 视图 /work/.agentdir/<文件>)。 */
+  piExtConfig?: Record<string, Record<string, unknown>>;
 }
 
 /**
@@ -42,6 +45,10 @@ export function sandboxSpec(cfg: SandboxConfig, input: SandboxLaunchInput): Reco
     env: {
       PI_CODING_AGENT_DIR: "/work/.agentdir",
       COSPI_ATTR: input.attribution,
+      // issue#49:L1 映射宿主 .agentdir 落位的配置文件(9p:/work/.agentdir/<文件>),与 L0 同一份数据。
+      ...(input.piExtConfig && Object.keys(input.piExtConfig).length > 0
+        ? { COSPI_PI_EXT_CONFIG: `/work/.agentdir/${PI_EXT_CONFIG_FILE}` }
+        : {}),
     },
   };
 }

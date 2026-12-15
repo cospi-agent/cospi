@@ -1,6 +1,6 @@
 [
   {
-    "_说明": "复制为 <stateDir>/pi-extensions.json。装的是 pi 子进程要装载的执行期扩展，不是 daemon 进程内的插件（那份叫 extensions.json / plugins.json，形状不同，别照抄）。file 相对 state 目录解析；缺文件 = 一个都不装。",
+    "_说明": "复制为 <stateDir>/pi-extensions.json。装的是 pi 子进程要装载的执行期扩展，不是 daemon 进程内的插件（那份叫 plugins.json，形状不同，别照抄）。file 相对 state 目录解析；缺文件 = 一个都不装。",
     "name": "secret-scrub",
     "file": "pi-extensions/secret-scrub.ts",
     "enabled": true,

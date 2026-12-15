@@ -1,6 +1,6 @@
 [
   {
-    "_说明": "复制为 <stateDir>/extensions.json。module 相对仓库根;enabled=false 时不加载。v2 声明:permissions=能力白名单(缺省=submit/cron/channel,v1 兼容)、requires=依赖插件名(拓扑装载,依赖方 provides 注入 api.deps)。",
+    "_说明": "复制为 <stateDir>/plugins.json。module 相对仓库根;enabled=false 时不加载。v2 声明:permissions=能力白名单(缺省=submit/cron/channel,v1 兼容)、requires=依赖插件名(拓扑装载,依赖方 provides 注入 api.deps)。",
     "module": "@cospi/deepwiki",
     "name": "deepwiki",
     "enabled": false,

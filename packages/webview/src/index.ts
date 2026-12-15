@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 import type { Engine } from "@cospi/core";
 import { principalOf } from "@cospi/core";
 import { openEventStream } from "./events.ts";
-import { buildState } from "./state.ts";
+import { buildState, type PiExtensionView } from "./state.ts";
 
 export type PanelRouter = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 
@@ -95,7 +95,7 @@ function serveAsset(req: IncomingMessage, res: ServerResponse, file: string): bo
  * snapshot and the SSE event tail. Returns false for anything else so the host
  * server can keep handling its own routes.
  */
-export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[] } = {}): PanelRouter {
+export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[]; piExtensions?: () => PiExtensionView[] } = {}): PanelRouter {
   return (req, res, url) => {
     const path = url.pathname;
     const isPanel = path === "/panel" || path === "/panel/" || path.startsWith("/panel/");
@@ -159,7 +159,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       const ticket = url.searchParams.get("ticket") ?? undefined;
       let body: string;
       try {
-        body = JSON.stringify(buildState(engine, ticket, opts.budgets?.() ?? [], scope));
+        body = JSON.stringify(buildState(engine, ticket, opts.budgets?.() ?? [], scope, opts.piExtensions?.() ?? []));
       } catch (err) {
         res.writeHead(500, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: String((err as Error)?.message ?? err) }));
@@ -198,4 +198,4 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 }
 
 export type { EventRow, RawEventRow } from "./events.ts";
-export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView, BudgetRow, BudgetTrendRow } from "./state.ts";
+export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView, BudgetRow, BudgetTrendRow, PiExtensionView, ResourceSummary } from "./state.ts";

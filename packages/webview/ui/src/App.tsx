@@ -247,6 +247,41 @@ function ResourcePanel({ summary }: { summary: ResourceSummary }) {
           )}
         </CardContent>
       </Card>
+      {summary.piExtensions.length > 0 ? (
+        <Card>
+          <CardHeader className="p-4 pb-2">
+            <CardTitle className="text-xs font-medium text-muted-foreground">pi 执行期扩展(声明面;逐票过 pi_ext:&lt;名&gt; use 闸后物化)</CardTitle>
+          </CardHeader>
+          <CardContent className="p-4 pt-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>名字</TableHead>
+                  <TableHead>来源</TableHead>
+                  <TableHead>alias</TableHead>
+                  <TableHead>标志</TableHead>
+                  <TableHead>状态</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {summary.piExtensions.map((x) => (
+                  <TableRow key={`${x.source}-${x.name}`}>
+                    <TableCell className="font-mono text-xs">{x.name}</TableCell>
+                    <TableCell className="text-xs">{x.source}</TableCell>
+                    <TableCell className="text-xs">{x.aliases.length ? x.aliases.join(",") : "*"}</TableCell>
+                    <TableCell className="text-xs">
+                      {[x.readOnlySafe ? "readOnlySafe" : "", x.required ? "required" : "", x.enabled ? "" : "已停用"].filter(Boolean).join(" · ") || "-"}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={x.present ? "secondary" : "destructive"}>{x.present ? "present" : "present=false"}</Badge>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      ) : null}
       {summary.dangling.length > 0 ? (
         <Card>
           <CardHeader className="p-4 pb-2">

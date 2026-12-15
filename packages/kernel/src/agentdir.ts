@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { hasInlineSecrets, isFlatName } from "@cospi/core";
 
 /** P0-5 计划段工具面(pi defaultTools 平名单=替换选择集;write/edit/bash/powershell 物理不给)。 */
 export const READONLY_TOOLS = ["read", "grep", "find", "ls"];
@@ -18,6 +19,11 @@ export interface AgentDirOpts {
    * 逐文件复制进 agent 目录,不软链、不指全局清单——没进这一票清单的就不会被这一票装载(issue#43)。
    */
   piExtensions?: PiExtensionRef[];
+  /**
+   * issue#49:本票放行扩展的非敏感配置(qualifiedName → config)。落盘 <dir>/cospi-ext-config.json
+   * (0600),经 COSPI_PI_EXT_CONFIG 环境变量交给扩展读取;明文密钥段拒写(落盘前二次密钥检查)。
+   */
+  piExtConfig?: Record<string, Record<string, unknown>>;
 }
 
 /** 一个 pi 扩展的引用:名字用于落位与自检,文件是源(仓库或状态目录里的 .ts)。 */
@@ -35,6 +41,7 @@ export interface PiExtensionRef {
 export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, aliases: string[], apiKey: string, opts: AgentDirOpts = {}): void {
   mkdirSync(dir, { recursive: true });
   materializeExtensionsView(dir, opts);
+  materializeExtConfig(dir, opts.piExtConfig); // issue#49:无扩展也清旧配置(每次落位重写)
   const models = {
     $schema: "https://pi.dev/schemas/models.schema.json",
     providers: {
@@ -71,6 +78,9 @@ export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, 
   writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2), { mode: 0o600 });
   chmodSync(join(dir, "settings.json"), 0o600);
 }
+
+/** issue#49:配置注入文件名(COSPI_PI_EXT_CONFIG 指向它;L1 客体视图 /work/.agentdir/<名>)。 */
+export const PI_EXT_CONFIG_FILE = "cospi-ext-config.json";
 
 /** 递归列出目录内全部文件(逻辑相对路径)——全量视图也逐文件物化,不软链整目录(issue#19)。 */
 function walkRel(dir: string, prefix = ""): string[] {
@@ -111,11 +121,37 @@ function materializeExtensionsView(dir: string, opts: AgentDirOpts): void {
   mkdirSync(extDir, { recursive: true });
 
   for (const ref of refs) {
-    const clean = ref.name.split(String.fromCharCode(92)).join("/");
-    if (!clean || clean.split("/").includes("..") || clean.startsWith("/")) continue; // 名字只当落位用,不接受路径
+    // 名字只当落位文件名用:统一扁平合法名(issue#48 共用 core 校验)——`/`、`\`、`..`、空名一律拒,
+    // 直接杜绝 `security/scrub` 这类名字把 writeFileSync 拖进 ENOENT 的面。
+    if (!isFlatName(ref.name)) continue;
     if (!existsSync(ref.file)) continue;
-    writeFileSync(join(extDir, clean + ".ts"), readFileSync(ref.file));
+    const dest = join(extDir, ref.name + ".ts");
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, readFileSync(ref.file));
   }
+}
+
+/**
+ * issue#49 配置注入:<dir>/cospi-ext-config.json(0600,按 qualifiedName 分段)。
+ * 落盘前二次密钥检查——上游派单闸已拒过,这里防的是直调 writeAgentDir 的旁路:明文凭据段拒写。
+ * 无配置 = 不留文件(每次落位重写,续跑不拿旧配置)。返回实际写入的文件绝对路径(undefined=没写)。
+ */
+function materializeExtConfig(dir: string, config: Record<string, Record<string, unknown>> | undefined): string | undefined {
+  const path = join(dir, PI_EXT_CONFIG_FILE);
+  rmSync(path, { force: true });
+  const clean: Record<string, Record<string, unknown>> = {};
+  for (const [name, cfg] of Object.entries(config ?? {})) {
+    if (!isFlatName(name) || !cfg || typeof cfg !== "object" || Array.isArray(cfg)) continue;
+    if (hasInlineSecrets(cfg)) {
+      console.warn(`pi-ext: ${name} 配置含明文密钥,拒写 ${PI_EXT_CONFIG_FILE}(issue#49)`);
+      continue;
+    }
+    clean[name] = cfg;
+  }
+  if (Object.keys(clean).length === 0) return undefined;
+  writeFileSync(path, JSON.stringify(clean, null, 2), { mode: 0o600 });
+  chmodSync(path, 0o600); // mode 只对新建生效,老文件补 chmod
+  return path;
 }
 
 /**

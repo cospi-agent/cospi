@@ -66,6 +66,27 @@ ok(piExtensionsFor(stateDir, "router").length === 0, "alias 不匹配=不装");
 ok(piExtensionsFor(stateDir, "worker").length === 1, "停用/缺文件/越界名都跳过(清单是人的声明,不是事实)");
 ok(listPiExtensions(stateDir).every((x) => typeof x.present === "boolean"), "list 面带 present(坏条目要看得见)");
 
+// issue#48:坏条目只跳过不抛——含 / 或 \ 的名字、缺 file 字段都拖不垮清单解析(writeFileSync ENOENT / TypeError 面收口)。
+write(
+  join(stateDir, "pi-extensions.json"),
+  JSON.stringify([
+    { name: "a/b", file: "pi-extensions/scrub.ts" },
+    { name: "a\\b", file: "pi-extensions/scrub.ts" },
+    { name: "no-file" },
+    { name: "scrub", file: "pi-extensions/scrub.ts" },
+  ]),
+);
+let badSafe = true;
+let badRefs = [];
+try {
+  badRefs = piExtensionsFor(stateDir, "worker");
+  listPiExtensions(stateDir);
+} catch (e) {
+  badSafe = false;
+}
+ok(badSafe, "含 a/b、a\\b、缺 file 字段的坏条目不抛异常(解析面零 TypeError)");
+ok(badRefs.length === 1 && badRefs[0].name === "scrub", "坏条目安全跳过,只有合法条目进引用");
+
 // ---- ② 物化 + ③ 装载:每一票的扩展视图各自闭合 ----
 const dir = join(root, "agentdir");
 writeAgentDir(dir, "127.0.0.1", 3470, ["worker"], "tok", {

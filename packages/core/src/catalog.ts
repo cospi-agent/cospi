@@ -3,9 +3,12 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
+/** 扫描面产出 skill/workflow/mcp;插件/清单面可登记其他类型(如 pi_ext),id 合成仍为 `<type>:<id>`。 */
+export type ResourceType = "skill" | "workflow" | "mcp" | (string & {});
+
 export interface Resource {
   id: string;
-  type: "skill" | "workflow" | "mcp";
+  type: ResourceType;
   path: string;
   title?: string;
   description?: string;

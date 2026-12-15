@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { isFlatName } from "@cospi/core";
 
 /**
  * 插件管理(§48):插件**留在本地**——用户插件住 `<stateDir>/plugins/`,随 state 目录一起备份/迁移;
@@ -21,6 +22,15 @@ export interface PluginSource {
   version?: string;
 }
 
+/** 配套 pi 扩展的落位记录(entry)/ 分发声明(marketplace):file 语义随面不同,见字段注释。 */
+export interface PiExtensionMeta {
+  /** 扁平扩展名(落位名命名空间前缀在收口面按 `<插件段>__<名>` 合成)。 */
+  name: string;
+  /** entry:相对 stateDir 的落位路径(`pi-extensions/<插件段>/<name>.ts`);marketplace:相对 registry 的源路径。 */
+  file: string;
+  sha256?: string;
+}
+
 export interface PluginEntry {
   module: string;
   name?: string;
@@ -28,6 +38,8 @@ export interface PluginEntry {
   permissions?: string[];
   config?: unknown;
   requires?: string[];
+  /** issue#49:安装时落位到 stateDir/pi-extensions/<插件段>/ 的配套 pi 扩展(与运行期 api.piExtension 声明合并去重)。 */
+  pi_extensions?: PiExtensionMeta[];
   /** 管理器附加的溯源字段(PluginHost 忽略) */
   source?: PluginSource;
 }
@@ -41,6 +53,8 @@ export interface MarketplacePlugin {
   file?: string;
   sha256?: string;
   author?: string;
+  /** issue#49:配套 pi 扩展声明(install 前 inspect 展示;install 校验 sha256 一并落位)。 */
+  pi_extensions?: PiExtensionMeta[];
 }
 
 export interface MarketplaceIndex {
@@ -180,6 +194,16 @@ export function setMarketUrl(stateDir: string, url: string | null): string {
 /** 插件名:普通名或 `@scope/name` 命名空间(官方前缀 `@cospi/`);文件名=scope 保留的相对路径。 */
 const NAME_RE = /^(@[a-z0-9][a-z0-9._-]{0,31}\/)?[a-z0-9][a-z0-9._-]{0,31}$/;
 
+/** 插件名 → 扁平命名空间段(`@a/b` → `a__b`):pi 扩展落位目录/文件名不得含 `/`。 */
+export function flatPluginSegment(plugin: string): string {
+  return plugin.replace(/^@/, "").replace(/\//g, "__");
+}
+
+/** 插件配套 pi 扩展的落位根(`<stateDir>/pi-extensions/<插件段>`);卸载/升级联动清理用。 */
+export function pluginExtDir(stateDir: string, plugin: string): string {
+  return join(stateDir, "pi-extensions", flatPluginSegment(plugin));
+}
+
 function readEntries(stateDir: string): PluginEntry[] {
   try {
     return JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8")) as PluginEntry[];
@@ -238,11 +262,11 @@ export function setEnabled(stateDir: string, name: string, enabled: boolean): bo
   return true;
 }
 
-/** 卸载:登记移除;文件只删 `<stateDir>/plugins/` 下的(仓库内置插件的文件永不动)。 */
-export function removePlugin(stateDir: string, name: string): { removed: boolean; fileRemoved: boolean } {
+/** 卸载:登记移除;文件只删 `<stateDir>/plugins/` 与配套 pi 扩展落位目录下的(仓库内置插件的文件永不动)。 */
+export function removePlugin(stateDir: string, name: string): { removed: boolean; fileRemoved: boolean; extRemoved: boolean } {
   const entries = readEntries(stateDir);
   const idx = entries.findIndex((e) => e.name === name);
-  if (idx < 0) return { removed: false, fileRemoved: false };
+  if (idx < 0) return { removed: false, fileRemoved: false, extRemoved: false };
   const [gone] = entries.splice(idx, 1);
   writeEntries(stateDir, entries);
   // 只删本条登记的精确路径(scope 保留,兼容旧 flat):绝不误删他 scope 同名文件。
@@ -252,7 +276,11 @@ export function removePlugin(stateDir: string, name: string): { removed: boolean
     rmSync(file);
     fileRemoved = true;
   }
-  return { removed: true, fileRemoved };
+  // issue#49 安装/卸载联动:配套 pi 扩展落位目录随插件清理(下一票不再进物化集合)。
+  const extDir = pluginExtDir(stateDir, name);
+  const extRemoved = existsSync(extDir);
+  if (extRemoved) rmSync(extDir, { recursive: true, force: true });
+  return { removed: true, fileRemoved, extRemoved };
 }
 
 function upsertEntry(stateDir: string, entry: PluginEntry): void {
@@ -261,7 +289,7 @@ function upsertEntry(stateDir: string, entry: PluginEntry): void {
   writeEntries(stateDir, entries);
 }
 
-function installFile(stateDir: string, name: string, srcPath: string, content: Buffer, permissions: string[], source: PluginSource): PluginEntry {
+function installFile(stateDir: string, name: string, srcPath: string, content: Buffer, permissions: string[], source: PluginSource, piExts?: PiExtensionMeta[]): PluginEntry {
   if (!NAME_RE.test(name)) throw new Error(`非法插件名: ${name}`);
   if (!permissions.length) console.warn(`cospi: 插件 ${name} permissions 为空=全部能力默认拒绝(防呆);需要 api.trigger/api.wiki 等请手编 .cospi/plugins.json 该条目(issue#9 P3)`);
   const dir = join(stateDir, "plugins");
@@ -283,6 +311,7 @@ function installFile(stateDir: string, name: string, srcPath: string, content: B
     name,
     enabled: true,
     permissions: [...permissions],
+    ...(piExts && piExts.length > 0 ? { pi_extensions: piExts } : {}),
     source: { ...source, ref: source.ref || srcPath },
   };
   upsertEntry(stateDir, entry);
@@ -428,29 +457,68 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     const prior = readEntries(stateDir).find((e) => e.name === hit.name);
     if (prior) throw new Error(`市场条目无 sha256:拒绝自动升级 ${hit.name}(已装 ${prior.source?.version ?? "未知版本"};请用带 sha256 的市场条目)`);
   }
+  // issue#49:配套 pi 扩展一并落位 stateDir/pi-extensions/<插件段>/(sha256 有则必验,不匹配拒装;
+  // 无 sha256 带警告放行,与主文件同口径)。命名空间落位记录进 entry,收口面按 `<插件段>__<名>` 合成。
+  const piMeta: PiExtensionMeta[] = [];
+  for (const meta of hit.pi_extensions ?? []) {
+    if (!isFlatName(meta.name)) throw new Error(`pi 扩展名不合法(扁平名 ^[a-z0-9][a-z0-9._-]{0,63}$): ${meta.name}`);
+    const extUrl = new URL(meta.file, market).href;
+    const extBytes = await fetchBytes(extUrl, limits);
+    if (meta.sha256) {
+      const got = createHash("sha256").update(extBytes).digest("hex");
+      if (got !== meta.sha256) throw new Error(`pi 扩展 ${meta.name} sha256 不匹配:期望 ${meta.sha256.slice(0, 12)}…,实得 ${got.slice(0, 12)}…(拒绝安装)`);
+    } else {
+      warnings.push(`pi 扩展 ${meta.name} 无 sha256:未做完整性校验`);
+    }
+    const extDir = pluginExtDir(stateDir, hit.name);
+    mkdirSync(extDir, { recursive: true });
+    writeFileSync(join(extDir, `${meta.name}.ts`), extBytes);
+    piMeta.push({ name: meta.name, file: join("pi-extensions", flatPluginSegment(hit.name), `${meta.name}.ts`), ...(meta.sha256 ? { sha256: meta.sha256 } : {}) });
+    warnings.push(`pi 扩展落位: ${join("pi-extensions", flatPluginSegment(hit.name), `${meta.name}.ts`)}`);
+  }
   const entry = installFile(stateDir, hit.name, fileUrl, bytes, hit.permissions ?? [], {
     kind: "marketplace",
     ref: market,
     version: hit.version,
-  });
+  }, piMeta);
   if (hit.description) warnings.push(`${hit.name} ${hit.version ?? ""}: ${hit.description}`);
   out.push({ entry, path: join(stateDir, "plugins", fileOf(hit.name)), warnings });
   return out;
 }
 
-/** 只看不装:市场条目或本地文件的元信息(权限/版本/来源)。 */
-export async function inspectPlugin(opts: { spec: string; from?: string; stateDir?: string; limits?: FetchLimits }): Promise<{ name: string; version?: string; description?: string; permissions: string[]; source: string }> {
+/** 只看不装:市场条目或本地文件的元信息(权限/版本/来源 + 会注入的 pi 扩展,issue#49)。 */
+export interface InspectResult {
+  name: string;
+  version?: string;
+  description?: string;
+  permissions: string[];
+  source: string;
+  /** 该插件会注入的 pi 扩展(市场元数据 + 本地文件里 api.piExtension 声明名)。 */
+  pi_extensions: { name: string; file?: string; sha256?: string }[];
+}
+
+export async function inspectPlugin(opts: { spec: string; from?: string; stateDir?: string; limits?: FetchLimits }): Promise<InspectResult> {
   const { spec, from, stateDir, limits } = opts;
   if (existsSync(spec)) {
     const text = readFileSync(spec, "utf8");
     const perms = /permissions\s*:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? "";
+    // 本地文件:扫描 api.piExtension({… name: "x" …}) 声明名(安装前展示注入面)
+    const declared = [...text.matchAll(/piExtension\s*\(\s*\{[^}]*?name:\s*["']([^"']+)["']/g)].map((m) => ({ name: m[1] }));
     return {
       name: basename(spec).replace(/\.ts$/, ""),
       permissions: perms.split(",").map((s) => s.trim().replace(/['"]/g, "")).filter(Boolean),
       source: `local: ${spec}`,
+      pi_extensions: declared,
     };
   }
   if (!from && PATH_SPEC_RE.test(spec)) throw new Error(`本地路径不存在:${spec}`);
   const { hit, market } = await findOnMarket({ stateDir, spec, from, limits });
-  return { name: hit.name, version: hit.version, description: hit.description, permissions: hit.permissions ?? [], source: `marketplace: ${market}` };
+  return {
+    name: hit.name,
+    version: hit.version,
+    description: hit.description,
+    permissions: hit.permissions ?? [],
+    source: `marketplace: ${market}`,
+    pi_extensions: (hit.pi_extensions ?? []).map((m) => ({ name: m.name, file: m.file, ...(m.sha256 ? { sha256: m.sha256 } : {}) })),
+  };
 }

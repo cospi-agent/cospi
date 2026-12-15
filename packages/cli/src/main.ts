@@ -5,14 +5,14 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, piExtensionsFor, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
 import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, scaffoldRepo, SEED_GRANT } from "./scaffold.ts";
 import { adminRouter } from "./routes.ts";
@@ -203,7 +203,20 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   } catch (e) {
     console.error("catalog 同步失败:", String(e).slice(0, 120));
   }
-  const panelRouter = mountPanel(engine, { budgets: () => panelBudgets(engine, principals) });
+  // issue#49:面板「资源」页展示已注册 pi 扩展(来源/alias/readOnlySafe/required/present,与派单物化同一真源)。
+  const panelRouter = mountPanel(engine, {
+    budgets: () => panelBudgets(engine, principals),
+    piExtensions: () =>
+      collectPiExtensions(stateDir, { runtime: pluginHost?.piExtensions() ?? [] }).decls.map((d) => ({
+        name: d.qualifiedName,
+        source: d.source,
+        aliases: d.aliases ?? [],
+        readOnlySafe: d.readOnlySafe === true,
+        required: d.required === true,
+        enabled: d.enabled,
+        present: d.present,
+      })),
+  });
   const router = config.aliases.router
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs, apiKey: localSecret })
     : undefined;
@@ -318,6 +331,21 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     }
     // P0-4/issue#19:prompt 技能清单与内核技能视图同一收口(resolver use 闸);P0-5:计划段工具面物理只读。
     const person = ticket.person ?? null;
+    const planPhase = ticket.dryrun === "plan" || ticket.dryrun === "awaiting";
+    // issue#43/#49:执行期 pi 扩展——手工清单 + 插件声明(安装元数据/运行期注册)合并去重,
+    // 过逐票 `pi_ext:<名>` use 闸 + 计划段 readOnlySafe 收窄;required 扩展物化/预检不过即中止该票。
+    const ext = await gatePiExtensionLaunch(engine, {
+      assignmentId: assignment.id,
+      ticketId: ticket.id,
+      stateDir,
+      alias: ticket.model_alias,
+      person,
+      resolver,
+      planPhase,
+      decls: collectPiExtensions(stateDir, { runtime: pluginHost?.piExtensions() ?? [] }).decls,
+      leaks: (cfg) => payloadLeaks(engine.vault, cfg),
+    });
+    if (!ext.ok) return; // assignment.pi_ext_failed 已发、该票已收口为失败(fail-closed,绝不裸跑)
     await supervisor.launch({
       assignmentId: assignment.id,
       ticketId: ticket.id,
@@ -330,9 +358,9 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       repo: ticket.repo ?? undefined,
       skills: skillView(stateDir, person, resolver),
       mcpServers: mcpServersFor(person),
-      // issue#43:执行期 pi 扩展按清单+alias 过滤后逐票物化(默认空清单=一个都不装)
-      piExtensions: piExtensionsFor(stateDir, ticket.model_alias),
-      planPhase: ticket.dryrun === "plan" || ticket.dryrun === "awaiting",
+      piExtensions: ext.refs, // issue#43:这一票的物化集(默认空清单=一个都不装)
+      piExtConfig: ext.config, // issue#49:非敏感配置注入(cospi-ext-config.json + COSPI_PI_EXT_CONFIG)
+      planPhase,
     });
   });
 
@@ -347,6 +375,14 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     } catch (e) {
       console.error("plugin start 显式失败(effect 消费仍放行,失败插件的 kind 将 no-handler 留痕):", String((e as Error)?.message ?? e).slice(0, 200));
     }
+  }
+  // issue#49:pi 扩展登记进资源 catalog(`pi_ext:<qualified_name>`)——逐票 use 闸按此 id 判;
+  // 含插件运行期注册(须在 pluginHost.start 之后),禁用/卸载/改名的残留行随全量重建收口。
+  try {
+    const { decls } = collectPiExtensions(stateDir, { runtime: pluginHost?.piExtensions() ?? [] });
+    grants.syncCatalog([...loadResources(stateDir).all, ...piExtensionCatalog(decls)], ["skill", "workflow", "mcp", "pi_ext"]);
+  } catch (e) {
+    console.error("pi-ext catalog 同步失败(授权闸按 fail-closed 执法):", String(e).slice(0, 120));
   }
   const recovered = engine.recoverOnBoot();
   // 磁盘治理:终态工单会话目录留存 COSPI_GC_DAYS 天(0=关闭);会话本体已由 archive 插件入仓
@@ -1418,6 +1454,29 @@ function cmdDoctor(): void {
       /* 无清单=无插件 */
     }
     row("plugins", exts.length ? exts.join(", ") : "none enabled");
+    // issue#48/#49:pi 执行期扩展诊断——手工清单 + 插件声明合并展示(坏条目只告警,不炸体检)。
+    {
+      const piAll = listPiExtensions(stateDir);
+      const { decls: piDecls, warnings: piWarn } = collectPiExtensions(stateDir);
+      if (piAll.length === 0 && piDecls.length === 0) {
+        row("pi-extensions", "未配置(默认零装载)");
+      } else {
+        const enabled = piAll.filter((e) => e.enabled !== false).length;
+        const missing = piAll.filter((e) => !e.present);
+        row("pi-extensions", `${piAll.length} 条清单(启用 ${enabled})${missing.length ? ` ⚠ ${missing.length} 条源文件缺失(present=false): ${missing.map((m) => m.name).join(", ")}` : " ✓"}`);
+        for (const d of piDecls) {
+          const flags = [
+            d.aliases?.length ? `alias=${d.aliases.join(",")}` : "alias=*",
+            d.readOnlySafe ? "readOnlySafe" : "plan段不装",
+            d.required ? "required" : "",
+            d.enabled ? "" : "已停用",
+            d.present ? "present" : "present=false",
+          ].filter(Boolean).join(" · ");
+          console.log(`      ${d.qualifiedName.padEnd(24)} [${d.source}] ${flags}`);
+        }
+        for (const w of piWarn) console.log(`      ⚠ ${w}`);
+      }
+    }
     try {
       const c = engine.db
         .select({
@@ -1536,7 +1595,9 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       }
       for (const p of rows) {
         const src = p.source ? `${p.source.kind}${p.source.version ? `@${p.source.version}` : ""} · ${p.source.ref}` : "builtin";
-        console.log(`  ${p.enabled ? "[on ]" : "[off]"} ${(p.name ?? p.module).padEnd(16)} ${((p.permissions ?? []).join(",") || "-").padEnd(20)} ${src}${p.installed ? "" : " (文件缺失)"}`);
+        // issue#49:声明了配套 pi 扩展的插件在清单面可见(禁用后其扩展不再进物化集合)。
+        const exts = p.pi_extensions?.length ? ` · pi-ext: ${p.pi_extensions.map((x) => x.name).join(",")}` : "";
+        console.log(`  ${p.enabled ? "[on ]" : "[off]"} ${(p.name ?? p.module).padEnd(16)} ${((p.permissions ?? []).join(",") || "-").padEnd(20)} ${src}${exts}${p.installed ? "" : " (文件缺失)"}`);
       }
       return;
     }
@@ -1636,6 +1697,13 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       if (m.description) console.log(`  description ${m.description}`);
       console.log(`  permissions ${m.permissions.join(",") || "-"}(授予清单;装载时硬闸执法)`);
       console.log(`  source      ${m.source}`);
+      // issue#49:安装前展示该插件会注入哪些 pi 扩展(落位 stateDir/pi-extensions/<插件段>/,随启用/卸载联动)。
+      if (m.pi_extensions.length) {
+        console.log(`  pi-ext      ${m.pi_extensions.length} 个(安装时落位 pi-extensions/,需 permissions 含 pi_extension):`);
+        for (const x of m.pi_extensions) console.log(`    · ${x.name}${x.file ? ` ← ${x.file}` : ""}${x.sha256 ? " (sha256 校验)" : " (无 sha256,未做完整性校验)"}`);
+      } else {
+        console.log("  pi-ext      (无)");
+      }
       return;
     }
     console.log("usage: cospi plugin <list|market [url|--reset]|install <spec> [--from url]|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");

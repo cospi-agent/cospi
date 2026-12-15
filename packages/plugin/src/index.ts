@@ -1,12 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult } from "@cospi/core";
+import { isFlatName } from "@cospi/core";
+import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
+import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export type { ChannelCard } from "@cospi/core"; // 卡片载荷型(单一真源 core):渠道插件 sendCard 直接可用
-export { listPiExtensions, piExtensionsFor, type PiExtensionEntry, type PiExtensionRef } from "./piExtension.ts";
-export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, type MarketSource, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
+export { listPiExtensions, piExtensionsFor, collectPiExtensions, planPiExtensions, gatePiExtensionLaunch, preflightPiExtension, piExtensionCatalog, qualifyExtName, type PiExtensionEntry, type PiExtensionRef, type PiExtensionDef, type PiExtensionDecl, type PiExtensionDeclInput, type PiExtensionCollection, type PiExtensionPlan, type PiExtensionIssue, type PiExtLaunchEngine } from "./piExtension.ts";
+export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, flatPluginSegment, pluginExtDir, type MarketSource, type PluginEntry, type PluginSource, type PiExtensionMeta, type MarketplaceIndex, type MarketplacePlugin, type InstallResult, type InspectResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
 
 /**
@@ -191,6 +193,21 @@ export interface PluginApi {
    * open and still return true immediately.
    */
   http(def: { method: "GET" | "POST"; path: string; handler: PluginHttpHandler }): void;
+  /**
+   * permission "pi_extension"(issue#49,不进默认组,必须显式声明)。
+   * 声明本插件自带的 pi 执行期扩展:落位名强制 `<插件段>__<name>.ts` 命名空间(防跨插件覆盖),
+   * 逐票经 ResourceResolver `pi_ext:<插件段>__<name>` 的 `use` 闸后物化进 `.agentdir/extensions/`。
+   * `file` 相对插件目录或 stateDir 的 .ts 路径(禁 `..` 与外部逃逸);`config` 须非敏感(明文密钥即抛)。
+   * `required: true` = 物化/装载失败时整票 fail-closed 中止(发 assignment.pi_ext_failed)。
+   */
+  piExtension(def: {
+    name: string;
+    file: string;
+    aliases?: string[];
+    readOnlySafe?: boolean;
+    required?: boolean;
+    config?: Record<string, unknown>;
+  }): void;
   /** `provides()` exports of the plugins named in this entry's `requires`, keyed by name. */
   deps: Record<string, unknown>;
   /** Daemon-shutdown hook; hooks run in reverse order of registration. */
@@ -229,6 +246,7 @@ export class PluginHost {
   private readonly execs: ExecRegistry | undefined;
   private readonly http: PluginHttpRegistry | undefined;
   private readonly services = new Map<string, unknown>();
+  private readonly piExtDecls: PiExtensionDeclInput[] = []; // issue#49:api.piExtension 运行期注册的 pi 扩展
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
   private readonly cronNames = new Set<string>(); // api.every 注册进共享 Scheduler 的调度名(stop 逐个摘除)
   private readonly journal: OccurrenceJournal | undefined; // api.every 的 occurrence 流水(CLI 落 trigger_queue)
@@ -355,19 +373,22 @@ export class PluginHost {
     type Loaded = { default?: PluginSetup; provides?: PluginProvides };
     const bare = !entry.module.startsWith(".") && !entry.module.startsWith("/") && !entry.module.endsWith(".ts");
     let mod: Loaded;
+    let modFile: string | undefined; // issue#49:api.piExtension 相对解析的基点(插件模块所在目录)
     if (entry.module.startsWith("@cospi/")) {
       const name = `${entry.module.slice("@cospi/".length).replace(/\.ts$/, "")}.ts`;
       // issue#13 标准树:plugins/ 在资产树内(白名单);state 父级为旧布局兜底。
       const candidates = [resolve(this.stateDir, "plugins", name), resolve(this.stateDir, "..", "plugins", name)];
       const bundled = candidates.find((p) => existsSync(p));
+      modFile = bundled;
       mod = bundled ? ((await import(pathToFileURL(bundled).href)) as Loaded) : ((await import(entry.module)) as Loaded);
     } else {
+      modFile = bare ? undefined : resolve(this.stateDir, "..", entry.module);
       mod = bare
         ? ((await import(entry.module)) as Loaded)
         : ((await import(pathToFileURL(resolve(this.stateDir, "..", entry.module)).href)) as Loaded);
     }
     if (typeof mod.default !== "function") throw new Error(`${entry.module} has no default setup export`);
-    await mod.default(this.makeApi(name, entry), resolveSecrets(entry.config ?? {}));
+    await mod.default(this.makeApi(name, entry, modFile), resolveSecrets(entry.config ?? {}));
     if (typeof mod.provides === "function") this.services.set(name, await mod.provides());
     console.log(`ext ${name}: loaded`);
   }
@@ -390,12 +411,34 @@ export class PluginHost {
     this.stopHooks.length = 0;
   }
 
+  /** issue#49:已注册 pi 扩展(诊断/派单共用)——来源、目标 alias、readOnlySafe、required 与解析后源路径。 */
+  piExtensions(): PiExtensionDeclInput[] {
+    return [...this.piExtDecls];
+  }
+
+  /**
+   * issue#49:扩展源文件解析——相对插件目录(模块所在目录)或 stateDir;禁 `..`、绝对路径与非 .ts
+   * (外部逃逸面)。不存在不在此处报:present 归派单闸现算(required 缺文件=fail-closed)。
+   */
+  private resolveExtFile(modFile: string | undefined, file: string): string {
+    const clean = file.split("\\").join("/");
+    if (!clean.endsWith(".ts") || clean.startsWith("/") || /^[A-Za-z]:/.test(clean) || clean.split("/").includes("..")) {
+      throw new Error(`pi 扩展 file 须为相对插件目录或 stateDir 的 .ts 路径(禁 .. 与外部逃逸): ${file}`);
+    }
+    const bases = modFile ? [dirname(modFile), this.stateDir] : [this.stateDir];
+    for (const base of bases) {
+      const abs = resolve(base, clean);
+      if (existsSync(abs)) return abs;
+    }
+    return resolve(bases[0], clean); // 都不存在:按插件目录解析报缺文件(诊断面可见),不在此处抛
+  }
+
   /** 出口脱敏走引擎同一份名单(不给插件读回原值的口,issue#41)。 */
   private redact(text: string): RedactResult {
     return this.engine.vault.redact(text);
   }
 
-  private makeApi(name: string, entry: PluginEntry): PluginApi {
+  private makeApi(name: string, entry: PluginEntry, modFile?: string): PluginApi {
     const host = this;
     const granted = new Set(validatePermissions(entry.permissions ?? DEFAULT_PERMISSIONS) as string[]); // 未知能力 → 装载失败
     const deny = (perm: string): never => {
@@ -531,6 +574,27 @@ export class PluginHost {
         const path = `/v1/plugin/${name}/${def.path.replace(/^\/+/, "")}`;
         host.http.register(def.method, path, def.handler);
         console.log(`ext ${name}: http ${def.method} ${path} mounted`);
+      },
+      piExtension(def) {
+        // issue#49:未声明 "pi_extension" 直接 fail-closed(不进默认组);声明面校验全在装载期抛。
+        if (!granted.has("pi_extension")) deny("pi_extension");
+        if (!isFlatName(def.name)) throw new Error(`pi 扩展名不合法(扁平名 ^[a-z0-9][a-z0-9._-]{0,63}$): ${def.name}`);
+        const qualifiedName = qualifyExtName(name, def.name);
+        if (!isFlatName(qualifiedName)) throw new Error(`插件名 "${name}" 无法命名空间化,pi 扩展 ${def.name} 声明被拒`);
+        if (def.config !== undefined && hasInlineSecrets(def.config)) {
+          throw new Error(`pi 扩展 ${def.name} config 含明文密钥:走 env: 引用或宿主代办(配置注入拒写明文,issue#49)`);
+        }
+        host.piExtDecls.push({
+          name: def.name,
+          qualifiedName,
+          source: `plugin:${name}`,
+          file: host.resolveExtFile(modFile, def.file),
+          ...(def.aliases ? { aliases: def.aliases } : {}),
+          readOnlySafe: def.readOnlySafe === true,
+          required: def.required === true,
+          ...(def.config !== undefined ? { config: def.config } : {}),
+        });
+        console.log(`ext ${name}: pi extension "${qualifiedName}" declared${def.required ? " (required)" : ""}`);
       },
       get deps(): Record<string, unknown> {
         // requires entries are guaranteed loaded (ok status) before setup runs, so services are settled.

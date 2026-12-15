@@ -63,6 +63,10 @@ jobs:
         run: node tools/secret-redaction-test.mjs
       - name: pi extension import chain (manifest -> per-ticket materialization -> real loader)
         run: node tools/pi-extension-import-test.mjs
+      - name: pi extension plugin declarations (issue #49: permission gate / per-ticket auth / config inject / required fail-closed)
+        run: node tools/pi-extension-plugin-test.mjs
+      - name: builtin plugin parity (issue #48: plugins/*.ts <-> packages/cli/builtin/*.ts byte parity)
+        run: node tools/stage-builtin.mjs --check
       - name: OTLP export (traces/metrics/logs, cursor semantics, fail-retry)
         run: node tools/otlp-test.mjs
       - name: plugin manager (local/marketplace install, real load-through, sha fail-closed)

@@ -60,7 +60,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 
 ```ts
 // plugins/daily-brief.ts —— 每天 9:00 把昨日台账摘要发到指定渠道
-import type { PluginApi } from "../packages/ext/src/index.ts";
+import type { PluginApi } from "@cospi/plugin";
 
 export default function setup(api: PluginApi, config: { target: string; at_hour?: number }): void {
   const hour = config.at_hour ?? 9;
@@ -91,7 +91,7 @@ export default function setup(api: PluginApi, config: { target: string; at_hour?
 
 ```js
 import { Engine } from "../packages/core/src/engine.ts";
-import { PluginHost, PluginHttpRegistry } from "../packages/ext/src/index.ts";
+import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -192,6 +192,15 @@ cospi plugin source use mine | remove mine                 # 设默认源 / 移�
 - 名字不合法或源文件读不出来的条目**跳过而不是报错**：清单是人的声明不是事实，手滑一个笔误不该废掉一整票。
 - 每票起步时把放行的扩展复制进 `<agentDir>/extensions/`，pi 自己扫这个目录并装载。**`settings.json` 里没有 `extensions` 白名单**——那个键只吃 `!`/`-`（排除）与 `+`（强制 inclusion）前缀，裸相对路径喂进去会 `Failed to load extension: Cannot find module`。往里加 `!name` 得到的是"静默关掉守卫"，不是"拦住"。
 
-样例：[docs/pi-extensions.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/pi-extensions.example.json)。注意与 **`extensions.json` 不是一回事**——那份住同一目录、形状是 `{module, permissions, …}`，装的是 daemon 进程内的插件；照着它写 `pi-extensions.json` 会静默不装载。
+样例：[docs/pi-extensions.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/pi-extensions.example.json)。注意与 **`plugins.json` 不是一回事**——那份住同一目录、形状是 `{module, permissions, …}`，装的是 daemon 进程内的插件；照着它写 `pi-extensions.json` 会静默不装载。
 
-扩展本体照着 pi 的 `ExtensionFactory` 写（`import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"`）。`doctor` 目前**不查**这份清单（它只报 `plugins` 行），所以配了没生效不会有人提醒你——写之前先想清楚要拦什么。
+**诊断**：`cospi doctor` 会报 `pi-extensions` 状态行——总数、启用数与源文件缺失条目（`present=false`）逐条可见，坏条目只告警不炸体检；面板「资源」页同一真源展示来源/alias/`readOnlySafe`/`required`/存在状态。配了没生效会被看见，但写之前仍先想清楚要拦什么。
+
+**插件也能自带 pi 扩展**（不必手改两份配置）：插件声明 `permissions` 含 `"pi_extension"`（不进默认组，必须显式写）后调 `api.piExtension({ name, file, aliases?, readOnlySafe?, required?, config? })` 即注册——落位名强制 `<插件名>__<扩展名>.ts` 命名空间，防跨插件覆盖。三处声明（手工清单 / 市场安装元数据 `pi_extensions` / 运行期注册）合并去重后走同一管线：
+
+- **逐票授权**：每个扩展登记为资源 `pi_ext:<落位名>`，派单时按工单 person 过 `ResourceResolver` 的 `use` 闸（与技能/MCP 同一套 grant），未授权的**物理不物化**进 `.agentdir/extensions/`。
+- **计划段收窄**：`dryrun ∈ {plan, awaiting}` 时只装显式 `readOnlySafe: true` 的扩展。
+- **配置注入**：非敏感 `config` 落 `<agentDir>/cospi-ext-config.json`（0600），扩展经 `COSPI_PI_EXT_CONFIG` 读取；明文密钥直接拒写。
+- **fail-closed**：`required: true` 的扩展缺文件/语法坏/预检不过 → 发 `assignment.pi_ext_failed` 并中止该票，绝不静默裸跑；非 required 失败记 `assignment.pi_ext_warning` 告警不阻塞。
+
+扩展本体照着 pi 的 `ExtensionFactory` 写（`import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"`）。

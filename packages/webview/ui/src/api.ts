@@ -115,12 +115,24 @@ export interface DanglingGrant {
   level: string;
 }
 
+/** issue#49:已注册 pi 扩展的声明面(来源/目标 alias/readOnlySafe/required/存在状态)。 */
+export interface PiExtensionView {
+  name: string;
+  source: string;
+  aliases: string[];
+  readOnlySafe: boolean;
+  required: boolean;
+  enabled: boolean;
+  present: boolean;
+}
+
 /** issue#15 资源面:catalog 覆盖状况,「资源」页消费。 */
 export interface ResourceSummary {
   total: number;
   assigned: number;
   unassigned: string[];
   dangling: DanglingGrant[];
+  piExtensions: PiExtensionView[];
 }
 
 export interface EventRow {

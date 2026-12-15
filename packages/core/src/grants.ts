@@ -187,16 +187,21 @@ export class Grants {
     return row ? toResource(row) : undefined;
   }
 
-  /** 扫描结果登记(懒同步):upsert 在扫的、移除已消失的;授权行一律不动(资源增删不改 grant)。 */
-  syncCatalog(scanned: Resource[]): void {
+  /**
+   * 扫描结果登记(懒同步):upsert 在扫的、移除已消失的;授权行一律不动(资源增删不改 grant)。
+   * 移除只回收 managedTypes(缺省=扫描面 skill/workflow/mcp)内的消失项——外部登记面(如插件声明的
+   * pi 扩展)不在扫描清单里,不能被这里顺手删掉(删了授权即悬空)。
+   */
+  syncCatalog(scanned: Resource[], managedTypes: string[] = ["skill", "workflow", "mcp"]): void {
     const seen = new Set<string>();
     for (const r of scanned) {
       const id = catalogResourceId(r);
       seen.add(id);
       this.upsertResource({ ...r, id });
     }
-    for (const row of this.db.select({ id: resourceCatalog.id }).from(resourceCatalog).all()) {
-      if (!seen.has(row.id)) this.removeResource(row.id);
+    const managed = new Set(managedTypes);
+    for (const row of this.db.select({ id: resourceCatalog.id, type: resourceCatalog.type }).from(resourceCatalog).all()) {
+      if (managed.has(row.type) && !seen.has(row.id)) this.removeResource(row.id);
     }
   }
 

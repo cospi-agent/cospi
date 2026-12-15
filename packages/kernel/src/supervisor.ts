@@ -6,7 +6,7 @@ import { RepoFs, ticketBranch } from "@cospi/repofs";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { BusyError, PathGuard, resolveRuntime, type Engine } from "@cospi/core";
-import { writeAgentDir, type PiExtensionRef } from "./agentdir.ts";
+import { writeAgentDir, PI_EXT_CONFIG_FILE, type PiExtensionRef } from "./agentdir.ts";
 import { sandboxLauncherPath, sandboxSpec, type SandboxConfig } from "./sandbox.ts";
 
 function piCliPath(): string {
@@ -51,6 +51,8 @@ export interface WorkerSpec {
   mcpServers?: Record<string, unknown>;
   /** issue#43:这一票要装载的 pi 执行期扩展(清单已按 alias 过滤);缺省=一个都不装。 */
   piExtensions?: PiExtensionRef[];
+  /** issue#49:本票扩展的非敏感配置(qualifiedName → config)→ cospi-ext-config.json + COSPI_PI_EXT_CONFIG。 */
+  piExtConfig?: Record<string, Record<string, unknown>>;
 }
 
 /**
@@ -91,6 +93,7 @@ export class Supervisor {
       readOnlyTools: spec.planPhase === true,
       mcpServers: spec.mcpServers,
       piExtensions: spec.piExtensions,
+      piExtConfig: spec.piExtConfig,
     });
     return dir;
   }
@@ -158,6 +161,7 @@ export class Supervisor {
         mcpServers: spec.mcpServers,
         readOnlyTools: spec.planPhase === true, // 计划段同宿主:写/执行工具物理不给
         piExtensions: spec.piExtensions, // issue#43:VM 内同样只装清单放行的扩展
+        piExtConfig: spec.piExtConfig, // issue#49:配置注入同样落 .agentdir(9p 映射 /work/.agentdir)
       });
       client = new RpcClient({
         cliPath: sandboxLauncherPath(),
@@ -165,19 +169,26 @@ export class Supervisor {
         provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...pickWorkerEnv(processEnvTyped()), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) } as Record<string, string>,
+        env: { ...pickWorkerEnv(processEnvTyped()), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution, piExtConfig: spec.piExtConfig })) } as Record<string, string>,
       });
     } else {
       // issue#19/P0-5:每票 per-launch agent dir(物化最小技能/MCP 视图,计划段工具面只读)——
       // worker 不再指向全局 agent dir;执行体凭据=本派遣 worker 票面,不持 daemon.secret。
       const agentDir = this.sealedAgentDir(join(cwd, ".agentdir"), spec, workerToken);
+      // issue#49:配置注入经白名单外显式单键下发(同 COSPI_ATTR,不进 pickWorkerEnv 扩面)。
+      const withExtConfig = spec.piExtConfig && Object.keys(spec.piExtConfig).length > 0;
       client = new RpcClient({
         cliPath: piCliPath(),
         cwd,
         provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...pickWorkerEnv(processEnvTyped()), PI_CODING_AGENT_DIR: agentDir, COSPI_ATTR: attribution } as Record<string, string>,
+        env: {
+          ...pickWorkerEnv(processEnvTyped()),
+          PI_CODING_AGENT_DIR: agentDir,
+          COSPI_ATTR: attribution,
+          ...(withExtConfig ? { COSPI_PI_EXT_CONFIG: join(agentDir, PI_EXT_CONFIG_FILE) } : {}),
+        } as Record<string, string>,
       });
     }
     this.running.set(spec.assignmentId, client);

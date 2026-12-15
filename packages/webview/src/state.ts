@@ -86,12 +86,25 @@ export interface DanglingGrant {
   level: string;
 }
 
+/** issue#49:已注册 pi 扩展的面板视图(来源/目标 alias/readOnlySafe/required/存在状态)。 */
+export interface PiExtensionView {
+  name: string;
+  source: string;
+  aliases: string[];
+  readOnlySafe: boolean;
+  required: boolean;
+  enabled: boolean;
+  present: boolean;
+}
+
 /** issue#15 资源面:catalog 覆盖状况,面板「资源」页消费。 */
 export interface ResourceSummary {
   total: number;
   assigned: number;
   unassigned: string[];
   dangling: DanglingGrant[];
+  /** issue#49:pi 扩展声明面(手工/插件来源,派单物化与授权闸同一真源)。 */
+  piExtensions: PiExtensionView[];
 }
 
 export interface PanelState {
@@ -150,7 +163,7 @@ function isSameDay(iso: string, sinceMs: number): boolean {
   return Number.isFinite(t) && t >= sinceMs;
 }
 
-export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = [], scope?: { user: string; full: boolean }): PanelState {
+export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = [], scope?: { user: string; full: boolean }, piExtensions: PiExtensionView[] = []): PanelState {
   const full = scope?.full ?? true;
   // §33.6 泄漏面:chat/降权主体只见本人票;跨 user 聚合(用量/趋势/事件)对其关闭——panel/admin/legacy 全量。
   const tickets: TicketRow[] = full
@@ -274,7 +287,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     recentEvents: recentRows.reverse().map(toEvent),
     budgets: full ? budgets : budgets.filter((b) => b.user === scope!.user),
     budgetTrend: trend,
-    resources: { total: catalogIds.length, assigned: catalogIds.length - unassigned.length, unassigned, dangling: full ? grants.dangling() : [] },
+    resources: { total: catalogIds.length, assigned: catalogIds.length - unassigned.length, unassigned, dangling: full ? grants.dangling() : [], piExtensions },
     ...(full ? { triggers: engine.listTriggers(20).map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })) } : { triggers: [] }),
     ...(detail ? { detail } : {}),
   };
