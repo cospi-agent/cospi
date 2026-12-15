@@ -45,6 +45,9 @@ export const ticket = sqliteTable("ticket", {
   asset_dirty: integer().notNull().default(0),
   // issue#20 执行授权=绑定计划哈希:批准只认批准时刻的清单,清单变更旧批准即失效。
   plan_hash: text(),
+  // issue#52 跨节点委派防环:hop_count=委派链跳数(超上限 fail-closed 拒建单);origin_node=来源节点。
+  hop_count: integer().notNull().default(0),
+  origin_node: text(),
 });
 
 export const assignment = sqliteTable(
@@ -278,6 +281,21 @@ export const syncCursor = sqliteTable("sync_cursor", {
   cursor: text().notNull(),
   ts: text().notNull(),
 });
+
+// ---- issue#52 跨节点只读事实导入:幂等键 (origin_node, entity_type, entity_id, seq) ----
+// 落独立表,永不同步 cospi.db 本体、也永不覆盖本地主状态机(工单/消息/事件/台账只出不进)。
+export const syncRecord = sqliteTable(
+  "sync_record",
+  {
+    origin_node: text().notNull(),
+    entity_type: text().notNull(),
+    entity_id: text().notNull(),
+    seq: integer().notNull(),
+    payload: text().notNull(),
+    ts: text().notNull(),
+  },
+  (t) => [uniqueIndex("idx_sync_record_key").on(t.origin_node, t.entity_type, t.entity_id, t.seq)],
+);
 
 // ---- issue#12 个人工作区:memory 类按人入库(vfs_node + FTS5);curate 审批队列 ----
 

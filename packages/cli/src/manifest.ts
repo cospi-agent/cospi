@@ -1,7 +1,9 @@
 // ---------- 标准目录 manifest(cospi create) ----------
 // create 策略模块(issue#14):core 不点名用户目录——MANIFEST/白名单/create 形制归 cli。
-import { existsSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import type { NodeIdentity } from "@cospi/core";
 
 export const MANIFEST_NAME = "cospi.json";
 
@@ -13,6 +15,15 @@ export interface CreateManifest {
   createdAt: string;
   topLevel: string[];
   runtime: string;
+  /** issue#52 节点身份:稳定短 ID(生成一次后不变);多机同步/主从协同的信封 from。 */
+  node_id?: string;
+  /** issue#52 节点角色:primary=常驻主节点(缺省)/ satellite=便携从节点(手改;插件 only_on 门据此互斥)。 */
+  role?: "primary" | "satellite";
+}
+
+/** 稳定短节点 ID(8 hex;首建/首启生成后不变)。 */
+export function newNodeId(): string {
+  return randomBytes(4).toString("hex");
 }
 
 export function buildManifest(runtimeRel: string): CreateManifest {
@@ -21,7 +32,24 @@ export function buildManifest(runtimeRel: string): CreateManifest {
     createdAt: new Date().toISOString(),
     topLevel: [...TOP_LEVEL_WHITELIST],
     runtime: runtimeRel,
+    node_id: newNodeId(),
+    role: "primary",
   };
+}
+
+/**
+ * issue#52:读取节点身份;老仓库缺 node_id 就地补生成一次(此后不变)。
+ * role 尊重现值(便携节点手改 satellite),缺省 primary。
+ */
+export function ensureNodeIdentity(home: string): NodeIdentity {
+  const p = join(home, MANIFEST_NAME);
+  const m = readManifest(home);
+  if (!m) throw new Error(`节点身份无处安放:${home} 没有 ${MANIFEST_NAME}`);
+  const id = m.node_id ?? newNodeId();
+  if (!m.node_id) {
+    writeFileSync(p, JSON.stringify({ ...m, node_id: id }, null, 2) + "\n");
+  }
+  return { id, role: m.role === "satellite" ? "satellite" : "primary" };
 }
 
 export function readManifest(home: string): CreateManifest | null {

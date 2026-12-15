@@ -287,7 +287,8 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     recentEvents: recentRows.reverse().map(toEvent),
     budgets: full ? budgets : budgets.filter((b) => b.user === scope!.user),
     budgetTrend: trend,
-    resources: { total: catalogIds.length, assigned: catalogIds.length - unassigned.length, unassigned, dangling: full ? grants.dangling() : [], piExtensions },
+    // issue#51:piExtensions 与 dangling/triggers 同口径按 full 降权裁剪(§33.6 最小可见面)。
+    resources: { total: catalogIds.length, assigned: catalogIds.length - unassigned.length, unassigned, dangling: full ? grants.dangling() : [], piExtensions: full ? piExtensions : [] },
     ...(full ? { triggers: engine.listTriggers(20).map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })) } : { triggers: [] }),
     ...(detail ? { detail } : {}),
   };

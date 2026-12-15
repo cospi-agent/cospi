@@ -65,6 +65,8 @@ jobs:
         run: node tools/pi-extension-import-test.mjs
       - name: pi extension plugin declarations (issue #49: permission gate / per-ticket auth / config inject / required fail-closed)
         run: node tools/pi-extension-plugin-test.mjs
+      - name: multi-node primitives (issue #52: only_on gate / hop loop guard / sync permission / idempotent import)
+        run: node tools/multi-node-primitives-test.mjs
       - name: builtin plugin parity (issue #48: plugins/*.ts <-> packages/cli/builtin/*.ts byte parity)
         run: node tools/stage-builtin.mjs --check
       - name: OTLP export (traces/metrics/logs, cursor semantics, fail-retry)
@@ -97,6 +99,8 @@ jobs:
         run: node tools/ci-test-manifest.mjs
       - name: create (标准树/写边界/脏闸/GC+repofs 落点)
         run: node tools/create-test.mjs
+      - name: starter kits + 模板叠加 (issue#50:契约/安全闸/worker-interactive 分流/git 叠加)
+        run: node tools/template-test.mjs
       - name: workspace (归属分层/curate 链/双源检索/导出)
         run: node tools/workspace-test.mjs
       - name: hooks (订阅权限/cron/超时封锁/并发/悬空体检)

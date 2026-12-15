@@ -38,6 +38,8 @@ export interface PluginEntry {
   permissions?: string[];
   config?: unknown;
   requires?: string[];
+  /** issue#52 防多机脑裂:只在指定节点角色装载(primary=常驻主节点 / satellite=便携从节点);缺省=哪都装。 */
+  only_on?: "primary" | "satellite";
   /** issue#49:安装时落位到 stateDir/pi-extensions/<插件段>/ 的配套 pi 扩展(与运行期 api.piExtension 声明合并去重)。 */
   pi_extensions?: PiExtensionMeta[];
   /** 管理器附加的溯源字段(PluginHost 忽略) */
@@ -457,9 +459,11 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     const prior = readEntries(stateDir).find((e) => e.name === hit.name);
     if (prior) throw new Error(`市场条目无 sha256:拒绝自动升级 ${hit.name}(已装 ${prior.source?.version ?? "未知版本"};请用带 sha256 的市场条目)`);
   }
-  // issue#49:配套 pi 扩展一并落位 stateDir/pi-extensions/<插件段>/(sha256 有则必验,不匹配拒装;
-  // 无 sha256 带警告放行,与主文件同口径)。命名空间落位记录进 entry,收口面按 `<插件段>__<名>` 合成。
-  const piMeta: PiExtensionMeta[] = [];
+  // issue#49/#51:配套 pi 扩展安装两段式(sha256 有则必验,不匹配拒装;无 sha256 带警告放行,同主文件口径)。
+  // ① 先全量下载 + 名称/完整性校验进内存——任一不过=整体拒装零残留(绝不边下边写留半截);
+  // ② 主文件落位成功后清空旧落位目录(升级移除的旧扩展文件一并消失)再一次性写入。
+  // 落位名收口面按 `<插件段>__<名>` 命名空间合成。
+  const pending: { name: string; bytes: Buffer; sha256?: string }[] = [];
   for (const meta of hit.pi_extensions ?? []) {
     if (!isFlatName(meta.name)) throw new Error(`pi 扩展名不合法(扁平名 ^[a-z0-9][a-z0-9._-]{0,63}$): ${meta.name}`);
     const extUrl = new URL(meta.file, market).href;
@@ -470,17 +474,27 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     } else {
       warnings.push(`pi 扩展 ${meta.name} 无 sha256:未做完整性校验`);
     }
-    const extDir = pluginExtDir(stateDir, hit.name);
-    mkdirSync(extDir, { recursive: true });
-    writeFileSync(join(extDir, `${meta.name}.ts`), extBytes);
-    piMeta.push({ name: meta.name, file: join("pi-extensions", flatPluginSegment(hit.name), `${meta.name}.ts`), ...(meta.sha256 ? { sha256: meta.sha256 } : {}) });
-    warnings.push(`pi 扩展落位: ${join("pi-extensions", flatPluginSegment(hit.name), `${meta.name}.ts`)}`);
+    pending.push({ name: meta.name, bytes: extBytes, ...(meta.sha256 ? { sha256: meta.sha256 } : {}) });
   }
+  const piMeta: PiExtensionMeta[] = pending.map((p) => ({
+    name: p.name,
+    file: join("pi-extensions", flatPluginSegment(hit.name), `${p.name}.ts`),
+    ...(p.sha256 ? { sha256: p.sha256 } : {}),
+  }));
   const entry = installFile(stateDir, hit.name, fileUrl, bytes, hit.permissions ?? [], {
     kind: "marketplace",
     ref: market,
     version: hit.version,
   }, piMeta);
+  const extDir = pluginExtDir(stateDir, hit.name);
+  rmSync(extDir, { recursive: true, force: true }); // 升级清理:旧版本落位(含已移除扩展)整体作废
+  if (pending.length > 0) {
+    mkdirSync(extDir, { recursive: true });
+    for (const p of pending) {
+      writeFileSync(join(extDir, `${p.name}.ts`), p.bytes);
+      warnings.push(`pi 扩展落位: ${join("pi-extensions", flatPluginSegment(hit.name), `${p.name}.ts`)}`);
+    }
+  }
   if (hit.description) warnings.push(`${hit.name} ${hit.version ?? ""}: ${hit.description}`);
   out.push({ entry, path: join(stateDir, "plugins", fileOf(hit.name)), warnings });
   return out;

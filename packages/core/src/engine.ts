@@ -53,6 +53,10 @@ export interface SubmitInput {
   /** issue#13 票面资产版本:提交时资产 commit SHA + dirty 标记(普通票打标跑;不可逆/自进化 dirty fail-closed)。 */
   assetSha?: string;
   assetDirty?: boolean;
+  /** issue#52 跨节点委派防环:信封 hop_count(缺省 0;超上限 fail-closed 拒建单 + ticket.hop_limit_exceeded)。 */
+  hop_count?: number;
+  /** issue#52 来源节点 id(信封 from;审计与防环定位用)。 */
+  origin_node?: string;
 }
 
 export interface LedgerRecord {
@@ -503,6 +507,15 @@ export class Engine {
   }
 
   submit(input: SubmitInput): { ticketId: string; triggerId: string; assignmentId: string } {
+    // issue#52 跨节点委派防环:hop_count 超上限直接 fail-closed 拒建单并留审计事件——
+    // 循环委派(A→B→A→…)在建单口就断,不靠下游自觉(上限 COSPI_MAX_HOPS,缺省 3)。
+    const maxHops = Number(process.env.COSPI_MAX_HOPS ?? "3");
+    const hops = input.hop_count ?? 0;
+    if (!Number.isInteger(hops) || hops < 0) throw new Error(`hop_count 非法: ${String(input.hop_count)}`);
+    if (hops > maxHops) {
+      this.emit("ticket.hop_limit_exceeded", `node:${input.origin_node ?? "unknown"}`, { hop_count: hops, max: maxHops, origin_node: input.origin_node ?? null, text: input.text.slice(0, 120) });
+      throw new Error(`hop_count ${hops} 超上限 ${maxHops}(跨节点委派防环,fail-closed 拒建单)`);
+    }
     // issue#13 dirty 闸:票面记资产 SHA + dirty;普通票打标跑,不可逆/自进化 dirty fail-closed。
     const ver = assetVersion(this.stateDir);
     checkDirtyGate(ver, input.destructive === "irreversible" ? "irreversible" : "normal");
@@ -538,6 +551,7 @@ export class Engine {
         origin: input.origin ?? null, destructive: input.destructive ?? "readonly", review_of: input.reviewOf ?? null,
         dryrun: input.destructive === "irreversible" ? "plan" : null, asset_sha: input.assetSha ?? null,
         asset_dirty: input.assetDirty ? 1 : 0,
+        hop_count: hops, origin_node: input.origin_node ?? null,
       }).run();
       this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage: "open", ts: now(), note: null }).run();
       if (!noLocalWorker) {

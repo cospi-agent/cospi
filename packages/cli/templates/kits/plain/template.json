@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "plain",
+  "description": "极简空白基座(缺省):零业务插件、默认全放行基线、渠道与插件全按需自配",
+  "plugins": [],
+  "marketPlugins": [],
+  "channelChoices": [],
+  "piExtensions": [],
+  "configTemplates": [],
+  "envVars": [],
+  "overlay": []
+}

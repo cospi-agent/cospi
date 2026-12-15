@@ -13,8 +13,9 @@ import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
 import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
-import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
-import { askPm, detectPm, isPm, scaffoldRepo, SEED_GRANT } from "./scaffold.ts";
+import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
+import { askPm, detectPm, isPm, scaffoldRepo } from "./scaffold.ts";
+import { askComma, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
 import { adminRouter } from "./routes.ts";
 import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
 import { skillView, skillsInventory } from "./skills.ts";
@@ -276,7 +277,9 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       engine.recordEvent({ source: "cron", kind: `schedule.${state}`, key: `${id}:${state}`, text: `occurrence ${id} → ${state}` });
     },
   };
-  const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler, journal: scheduleStore });
+  // issue#52:节点身份(cospi.json node_id/role,首启补生成)——only_on 门、api.node 与跨节点信封同源。
+  const node = ensureNodeIdentity(stateDir);
+  const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler, journal: scheduleStore, node });
 
   engine.onReport = async (t, assignmentId) => {
     printReport(t);
@@ -1813,7 +1816,7 @@ switch (cmd) {
     await cmdPlugin(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|market [--all]|source [add|remove|use]|cf health|status|get|identity list>");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|market [--all]|source [add|remove|use]|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
 
@@ -1953,12 +1956,38 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   // 包管理器:--pm 指定;TTY 问一句;非 TTY(detectPm)默认不安装——脚本/CI 可 --install。
   const pm = isPm(flags.pm) ? flags.pm : ((await askPm()) ?? detectPm());
   const install = flags.install !== undefined ? true : flags["no-install"] !== undefined ? false : process.stdin.isTTY === true;
-  const { next } = scaffoldRepo(target, { pm, install, coreVersion, cliVersion });
-  // P0-4 默认放行基线(与 scaffold 写入的 config/grants.json 真源同一常量):`*`→`*` use 一行 grant,新仓库开箱可用。
+  // issue#50:Starter Kit——先解析/加载/过模板安全闸(任一不过=拒绝且零写入);TTY 可选,
+  // 非 TTY 全参数确定性落盘(--template/--channels/--market-plugins/--pi-ext)。
+  const splitList = (v: string): string[] => v.split(",").map((s) => s.trim()).filter(Boolean);
+  const parseSel = (v: string): TemplateSelection => (v === "none" ? "none" : splitList(v));
+  const templateSpec = flags.template ?? (await askTemplate()) ?? "plain";
+  const src = await resolveTemplate(templateSpec);
+  let plan: TemplatePlan;
+  try {
+    const loaded = loadTemplate(src.root);
+    const pickNames = (xs?: string[] | { name: string }[]): string => (xs ?? []).map((x) => (typeof x === "string" ? x : x.name)).join(",");
+    const chAns = flags.channels !== undefined ? splitList(flags.channels) : await askComma("渠道", pickNames(loaded.contract.channelChoices));
+    plan = planTemplate(loaded, {
+      channels: chAns === "none" ? [] : chAns ?? [],
+      marketPlugins: flags["market-plugins"] !== undefined ? parseSel(flags["market-plugins"]) : await askComma("推荐市场插件", pickNames(loaded.contract.marketPlugins)),
+      piExt: flags["pi-ext"] !== undefined ? parseSel(flags["pi-ext"]) : await askComma("pi 扩展", pickNames(loaded.contract.piExtensions)),
+    });
+  } finally {
+    src.cleanup?.();
+  }
+  const { next } = scaffoldRepo(target, {
+    pm,
+    install,
+    coreVersion,
+    cliVersion,
+    overlay: [...plan.writes].map(([rel, content]) => ({ rel, content })),
+    recommendations: { piExtensions: plan.interactiveExt.map((x) => ({ name: x.name, source: x.source, ...(x.note ? { note: x.note } : {}) })) },
+  });
+  // 真源即种子:config/grants.json(含模板收紧的组隔离基线)全量对齐 DB 派生索引——不再另写常量。
   const seedDb = openDb(join(target, "cospi.db"));
-  new Grants(seedDb).grant(SEED_GRANT.subject, SEED_GRANT.resource_id, SEED_GRANT.level, SEED_GRANT.note);
+  importGrantsFile(seedDb, join(target, "config", "grants.json"));
   seedDb.$client.close();
-  console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@^${coreVersion})`);
+  console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@^${coreVersion};模板:${src.label})`);
   console.log(`  运行根:${target}(cospi start/doctor 从含 cospi.json 的树解析,子目录内亦同根)`);
   console.log(`  标准树:${MANIFEST_NAME} + 顶层[${TOP_LEVEL_WHITELIST.join(", ")}] + runtime 三区(不进 git)`);
   for (const n of next) console.log(`  · ${n}`);

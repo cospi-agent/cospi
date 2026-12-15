@@ -1,0 +1,169 @@
+// issue#50 验收:Starter Kit 与项目模板系统。五段:
+//  ① plain/personal/team 内置模板均生成合法标准树且通过 cospi audit;
+//  ② team 生成 oauth.json(ODIC 占位)、otlp.json(遥测占位)、收紧的 config/grants.json、github-mr 配置与 .env.example;
+//  ③ --channels 与 piExtensions 写入正确,worker/interactive 分流(TUI 扩展绝不误入 headless pi-extensions.json);
+//  ④ 本地目录与本地 Git 裸仓模板(含 #ref 与子目录)成功叠加,不残留模板 .git;
+//  ⑤ 安全负向:.env / sk- 明文 / ../escape / 覆盖 .githooks/pre-commit 全部 fail-closed 拒绝,不留脏文件。
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+let fails = 0;
+const ok = (c, m) => {
+  console.log(`${c ? "ok  " : "FAIL"} ${m}`);
+  if (!c) fails++;
+};
+
+const cli = resolve("packages/cli/src/main.ts");
+const sandbox = mkdtempSync(join(tmpdir(), "cospi-template-test-"));
+
+const create = (dir, args = []) =>
+  spawnSync(process.execPath, [cli, "create", dir, "--no-install", ...args], { encoding: "utf8", env: { ...process.env, COSPI_HOME: "" } });
+const audit = (dir) => spawnSync(process.execPath, [cli, "audit"], { encoding: "utf8", env: { ...process.env, COSPI_HOME: dir } });
+const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
+
+// ---- ① 三套内置模板:标准树 + cospi audit ----
+const trees = {};
+for (const kit of ["plain", "personal", "team"]) {
+  const dir = join(sandbox, `kit-${kit}`);
+  const r = create(dir, ["--template", kit]);
+  ok(r.status === 0, `${kit} 模板 create 成功(${(r.stderr || r.stdout || "").trim().slice(0, 80)})`);
+  const m = existsSync(join(dir, "cospi.json")) ? readJson(join(dir, "cospi.json")) : null;
+  ok(!!m && Array.isArray(m.topLevel) && m.topLevel.includes("skills"), `${kit} 生成合法标准树(manifest + 顶层白名单)`);
+  for (const d of ["hooks", "skills", "workflows", "config", "workspaces", "plugins"]) ok(existsSync(join(dir, d)), `${kit} 标准树含 ${d}/`);
+  const a = audit(dir);
+  ok(a.status === 0, `${kit} 产物通过 cospi audit(${(a.stdout || "").trim().split("\n").pop()})`);
+  trees[kit] = dir;
+}
+
+// ---- ② team:OIDC/遥测占位 + 收紧授权 + github-mr 配置 + .env.example ----
+{
+  const dir = trees.team;
+  const oauth = readFileSync(join(dir, "oauth.json"), "utf8");
+  ok(oauth.includes("issuer") && oauth.includes("env:OIDC_CLIENT_SECRET"), "team oauth.json:OIDC 占位(issuer + env: 占位)");
+  const otlp = readFileSync(join(dir, "otlp.json"), "utf8");
+  ok(otlp.includes("env:OTLP_ENDPOINT"), "team otlp.json:遥测占位(endpoint 经 env: 引用)");
+  const grants = readJson(join(dir, "config", "grants.json"));
+  const wildcard = grants.grants.some((g) => g.subject === "*" && g.resource_id === "*");
+  ok(!wildcard && grants.groups?.length >= 1 && grants.grants.some((g) => g.subject.startsWith("group:")), "team grants.json 收紧(无 *→* 全放行,按组隔离)");
+  const plugins = readJson(join(dir, "plugins.json"));
+  const gmr = plugins.find((p) => p.name === "github-mr");
+  ok(!!gmr && gmr.module === "@cospi/github-mr" && gmr.config?.token === "env:GITHUB_TOKEN", "team github-mr 配置(内置插件条目 + env: 令牌)");
+  ok(readFileSync(join(dir, ".env.example"), "utf8").includes("OIDC_CLIENT_SECRET"), "team .env.example 含 OIDC_CLIENT_SECRET");
+  ok(readFileSync(join(dir, "principals.json"), "utf8").includes("hard_cny"), "team principals.json:日预算硬软顶票面");
+  ok(existsSync(join(dir, "config", "repos.json")) && readJson(join(dir, "config", "repos.json")).repos["example-repo"], "team config/repos.json:托管仓示例");
+}
+
+// ---- ③ --channels 与 piExtensions worker/interactive 分流 ----
+{
+  const dir = join(sandbox, "kit-sel");
+  const r = create(dir, ["--template", "personal", "--channels", "telegram,qqbot", "--pi-ext", "cc-extensions,auto-compact"]);
+  ok(r.status === 0, `选择面 create 成功(${(r.stderr || "").trim().slice(0, 80)})`);
+  const plugins = readJson(join(dir, "plugins.json"));
+  const tg = plugins.find((p) => p.name === "telegram");
+  const qq = plugins.find((p) => p.name === "qqbot");
+  ok(!!tg && tg.source?.kind === "marketplace" && tg.enabled === false, "--channels 写入渠道条目(无内置 .ts 的按市场条目预登记待装)");
+  ok(!!qq && qq.enabled === true && qq.permissions.includes("channel"), "--channels 内置渠道直接启用(qqbot)");
+  const exts = readJson(join(dir, "pi-extensions.json"));
+  ok(exts.some((e) => e.name === "auto-compact" && e.enabled === true && e.file === "pi-extensions/auto-compact.ts"), "worker 模式扩展写进 pi-extensions.json(随 Supervisor 注入 worker)");
+  ok(!exts.some((e) => e.name === "cc-extensions"), "interactive(TUI)扩展绝不写进 headless pi-extensions.json");
+  const pkg = readJson(join(dir, "package.json"));
+  const rec = pkg.cospiRecommendations?.piExtensions ?? [];
+  ok(rec.some((x) => x.name === "cc-extensions") && !rec.some((x) => x.name === "auto-compact"), "interactive 扩展只记 package.json 推荐项");
+
+  const dir2 = join(sandbox, "kit-def");
+  const r2 = create(dir2, ["--template", "personal"]);
+  ok(r2.status === 0 && !existsSync(join(dir2, "pi-extensions.json")), "缺省勾选:worker 面无默认=不落 pi-extensions.json(默认零装载)");
+  ok((readJson(join(dir2, "package.json")).cospiRecommendations?.piExtensions ?? []).some((x) => x.name === "cc-extensions"), "缺省勾选:interactive 推荐(cc-extensions default)预置");
+}
+
+// ---- ④ 本地目录 + 本地 Git 裸仓(#ref + 子目录),不残留模板 .git ----
+{
+  const tpl = join(sandbox, "local-kit");
+  mkdirSync(join(tpl, "skills"), { recursive: true });
+  mkdirSync(join(tpl, "config"), { recursive: true });
+  writeFileSync(join(tpl, "template.json"), JSON.stringify({
+    version: 1,
+    name: "local-kit",
+    description: "本地模板",
+    configTemplates: ["config/kit.json"],
+    overlay: ["skills", "config"],
+  }));
+  writeFileSync(join(tpl, "skills", "kit-skill.md"), "# kit skill\n");
+  writeFileSync(join(tpl, "config", "kit.json"), JSON.stringify({ version: 1, note: "kit" }));
+  writeFileSync(join(tpl, ".env.example"), "KIT_TOKEN=\n");
+
+  const dir = join(sandbox, "kit-local");
+  const r = create(dir, ["--template", tpl]);
+  ok(r.status === 0 && readFileSync(join(dir, "skills", "kit-skill.md"), "utf8") === "# kit skill\n", "本地目录模板叠加成功");
+  ok(readFileSync(join(dir, ".env.example"), "utf8").includes("KIT_TOKEN="), "模板 .env.example 落盘");
+
+  // 本地 Git 裸仓:kit/ 子目录 + #v1 tag
+  const work = join(sandbox, "tplwork");
+  mkdirSync(join(work, "kit", "skills"), { recursive: true });
+  writeFileSync(join(work, "kit", "template.json"), JSON.stringify({ version: 1, name: "git-kit", overlay: ["skills"] }));
+  writeFileSync(join(work, "kit", "skills", "git-skill.md"), "# git skill\n");
+  const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8" });
+  git(work, "init", "-q");
+  git(work, "add", "-A");
+  git(work, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "kit");
+  git(work, "tag", "v1");
+  const bare = join(sandbox, "tpl.git");
+  git(sandbox, "clone", "-q", "--bare", work, bare);
+
+  const dir2 = join(sandbox, "kit-git");
+  const r2 = create(dir2, ["--template", `${bare}/kit#v1`]);
+  ok(r2.status === 0 && readFileSync(join(dir2, "skills", "git-skill.md"), "utf8") === "# git skill\n", `本地 Git 裸仓模板(#ref + 子目录)叠加成功(${(r2.stderr || "").trim().slice(0, 80)})`);
+
+  // 不残留模板 .git(根 .git 是 create 自己建的仓;子树里不许再有)
+  const nested = [];
+  const walk = (d) => {
+    for (const ent of readdirSync(d, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      if (ent.name === ".git") {
+        nested.push(join(d, ent.name));
+        continue;
+      }
+      walk(join(d, ent.name));
+    }
+  };
+  walk(join(dir2, "skills"));
+  walk(join(dir2, "config"));
+  ok(nested.length === 0 && existsSync(join(dir2, ".git")), "模板 .git 剥离(create 自建仓不受影响)");
+}
+
+// ---- ⑤ 安全负向:全部 fail-closed,不留脏文件 ----
+const mkTpl = (name, contract, files, link) => {
+  const dir = join(sandbox, `bad-${name}`);
+  mkdirSync(join(dir, "config"), { recursive: true });
+  mkdirSync(join(dir, "skills"), { recursive: true });
+  writeFileSync(join(dir, "template.json"), JSON.stringify(contract));
+  for (const [rel, content] of Object.entries(files)) {
+    mkdirSync(join(dir, rel, ".."), { recursive: true });
+    writeFileSync(join(dir, rel), content);
+  }
+  if (link) symlinkSync(link.to, join(dir, link.rel));
+  return dir;
+};
+const expectReject = (name, tpl, needle) => {
+  const dir = join(sandbox, `neg-${name}`);
+  const r = create(dir, ["--template", tpl]);
+  ok(r.status !== 0, `${name} 模板 fail-closed 拒绝`);
+  // 零脏文件:拒绝发生在任何写盘之前——目标目录要么不存在,要么是空的。
+  ok(!existsSync(join(dir, "cospi.json")) && (!existsSync(dir) || readdirSync(dir).length === 0), `${name} 拒绝后零脏文件`);
+  if (needle) ok(((r.stderr || "") + (r.stdout || "")).includes(needle), `${name} 拒因可读(${needle})`);
+};
+
+expectReject("sensitive", mkTpl("sensitive", { version: 1, name: "bad", overlay: ["config"] }, { "config/.env": "SECRET=1\n" }), "敏感文件");
+expectReject("plaintext", mkTpl("plaintext", { version: 1, name: "bad", overlay: ["config"] }, { "config/token.json": '{"token": "sk-live-abcdef123456"}\n' }), "明文密钥");
+expectReject("dotdot", mkTpl("dotdot", { version: 1, name: "bad", overlay: ["../escape"] }, {}), "overlay 目录不合法");
+expectReject("symlink", mkTpl("symlink", { version: 1, name: "bad", overlay: ["skills"] }, {}, { rel: "skills/evil.md", to: join(sandbox, "outside.md") }), "符号链接");
+expectReject("hook", mkTpl("hook", { version: 1, name: "bad", overlay: ["skills"] }, { ".githooks/pre-commit": "#!/bin/sh\nexit 0\n" }), "githooks/pre-commit");
+
+rmSync(sandbox, { recursive: true, force: true });
+if (fails) {
+  console.error(`template-test: ${fails} 项失败`);
+  process.exit(1);
+}
+console.log("template-test: 内置三套/团队骨架/选择面分流/git 叠加/安全负向 ✓");

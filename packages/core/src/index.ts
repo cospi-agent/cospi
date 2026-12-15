@@ -10,6 +10,8 @@ export { replayCompare, replayStats, candidateDue, checkPatchPaths, decaySkills,
 export { proposeEvolution } from "./evolve.ts";
 export { OtlpExporter, type OtlpConfig } from "./otlp.ts";
 export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, payloadLeaks, SecretVault, TEMPLATE_CONFIG_NAMES, type RedactResult } from "./secrets.ts";
+// issue#52 受控 sync 插件面数据原语(导出脱敏/幂等导入;网络协议归 marketplace 插件)
+export { SyncStore, type SyncRecord, type SyncCursor, type SyncDelta, type SyncImportResult } from "./sync.ts";
 
 // ---- 数据面契约(ORM 对接):schema=表真相源;表达式助手同口再出,消费方只依赖 @cospi/core ----
 export * as schema from "./schema.ts";
@@ -28,7 +30,7 @@ export type { Resource } from "./catalog.ts";
 export { Grants, ResourceResolver, importGrantsFile } from "./grants.ts";
 export type { GrantLevel, GrantRow, DanglingGrant, DefaultPolicy, ResourceInput, ResourceAction, GrantsTruth, GrantsFile, GrantsFileEntry } from "./grants.ts";
 export { resolveRuntime, DURABILITY } from "./runtime.ts";
-export type { RuntimeContext } from "./runtime.ts";
+export type { RuntimeContext, NodeIdentity } from "./runtime.ts";
 export { WorkView, lowerResourcePath } from "./workview.ts";
 export type { LowerEntry, UpperView, WorkspaceView } from "./workview.ts";
 export { PathGuard, TicketPaths, PathEscapeError, DirtyGateError, CasConflictError, ArchiveError, assertLogicalPath, isFlatName, FLAT_NAME_RE, writeAtomic, writeCas, runtimeLayout, ensureRuntime, finalizeTicket, readArchive, assetVersion, checkDirtyGate, ticketAssetStamp, RESIDENT_DIRS } from "./paths.ts";

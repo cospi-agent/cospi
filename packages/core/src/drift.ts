@@ -654,7 +654,7 @@ function logicalPath(abs: string, rt: RuntimeContext): string {
 
 
 /** 逻辑路径 → 绝对路径:home 相对优先;"runtime/" 前缀落运行树(外置 runtime 场景),两树不错位。 */
-export function resolveIgnoredPath(rt: RuntimeContext, logical: string): string {
+export function resolveIgnoredPath(rt: Pick<RuntimeContext, "home" | "runtime">, logical: string): string {
   if (!logical.startsWith("runtime/")) return join(rt.home, logical);
   const atHome = join(rt.home, logical);
   return existsSync(atHome) ? atHome : join(rt.runtime, logical.slice("runtime/".length));

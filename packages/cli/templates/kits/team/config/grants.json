@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "grants": [
+    { "subject": "group:dev", "resource_id": "*", "level": "use", "note": "研发组:全资源 use(按票 person 归组;撤销即收紧)" },
+    { "subject": "group:ops", "resource_id": "*", "level": "use", "note": "运维组:全资源 use(按票 person 归组)" }
+  ],
+  "groups": [
+    { "person_id": "alice", "group": "dev" },
+    { "person_id": "bob", "group": "dev" },
+    { "person_id": "carol", "group": "ops" }
+  ]
+}

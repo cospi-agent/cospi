@@ -1,12 +1,13 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isFlatName } from "@cospi/core";
 import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
-import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult } from "@cospi/core";
+import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, schema, eq, EventBus, Scheduler, SyncStore, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export type { ChannelCard } from "@cospi/core"; // 卡片载荷型(单一真源 core):渠道插件 sendCard 直接可用
+export type { NodeIdentity, SyncRecord, SyncCursor, SyncDelta, SyncImportResult } from "@cospi/core"; // issue#52:节点身份与同步原语型(单一真源 core)
 export { listPiExtensions, piExtensionsFor, collectPiExtensions, planPiExtensions, gatePiExtensionLaunch, preflightPiExtension, piExtensionCatalog, qualifyExtName, type PiExtensionEntry, type PiExtensionRef, type PiExtensionDef, type PiExtensionDecl, type PiExtensionDeclInput, type PiExtensionCollection, type PiExtensionPlan, type PiExtensionIssue, type PiExtLaunchEngine } from "./piExtension.ts";
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, flatPluginSegment, pluginExtDir, type MarketSource, type PluginEntry, type PluginSource, type PiExtensionMeta, type MarketplaceIndex, type MarketplacePlugin, type InstallResult, type InspectResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
@@ -111,8 +112,23 @@ function effectKind(plugin: string, kind: string): string {
 
 /** Narrow surface handed to every extension; gated members throw unless declared. */
 export interface PluginApi {
-  /** permission "submit" */
-  submit(input: { text: string; user?: string; channel?: string; alias?: string; origin?: string; public?: boolean }): { ticketId: string };
+  /**
+   * issue#52 节点身份(只读,无需声明权限):跨节点信封 from 字段与 only_on 门的判据。
+   * primary=常驻主节点,satellite=便携/从节点(防多机脑裂)。
+   */
+  node: { id: string; role: "primary" | "satellite" };
+  /**
+   * permission "sync"(issue#52,不进默认组,必须显式声明)。跨节点同步原语:
+   * `exportDelta(cursor)`=按游标增量导出脱敏(已知凭据+特征密钥)后的工单/消息/事件/台账摘要;
+   * `importRecords(records)`=按 (origin_node, entity_type, entity_id, seq) 幂等导入远端只读事实
+   * (独立 sync_record 表,永不覆盖本地主状态机)。具体同步/主从协议归 marketplace 插件(node-sync/agent-mesh)。
+   */
+  sync: {
+    exportDelta(cursor?: { tickets?: number; messages?: number; events?: number; ledger?: number }): SyncDelta;
+    importRecords(records: SyncRecord[]): SyncImportResult;
+  };
+  /** permission "submit"。issue#52:hop_count/origin_node 跨节点委派防环(超上限 fail-closed 拒建单)。 */
+  submit(input: { text: string; user?: string; channel?: string; alias?: string; origin?: string; public?: boolean; hop_count?: number; origin_node?: string }): { ticketId: string };
   /**
    * permission "submit"。外部来源引用反查(§43 双来源归并):已建过票的 origin 不再重复派单。
    * 返回 null=无票。
@@ -245,6 +261,10 @@ export class PluginHost {
   private readonly channels: PluginChannelBus | undefined;
   private readonly execs: ExecRegistry | undefined;
   private readonly http: PluginHttpRegistry | undefined;
+  /** issue#52:节点身份(only_on 门 + api.node + 同步信封 from);缺省单机 primary。 */
+  readonly node: NodeIdentity;
+  /** issue#52:同步原语(导出脱敏/幂等导入,收口 core SyncStore;api.sync 经权限闸转发)。 */
+  readonly syncStore: SyncStore;
   private readonly services = new Map<string, unknown>();
   private readonly piExtDecls: PiExtensionDeclInput[] = []; // issue#49:api.piExtension 运行期注册的 pi 扩展
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
@@ -261,9 +281,12 @@ export class PluginHost {
     execs?: ExecRegistry;
     http?: PluginHttpRegistry;
     journal?: OccurrenceJournal;
+    node?: NodeIdentity;
   }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
+    this.node = opts.node ?? { id: "local", role: "primary" };
+    this.syncStore = new SyncStore(opts.engine.db, opts.engine.vault, this.node.id);
     this.bus = opts.bus ?? opts.engine.bus; // 缺省随 engine 的总线:engine.emit 恒可达订阅方(daemon 注入共享实例)
     this.scheduler = opts.scheduler ?? new Scheduler();
     this.entries = opts.entries;
@@ -285,6 +308,7 @@ export class PluginHost {
     execs?: ExecRegistry;
     http?: PluginHttpRegistry;
     journal?: OccurrenceJournal;
+    node?: NodeIdentity;
   }): PluginHost | undefined {
     const file = join(opts.stateDir, "plugins.json");
     if (!existsSync(file)) return undefined;
@@ -367,6 +391,12 @@ export class PluginHost {
   }
 
   private async loadOne(name: string, entry: PluginEntry): Promise<void> {
+    // issue#52 only_on 门(防多机脑裂):节点角色不匹配=显式跳过并记日志——从根上阻止便携从节点
+    // 重复跑定时任务或抢占外部 IM 渠道。跳过≠失败:标记已处理,依赖方看到无服务。
+    if (entry.only_on && entry.only_on !== this.node.role) {
+      console.log(`ext ${name}: skipped(only_on=${entry.only_on},本节点 role=${this.node.role};issue#52 防多机脑裂)`);
+      return;
+    }
     // Plugin loading from a runtime registry: specifier comes from plugins.json, static import impossible.
     // 三态解析:`@cospi/<name>`=官方内置(仓库 plugins/<name>.ts,存在即用;否则按包名);
     // 路径(.ts/./ 开头)=state 父级相对/绝对;其余=独立发包插件的包名(如 `magpie-plugin`),走 node_modules。
@@ -428,7 +458,12 @@ export class PluginHost {
     const bases = modFile ? [dirname(modFile), this.stateDir] : [this.stateDir];
     for (const base of bases) {
       const abs = resolve(base, clean);
-      if (existsSync(abs)) return abs;
+      if (!existsSync(abs)) continue;
+      // issue#51:符号链接逃逸面——真实路径必须留在允许根(插件目录/stateDir)内。
+      const root = realpathSync(base);
+      const real = realpathSync(abs);
+      if (!real.startsWith(root + sep)) throw new Error(`pi 扩展 file 解析出允许根之外(符号链接逃逸): ${file}`);
+      return real;
     }
     return resolve(bases[0], clean); // 都不存在:按插件目录解析报缺文件(诊断面可见),不在此处抛
   }
@@ -446,6 +481,18 @@ export class PluginHost {
     };
     let everySeq = 0; // 每插件独立声明序号:job id 与其他插件的装载顺序无关
     return {
+      node: { ...host.node }, // issue#52:只读节点身份(无需声明权限)
+      sync: {
+        // issue#52:permission "sync"(不进默认组)——数据原语在 core SyncStore,网络协议归 marketplace 插件。
+        exportDelta(cursor) {
+          if (!granted.has("sync")) deny("sync");
+          return host.syncStore.exportDelta(cursor ?? {});
+        },
+        importRecords(records) {
+          if (!granted.has("sync")) deny("sync");
+          return host.syncStore.importRecords(records);
+        },
+      },
       submit(input) {
         if (!granted.has("submit")) deny("submit");
         const r = host.engine.submit({
@@ -455,6 +502,8 @@ export class PluginHost {
           alias: input.alias,
           origin: input.origin,
           public: input.public,
+          hop_count: input.hop_count, // issue#52:跨节点委派防环,引擎层硬闸
+          origin_node: input.origin_node,
         });
         return { ticketId: r.ticketId };
       },

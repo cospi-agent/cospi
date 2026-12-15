@@ -181,8 +181,10 @@ export function collectPiExtensions(stateDir: string, opts: { runtime?: PiExtens
         warnings.push(`插件 ${plugin} 的 pi 扩展名不合法(${JSON.stringify(meta.name)}),跳过`);
         continue;
       }
-      if (typeof meta.file !== "string" || meta.file.includes("..")) {
-        warnings.push(`插件 ${plugin} 的 pi 扩展 ${meta.name} file 路径不合法,跳过`);
+      // issue#51:元数据 file 只认 stateDir 相对路径——`..`、反斜杠穿越与绝对路径(含盘符)一律拒。
+      const clean = typeof meta.file === "string" ? meta.file.split("\\").join("/") : "";
+      if (!clean || clean.includes("..") || clean.startsWith("/") || /^[A-Za-z]:/.test(clean)) {
+        warnings.push(`插件 ${plugin} 的 pi 扩展 ${meta.name} file 路径不合法(禁 ..、反斜杠穿越与绝对路径),跳过`);
         continue;
       }
       put(
@@ -293,8 +295,15 @@ export function planPiExtensions(opts: PiExtensionPlanOpts): PiExtensionPlan {
 }
 
 /**
+ * 预检子进程环境白名单(issue#51 P1):daemon 会把 env_kv 注入 process.env,预检面绝不继承——
+ * 第三方 required 扩展的顶层代码在预检期读不到任何密钥(与 Supervisor pickWorkerEnv 同一条红线)。
+ */
+const PREFLIGHT_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ", "NODE_PATH", "SystemRoot", "ComSpec"] as const;
+
+/**
  * 装载预检(required 扩展,issue#49 fail-closed):子进程里真 import 一次——语法坏/装载抛错/
- * 无 default 导出都算不过。子进程隔离:扩展顶层代码绝不在 daemon 进程内执行。
+ * 无 default 导出都算不过。子进程隔离:扩展顶层代码绝不在 daemon 进程内执行;环境按白名单
+ * 最小下发(issue#51),脚本能稳定校验标准 TS 扩展入口(node 类型剥离装载)。
  * 返回错误串;null = 通过。
  */
 export async function preflightPiExtension(file: string): Promise<string | null> {
@@ -302,7 +311,12 @@ export async function preflightPiExtension(file: string): Promise<string | null>
     (m) => { if (typeof m.default !== "function") { console.error("no default export (want ExtensionFactory)"); process.exit(2); } },
     (e) => { console.error(String((e && e.message) || e)); process.exit(1); },
   );`;
-  const r = spawnSync(process.execPath, ["-e", script], { timeout: 20_000, encoding: "utf8" });
+  const env: Record<string, string> = {};
+  for (const k of PREFLIGHT_ENV_KEYS) {
+    const v = process.env[k];
+    if (v !== undefined) env[k] = v;
+  }
+  const r = spawnSync(process.execPath, ["-e", script], { timeout: 20_000, encoding: "utf8", env });
   if (r.status === 0) return null;
   return (r.stderr || r.stdout || `预检失败(exit ${r.status})`).trim().split("\n").slice(-1)[0] ?? `预检失败(exit ${r.status})`;
 }

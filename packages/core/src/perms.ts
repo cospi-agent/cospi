@@ -2,7 +2,7 @@
  * 能力名表(ext v2 与事件订阅共用,issue#11/#issue-9 同一张表,封闭):未列即拒。
  * `pi_extension`(issue#49):插件声明自带执行期扩展的注册口,**不进**默认组,必须显式声明。
  */
-export const PERMISSIONS = ["channel", "cron", "effect", "events", "exec", "http", "knowledge", "pi_extension", "submit", "trigger"] as const;
+export const PERMISSIONS = ["channel", "cron", "effect", "events", "exec", "http", "knowledge", "pi_extension", "submit", "sync", "trigger"] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
 

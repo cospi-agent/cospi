@@ -43,11 +43,22 @@ export const MANAGED_RECORD = "config/managed.json";
 const sha256 = (buf: Buffer): string => createHash("sha256").update(buf).digest("hex");
 
 /** 内置模板根:源码布局(packages/cli/templates)优先,发包布局(builtin/templates,stage-builtin 暂存)兜底。 */
-function templateRoot(): string {
+export function templateRoot(): string {
   for (const r of [join(import.meta.dirname, "..", "templates"), join(import.meta.dirname, "..", "builtin", "templates")]) {
     if (existsSync(r)) return r;
   }
   throw new Error("内置模板缺失(packages/cli/templates 与 builtin/templates 均不在):@cospi/cli 安装损坏,拒绝生成半套仓库");
+}
+
+/** 随包内置插件名(issue#50 模板面消费:渠道/插件选中项有内置 .ts 才走 @cospi/<名>,否则按市场条目预登记)。 */
+export function builtinPluginNames(): Set<string> {
+  const names = new Set<string>();
+  const roots = [join(import.meta.dirname, "..", "builtin"), join(import.meta.dirname, "..", "..", "plugins")];
+  for (const r of roots) {
+    if (!existsSync(r)) continue;
+    for (const f of readdirSync(r)) if (f.endsWith(".ts")) names.add(f.slice(0, -3));
+  }
+  return names;
 }
 
 /** 受管内置文件清单:开发基座模板(AGENTS.md、skills/×3、config/mcp.json)+ 随包内置插件(→ 标准树 plugins/)。 */
@@ -142,6 +153,10 @@ export interface ScaffoldOpts {
   /** 依赖版本范围,如 "0.2.0"。 */
   coreVersion: string;
   cliVersion?: string;
+  /** issue#50:Starter Kit 叠加文件(rel → 内容,已过模板安全闸)——先于 git 初始 commit 落盘(初始提交一致性)。 */
+  overlay?: { rel: string; content: Buffer }[];
+  /** issue#50:interactive pi 扩展推荐面(仅本地 TUI,绝不注入 headless worker)→ package.json 推荐项。 */
+  recommendations?: { piExtensions: { name: string; source: string; note?: string }[] };
 }
 
 export interface ScaffoldResult {
@@ -173,7 +188,7 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
 
   // ① 工程面:package.json(装 @cospi/core)+ tsconfig;scripts 全走 @cospi/cli。
   const pkgName = basename(home).toLowerCase().replace(/[^a-z0-9._-]/g, "-") || "cospi-workspace";
-  const pkg = {
+  const pkg: Record<string, unknown> = {
     name: pkgName,
     version: "0.0.0",
     private: true,
@@ -195,6 +210,12 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
       "@types/node": toolchainRange("@types/node", "^26.0.0"),
     },
   };
+  // issue#50:interactive pi 扩展推荐项(记在 package.json,不进 pi-extensions.json——TUI 扩展绝不注入无头 worker)。
+  if (opts.recommendations?.piExtensions.length) {
+    pkg.cospiRecommendations = {
+      piExtensions: opts.recommendations.piExtensions.map((x) => ({ name: x.name, source: x.source, ...(x.note ? { note: x.note } : {}) })),
+    };
+  }
   writeAtomic(join(home, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
   push("package.json");
   writeAtomic(
@@ -273,6 +294,13 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
   // ⑤ 内置开发基座落盘(issue#32:AGENTS.md + skills/×3 + config/mcp.json)+ 内置插件(随包携带)→ 标准树。
   //    受管文件内容 hash 记账(config/managed.json):升级/重复落盘不覆盖用户改过的受管文件(同 M16 语义)。
   for (const rel of applyManagedFiles(home).written) push(rel);
+
+  // ⑤.5 issue#50:Starter Kit 叠加(安全闸已在 template.ts 全数拦过)——先于 git 初始提交落盘,
+  //     产物直接通过 cospi audit(初始提交一致性);模板可能收紧 config/grants.json 覆盖上面的种子基线。
+  for (const f of opts.overlay ?? []) {
+    writeAtomic(join(home, f.rel), f.content);
+    push(f.rel);
+  }
 
   // ⑥ git 化:assets root 即 git 仓;写后 commit = 配置版本 CAS 起点。
   try {

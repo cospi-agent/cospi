@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "team",
+  "description": "团队与企业级协作:OIDC 骨架 + Agent 遥测骨架 + 分组权限/日预算 + 研发进化流",
+  "plugins": [
+    { "name": "archive", "permissions": ["cron"], "config": { "interval_s": 900, "sessions": true } },
+    { "name": "knowledge-sync", "permissions": ["cron"] },
+    { "name": "github-sync", "permissions": ["channel", "submit", "cron"], "config": { "token": "env:GITHUB_TOKEN", "dispatch_label": "cospi", "user": "github" } },
+    { "name": "github-mr", "permissions": ["submit"], "config": { "repo": "your-org/your-repo", "base": "main", "token": "env:GITHUB_TOKEN" } }
+  ],
+  "marketPlugins": [
+    { "name": "approval-im", "permissions": ["channel", "submit"], "note": "审批消费插件" },
+    { "name": "ops-alert", "permissions": ["cron"], "note": "漂移/预算/故障告警" }
+  ],
+  "channelChoices": ["feishu", "wecom", "slack", "custom-channel-bridge"],
+  "piExtensions": [
+    { "name": "pi-secret", "source": "npm:kslamph/pi-secret", "mode": "worker", "aliases": ["worker"], "default": false, "note": "凭据替身(团队合规脱敏参考)" },
+    { "name": "auto-compact", "source": "npm:Chasen-Liao/pi-auto-compact", "mode": "worker", "aliases": ["worker"], "default": false, "note": "长任务防爆上下文" }
+  ],
+  "configTemplates": ["oauth.json", "otlp.json", "config/grants.json", "config/repos.json", ".env.example"],
+  "envVars": [
+    { "name": "OIDC_CLIENT_SECRET", "required": true, "note": "OIDC 客户端密钥(IdP 发放)" },
+    { "name": "OTLP_ENDPOINT", "required": false, "note": "Agent 遥测 OTLP HTTP 上报地址" },
+    { "name": "GITHUB_TOKEN", "required": true, "note": "github-mr/github-sync 进化流令牌" }
+  ],
+  "overlay": ["config"]
+}

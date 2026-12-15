@@ -36,7 +36,8 @@ export function migrate(db: Db): void {
     kind TEXT, budget_calls INTEGER, budget_tokens INTEGER, report_json TEXT, human TEXT,
     person TEXT, visibility TEXT NOT NULL DEFAULT 'owner', origin TEXT,
     destructive TEXT NOT NULL DEFAULT 'readonly', review_of TEXT, dryrun TEXT,
-    asset_sha TEXT, asset_dirty INTEGER NOT NULL DEFAULT 0, plan_hash TEXT
+    asset_sha TEXT, asset_dirty INTEGER NOT NULL DEFAULT 0, plan_hash TEXT,
+    hop_count INTEGER NOT NULL DEFAULT 0, origin_node TEXT
   );
   CREATE TABLE IF NOT EXISTS assignment (
     id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL,
@@ -146,10 +147,18 @@ export function migrate(db: Db): void {
   CREATE VIRTUAL TABLE IF NOT EXISTS wiki_doc USING fts5(repo UNINDEXED, path UNINDEXED, title, body, tokenize='trigram');
   CREATE TABLE IF NOT EXISTS wiki_acl (repo TEXT, path TEXT, acl TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'local', PRIMARY KEY (repo, path));
   CREATE TABLE IF NOT EXISTS sync_cursor(source TEXT PRIMARY KEY, cursor TEXT NOT NULL, ts TEXT NOT NULL);
+  -- issue#52 跨节点只读事实导入:幂等键 (origin_node, entity_type, entity_id, seq),独立表不碰主状态机。
+  CREATE TABLE IF NOT EXISTS sync_record (
+    origin_node TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, seq INTEGER NOT NULL,
+    payload TEXT NOT NULL, ts TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_record_key ON sync_record(origin_node, entity_type, entity_id, seq);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [
     "ALTER TABLE ticket ADD COLUMN plan_hash TEXT",
+    "ALTER TABLE ticket ADD COLUMN hop_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE ticket ADD COLUMN origin_node TEXT",
     "ALTER TABLE worker_token ADD COLUMN assignment_id TEXT",
     "ALTER TABLE workspace_pending ADD COLUMN apply_error TEXT",
   ]) {

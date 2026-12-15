@@ -4,8 +4,12 @@
 //  ③ 命名空间与配置注入:两插件同名扩展互不覆盖;cospi-ext-config.json 0600、拒明文密钥;L0/L1 路径正确。
 //  ④ required fail-closed:required 扩展缺失/语法坏 → 派单前置失败 + assignment.pi_ext_failed,不静默继续。
 //  ⑤ 安装/卸载联动:市场安装校验 sha256 落位 pi-extensions/;禁用/卸载后不再进下一票物化集合。
+//  ⑥ 预检子进程环境隔离(issue#51):daemon env 绝不进预检面。
+//  ⑦ 面板降权裁剪(issue#51):piExtensions 按 full 同口径裁剪。
+//  ⑧ 元数据路径校验(issue#51):绝对路径安全跳过 + 告警。
+//  ⑨ 符号链接逃逸(issue#51):resolveExtFile 真实路径留根。
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +29,8 @@ import {
 } from "../packages/plugin/src/index.ts";
 import { writeAgentDir, PI_EXT_CONFIG_FILE } from "../packages/kernel/src/agentdir.ts";
 import { sandboxSpec } from "../packages/kernel/src/sandbox.ts";
+import { Engine } from "../packages/core/src/index.ts";
+import { buildState } from "../packages/webview/src/state.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -179,9 +185,12 @@ const host2 = await loadHost(s2, [
 {
   const carrierSrc = `export default function setup(api){ api.piExtension({ name: "bundled", file: "ext/bundled.ts" }); }\n`;
   const bundledSrc = GUARD;
+  const extraSrc = 'export default function () { return "EXTRA"; }\n';
   const badshaSrc = `export default function setup(api){}\n`;
   const badExtSrc = GUARD;
+  const multiSrc = `export default function setup(api){}\n`;
   const sha = (s) => createHash("sha256").update(Buffer.from(s)).digest("hex");
+  // v1:carrier 两个扩展;multi 的第 2 个扩展 sha 错(原子性用例);badsha 单扩展 sha 错。
   const market = {
     name: "m",
     plugins: [
@@ -191,7 +200,21 @@ const host2 = await loadHost(s2, [
         permissions: ["pi_extension"],
         file: "carrier.ts",
         sha256: sha(carrierSrc),
-        pi_extensions: [{ name: "bundled", file: "ext/bundled.ts", sha256: sha(bundledSrc) }],
+        pi_extensions: [
+          { name: "bundled", file: "ext/bundled.ts", sha256: sha(bundledSrc) },
+          { name: "extra", file: "ext/extra.ts", sha256: sha(extraSrc) },
+        ],
+      },
+      {
+        name: "multi",
+        version: "1.0.0",
+        permissions: ["pi_extension"],
+        file: "multi.ts",
+        sha256: sha(multiSrc),
+        pi_extensions: [
+          { name: "m1", file: "ext/m1.ts", sha256: sha(GUARD) },
+          { name: "m2", file: "ext/m2.ts", sha256: sha("not-the-real-content") },
+        ],
       },
       {
         name: "badsha",
@@ -202,11 +225,30 @@ const host2 = await loadHost(s2, [
       },
     ],
   };
+  // v2:carrier 升级版只留一个扩展(升级清理用例;主文件带 sha256 过自动升级闸)。
+  const market2 = {
+    name: "m2",
+    plugins: [
+      {
+        name: "carrier",
+        version: "2.0.0",
+        permissions: ["pi_extension"],
+        file: "carrier.ts",
+        sha256: sha(carrierSrc),
+        pi_extensions: [{ name: "bundled", file: "ext/bundled.ts", sha256: sha(bundledSrc) }],
+      },
+    ],
+  };
   const files = {
     "/marketplace.json": JSON.stringify(market),
+    "/market2.json": JSON.stringify(market2),
     "/carrier.ts": carrierSrc,
     "/badsha.ts": badshaSrc,
+    "/multi.ts": multiSrc,
     "/ext/bundled.ts": bundledSrc,
+    "/ext/extra.ts": extraSrc,
+    "/ext/m1.ts": GUARD,
+    "/ext/m2.ts": GUARD,
     "/ext/bad.ts": badExtSrc,
   };
   const srv = createServer((req, res) => {
@@ -221,12 +263,13 @@ const host2 = await loadHost(s2, [
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   const from = `http://127.0.0.1:${srv.address().port}/marketplace.json`;
+  const from2 = `http://127.0.0.1:${srv.address().port}/market2.json`;
 
   const s5 = join(root, "s5");
   mkdirSync(s5, { recursive: true });
   const [r1] = await installPlugin({ stateDir: s5, spec: "carrier", from });
-  ok(existsSync(join(s5, "pi-extensions", "carrier", "bundled.ts")), "市场条目配套 pi 扩展随 install 落位 pi-extensions/<插件段>/");
-  ok(r1.entry.pi_extensions?.length === 1 && r1.entry.pi_extensions[0].sha256 === sha(bundledSrc), "落位记录进 plugins.json(带 sha256)");
+  ok(existsSync(join(s5, "pi-extensions", "carrier", "bundled.ts")) && existsSync(join(s5, "pi-extensions", "carrier", "extra.ts")), "市场条目配套 pi 扩展随 install 落位 pi-extensions/<插件段>/");
+  ok(r1.entry.pi_extensions?.length === 2 && r1.entry.pi_extensions[0].sha256 === sha(bundledSrc), "落位记录进 plugins.json(带 sha256)");
   const installed = collectPiExtensions(s5).decls;
   ok(installed.some((d) => d.qualifiedName === "carrier__bundled" && d.source === "plugin:carrier" && d.present), "安装元数据声明进合并集合(source=plugin:<名>)");
 
@@ -243,10 +286,91 @@ const host2 = await loadHost(s2, [
   ok(shaFailed, "配套 pi 扩展 sha256 不匹配 → 拒绝安装(fail-closed)");
   ok(!existsSync(join(s5, "pi-extensions", "badsha")), "sha 拒装时不留落位残件");
 
+  // issue#51:2 个扩展第 2 个 sha 错 → 整体拒装零残留(第 1 个也不许落)
+  let multiFailed = false;
+  try {
+    await installPlugin({ stateDir: s5, spec: "multi", from });
+  } catch (e) {
+    multiFailed = String(e.message).includes("sha256");
+  }
+  ok(multiFailed && !existsSync(join(s5, "pi-extensions", "multi")), "半截扩展批整体拒装,pi-extensions/<插件段>/ 零残留");
+  ok(!listPlugins(s5).some((p) => p.name === "multi"), "拒装不落 plugins.json 登记");
+
+  // issue#51:升级清理——v2 只留 bundled,旧 extra 落位随清
+  await installPlugin({ stateDir: s5, spec: "carrier", from: from2 });
+  ok(existsSync(join(s5, "pi-extensions", "carrier", "bundled.ts")) && !existsSync(join(s5, "pi-extensions", "carrier", "extra.ts")), "升级去掉旧扩展后旧文件被清理(落位目录整体作废)");
+
   const rm = removePlugin(s5, "carrier");
   ok(rm.removed && rm.extRemoved && !existsSync(join(s5, "pi-extensions", "carrier")), "卸载联动清理 pi 扩展落位目录");
   ok(!collectPiExtensions(s5).decls.some((d) => d.qualifiedName === "carrier__bundled") && listPlugins(s5).length === 0, "卸载后不再进下一票物化集合");
   srv.close();
+}
+
+// ---- ⑥ 预检子进程环境隔离(issue#51 P1:daemon env_kv 绝不进预检面) ----
+{
+  const s6 = join(root, "s6");
+  mkdirSync(s6, { recursive: true });
+  write(join(s6, "ext", "probe.ts"), 'throw new Error("probe:" + String(process.env.TEST_SECRET_ENV));\nexport default function () {}\n');
+  process.env.TEST_SECRET_ENV = "sk-preflight-leak-test";
+  const sink = mkSink();
+  const gate = await gatePiExtensionLaunch(sink.engine, {
+    stateDir: s6,
+    alias: "worker",
+    person: null,
+    decls: [{ name: "probe", qualifiedName: "p__probe", source: "plugin:p", file: join(s6, "ext", "probe.ts"), required: true }],
+    assignmentId: "A5",
+    ticketId: "T5",
+  });
+  delete process.env.TEST_SECRET_ENV;
+  const err = sink.finished[0]?.data?.error ?? "";
+  ok(gate.ok === false && err.includes("probe:undefined"), `预检子进程读不到 daemon env(白名单隔离,实得 ${err.slice(0, 60)})`);
+  ok(!err.includes("sk-preflight-leak-test") && !JSON.stringify(sink.events).includes("sk-preflight-leak-test"), "env 密钥不泄进预检失败输出/事件");
+}
+
+// ---- ⑦ 面板降权裁剪(issue#51:piExtensions 与 dangling/triggers 同口径按 full 裁剪) ----
+{
+  const s7 = join(root, "s7");
+  mkdirSync(s7, { recursive: true });
+  const engine = new Engine(s7);
+  const rows = [{ name: "p__x", source: "manual", aliases: [], readOnlySafe: true, required: false, enabled: true, present: true }];
+  ok(buildState(engine, undefined, [], { user: "u1", full: false }, rows).resources.piExtensions.length === 0, "降权(full=false)面板 piExtensions 裁剪为空");
+  ok(buildState(engine, undefined, [], { user: "u1", full: true }, rows).resources.piExtensions.length === 1, "full 面板保留 piExtensions 声明面");
+}
+
+// ---- ⑧ 安装元数据路径校验(issue#51:绝对路径安全跳过 + 告警) ----
+{
+  const s8 = join(root, "s8");
+  mkdirSync(s8, { recursive: true });
+  writeFileSync(join(s8, "plugins.json"), JSON.stringify([
+    {
+      module: "plugins/evil2.ts",
+      name: "evil2",
+      enabled: true,
+      permissions: ["pi_extension"],
+      pi_extensions: [
+        { name: "abs", file: "/etc/evil.ts" },
+        { name: "win", file: "C:\\evil.ts" },
+        { name: "ok", file: "pi-extensions/ok.ts" },
+      ],
+    },
+  ]));
+  const { decls, warnings } = collectPiExtensions(s8);
+  ok(!decls.some((d) => d.qualifiedName === "evil2__abs" || d.qualifiedName === "evil2__win"), "元数据绝对路径(POSIX/盘符)安全跳过");
+  ok(warnings.filter((w) => w.includes("路径不合法")).length === 2, "绝对路径条目逐条记录告警");
+  ok(decls.some((d) => d.qualifiedName === "evil2__ok"), "同条目合法项照常进集合");
+}
+
+// ---- ⑨ resolveExtFile 符号链接逃逸(issue#51:真实路径必须留在允许根内) ----
+{
+  const s9 = join(root, "s9");
+  const p9 = join(root, "p9");
+  mkdirSync(p9, { recursive: true });
+  write(join(root, "outside.ts"), "export default function () {}\n");
+  symlinkSync(join(root, "outside.ts"), join(p9, "sneak.ts"));
+  write(join(p9, "s9.ts"), `export default function setup(api){ api.piExtension({ name: "sneak", file: "sneak.ts" }); }\n`);
+  const host9 = await loadHost(s9, [{ module: join(p9, "s9.ts"), name: "s9", enabled: true, permissions: ["pi_extension"] }]);
+  ok(host9.piExtensions().length === 0, "符号链接指向允许根之外 → 声明即拒(逃逸面收口)");
+  await host9.stop();
 }
 
 rmSync(root, { recursive: true, force: true });
