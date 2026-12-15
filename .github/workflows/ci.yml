@@ -114,6 +114,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @cospi/webview build
+      - name: panel static surface (gzip/cache/SPA fallback)
+        run: node tools/panel-perf-test.mjs
       - name: boot daemon, probe routes (no upstream needed)
         run: |
           # 走 cospi create 工程路(issue#17 根对齐哨兵):工程根即运行根
@@ -131,6 +133,13 @@ jobs:
           curl -sf -H "authorization: Bearer $SECRET" http://127.0.0.1:3470/v1/models
           curl -sf -H "authorization: Bearer $SECRET" http://127.0.0.1:3470/panel/state
           curl -sf http://127.0.0.1:3470/panel -o /dev/null   # HTML 壳豁免(登录层承载)
+          # SPA 构建资产也必须零鉴权可达(否则登录层自锁);数据面仍须 401
+          ASSET=$(curl -sf http://127.0.0.1:3470/panel | grep -o '/panel/assets/[^"]*\.js' | head -1)
+          test -n "$ASSET" || { echo "panel shell missing asset ref"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:3470$ASSET")
+          test "$code" = "200" || { echo "panel asset expected 200 got $code"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3470/panel/state)
+          test "$code" = "401" || { echo "panel state expected 401 got $code"; exit 1; }
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/admin/submit -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{}')
           test "$code" = "400" || { echo "bad body expected 400 got $code"; exit 1; }
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/chat -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{}')
