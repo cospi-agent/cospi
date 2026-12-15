@@ -1371,17 +1371,22 @@ function cmdDoctor(): void {
       /* 无清单=无插件 */
     }
     row("plugins", exts.length ? exts.join(", ") : "none enabled");
-    const c = engine.db
-      .select({
-        t: sql<number>`(SELECT COUNT(*) FROM ${schema.ticket})`,
-        active: sql<number>`(SELECT COUNT(*) FROM ${schema.ticket} WHERE ${schema.ticket.stage} NOT IN ('ready','failed','ended'))`,
-        l: sql<number>`(SELECT COUNT(*) FROM ${schema.usageLedger})`,
-        w: sql<number>`(SELECT COUNT(*) FROM ${schema.wikiMeta})`,
-      })
-      .from(sql`(SELECT 1)`)
-      .get() as { t: number; active: number; l: number; w: number };
-    row("tickets", `${c.t} total (${c.active} active)`);
-    row("ledger/wiki", `${c.l} rows / ${c.w} pages`);
+    try {
+      const c = engine.db
+        .select({
+          t: sql<number>`(SELECT COUNT(*) FROM ${schema.ticket})`,
+          active: sql<number>`(SELECT COUNT(*) FROM ${schema.ticket} WHERE ${schema.ticket.stage} NOT IN ('ready','failed','ended'))`,
+          l: sql<number>`(SELECT COUNT(*) FROM ${schema.usageLedger})`,
+          w: sql<number>`(SELECT COUNT(*) FROM ${schema.wikiMeta})`,
+        })
+        .from(sql`(SELECT 1)`)
+        .get() as { t: number; active: number; l: number; w: number };
+      row("tickets", `${c.t} total (${c.active} active)`);
+      row("ledger/wiki", `${c.l} rows / ${c.w} pages`);
+    } catch {
+      // 诊断面必须全量容错:老库/手工库缺表只报状态,不炸体检(迁移归 daemon 首启自动补)。
+      row("tickets", "schema 未迁移完整(daemon 首启自动补;doctor 只读不动库)");
+    }
     row("skills", existsSync(join(stateDir, "skills")) ? "skills/ ✓" : "none");
     row("otlp", existsSync(join(stateDir, "otlp.json")) ? "otlp.json ✓(出库启用)" : "未配置(OTLP 出库关闭)");
     console.log("\n就绪判据:doctor 无缺项 + `cospi ls` 列得出工单。迁移/升级详见 docs/upgrade.md");

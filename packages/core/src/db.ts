@@ -141,6 +141,11 @@ export function migrate(db: Db): void {
     person_id TEXT NOT NULL, group_name TEXT NOT NULL, created_ts TEXT NOT NULL,
     PRIMARY KEY (person_id, group_name)
   );
+  -- wiki 检索(schema.ts 为真相源,迁移必须建齐):meta/FTS5/ACL/游标 —— 与 wiki.ts ensure 同形,懒建不再缺席。
+  CREATE TABLE IF NOT EXISTS wiki_meta(repo TEXT, path TEXT, title TEXT, size INTEGER, mtime REAL, source TEXT NOT NULL DEFAULT 'local', PRIMARY KEY(repo,path));
+  CREATE VIRTUAL TABLE IF NOT EXISTS wiki_doc USING fts5(repo UNINDEXED, path UNINDEXED, title, body, tokenize='trigram');
+  CREATE TABLE IF NOT EXISTS wiki_acl (repo TEXT, path TEXT, acl TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'local', PRIMARY KEY (repo, path));
+  CREATE TABLE IF NOT EXISTS sync_cursor(source TEXT PRIMARY KEY, cursor TEXT NOT NULL, ts TEXT NOT NULL);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [
