@@ -76,13 +76,16 @@ key=逻辑路径（S3 语义，拒绝 `../` 与绝对路径）；本地后端上
 | 命令 | 说明 |
 | --- | --- |
 | `cospi plugin list` | 已装插件（启停态/权限/来源/版本） |
-| `cospi plugin install <spec> [--from url]` | 安装：spec=本地 `.ts`/本地目录（批量）/市场插件名（缺省走当前商店，`--from` 即时换源）；重装同名=升级 |
-| `cospi plugin market [url\|--reset]` | 插件商店：无参=当前地址+目录；`<url>` 切换（落 `state/market.json`）；`--reset` 回内置官方市场 |
-| `cospi plugin inspect <spec> [--from url]` | 只看不装（权限/版本/来源） |
+| `cospi plugin install <spec> [--from <源名\|url>]` | 安装：spec=本地 `.ts`/本地目录（批量）/市场插件名（缺省默认源起按名寻源，`--from` 指定源名或 URL 即时换源）；重装同名=升级 |
+| `cospi plugin market [--all]` | 市场目录：默认源目录；`--all` 全源合并（每件标来源 `@源名`，同名默认源优先，单源故障不拖垮） |
+| `cospi plugin source [add\|remove\|use]` | 多源管理：无参=在册源清单（`[默认]` 标记）；`add <名> <url>` 登记自建源、`remove <名>` 移除（official=重置内置）、`use <名>` 设默认源 |
+| `cospi plugin inspect <spec> [--from <源名\|url>]` | 只看不装（权限/版本/来源） |
 | `cospi plugin enable\|disable <name>` | 启停（重启 daemon 生效） |
 | `cospi plugin remove <name>` | 卸载（登记+文件） |
 
 插件住 `<stateDir>/plugins/` 随 state 迁移；市场契约与写法见 [插件开发指南 §7](./plugin-dev#7-安装与分发本地-插件市场)；默认商店=内置官方市场（[cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)），面板「插件」页可安装/启停/切换商店。
+
+**多源并存**：官方内置市场与任意自建市场同挂（`state/sources.json` 持久；旧 `state/market.json` 单地址自动迁移为 `custom` 源）。安装按名寻源：默认源优先、其余在册源依次找；`cospi plugin market --all` 一次看全。
 
 ## 身份与计量
 

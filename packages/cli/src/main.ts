@@ -12,7 +12,7 @@ import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, installPlugin, inspectPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
 import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, scaffoldRepo, SEED_GRANT } from "./scaffold.ts";
 import { adminRouter } from "./routes.ts";
@@ -1437,7 +1437,7 @@ function cmdRestore(file: string, force: boolean): void {
   }
 }
 
-/** 插件管理:插件住 <stateDir>/plugins/ 随 state 迁移;安装源=本地文件/目录 或当前商店(缺省内置官方市场,`cospi plugin market` 切换,--from 即时换源)。 */
+/** 插件管理:插件住 <stateDir>/plugins/ 随 state 迁移;安装源=本地文件/目录 或在册市场(多源并存:官方内置 + 自建,`cospi plugin source` 管理,--from 可给源名或 URL)。 */
 async function cmdPlugin(args: string[], flags: Record<string, string>): Promise<void> {
   const sub = args[0] ?? "";
   const from = flags.from;
@@ -1463,11 +1463,45 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
         console.log(`market → ${setMarketUrl(stateDir, args[1])}(state/market.json)`);
         return;
       }
+      if (flags.all !== undefined) {
+        const all = await listMarketplaceAll({ stateDir, limits: { timeoutMs: 5000 } });
+        for (const s of all.sources) console.log(`  ${s.ok ? "[ok ]" : "[err]"} ${s.name.padEnd(12)} ${s.url}${s.ok ? "" : ` — ${s.error ?? ""}`}`);
+        console.log(`共 ${all.plugins.length} 件(同名默认源优先):`);
+        const installed = new Set(listPlugins(stateDir).map((p) => p.name));
+        for (const p of all.plugins) console.log(`  ${installed.has(p.name) ? "[已装]" : "[   ]"} ${(p.name ?? "").padEnd(16)} ${(p.version ?? "-").padEnd(8)} @${p.source} ${p.description ?? ""}`);
+        return;
+      }
       const m = await listMarketplace({ stateDir, from });
       console.log(`market: ${m.url}${m.isDefault ? " (内置官方市场)" : " (state/market.json 切换)"}`);
       const installed = new Set(listPlugins(stateDir).map((p) => p.name));
       for (const p of m.plugins) {
         console.log(`  ${installed.has(p.name) ? "[已装]" : "[   ]"} ${(p.name ?? "").padEnd(16)} ${(p.version ?? "-").padEnd(8)} ${p.description ?? ""}`);
+      }
+      return;
+    }
+    if (sub === "source") {
+      const op = args[1] ?? "";
+      if (op === "add") {
+        const name = args[2];
+        const url = args[3];
+        if (!name || !url) throw new Error("用法: cospi plugin source add <名> <marketplace.json URL>");
+        console.log(`source + ${addSource(stateDir, name, url).name} → ${url}`);
+        return;
+      }
+      if (op === "remove") {
+        const name = args[2] ?? "";
+        console.log(removeSource(stateDir, name) ? `source - ${name}` : `没有源: ${name}`);
+        return;
+      }
+      if (op === "use") {
+        const name = args[2] ?? "";
+        setDefaultSource(stateDir, name);
+        console.log(`默认源 → ${name}`);
+        return;
+      }
+      const cfg = listSources(stateDir);
+      for (const s of cfg.sources) {
+        console.log(`  ${s.name === cfg.default ? "[默认]" : "[    ]"} ${s.name.padEnd(12)} ${s.url}${s.official ? " (内置)" : ""}`);
       }
       return;
     }
@@ -1619,7 +1653,7 @@ switch (cmd) {
     await cmdPlugin(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
+    console.log("usage: cospi create [dir] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|market [--all]|source [add|remove|use]|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
 
