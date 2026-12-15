@@ -25,7 +25,7 @@ state/
 └── magpie/              # magpie 分发的应用状态（providers/mcp/applied）
 ```
 
-**迁移口径**：`cospi.db` + 配置文件 + `skills/`、`wiki/`、`plugins/`（若装了插件）是一体的；`workers/` 是过程产物（丢了不影响账目，报告在库里）；`daemon.pid` 永远不搬。
+**迁移口径**：`cospi.db` + 配置文件 + `skills/`、`wiki/`、`plugins/`（若装了插件）是一体的；`workers/` 是过程产物（丢了不影响账目，报告在库里），**且不进备份包**——会话 transcript 里可能带明文密钥，随包外流等于密钥二次扩散；`daemon.pid` 永远不搬。
 
 ## 2. 备份 / 还原 / 换机迁移
 

@@ -1,5 +1,5 @@
 // issue#22 home+runtime 整包备份:manifest 枚举两棵树(逐文件 sha256)+ SQLite 快照(VACUUM INTO)+ 凭据擦除;
-// restore 先验哈希再落位,落位后验分支头与 env: 引用。scratch(runtime/tmp、cache、worktrees)与
+// restore 先验哈希再落位(清单外的排除区成员同样拒解),落位后验分支头与 env: 引用。scratch(runtime/tmp、cache、worktrees、workers)与
 // 明文生产凭据(env_kv 值、daemon.secret、内联密钥、票据 token)永不进包;耐久性口径见 core DURABILITY。
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,6 +25,13 @@ export interface BackupManifest {
 const SECRET_FIELDS = ["key", "token", "secret", "apiKey", "app_secret", "webhook_secret"];
 const SCRUBBED = "(scrubbed: backup 不含明文凭据)";
 const RESTORE_ENV = "env:COSPI_RESTORE_SECRET";
+
+/**
+ * 一次性/缓存区目录名(issue#47,单一真源):这些区里的内容可由库与 worktree 重建,且可能夹带
+ * 明文会话输出,因此既不进包,也不许被绕道塞回来(见 restoreBackup 的清单外成员判定)。
+ * excluded(备份清单上的排除面)与打包跳过判定、恢复校验都吃这一份,免得两处各写一份漏项。
+ */
+const SCRATCH_NAMES = ["node_modules", "tmp", "cache", "worktrees", "sessions", "logs", "workers", "session"];
 
 const sha256 = (data: Buffer | string): string => createHash("sha256").update(data).digest("hex");
 
@@ -100,11 +107,7 @@ export function createBackup(home: string, out: string): BackupManifest {
     "daemon.log",
     "write.lock",
     "cospi.db*",
-    "runtime/tmp/",
-    "runtime/cache/",
-    "runtime/worktrees/",
-    "runtime/sessions/", // 会话树与日志=一次性残件(且可能含真凭据),不进包
-    "runtime/logs/",
+    ...SCRATCH_NAMES.map((n) => `${n}/`), // 一次性残件区(会话树与日志在此,可能带真凭据)
     ".env*", // issue#42:.env 全家桶不进包;模板类只在含真凭据特征时拒
     ".npmrc",
     ".netrc",
@@ -128,7 +131,7 @@ export function createBackup(home: string, out: string): BackupManifest {
     // 一次性/常驻缓存面(核心 DURABILITY 口径:丢了可重建,不进包):tmp、cache、worktrees 与
     // 会话、日志残件。会话树与日志里可能带真凭据,一旦跟着备份外流就是密钥第二次扩散,所以只按
     // 名单排除这几处,不许把整棵 runtime 树一起放过(那样克隆仓副本与 wiki 索引会静默丢失)。
-    const scratch = (name: string): boolean => ["node_modules", "tmp", "cache", "worktrees", "sessions", "logs"].includes(name);
+    const scratch = (name: string): boolean => SCRATCH_NAMES.includes(name);
     // ① home 树:runtime 子树整棵跳过(它作为 runtime/ 成员单收,不双收)。
     const homeSkip = (src: string): boolean => {
       const name = basename(src);
@@ -274,6 +277,18 @@ export function restoreBackup(home: string, file: string, force: boolean): Resto
       if (buf.length !== f.size || sha256(buf) !== f.sha256) bad.push(`${f.path}(哈希不符)`);
     }
     if (bad.length) throw new Error(`restore: 备份完整性校验失败(${bad.slice(0, 5).join(", ")}${bad.length > 5 ? ` 等 ${bad.length} 个` : ""}),拒绝落位`);
+    // issue#47:清单外、又落在排除区里的成员 = 拒解。只验"清单上有的"给不了任何保证:
+    // 往 workers/<ticket>/session 里塞一份没登记的东西就绕过校验,而那正是会话输出(可能带明文凭据)
+    // 的落点。判定与打包侧同一真源(SCRATCH_NAMES),所以合法备份里的技能视图软链一类不受影响。
+    const declared = new Set(manifest.files.map((f) => f.path));
+    const undeclared = members.filter((m) => {
+      if (m.endsWith("/") || m === "manifest.json" || declared.has(m)) return false;
+      const dirs = m.split("/").slice(0, -1);
+      return dirs.some((d) => SCRATCH_NAMES.includes(d));
+    });
+    if (undeclared.length) {
+      throw new Error(`restore: 备含未登记的排除区成员(${undeclared.slice(0, 5).join(", ")}${undeclared.length > 5 ? ` 等 ${undeclared.length} 个` : ""}),拒绝落位`);
+    }
     if (existsSync(join(home, "cospi.db")) && !force) throw new Error(`state 目录已有数据(${home}):--force 覆盖,或先 mv 走做快照`);
     // ② 落位:home → stateDir,runtime → runtime 根。
     mkdirSync(home, { recursive: true });

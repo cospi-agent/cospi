@@ -5,7 +5,7 @@
 // ④ restore 先验哈希,篡改过=拒落位(fail-closed)。
 import assert from "node:assert";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBackup, restoreBackup, archiveContains } from "../packages/cli/src/backup.ts";
@@ -51,7 +51,7 @@ function mkWorkspace(name, { repos = true } = {}) {
   assert.ok(!archiveContains(tgz, "sk-aaaaaaaaaaaaaaaaaaaaaa"), "① 备份产物仍含 gw.json 内联密钥");
   assert.ok(!paths.some((p) => /\/\.env(\..+)?$/.test(p) && !/\.env\.(example|sample|template)$/.test(p)), `① 真实 .env 仍被打进包:${paths.filter((p) => p.includes(".env")).join(", ")}`);
   assert.ok(!paths.some((p) => p.endsWith(".npmrc")), "① .npmrc 仍被打进包");
-  assert.ok(!paths.some((p) => /(^|\/)(tmp|cache|worktrees|sessions|logs)\//.test(p)), `① 一次性/缓存区不该进包:${paths.filter((p) => /(tmp|cache|worktrees|sessions|logs)\//.test(p)).join(", ")}`);
+  assert.ok(!paths.some((p) => /(^|\/)(tmp|cache|worktrees|sessions|logs|workers|session)\//.test(p)), `① 一次性/缓存区不该进包:${paths.filter((p) => /(tmp|cache|worktrees|sessions|logs|workers|session)\//.test(p)).join(", ")}`);
   assert.ok(paths.includes("runtime/repos/r1/README.md"), `③ 克隆仓内容没进包(整棵 runtime 树被排除):${paths.filter((p) => p.startsWith("runtime/")).slice(0, 4).join(", ") || "(空)"}`);
   assert.ok(paths.some((p) => p.includes("wiki")), "③ wiki 索引没进包");
   assert.ok(paths.some((p) => p === "home/config/knowledge-source.json"), "③ 配置面清单没进包");
@@ -90,6 +90,41 @@ function mkWorkspace(name, { repos = true } = {}) {
   execFileSync("tar", ["-czf", evil, "-C", stage, "manifest.json", "home", "runtime"]);
   assert.throws(() => restoreBackup(join(base, "restored-tamper"), evil, true), /校验失败/, "④ 内容被篡改的备份仍被落位");
   console.log("④ 篡改备份拒落位(fail-closed)✓");
+}
+
+// ⑤ issue#47:会话 transcript 不进包;排除区的清单外成员不许绕道塞回来
+{
+  const { home } = mkWorkspace("sessions");
+  // 非绑仓票的会话落点(Supervisor: cwd = <stateDir>/workers/<ticket>,会话写 cwd/session)
+  mkdirSync(join(home, "workers", "tkt-live", "session"), { recursive: true });
+  writeFileSync(join(home, "workers", "tkt-live", "session", "s1.jsonl"), `{"content":"key=${SECRET}"}\n`);
+  const tgz = join(base, "sessions.tgz");
+  const m = createBackup(home, tgz);
+  const paths = m.files.map((f) => f.path);
+  assert.ok(!paths.some((p) => p.includes("session")), `⑤ 会话树仍进包(密钥随备份外流):${paths.filter((p) => p.includes("session")).join(", ")}`);
+  assert.ok(!archiveContains(tgz, SECRET), "⑤ 会话树里的明文密钥仍可在备份中读出");
+
+  // 清单外的排除区成员(伪造一个 workers/ 下的文件)= 拒落位
+  const stage = join(base, "sessions-stage");
+  mkdirSync(stage, { recursive: true });
+  execFileSync("tar", ["-xzf", tgz, "-C", stage]);
+  mkdirSync(join(stage, "home", "workers", "tkt-x", "session"), { recursive: true });
+  writeFileSync(join(stage, "home", "workers", "tkt-x", "session", "smuggled.jsonl"), `{"k":"${SECRET}"}\n`);
+  const evil = join(base, "sessions-evil.tgz");
+  execFileSync("tar", ["-czf", evil, "-C", stage, "manifest.json", "home", "runtime"]);
+  assert.throws(() => restoreBackup(join(base, "restored-sessions"), evil, true), /未登记的排除区成员/, "⑤ 排除区里的清单外成员仍被解包(校验可绕)");
+
+  // 对照:合法备份里的技能视图软链照样能恢复(排除区判定不许误伤持久面)
+  const withLink = join(base, "linkws");
+  mkdirSync(join(withLink, "skills"), { recursive: true });
+  writeFileSync(join(withLink, "skills", "plain.txt"), "skill body\n");
+  symlinkSync(join(withLink, "skills", "plain.txt"), join(withLink, "skills", "link.txt")); // 清单不收软链,但 tar 里有这个成员
+  writeFileSync(join(withLink, "gw.json"), '{"default_alias":"m","aliases":{"m":{"key":"env:K"}}}\n');
+  const ltgz = join(base, "link.tgz");
+  createBackup(withLink, ltgz);
+  const rl = restoreBackup(join(base, "restored-link"), ltgz, true);
+  assert.ok(rl.files > 0, "⑤ 合法备份(含软链)被拒=误伤");
+  console.log("⑤ 会话树不入包 + 排除区清单外成员拒解 ✓");
 }
 
 rmSync(base, { recursive: true, force: true });
