@@ -1,6 +1,6 @@
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import type { Engine } from "@cospi/core";
+import type { Engine, TicketRow } from "@cospi/core";
 
 export interface ToolAuditEntry {
   tool: string;
@@ -52,10 +52,14 @@ export function createRouterTools(
     },
   });
 
+  // 主体可见性(§33.5/§33.6 对等隔离):本人票(person 命中)或显式 public;其余与不存在同形脱敏。
+  const ticketVisible = (t: Pick<TicketRow, "person" | "visibility"> | undefined): boolean =>
+    !!t && (t.visibility === "public" || (!!person && t.person === person));
+
   const taskStatus = createTool({
     id: "task_status",
     description:
-      "Check task status. With ticket_id: full detail (stage timeline, assignments, token usage, report). Without: the latest tasks.",
+      "Check task status (only your own tasks and public ones are visible). With ticket_id: full detail (stage timeline, assignments, token usage, report). Without: the latest tasks.",
     inputSchema: z.object({
       ticket_id: z.string().optional().describe("Ticket id like tkt_xxx"),
     }),
@@ -63,7 +67,8 @@ export function createRouterTools(
       let result: unknown;
       if (ticket_id) {
         const s = engine.ticketShow(ticket_id);
-        result = s.ticket
+        // 不可见与不存在同形(面板 404 语义):不泄露票的存在性。
+        result = s.ticket && ticketVisible(s.ticket)
           ? {
               ticket: {
                 id: s.ticket.id,
@@ -86,14 +91,16 @@ export function createRouterTools(
             }
           : { error: `no ticket ${ticket_id}` };
       } else {
+        // 本人票走 forUser 下推(低危#10:防被他人票挤出 LIMIT),public 票另兜底;谓词同详情。
+        const seen = new Map<string, TicketRow>();
+        for (const t of [...(person ? engine.listTickets(undefined, person) : []), ...engine.listTickets()]) {
+          if (ticketVisible(t)) seen.set(t.id, t);
+        }
         result = {
-          tickets: engine.listTickets().slice(0, 10).map((t) => ({
-            id: t.id,
-            stage: t.stage,
-            title: t.title,
-            user: t.user,
-            channel: t.channel,
-          })),
+          tickets: [...seen.values()]
+            .sort((a, b) => b.created_ts.localeCompare(a.created_ts))
+            .slice(0, 10)
+            .map((t) => ({ id: t.id, stage: t.stage, title: t.title, user: t.user, channel: t.channel })),
         };
       }
       audit.push({ tool: "task_status", args: { ticket_id }, result });

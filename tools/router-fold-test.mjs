@@ -39,7 +39,7 @@ await new Promise((r) => gw.listen(0, "127.0.0.1", r));
 const state = mkdtempSync(join(tmpdir(), "fold-"));
 const engine = new Engine(state);
 const router = new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${gw.address().port}/v1`, alias: "main" });
-for (let i = 0; i < 40; i++) router.store.append("s1", i % 2 ? "user" : "assistant", `m${i} ` + "长".repeat(80));
+for (let i = 0; i < 40; i++) router.store.append(undefined, "s1", i % 2 ? "user" : "assistant", `m${i} ` + "长".repeat(80));
 const reply = await router.chat({ user: "t", channel: "cli", session: "s1" }, "继续");
 ok(reply.reply === "好的", "chat 应答");
 const msgs = captured[0].messages;

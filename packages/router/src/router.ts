@@ -22,7 +22,7 @@ export interface ChatContext {
   session: string;
   user: string;
   channel: string;
-  /** M14 委托人(identity 表解析命中时才有;派生票落 ticket.person)。 */
+  /** M14 委托人(identity 表解析命中时才有;派生票落 ticket.person)。同时是会话/工具面的隔离主体(§33.5)。 */
   person?: string;
 }
 
@@ -69,8 +69,8 @@ export class Router {
     this.store = new RouterStore(opts.db);
   }
 
-  history(session: string): RouterMessage[] {
-    return this.store.history(session, this.opts.historyLimit ?? 30);
+  history(person: string | undefined, session: string): RouterMessage[] {
+    return this.store.history(person, session, this.opts.historyLimit ?? 30);
   }
 
   async chat(ctx: ChatContext, text: string): Promise<ChatReply> {
@@ -84,8 +84,9 @@ export class Router {
       },
     });
     const audit: ToolAuditEntry[] = [];
-    // wiki 目录盘点直接进 instructions:"有哪些托管项目"零 token 直答,也省掉盘点型 wiki_search
-    const inv = this.opts.engine.wiki.tree();
+    // wiki 目录盘点直接进 instructions:"有哪些托管项目"零 token 直答,也省掉盘点型 wiki_search。
+    // 盘点按主体收窄(§33.5 对等隔离):与 wiki_search 同一可见性谓词,未认领主体只见 public。
+    const inv = this.opts.engine.wiki.tree({ person: ctx.person });
     const inventory = inv.length > 0 ? `\nHosted project wikis already generated (answer directly from this list, no search needed for the mere count/roster): ${inv.map((r) => `${r.repo} (${r.pages.length} pages)`).join(", ")}.` : "";
     const agent = new Agent({
       id: "cospi-router",
@@ -95,15 +96,15 @@ export class Router {
       tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs, ctx.person),
     });
     const messages: ModelMessage[] = [
-      ...foldHistory(this.store.history(ctx.session, this.opts.historyLimit ?? 60), 12),
+      ...foldHistory(this.store.history(ctx.person, ctx.session, this.opts.historyLimit ?? 60), 12),
       { role: "user", content: text },
     ];
     const res = await agent.generate(messages, {
       maxSteps: this.opts.maxSteps ?? 8,
       modelSettings: { temperature: 0.2, maxOutputTokens: 1024 },
     });
-    this.store.append(ctx.session, "user", text);
-    this.store.append(ctx.session, "assistant", res.text);
+    this.store.append(ctx.person, ctx.session, "user", text);
+    this.store.append(ctx.person, ctx.session, "assistant", res.text);
     return {
       session: ctx.session,
       reply: res.text,

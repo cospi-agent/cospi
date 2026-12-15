@@ -18,9 +18,9 @@ const daemon = createServer((req, res) => {
     if (url.pathname === "/v1/admin/submit") {
       res.end(JSON.stringify({ ok: true, ticketId: "tkt_mock1", assignmentId: "asg_mock1" }));
     } else if (url.pathname === "/v1/admin/tickets") {
-      res.end(JSON.stringify({ tickets: [{ id: "tkt_mock1", stage: "ready", title: "x" }] }));
+      res.end(JSON.stringify({ tickets: [{ id: "tkt_mock1", stage: "ready", title: "x", visibility: "public" }] }));
     } else if (url.pathname === "/v1/admin/ticket") {
-      res.end(JSON.stringify({ ticket: { id: url.searchParams.get("id"), stage: "ready" } }));
+      res.end(JSON.stringify({ ticket: { id: url.searchParams.get("id"), stage: "ready", visibility: "public" } }));
     } else if (url.pathname === "/v1/wiki/search") {
       wikiHits = 1;
       res.end(JSON.stringify({ query: url.searchParams.get("q"), hits: [{ repo: "demo", path: "overview.md", title: "t", snippet: "s" }] }));
@@ -122,7 +122,7 @@ daemon.listen(0, "127.0.0.1", async () => {
 
   const u = await rpc("tools/call", { name: "usage_query", arguments: {} });
   assert(!u.result.isError && textOf(u).includes("reported_external"), "usage_query: " + textOf(u).slice(0, 120));
-  assert(seen.some((r) => r.path === "/v1/usage" && !r.query.user), "usage_query 未带 user 时 daemon 收到不带过滤的查询");
+  assert(seen.some((r) => r.path === "/v1/usage" && r.query.user === "mcp"), "usage_query 未带 user 时按主体(默认 mcp)收窄");
   const u2 = await rpc("tools/call", { name: "usage_query", arguments: { user: "alice" } });
   assert(!u2.result.isError, "usage_query(user) isError");
   assert(seen.some((r) => r.path === "/v1/usage" && r.query.user === "alice"), "usage_query user 过滤未传给 daemon");
