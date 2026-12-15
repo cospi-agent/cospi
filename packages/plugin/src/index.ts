@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
-export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, marketUrl, setMarketUrl, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
+export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, type MarketSource, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
 
 /**

@@ -397,7 +397,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     }, localSecret),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
-      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(engine)), // issue#26(a):工作区写走 daemon 命令面(单写者)
+      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore()), // issue#26(a):工作区写走 daemon 命令面(单写者)
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {

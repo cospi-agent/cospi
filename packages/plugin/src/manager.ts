@@ -232,9 +232,6 @@ async function fetchBytes(url: string, limits?: FetchLimits): Promise<Buffer> {
     if ((e as Error)?.name === "TimeoutError" || (e as Error)?.name === "AbortError") throw new Error(`拉取超时(${timeoutMs}ms): ${url}`);
     throw e;
   }
-/** 商店目录:拉当前商店(--from 即时换源)的 marketplace.json,供 CLI/面板陈列。 */
-  const url = opts.from ?? marketUrl(opts.stateDir);
-  return { url, isDefault: url === DEFAULT_MARKETPLACE_URL, plugins: index.plugins ?? [] };
 }
 
 
@@ -272,12 +269,10 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     return out;
   }
 
-  // ② 市场:显式 from 优先,缺省走当前商店(内置官方市场;state/market.json 可切换)
+  // ② 市场:from=源名/URL 直查;否则默认源优先、其余在册源依次找(多源并存)
   if (!from && PATH_SPEC_RE.test(spec)) throw new Error(`本地路径不存在:${spec}`);
-  const market = from ?? marketUrl(stateDir);
-  const index = JSON.parse((await fetchBytes(market)).toString("utf8")) as MarketplaceIndex;
-  const hit = index.plugins?.find((p) => p.name === spec);
-  if (!hit) throw new Error(`市场 ${index.name ?? market} 里没有插件: ${spec}(有:${(index.plugins ?? []).map((p) => p.name).join(", ") || "空"})`);
+  const found = await findOnMarket({ stateDir, spec, from, limits });
+  const { hit, market } = found;
   const fileUrl = hit.entry ?? (hit.file ? new URL(hit.file, market).href : undefined);
   if (!fileUrl) throw new Error(`市场条目缺 entry/file: ${spec}`);
   const bytes = await fetchBytes(fileUrl, limits);
@@ -314,9 +309,6 @@ export async function inspectPlugin(opts: { spec: string; from?: string; stateDi
     };
   }
   if (!from && PATH_SPEC_RE.test(spec)) throw new Error(`本地路径不存在:${spec}`);
-  const market = from ?? (stateDir ? marketUrl(stateDir) : DEFAULT_MARKETPLACE_URL);
-  const index = JSON.parse((await fetchBytes(market)).toString("utf8")) as MarketplaceIndex;
-  const hit = index.plugins?.find((p) => p.name === spec);
-  if (!hit) throw new Error(`市场里没有插件: ${spec}`);
+  const { hit, market } = await findOnMarket({ stateDir, spec, from, limits });
   return { name: hit.name, version: hit.version, description: hit.description, permissions: hit.permissions ?? [], source: `marketplace: ${market}` };
 }

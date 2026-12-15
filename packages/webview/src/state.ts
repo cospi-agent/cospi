@@ -73,8 +73,9 @@ export interface PanelStats {
   calls: number;
   tokens_in: number;
   tokens_out: number;
+  /** settled 口径(对账确认或本地默认);reported_external 单列,不并账(§32.4)。 */
   cost: number;
-  /** 其中外部执行体自报(reported_external),与 settled 分列不并账(§32.4)。 */
+  /** 外部执行体自报(reported_external)——未经对账,单列展示,不并入 cost。 */
   cost_external: number;
 }
 
@@ -220,14 +221,14 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   let calls = 0;
   let tokensIn = 0;
   let tokensOut = 0;
-  let cost = 0;
+  let cost = 0; // settled
   let costExternal = 0;
   for (const g of usageSummary) {
     calls += g.calls;
     tokensIn += g.tokens_in;
     tokensOut += g.tokens_out;
-    cost += g.cost;
     if (g.basis === "reported_external") costExternal += g.cost;
+    else cost += g.cost;
   }
 
   const recentRows = (engine.db

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
-import { DEFAULT_MARKETPLACE_URL, installPlugin, inspectPlugin, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl } from "../packages/plugin/src/manager.ts";
+import { DEFAULT_MARKETPLACE_URL, installPlugin, inspectPlugin, listPlugins, listMarketplaceAll, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl } from "../packages/plugin/src/manager.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -144,6 +144,43 @@ ok(setMarketUrl(state, mktUrl) === mktUrl && marketUrl(state) === mktUrl, "marke
 const r5 = await installPlugin({ stateDir: state, spec: "greeter" });
 ok(r5[0].entry.name === "greeter" && r5[0].entry.source.ref === mktUrl && r5[0].entry.source.version === "1.3.0", "安装无 --from=走当前商店(溯源记商店地址)");
 ok(setMarketUrl(state, null) === DEFAULT_MARKETPLACE_URL && marketUrl(state) === DEFAULT_MARKETPLACE_URL, "回到内置官方市场");
+
+// ---- 多源市场(并存):官方 + 自建同挂、按名寻源、合并目录、默认源优先、故障源不拖垮 ----
+{
+  const cat = (name, plugins) =>
+    new Promise((resolve) => {
+      const s = createServer((req, res) => res.end(JSON.stringify({ name, plugins })));
+      s.listen(0, "127.0.0.1", () => resolve(s));
+    });
+  const sA = await cat("A", [{ name: "alpha", version: "1.0.0" }, { name: "shared", version: "1" }]);
+  const sB = await cat("B", [{ name: "beta", version: "2.0.0" }, { name: "shared", version: "2" }]);
+  const urlA = `http://127.0.0.1:${sA.address().port}/marketplace.json`;
+  const urlB = `http://127.0.0.1:${sB.address().port}/marketplace.json`;
+  ok(addSource(state, "alpha-src", urlA).url === urlA && addSource(state, "beta-src", urlB).url === urlB, "登记两个自建源(与官方并存)");
+  const ls = listSources(state);
+  ok(ls.sources.some((s) => s.name === "official") && ls.sources.some((s) => s.name === "alpha-src") && ls.default === "official", "多源在册、默认仍官方");
+  ok(marketUrl(state, "alpha-src") === urlA && marketUrl(state, "beta-src") === urlB, "按名寻源");
+  const all = await listMarketplaceAll({ stateDir: state, limits: { timeoutMs: 600 } });
+  const got = Object.fromEntries(all.plugins.map((p) => [p.name, p.source]));
+  ok(got.alpha === "alpha-src" && got.beta === "beta-src", "合并目录跨源标注来源");
+  ok(got.shared === "alpha-src", "同名条目=先到先得");
+  setDefaultSource(state, "beta-src");
+  const all2 = await listMarketplaceAll({ stateDir: state, limits: { timeoutMs: 600 } });
+  ok(all2.plugins.find((p) => p.name === "shared")?.source === "beta-src", "设默认源后同名=默认源覆盖");
+  const ins = await inspectPlugin({ spec: "alpha", from: "alpha-src", stateDir: state });
+  ok(ins.name === "alpha" && ins.source.includes(urlA), "--from=源名直查");
+  addSource(state, "dead", "http://127.0.0.1:1/marketplace.json");
+  const all3 = await listMarketplaceAll({ stateDir: state, limits: { timeoutMs: 600 } });
+  ok(all3.sources.find((s) => s.name === "dead")?.ok === false && all3.plugins.some((p) => p.name === "alpha"), "故障源报错不拖垮其余");
+  ok(removeSource(state, "dead") && removeSource(state, "alpha-src") && !listSources(state).sources.some((s) => s.name === "alpha-src"), "移除源");
+  setDefaultSource(state, "official");
+  const st3 = join(state, "legacy");
+  mkdirSync(st3, { recursive: true });
+  writeFileSync(join(st3, "market.json"), JSON.stringify({ url: mktUrl }));
+  ok(listSources(st3).default === "custom" && marketUrl(st3) === mktUrl, "旧 market.json 迁移为 custom 源");
+  sA.close();
+  sB.close();
+}
 let badErr = "";
 try {
   setMarketUrl(state, "not a url");

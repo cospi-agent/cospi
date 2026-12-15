@@ -6,6 +6,7 @@ node_modules/
 .DS_Store
 docs/.vitepress/cache/
 docs/.vitepress/dist/
+packages/webview/dist/
 l3/out/
 packages/webview/web/
 .build/

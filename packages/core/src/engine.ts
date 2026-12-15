@@ -90,6 +90,7 @@ export interface TicketRow {
   model_alias: string;
   env_tier: string;
   repo: string | null;
+  plan_hash: string | null;
   report: string | null;
   report_ts: string | null;
   exec_hint: string | null;

@@ -93,3 +93,7 @@ cospi doctor               # 自检
 | 还原后工单是空的 | 还到了错误的 `COSPI_HOME`；看 doctor 打印的路径 |
 | 升级后启动报 SQL 错 | 迁移是加法不会发生——多为手动改过库；restore 升级前备份 |
 | 面板 401/403 | `principals.json`/`COSPI_TOKEN` 配置生效中（这是特性）；本地测试可暂时移走配置文件 |
+
+## 8. 执行档隔离等级（升级须知）
+
+**L0 = 同 UID 受信任务环境**：worker 与宿主同用户运行，无内核级隔离，凭据与文件系统对执行体可见；L0 不宣称任何隔离边界，不可信代码请用 L1（VM）。升级/迁移后默认执行档不变——若历史任务里有不可信来源，确认它们跑在 `--sandbox`（L1 [quicksand](https://github.com/microsoft/quicksand) 硬件隔离 VM）而非 L0。
