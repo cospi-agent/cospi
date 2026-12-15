@@ -174,3 +174,24 @@ cospi plugin source use mine | remove mine                 # 设默认源 / 移�
 样例：[docs/marketplace.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/marketplace.example.json)。
 
 官方插件市场：[cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)——一个 GitHub 仓库=一个市场，根 `marketplace.json` 即插件列表，**已内置为默认商店**：`cospi plugin install <name>` 直接装；`cospi plugin market <url>`（或面板「插件」页）切换商店、`--reset` 回内置；写插件/上架用它的 [`templates/plugin`](https://github.com/cospi-agent/marketplace/tree/main/templates/plugin) 起步。
+
+## 8. pi 执行期扩展（不是插件，别混）
+
+上面写的插件跑在 **daemon 进程内**，经 `PluginHost` 装载，拿得到 `api.*`。还有一类东西跑在 **pi 子进程内**：pi 自己的 extension，由 pi 的加载器编译执行，**不经过 PluginHost，也拿不到 `api.*`**。想在 worker 干活的那一层动手（例如把工具回包里的凭据先擦一遍再回推），只有这一条路可走。
+
+清单在 `<stateDir>/pi-extensions.json`（数组，缺文件 = 一个都不装）：
+
+```json
+[
+  { "name": "secret-scrub", "file": "pi-extensions/secret-scrub.ts", "enabled": true, "aliases": ["worker"] }
+]
+```
+
+- `file` 相对 state 目录解析（与 `skills/` 同一落点，随 state 目录一起备份迁移），绝对路径原样用。
+- `aliases` 缺省 = 所有 worker alias 都装；给了就只在这些 alias 上装。
+- 名字不合法或源文件读不出来的条目**跳过而不是报错**：清单是人的声明不是事实，手滑一个笔误不该废掉一整票。
+- 每票起步时把放行的扩展复制进 `<agentDir>/extensions/`，pi 自己扫这个目录并装载。**`settings.json` 里没有 `extensions` 白名单**——那个键只吃 `!`/`-`（排除）与 `+`（强制 inclusion）前缀，裸相对路径喂进去会 `Failed to load extension: Cannot find module`。往里加 `!name` 得到的是"静默关掉守卫"，不是"拦住"。
+
+样例：[docs/pi-extensions.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/pi-extensions.example.json)。注意与 **`extensions.json` 不是一回事**——那份住同一目录、形状是 `{module, permissions, …}`，装的是 daemon 进程内的插件；照着它写 `pi-extensions.json` 会静默不装载。
+
+扩展本体照着 pi 的 `ExtensionFactory` 写（`import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"`）。`doctor` 目前**不查**这份清单（它只报 `plugins` 行），所以配了没生效不会有人提醒你——写之前先想清楚要拦什么。
