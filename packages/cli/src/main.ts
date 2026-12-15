@@ -2,22 +2,26 @@
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, schema, sql, and, inArray, isNotNull, like, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
-import { Supervisor, materializeAgentDir } from "@cospi/kernel";
+import { Supervisor } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
 import { ExecRegistry, PluginHttpRegistry, PluginHost, installPlugin, inspectPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
 import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
-import { askPm, detectPm, isPm, scaffoldRepo } from "./scaffold.ts";
+import { askPm, detectPm, isPm, scaffoldRepo, SEED_GRANT } from "./scaffold.ts";
 import { adminRouter } from "./routes.ts";
 import { skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
+import { WriteLock, withWriteLock } from "./lock.ts";
+import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
+import { auditGrants } from "./audit.ts";
+import { createBackup, restoreBackup } from "./backup.ts";
 
 const stateDir = resolveStateDir(); // P0-1:COSPI_HOME → 含 cospi.json 的最近祖先(create 建的仓库根)→ 兼容 .cospi
 const gwPath = join(stateDir, "gw.json");
@@ -98,10 +102,19 @@ function loadOauth(stateDir: string): OAuthConfig | undefined {
 }
 
 function panelBudgets(engine: Engine, principals: () => Record<string, PrincipalDef>) {
-  const rows: { user: string; used: number; hard: number | null; soft: number | null }[] = [];
+  const rows: { user: string; used: number; settled: number; reported_external: number; hard: number | null; soft: number | null }[] = [];
   for (const def of Object.values(principals())) {
     if (rows.some((r) => r.user === def.user)) continue;
-    rows.push({ user: def.user, used: Number(engine.dayCost(def.user).toFixed(4)), hard: def.hard_cny ?? null, soft: def.soft_cny ?? null });
+    // issue#31(b) 两本账分列:面板口径不跨账相加(settled=实测,reported_external=外报)。
+    const by = engine.dayCostByBasis(def.user);
+    rows.push({
+      user: def.user,
+      used: Number(by.settled.toFixed(4)),
+      settled: Number(by.settled.toFixed(4)),
+      reported_external: Number(by.reported_external.toFixed(4)),
+      hard: def.hard_cny ?? null,
+      soft: def.soft_cny ?? null,
+    });
   }
   return rows;
 }
@@ -110,26 +123,30 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // ONE event plane:进程内唯一 EventBus + 唯一 Scheduler(5s tick)——hooks 订阅、插件 onEvent/every 共用。
   const bus = new EventBus();
   const scheduler = new Scheduler();
+  // issue#17(b) 进程锁 + 双启动检查先于一切写(new Engine / 端口落盘 / secret):重复 start 不覆盖 secret 与端口。
+  mkdirSync(stateDir, { recursive: true });
+  let releaseLock: () => void;
+  try {
+    releaseLock = new WriteLock(join(stateDir, "write.lock")).acquire();
+  } catch (e) {
+    console.error(`cospi daemon 启动被拒:${String((e as Error)?.message ?? e)}`);
+    process.exit(1);
+  }
   const engine = new Engine(stateDir, { bus });
+  // issue#17(a) env 先于配置:密钥只存 env_kv 时冷启动必须先注入,ensureGwConfig 才解析得了 env:KEY。
+  const envCount = engine.envApply();
+  if (envCount > 0) console.log(`env: ${envCount} 个库内变量已注入(先于 gw 配置解析)`);
   let config: GwConfig = ensureGwConfig(gwPath);
   if (flags["gw-port"]) {
     config.port = Number(flags["gw-port"]);
     writeFileSync(gwPath, JSON.stringify(config, null, 2)); // 端口覆写落盘:submit/ls/doctor 都从 gwPath 读 base,不落盘就会打到别的 daemon
-  }
-  // 双启动守卫(高危#10):先查活再生成 secret——重复 start 覆盖 daemon.secret 会让运行中 daemon 内部调用全体 401。
-  const alivePid = daemonAlive();
-  if (alivePid) {
-    console.error(`cospi daemon 已在运行(pid ${alivePid}),拒绝重复启动`);
-    process.exit(1);
   }
   // 本地/内部凭据(§49,issue#9 P0):每启生成 daemon.secret(0600)——只归 CLI/面板/admin,绝不下发执行体(P0-5)。
   const secretPath = join(stateDir, "daemon.secret");
   const localSecret = randomBytes(32).toString("hex");
   writeFileSync(secretPath, localSecret, { mode: 0o600 });
   chmodSync(secretPath, 0o600);
-  // P0-5:执行体凭据另铸 worker 票面(scope 只到任务面:模型调用+poll/claim/heartbeat/report)——models.json/worker env 拿的是它。
-  const workerToken = engine.mintWorkerToken("worker");
-  const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases), workerToken);
+  // issue#31:执行体凭据按派遣现铸(token 绑定 assignment)——不再铸 daemon 级共享 worker 票面。
   const sandbox = process.env.COSPI_SANDBOX
     ? {
         venvPy: process.env.COSPI_QS_PY ?? join(homedir(), ".local/share/cospi/qs-venv/bin/python"),
@@ -138,11 +155,10 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
         gwPort: config.port,
       }
     : undefined;
-  const supervisor = new Supervisor(engine, agentDir, Number(process.env.COSPI_SLOTS ?? "4"), {
+  const supervisor = new Supervisor(engine, Number(process.env.COSPI_SLOTS ?? "4"), {
     sandbox,
     aliases: Object.keys(config.aliases),
     memFloorMb: Number(process.env.COSPI_MEM_FLOOR_MB ?? "2048"),
-    internalToken: workerToken,
     gwPort: config.port,
   });
   // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
@@ -152,10 +168,40 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // M9 具名票面:token→已验证身份+scope+预算(文件改动即时生效,不用重启)。P0-5:worker 工作票面并入(scope 只到任务面)。
   const principals = (): Record<string, PrincipalDef> => ({
     ...loadPrincipals(stateDir),
-    ...Object.fromEntries(engine.workerTokens().map((t): [string, PrincipalDef] => [t.token, { user: t.user, scope: "worker" }])),
+    ...Object.fromEntries(engine.workerTokens().map((t): [string, PrincipalDef] => [t.token, { user: t.user, scope: "worker", assignment: t.assignment ?? undefined }])),
   });
-  // P0-4:技能注入/共享技能目录按票过滤(grants);默认策略 gw.json grants.defaultPolicy(缺省 deny)。
-  const grants = new Grants(engine.db, { defaultPolicy: config.grants?.defaultPolicy ?? "deny" });
+  // P0-4/issue#19:技能/MCP 执行授权统一过 ResourceResolver;默认策略 gw.json grants.defaultPolicy(缺省 deny)。
+  const grants = new Grants(engine.db, {
+    defaultPolicy: config.grants?.defaultPolicy ?? "deny",
+    truth: { path: join(stateDir, "config", "grants.json"), commit: (msg) => gitCommit(stateDir, msg, ["config/grants.json"]) }, // issue#21(a) 写穿:真源=版本化文件
+  });
+  const resolver = new ResourceResolver(grants);
+  // issue#21(a) 真源对齐:config/grants.json → 派生索引整体重建(无文件=从库自举导出+入版本)。
+  try {
+    const truthPath = join(stateDir, "config", "grants.json");
+    if (existsSync(truthPath)) {
+      const n = importGrantsFile(engine.db, truthPath);
+      console.log(`grants: 真源对齐 ${n} 条(${truthPath})`);
+    } else {
+      grants.syncTruth();
+      console.log(`grants: 无真源,自举导出(${truthPath})`);
+    }
+  } catch (e) {
+    console.error("grants 真源对齐失败(启动继续,授权以库内为准):", String((e as Error)?.message ?? e).slice(0, 160));
+  }
+  // issue#21(a) 托管仓库声明同理:config/repos.json → 运行时注册表(派生重建)。
+  try {
+    const n = alignReposTruth(stateDir);
+    console.log(`repos: 真源对齐 ${n} 个注册(config/repos.json)`);
+  } catch (e) {
+    console.error("repos 真源对齐失败:", String((e as Error)?.message ?? e).slice(0, 160));
+  }
+  // issue#21(b) 资源 catalog 同步归 daemon boot(grant-audit 从此纯读,不再写库)。
+  try {
+    grants.syncCatalog(loadResources(stateDir).all);
+  } catch (e) {
+    console.error("catalog 同步失败:", String(e).slice(0, 120));
+  }
   const panelRouter = mountPanel(engine, { budgets: () => panelBudgets(engine, principals) });
   const router = config.aliases.router
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs, apiKey: localSecret })
@@ -177,36 +223,46 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // issue#13 runtime 三区 GC:终态票(ended/failed)回收——tmp 即删;worktree 未提交改动导出 patch 进 archive 后删。
   const gcWorktrees = (): void => {
     try {
-      const guard = new PathGuard({ home: stateDir, runtime: process.env.COSPI_RUNTIME ?? join(stateDir, "runtime") });
-      const terminal = engine.db.select({ id: schema.ticket.id }).from(schema.ticket).where(inArray(schema.ticket.stage, ["ended", "failed"])).all();
+      const rt = resolveRuntime(stateDir);
+      const guard = new PathGuard({ home: rt.home, runtime: rt.runtime });
+      const terminal = engine.db.select({ id: schema.ticket.id, stage: schema.ticket.stage }).from(schema.ticket).where(inArray(schema.ticket.stage, ["ended", "failed"])).all();
       for (const t of terminal) {
+        // issue#23/#30:归档收口 fail-closed——不自备 diffPatch(吞错=空 patch 即删的事故源),按 stage 决定 failed 留续跑。
         const r = finalizeTicket(guard, t.id, {
-          diffPatch: (dir) => {
-            try {
-              return execFileSync("git", ["-C", dir, "diff"], { encoding: "utf8" });
-            } catch {
-              return "";
-            }
-          },
+          stage: t.stage,
           exportPatch: (patch, ticketId) => {
-            const tmpPatch = join(guard.runtime, "cache", `${ticketId}.gc.patch`);
+            const tmpPatch = join(guard.runtime, "cache", `${ticketId}.gc.archive`);
+            mkdirSync(join(guard.runtime, "cache"), { recursive: true });
             writeFileSync(tmpPatch, patch);
             try {
-              putFile(assetStore, `gc/${ticketId}.patch`, tmpPatch, { ticket: ticketId, contentType: "text/x-patch" });
+              putFile(assetStore, `gc/${ticketId}.archive`, tmpPatch, { ticket: ticketId, contentType: "text/plain" });
             } finally {
               rmSync(tmpPatch, { force: true });
             }
           },
         });
-        if (r.worktreeRemoved) console.log(`gc: ticket ${t.id} 分区回收(patch ${r.patchExported ? "已存档" : "无"})`);
+        if (r.kept) console.warn(`gc: ticket ${t.id} 保留:${r.reason ?? "归档失败 fail-closed"}`);
+        else if (r.worktreeRemoved) console.log(`gc: ticket ${t.id} 分区回收(patch ${r.patchExported ? "已存档" : "无"})`);
       }
     } catch (e) {
       console.error("gc worktrees:", String(e).slice(0, 120));
     }
   };
   setTimeout(gcWorktrees, 45_000).unref();
+  setInterval(gcWorktrees, 3_600_000).unref(); // issue#23:周期补扫(首扫后才终态的票也收)
   setInterval(sweepAssets, 86_400_000).unref();
-  const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler });
+  // issue#24 调度持久面:nextTs 走 ext_cron 持久,occurrence 流水进 trigger_queue——hooks 与插件触发在同一事件队列可审计。
+  const scheduleStore: ScheduleStore = {
+    nextTs: (name) => engine.db.select({ next_ts: schema.extCron.next_ts }).from(schema.extCron).where(eq(schema.extCron.name, name)).get()?.next_ts,
+    persist: (name, nextIso, occurrenceId) => {
+      engine.db.insert(schema.extCron).values({ name, next_ts: nextIso }).onConflictDoUpdate({ target: schema.extCron.name, set: { next_ts: nextIso } }).run();
+      engine.recordEvent({ source: "cron", kind: "schedule.persist", key: occurrenceId, text: `${name} 下次 ${nextIso}` });
+    },
+    onOccurrence: (id, state) => {
+      engine.recordEvent({ source: "cron", kind: `schedule.${state}`, key: `${id}:${state}`, text: `occurrence ${id} → ${state}` });
+    },
+  };
+  const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler, journal: scheduleStore });
 
   engine.onReport = async (t, assignmentId) => {
     printReport(t);
@@ -220,22 +276,46 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       return {};
     }
   })();
-  const hooks = new Subscriptions({ dirs: [join(stateDir, "hooks"), ...(hooksCfg.load?.extraDirs ?? [])], config: hooksCfg, engine, bus, scheduler });
+  const hooks = new Subscriptions({ dirs: [join(stateDir, "hooks"), ...(hooksCfg.load?.extraDirs ?? [])], config: hooksCfg, engine, bus, scheduler, store: scheduleStore });
   const hookCount = hooks.load();
   hooks.watch();
   hooks.startScheduler(); // cron 由 workflow/hooks 承载:schedule 声明即定时触发(注册进共享 Scheduler 并启动之)
   // 域事件经共享 EventBus 直达订阅面(ONE bus;旧 engine.onEvent 桥删除):engine.emit → bus → hooks/ext onEvent。
   void hooks.dispatch({ type: "gateway", action: "startup", source: "domain", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
   console.log(`hooks: ${hookCount} 个 hook(stateDir/hooks 文件夹承载,实时扫描热重载)`);
-  const envCount = engine.envApply();
-  if (envCount > 0) console.log(`env: ${envCount} 个库内变量已注入运行环境`);
+  // issue#19:MCP 连接/调用授权的执行期硬闸——每票只物化 resolver 判 use 放行的 server(最小视图)。
+  const mcpServersFor = (person: string | null): Record<string, unknown> | undefined => {
+    try {
+      const cfg: unknown = JSON.parse(readFileSync(join(stateDir, "config", "mcp.json"), "utf8"));
+      if (!cfg || typeof cfg !== "object" || !("mcpServers" in cfg)) return undefined;
+      const servers: unknown = cfg.mcpServers;
+      if (!servers || typeof servers !== "object" || Array.isArray(servers)) return undefined;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(servers as Record<string, unknown>)) {
+        if (resolver.can(person, `mcp:${k}`, "use")) out[k] = v;
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   engine.on("launch_worker", async (p) => {
     const assignment = engine.getAssignment(String(p.assignmentId));
     if (!assignment) return;
     const ticket = engine.getTicket(assignment.ticket_id);
     if (!ticket) return;
     if (ticket.exec_hint === "external" || ticket.exec_hint === "human") return; // 防御:外部/人执行体绝不起本地 worker
-    // P0-4:prompt 技能清单与内核技能视图同一收口(grants 按票过滤);P0-5:计划段(dry-run plan/awaiting)工具面物理只读。
+    // issue#20 执行授权:批准绑定计划哈希——清单变了旧批准即失效,不许复用(execute 时收口)。
+    let plan = ticket.report ?? "";
+    if (ticket.dryrun === "approved") {
+      const auth = engine.planRunAuthorized(ticket.id);
+      if (!auth.ok) {
+        engine.voidPlanApproval(ticket.id, auth.reason);
+        return; // 本派遣作废:重新人批后另派
+      }
+      plan = auth.plan;
+    }
+    // P0-4/issue#19:prompt 技能清单与内核技能视图同一收口(resolver use 闸);P0-5:计划段工具面物理只读。
     const person = ticket.person ?? null;
     await supervisor.launch({
       assignmentId: assignment.id,
@@ -243,15 +323,28 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       user: ticket.user,
       channel: ticket.channel,
       alias: ticket.model_alias,
-      prompt: workerPrompt(ticket.brief, ticket.id, ticket.kind, ticket.dryrun, ticket.report, skillsInventory(stateDir, person, grants)),
+      prompt: workerPrompt(ticket.brief, ticket.id, ticket.kind, ticket.dryrun, plan, skillsInventory(stateDir, person, resolver)),
       timeoutMs,
       envTier: ticket.env_tier === "l1" ? "l1" : "l0",
       repo: ticket.repo ?? undefined,
-      skills: skillView(stateDir, person, grants),
+      skills: skillView(stateDir, person, resolver),
+      mcpServers: mcpServersFor(person),
       planPhase: ticket.dryrun === "plan" || ticket.dryrun === "awaiting",
     });
   });
 
+  // issue#27 启动就绪时序:插件 start 完成(或显式失败)之前不消费 effect、不进 ready——
+  // 否则 pending 插件 effect 会被 no-handler 置 failed;启动加超时,失败显式留痕(注册回滚归插件宿主)。
+  if (pluginHost) {
+    try {
+      const startTimeout = Promise.withResolvers<never>();
+      const timer = setTimeout(() => startTimeout.reject(new Error("plugin start 超时")), Number(process.env.COSPI_PLUGIN_START_TIMEOUT_MS ?? "30000"));
+      timer.unref();
+      await Promise.race([pluginHost.start(), startTimeout.promise]);
+    } catch (e) {
+      console.error("plugin start 显式失败(effect 消费仍放行,失败插件的 kind 将 no-handler 留痕):", String((e as Error)?.message ?? e).slice(0, 200));
+    }
+  }
   const recovered = engine.recoverOnBoot();
   // 磁盘治理:终态工单会话目录留存 COSPI_GC_DAYS 天(0=关闭);会话本体已由 archive 插件入仓
   const gcN = engine.gcWorkerSessions(Number(process.env.COSPI_GC_DAYS ?? "30"));
@@ -304,7 +397,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     }, localSecret),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
-      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url),
+      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(engine)), // issue#26(a):工作区写走 daemon 命令面(单写者)
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {
@@ -322,7 +415,6 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     const n = Object.keys(defs).length;
     if (n > 0) console.log(`auth: principals.json ${n} 张具名票(${Object.values(defs).map((d) => `${d.user}:${d.scope ?? "chat"}${d.hard_cny ? ` ¥${d.hard_cny}/日` : ""}`).join(", ")})· 归因以票面为准`);
   }
-  if (pluginHost) void pluginHost.start();
   // M8 主动性:triage.json {enabled,rules,filter_alias,poll_ms,stall_minutes}。
   // 默认开:规则层(状态文件)+ watchdog(20min 停顿);配 filter_alias 后有廉价模型闸。
   const triageCfg = ((): { enabled?: boolean; rules?: unknown[]; filter_alias?: string; poll_ms?: number; stall_minutes?: number } => {
@@ -345,19 +437,32 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     console.log(`triage: 事件过滤 + watchdog(停顿 ${triageCfg.stall_minutes ?? 20} 分钟)${triageCfg.filter_alias ? ` · 过滤模型 ${triageCfg.filter_alias}` : " · 仅规则层"} · ${triageCfg.rules?.length ?? 0} 条规则`);
   }
 
+  let closing = false;
   const shutdown = (): void => {
+    if (closing) return;
+    closing = true;
+    // issue#17(d) 收口顺序:先停接单 → 停消费 → 插件/订阅关停(await)→ 最后关库——迟到的插件写不得见「数据库已关闭」。
+    server.close();
+    engine.stopLoop();
+    triage.stop();
+    scheduler.stop(); // 共享 Scheduler 的唯一 interval(subs.stop 只摘自己的 schedule,不动 timer)
     void hooks.dispatch({ type: "gateway", action: "shutdown", source: "domain", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
     hooks.stop();
-    scheduler.stop(); // 共享 Scheduler 的唯一 interval(subs.stop 只摘自己的 schedule,不动 timer)
-    pluginHost?.stop();
-    triage.stop();
-    void supervisor.shutdown().finally(() => {
-      engine.stopLoop();
-      server.close();
+    void (async () => {
+      try {
+        const stopTimeout = Promise.withResolvers<void>();
+        const timer = setTimeout(() => stopTimeout.resolve(), 5000);
+        timer.unref();
+        await Promise.race([Promise.resolve(pluginHost?.stop()), stopTimeout.promise]);
+      } catch (e) {
+        console.error("plugin stop:", String((e as Error)?.message ?? e).slice(0, 120));
+      }
+      await supervisor.shutdown().catch(() => undefined);
       rmSync(pidPath, { force: true });
+      releaseLock();
       engine.db.$client.close();
       process.exit(0);
-    });
+    })();
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
@@ -476,15 +581,17 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
       process.exitCode = 1;
       return;
     } catch {
-      // daemon 不可达 → 离线直写
+      // daemon 不可达 → 真离线:先取独占锁再直写(issue#26(a)「网络失败」≠「没有其他写者」)
     }
-    const engine = new Engine(stateDir);
-    try {
-      engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
-      console.log(`acl ${target} → ${acl === "public" ? "public" : acl.join(",")} (offline)`);
-    } finally {
-      engine.db.$client.close();
-    }
+    withWriteLock(join(stateDir, "write.lock"), () => {
+      const engine = new Engine(stateDir);
+      try {
+        engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
+        console.log(`acl ${target} → ${acl === "public" ? "public" : acl.join(",")} (offline)`);
+      } finally {
+        engine.db.$client.close();
+      }
+    });
     return;
   }
   const port = gwFilePort() ?? readGwPort();
@@ -535,7 +642,8 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
 }
 
 function cmdRepo(args: string[], flags: Record<string, string>): void {
-  const rfs = new RepoFs(new PathGuard({ home: stateDir, runtime: process.env.COSPI_RUNTIME ?? join(stateDir, "runtime") }));
+  const rt = resolveRuntime(stateDir); // issue#22 唯一 RuntimeContext:不再混算 stateDir/COSPI_RUNTIME
+  const rfs = new RepoFs(new PathGuard({ home: rt.home, runtime: rt.runtime }));
   const sub = args[0] ?? "ls";
   if (sub === "add") {
     const [, name, url] = args;
@@ -544,7 +652,12 @@ function cmdRepo(args: string[], flags: Record<string, string>): void {
       process.exitCode = 1;
       return;
     }
-    const m = rfs.add(name, url);
+    // issue#21(a)/#26:注册变更写穿 config/repos.json(+精确路径 commit);独占锁下做(注册表单写者)。
+    const m = withWriteLock(join(stateDir, "write.lock"), () => {
+      const meta = rfs.add(name, url);
+      writeReposConfig(stateDir);
+      return meta;
+    });
     console.log(`已注册 ${name} → ${m.url}(主干 ${m.default_branch};工作区 runtime/repos/${name})`);
   } else if (sub === "sync") {
     const names = args[1] ? [args[1]] : Object.keys(rfs.list());
@@ -599,37 +712,77 @@ function cmdIntegrate(args: string[], flags: Record<string, string>): void {
   else console.log(`栈分支 ${r.stack} 就绪(本地)。--push 推远端;PR: gh pr create --base <主干> --head ${r.stack}`);
 }
 
-function cmdIdentity(args: string[]): void {
-  const engine = new Engine(stateDir, { readOnly: true }); // 只读命令(低危#10):不跑迁移、不占写锁
+async function cmdIdentity(args: string[]): Promise<void> {
   const op = args[0];
-  try {
-    if (!op || op === "list") {
+  if (!op || op === "list") {
+    const engine = new Engine(stateDir, { readOnly: true }); // 只读命令(低危#10):不跑迁移、不占写锁
+    try {
       for (const p of engine.persons()) console.log(`person   ${p.id}  role=${p.role}  ${p.display ?? ""}`);
       for (const i of engine.identities()) console.log(`identity ${i.provider}:${i.external_id} → ${i.person_id ?? "(未认领)"}${i.revoked_ts ? " [revoked]" : ""}`);
       const pend = engine.pendingIdentities();
       if (pend.length) console.log(`待认领 ${pend.length} 个:cospi identity issue <provider> <external_id> 发码`);
-    } else if (op === "issue") {
-      if (!args[1] || !args[2]) {
-        console.error("usage: cospi identity issue <provider> <external_id>");
-        process.exitCode = 1;
-        return;
-      }
-      const r = engine.claimIssue(args[1], args[2]);
-      console.log(`认领码 ${r.code}(一次性,至 ${r.expiresTs})→ 本人执行:cospi identity bind ${r.code} <person-id>`);
-    } else if (op === "bind") {
-      const r = engine.claimBind(args[1] ?? "", args[2] ?? "");
-      console.log(r.ok ? `已绑定 → person ${args[2]}` : `绑定失败:${r.error}`);
-      if (!r.ok) process.exitCode = 1;
-    } else if (op === "revoke") {
-      const r = engine.revokeIdentity(args[1] ?? "", args[2] ?? "");
-      console.log(r.ok ? "已解绑(revoked_at 留痕)" : `解绑失败:${r.error}`);
-      if (!r.ok) process.exitCode = 1;
-    } else {
-      console.error("usage: cospi identity <list|issue <provider> <ext>|bind <code> <person>|revoke <provider> <ext>>");
-      process.exitCode = 1;
+    } finally {
+      engine.db.$client.close();
     }
-  } finally {
-    engine.db.$client.close();
+    return;
+  }
+  const opBody = op === "issue"
+    ? { op: "issue", provider: args[1], external_id: args[2] }
+    : op === "bind"
+      ? { op: "bind", code: args[1], person: args[2] }
+      : op === "revoke"
+        ? { op: "revoke", provider: args[1], external_id: args[2] }
+        : null;
+  if (!opBody || (op === "issue" && (!args[1] || !args[2]))) {
+    console.error("usage: cospi identity <list|issue <provider> <ext>|bind <code> <person>|revoke <provider> <ext>>");
+    process.exitCode = 1;
+    return;
+  }
+  // issue#26(a) 写口:daemon 在跑走 HTTP 命令面;真离线先取独占锁再直写(「网络失败」≠「没有其他写者」)。
+  const via = await daemonWrite("/v1/admin/identity", opBody);
+  if (via) {
+    console.log(via.ok ? JSON.stringify(via.body) : "identity 操作被拒");
+    if (!via.ok) process.exitCode = 1;
+    return;
+  }
+  withWriteLock(join(stateDir, "write.lock"), () => {
+    const engine = new Engine(stateDir);
+    try {
+      if (op === "issue") {
+        const r = engine.claimIssue(args[1] ?? "", args[2] ?? "");
+        console.log(`认领码 ${r.code}(一次性,至 ${r.expiresTs})→ 本人执行:cospi identity bind ${r.code} <person-id>(offline)`);
+      } else if (op === "bind") {
+        const r = engine.claimBind(args[1] ?? "", args[2] ?? "");
+        console.log(r.ok ? `已绑定 → person ${args[2]}(offline)` : `绑定失败:${r.error}`);
+        if (!r.ok) process.exitCode = 1;
+      } else {
+        const r = engine.revokeIdentity(args[1] ?? "", args[2] ?? "");
+        console.log(r.ok ? "已解绑(revoked_at 留痕;offline)" : `解绑失败:${r.error}`);
+        if (!r.ok) process.exitCode = 1;
+      }
+    } finally {
+      engine.db.$client.close();
+    }
+  });
+}
+
+/** issue#26(a) 在线写走 daemon 命令面;不可达=undefined(调用方取独占锁离线写——「网络失败」≠「没有其他写者」)。 */
+async function daemonWrite(path: string, body: unknown): Promise<{ ok: boolean; body: Record<string, unknown> } | undefined> {
+  const port = gwFilePort() ?? readGwPort();
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
+      body: JSON.stringify(body),
+    });
+    const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!r.ok) {
+      console.error(`daemon 拒绝: ${String(data.error ?? r.status)}`);
+      return { ok: false, body: data };
+    }
+    return { ok: true, body: data };
+  } catch {
+    return undefined;
   }
 }
 
@@ -756,13 +909,17 @@ function cmdShow(id: string): void {
     console.log(`assign   ${a.id} ${a.status}  in=${a.tokens_in} out=${a.tokens_out}${a.error ? `  err=${a.error}` : ""}`);
     if (a.session_dir) console.log(`         session: ${a.session_dir}`);
   }
-  // 两本账分列呈现(§32.4):settled=经网关实测,reported_external=外部自报;无行=unreported。
+  // 两本账分列呈现(§32.4 + issue#31):settled=经网关实测,reported_external=外部自报;未报=UNKNOWN 显式,绝不并 0。
+  const usage = engine.ticketUsage(t.id);
   if (v.by_basis.length === 0) {
-    console.log("ledger   unreported(无账行——外部执行体未自报)");
+    console.log(usage.unknown.calls > 0
+      ? `ledger   UNKNOWN(${usage.unknown.calls} 个派遣已交付但未自报用量——不计 0)`
+      : "ledger   unreported(无账行——外部执行体未自报)");
   } else {
     for (const b of v.by_basis) {
       console.log(`ledger   ${b.basis.padEnd(18)} calls=${b.calls} in=${b.tokens_in} out=${b.tokens_out} cache=${b.cache_read} cost=${b.cost.toFixed(4)}`);
     }
+    if (usage.unknown.calls > 0) console.log(`ledger   UNKNOWN              ${usage.unknown.calls} 个派遣已交付未自报(不并 0)`);
   }
   if (t.report) {
     console.log("--- report ---");
@@ -939,8 +1096,19 @@ function cmdService(args: string[], flags: Record<string, string>): void {
     child.unref();
     closeSync(fd);
   };
+  const sleep150 = (): void => void execFileSync(process.execPath, ["-e", "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,150)"]);
   const waitReady = (): void => {
-    for (let i = 0; i < 30 && !daemonAlive(); i++) execFileSync(process.execPath, ["-e", "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,150)"]);
+    for (let i = 0; i < 30 && !daemonAlive(); i++) sleep150();
+  };
+  // issue#17(c) restart 等旧 pid 退出 + 端口释放再 spawn:连续重启不撞端口/锁。
+  const waitGone = (): void => {
+    for (let i = 0; i < 100 && daemonAlive(); i++) sleep150();
+    const port = readGwPort();
+    for (let i = 0; i < 100; i++) {
+      const probe = spawnSync(process.execPath, ["-e", `require("node:net").connect(${port}, "127.0.0.1").on("connect", () => process.exit(0)).on("error", () => process.exit(1))`], { stdio: "ignore" });
+      if (probe.status !== 0) break; // 连不上=端口已释放
+      sleep150();
+    }
   };
   switch (sub) {
     case "start": {
@@ -957,6 +1125,7 @@ function cmdService(args: string[], flags: Record<string, string>): void {
       break;
     case "restart": {
       cmdStop();
+      waitGone(); // issue#17(c):旧 pid 退出 + 端口释放再 spawn(连续 10 次 restart 无端口/pid 失败)
       spawnDaemon();
       waitReady();
       const pid = daemonAlive();
@@ -985,7 +1154,7 @@ function cmdService(args: string[], flags: Record<string, string>): void {
   <key>Label</key><string>com.cospi.daemon</string>
   <key>ProgramArguments</key><array><string>${process.execPath}</string><string>${mainJs}</string><string>start</string></array>
   <key>WorkingDirectory</key><string>${process.cwd()}</string>
-  <key>EnvironmentVariables</key><dict><key>COSPI_HOME</key><string>${resolve(stateDir)}</string></dict>
+  <key>EnvironmentVariables</key><dict><key>COSPI_HOME</key><string>${resolve(stateDir)}</string>${process.env.COSPI_RUNTIME ? `<key>COSPI_RUNTIME</key><string>${resolve(process.env.COSPI_RUNTIME)}</string>` : ""}</dict>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>${logPath}</string>
   <key>StandardErrorPath</key><string>${logPath}</string>
@@ -1000,7 +1169,7 @@ function cmdService(args: string[], flags: Record<string, string>): void {
         const unitDir = join(home, ".config", "systemd", "user");
         mkdirSync(unitDir, { recursive: true });
         const unit = join(unitDir, "cospi.service");
-        writeFileSync(unit, `[Unit]\nDescription=cospi daemon\n\n[Service]\nWorkingDirectory=${process.cwd()}\nEnvironment=COSPI_HOME=${resolve(stateDir)}\nExecStart=${process.execPath} ${mainJs} start\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n`);
+        writeFileSync(unit, `[Unit]\nDescription=cospi daemon\n\n[Service]\nWorkingDirectory=${process.cwd()}\nEnvironment=COSPI_HOME=${resolve(stateDir)}\n${process.env.COSPI_RUNTIME ? `Environment=COSPI_RUNTIME=${resolve(process.env.COSPI_RUNTIME)}\n` : ""}ExecStart=${process.execPath} ${mainJs} start\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n`);
         try {
           execFileSync("systemctl", ["--user", "daemon-reload"]);
           execFileSync("systemctl", ["--user", "enable", "--now", "cospi.service"]);
@@ -1062,19 +1231,23 @@ function workspaceStore(): { store: WorkspaceStore; close: () => void } {
   const store = new WorkspaceStore(engine.db, {
     wiki: engine.wiki,
     guard: new PathGuard({ home: stateDir }),
-    commitAssets: (m) => {
-      try {
-        execFileSync("git", ["add", "-A"], { cwd: stateDir });
-        execFileSync("git", ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-q", "-m", m], { cwd: stateDir });
-      } catch {
-        console.log("  (git commit 未完成,内容已落盘)");
+    commitAssets: (m, paths) => {
+      // issue#26(c):只 stage 本次批准的精确路径(绝不 git add -A);记录 expected HEAD,HEAD 被移动=拒(可重试)。
+      const headBefore = execFileSync("git", ["-C", stateDir, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      execFileSync("git", ["-C", stateDir, "add", "--", ...paths]);
+      const headNow = execFileSync("git", ["-C", stateDir, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      if (headNow !== headBefore) {
+        execFileSync("git", ["-C", stateDir, "reset", "-q", "--", ...paths]);
+        throw new Error(`git HEAD 已移动(${headBefore.slice(0, 12)} → ${headNow.slice(0, 12)}),本次落地拒绝(可重试)`);
       }
+      const dirty = execFileSync("git", ["-C", stateDir, "status", "--porcelain", "--", ...paths], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      if (dirty) execFileSync("git", ["-C", stateDir, "-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-q", "-m", m, "--", ...paths]);
     },
   });
   return { store, close: () => engine.db.$client.close() };
 }
 
-function cmdCurate(args: string[], flags: Record<string, string>): void {
+async function cmdCurate(args: string[], flags: Record<string, string>): Promise<void> {
   if (args[0] === "list" || args[0] === "pending") return cmdPending();
   const kind = flags.kind === "knowledge" ? "knowledge" : "memory";
   const path = flags.path ?? "";
@@ -1084,38 +1257,58 @@ function cmdCurate(args: string[], flags: Record<string, string>): void {
     process.exitCode = 1;
     return;
   }
-  const { store, close } = workspaceStore();
-  try {
-    const id = store.curate(flags.person, { kind, path, content, summary: flags.summary, tags: flags.tags });
-    console.log(`curate → pending ${id}(${kind} ${path});审批:cospi review ${id} approve|reject`);
-  } finally {
-    close();
+  // issue#26(a):daemon 在跑=写走命令面;真离线先取独占锁再直写(状态机落地可重试,见 cospi pending)。
+  const via = await daemonWrite("/v1/admin/workspace/curate", { kind, path, content, summary: flags.summary, tags: flags.tags, person: flags.person });
+  if (via) {
+    const id = String(via.body.id ?? "");
+    console.log(via.ok ? `curate → pending ${id}(${kind} ${path});审批:cospi review ${id} approve|reject` : "curate 被拒");
+    if (!via.ok) process.exitCode = 1;
+    return;
   }
+  const id = withWriteLock(join(stateDir, "write.lock"), () => {
+    const { store, close } = workspaceStore();
+    try {
+      return store.curate(flags.person, { kind, path, content, summary: flags.summary, tags: flags.tags });
+    } finally {
+      close();
+    }
+  });
+  console.log(`curate → pending ${id}(${kind} ${path};offline);审批:cospi review ${id} approve|reject`);
 }
 
-function cmdReview(args: string[], flags: Record<string, string>): void {
+async function cmdReview(args: string[], flags: Record<string, string>): Promise<void> {
   const [id, decision] = args;
   if (!id || (decision !== "approve" && decision !== "reject")) {
     console.log("usage: cospi review <pendingId> approve|reject [--by <谁>]");
     process.exitCode = 1;
     return;
   }
-  const { store, close } = workspaceStore();
-  try {
-    const ok = store.review(id, decision, flags.by ?? "admin");
-    console.log(ok ? `review ${id}: ${decision === "approve" ? "批准,已落地" : "拒绝,不落地"}` : `review ${id}: 不在 pending`);
-    if (!ok) process.exitCode = 1;
-  } finally {
-    close();
+  const via = await daemonWrite("/v1/admin/workspace/review", { id, decision, by: flags.by ?? "admin" });
+  if (via) {
+    console.log(via.ok ? `review ${id}: ${decision === "approve" ? "批准,已落地" : "拒绝,不落地"}` : `review ${id}: 被拒`);
+    if (!via.ok) process.exitCode = 1;
+    return;
   }
+  const ok = withWriteLock(join(stateDir, "write.lock"), () => {
+    const { store, close } = workspaceStore();
+    try {
+      return store.review(id, decision, flags.by ?? "admin");
+    } finally {
+      close();
+    }
+  });
+  console.log(ok ? `review ${id}: ${decision === "approve" ? "批准,已落地" : "拒绝,不落地"}(offline)` : `review ${id}: 不可审(已拒/查无;卡壳状态见 cospi pending)`);
+  if (!ok) process.exitCode = 1;
 }
 
 function cmdPending(): void {
   const { store, close } = workspaceStore();
   try {
     const rows = store.pending();
-    if (!rows.length) return void console.log("pending: 空");
+    const stuck = store.stuck();
+    if (!rows.length && !stuck.length) return void console.log("pending: 空");
     for (const r of rows) console.log(`  ${r.id}  ${r.kind.padEnd(9)} ${r.person_id}  ${r.path}  (${r.created_ts})`);
+    for (const r of stuck) console.log(`  ${r.id}  ${r.status.padEnd(9)} ${r.person_id}  ${r.path}  [落地卡壳(issue#26 状态机可重试):cospi review ${r.id} approve]`);
   } finally {
     close();
   }
@@ -1206,8 +1399,9 @@ function cmdBackup(file?: string): void {
     return;
   }
   const out = file ?? `cospi-backup-${new Date().toISOString().slice(0, 10)}.tar.gz`;
-  execFileSync("tar", ["-czf", out, "-C", resolve(stateDir, ".."), basename(stateDir)], { stdio: "inherit" });
-  console.log(`backup → ${out}(${stateDir} 整包:sqlite/配置/skills/wiki;换机还原即迁移)`);
+  // issue#22:manifest 枚举 home+runtime(逐文件哈希),SQLite 快照 + 凭据擦除;独占锁下取快照。
+  const manifest = withWriteLock(join(stateDir, "write.lock"), () => createBackup(stateDir, out));
+  console.log(`backup → ${out}(${manifest.files.length} 个文件,home+runtime 整包;凭据面已擦除 ${manifest.scrubbed.length} 类,restore 时报告重新供给清单)`);
 }
 
 function cmdRestore(file: string, force: boolean): void {
@@ -1222,27 +1416,25 @@ function cmdRestore(file: string, force: boolean): void {
     process.exitCode = 1;
     return;
   }
-  if (existsSync(join(stateDir, "cospi.db")) && !force) {
-    console.error(`state 目录已有数据(${stateDir}):--force 覆盖,或先 mv 走做快照`);
+  try {
+    // issue#22:先验哈希再落位(不匹配拒落位);落位后验分支头与 env: 引用,报告需重新供给的凭据。
+    const r = withWriteLock(join(stateDir, "write.lock"), () => restoreBackup(stateDir, file, force));
+    if (r.legacy) {
+      console.log(`restore → ${stateDir}(旧格式整包);跑 \`cospi doctor\` 自检`);
+      return;
+    }
+    console.log(`restore → ${stateDir}(${r.files} 个文件哈希校验通过;分支头 ${r.branchesOk} 个一致${r.branchesBad.length ? ` / ${r.branchesBad.length} 失配` : ""})`);
+    for (const b of r.branchesBad) console.error(`  分支失配: ${b}`);
+    if (r.reprovision.length) {
+      console.log("凭据已擦除(backup 不含明文生产凭据),需重新供给:");
+      for (const s of r.reprovision) console.log(`  · ${s}`);
+    }
+    console.log("跑 `cospi doctor` 自检");
+    if (r.branchesBad.length) process.exitCode = 1;
+  } catch (e) {
+    console.error(String((e as Error)?.message ?? e));
     process.exitCode = 1;
-    return;
   }
-  // 归档顶层目录名必须与当前 state 目录名一致,否则会解进错误的目录(迁移场景见 docs/upgrade.md)。
-  // 成员穿越防护(低危#10):先列成员拒绝 ../ 与绝对路径,再解包(--no-absolute-names 双保险)。
-  const tarMembers = execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split("\n").filter(Boolean);
-  if (tarMembers.some((m) => m.startsWith("/") || m.split("/").includes(".."))) {
-    console.error("restore: 备包含路径穿越成员,拒绝解包");
-    process.exitCode = 1;
-    return;
-  }
-  const top = (tarMembers[0] ?? "").split("/")[0];
-  if (top !== basename(stateDir)) {
-    console.error(`备份内容是 "${top}/",与当前 state 目录名 "${basename(stateDir)}" 不一致:把 COSPI_HOME 指到同名目录再还原(见 docs/upgrade.md §2)`);
-    process.exitCode = 1;
-    return;
-  }
-  execFileSync("tar", ["-xzf", file, "-C", resolve(stateDir, ".."), "--no-absolute-names"], { stdio: "inherit" });
-  console.log(`restore → ${stateDir};跑 \`cospi doctor\` 自检`);
 }
 
 /** 插件管理:插件住 <stateDir>/plugins/ 随 state 迁移;安装源=本地文件/目录 或当前商店(缺省内置官方市场,`cospi plugin market` 切换,--from 即时换源)。 */
@@ -1328,6 +1520,18 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
   }
 }
 
+/** issue#21(b) 审计入口随包交付(cospi audit = pre-commit 主体):纯读 manifest + git 暂存清单交叉核对,不建库不写 catalog。 */
+function cmdAudit(): void {
+  const r = auditGrants(stateDir);
+  for (const p of r.problems) console.log(p);
+  if (r.problems.length > 0) {
+    console.error(`grant-audit: ${r.problems.length} problem(s)`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`grant-audit: clean (${r.resources} resources, ${r.grants} grants)`);
+}
+
 switch (cmd) {
   case "create":
   case "init": // 旧名兼容:唯一创建入口是 create(收窄),init 只是别名。
@@ -1379,7 +1583,7 @@ switch (cmd) {
     await cmdCf(positional, flags);
     break;
   case "identity":
-    cmdIdentity(positional);
+    await cmdIdentity(positional);
     break;
   case "reconcile":
     cmdReconcile(flags);
@@ -1388,10 +1592,10 @@ switch (cmd) {
     cmdService(positional, flags);
     break;
   case "curate":
-    cmdCurate(positional, flags);
+    await cmdCurate(positional, flags);
     break;
   case "review":
-    cmdReview(positional, flags);
+    await cmdReview(positional, flags);
     break;
   case "pending":
     cmdPending();
@@ -1401,6 +1605,9 @@ switch (cmd) {
     break;
   case "doctor":
     cmdDoctor();
+    break;
+  case "audit":
+    cmdAudit();
     break;
   case "backup":
     cmdBackup(positional[0]);
@@ -1412,7 +1619,7 @@ switch (cmd) {
     await cmdPlugin(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
+    console.log("usage: cospi create [dir] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|cf health|status|get|identity list>");
     process.exitCode = cmd ? 1 : 0;
 }
 
@@ -1508,24 +1715,33 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
     console.error("用法: cospi env <ls|set <KEY> <value>|rm <KEY>>(值只能设不能读)");
     process.exitCode = 1;
   } catch {
-    // daemon 不可达:离线直写(此时无其他写者)
-    const engine = new Engine(stateDir, { readOnly: sub === "ls" });
-    try {
-      if (sub === "ls") {
+    // issue#26(a) 真离线:先取独占锁再直写(「网络失败」≠「没有其他写者」);ls 只读不锁。
+    if (sub === "ls") {
+      const engine = new Engine(stateDir, { readOnly: true });
+      try {
         for (const row of engine.envList()) console.log(`${row.key.padEnd(28)} ${row.hint}  ${row.updated_ts}`);
-      } else if (sub === "set" && args[1]) {
-        const value = flags.value ?? args.slice(2).join(" ");
-        console.log(`${args[1]} = ${engine.envSet(args[1], value).hint} (已生效·offline)`);
-      } else if (sub === "rm" && args[1]) {
-        engine.envDelete(args[1]);
-        console.log(`rm ${args[1]} (offline)`);
-      } else {
-        console.error("用法: cospi env <ls|set <KEY> <value>|rm <KEY>>");
-        process.exitCode = 1;
+      } finally {
+        engine.db.$client.close();
       }
-    } finally {
-      engine.db.$client.close();
+      return;
     }
+    withWriteLock(join(stateDir, "write.lock"), () => {
+      const engine = new Engine(stateDir);
+      try {
+        if (sub === "set" && args[1]) {
+          const value = flags.value ?? args.slice(2).join(" ");
+          console.log(`${args[1]} = ${engine.envSet(args[1], value).hint} (已生效·offline)`);
+        } else if (sub === "rm" && args[1]) {
+          engine.envDelete(args[1]);
+          console.log(`rm ${args[1]} (offline)`);
+        } else {
+          console.error("用法: cospi env <ls|set <KEY> <value>|rm <KEY>>");
+          process.exitCode = 1;
+        }
+      } finally {
+        engine.db.$client.close();
+      }
+    });
   }
 }
 
@@ -1544,9 +1760,9 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   const pm = isPm(flags.pm) ? flags.pm : ((await askPm()) ?? detectPm());
   const install = flags.install !== undefined ? true : flags["no-install"] !== undefined ? false : process.stdin.isTTY === true;
   const { next } = scaffoldRepo(target, { pm, install, coreVersion, cliVersion });
-  // P0-4 默认放行基线:`*`→`*` use 一行 grant,新仓库开箱可用;撤销即按 grants 收紧(面板/审计重新见未分配)。
+  // P0-4 默认放行基线(与 scaffold 写入的 config/grants.json 真源同一常量):`*`→`*` use 一行 grant,新仓库开箱可用。
   const seedDb = openDb(join(target, "cospi.db"));
-  new Grants(seedDb).grant("*", "*", "use", "create 默认放行基线(撤销即按 grants 收紧)");
+  new Grants(seedDb).grant(SEED_GRANT.subject, SEED_GRANT.resource_id, SEED_GRANT.level, SEED_GRANT.note);
   seedDb.$client.close();
   console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@^${coreVersion})`);
   console.log(`  运行根:${target}(cospi start/doctor 从含 cospi.json 的树解析,子目录内亦同根)`);

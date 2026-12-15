@@ -3,7 +3,7 @@
 // resolveSender / 门面 person 声明)——自报字段仅 legacy 共享票照旧(存量零变化),其余一概不采信。
 // 查看视角 ?person=(MCP 门面 COSPI_MCP_PERSON 每请求带):即使 admin/legacy 也照此收窄(读泄漏收口)。
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, type Engine, type TicketRow } from "@cospi/core";
+import { isEventSource, principalOf, type Engine, type TicketRow, type WorkspaceStore } from "@cospi/core";
 import type { Router } from "@cospi/router";
 import {
   DEFAULT_MARKETPLACE_URL, installPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl,
@@ -63,7 +63,37 @@ function viewerPerson(req: IncomingMessage, url: URL): string | undefined {
   return q;
 }
 
-export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+/**
+ * issue#18 敏感写口显式声明:每口写明所需 scope 与资源归属,默认拒绝(闸内路由逐口执法)——
+ * 伪造 identity / 伪造 executor / 他票 reply / 他页 ACL 全部 403/404,且零 DB 副作用。
+ */
+const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource: string }> = {
+  "/v1/admin/wiki-acl": { scope: "owner", resource: "wiki 页(workspaces/<person>/ 仅本人;其余仓与 _shared 仅 admin)" },
+  "/v1/triage/ask": { scope: "owner", resource: "ticket(仅票主 user/person 或 admin)" },
+  "/v1/triage/reply": { scope: "owner", resource: "ticket(仅票主 user/person 或 admin)" },
+  "/v1/admin/identity": { scope: "admin", resource: "identity/person(bind 仅本人,admin/legacy 例外)" },
+  "/v1/admin/env": { scope: "admin", resource: "env_kv 写" },
+  "/v1/admin/plugin": { scope: "admin", resource: "plugins 写" },
+  "/v1/exec/claim": { scope: "owner", resource: "executor 身份=token 票面(body 自报名与票面不符=伪造 403)" },
+};
+
+/** admin/legacy(受信内部面)判定;具名票一律不算。 */
+function isAdminPrincipal(req: IncomingMessage): boolean {
+  const p = principalOf(req);
+  return !!p && (p.legacy === true || p.scope === "admin");
+}
+
+/** issue#18 票据归属闸:admin/legacy 或票主(user/person 相符)才可动人回合;他票 403、查无 404——零副作用。 */
+function ticketOwnerGate(engine: Engine, req: IncomingMessage, ticketId: string): { ok: true } | { ok: false; status: 403 | 404; error: string } {
+  if (isAdminPrincipal(req)) return { ok: true };
+  const t = engine.getTicket(ticketId);
+  if (!t) return { ok: false, status: 404, error: "no such ticket (for this principal)" };
+  const caller = verifiedUser(req);
+  if (caller !== undefined && (t.user === caller || t.person === caller)) return { ok: true };
+  return { ok: false, status: 403, error: `ticket write denied: ${SENSITIVE_WRITE_PORTS["/v1/triage/reply"]?.resource}` };
+}
+
+export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }): Promise<boolean> {
   if (req.method === "POST" && url.pathname === "/v1/chat") {
     if (!router) {
       sendJson(res, 503, { error: "router alias not configured in gw.json" });
@@ -229,9 +259,14 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
     const caps = Array.isArray(raw.caps) ? raw.caps.map(String) : [];
-    // P0-3 执行体名:已验证票面优先(自报作废);body 名仅 legacy 共享票照旧,且留痕 self_reported。
+    // issue#18 执行体身份绑定 token,不接受 body executor 覆盖:具名票自报名与票面不符=伪造 → 403 零副作用;
+    // legacy 受信渠道面自报照旧并留痕 self_reported(存量零变化)。
     const verified = verifiedUser(req);
     const selfReportedExec = str(raw.executor);
+    if (verified !== undefined && selfReportedExec !== undefined && selfReportedExec !== verified) {
+      sendJson(res, 403, { ok: false, error: `executor forgery refused: ${SENSITIVE_WRITE_PORTS["/v1/exec/claim"]?.resource}` });
+      return true;
+    }
     const executor = verified ?? (selfReportTrusted(req) ? selfReportedExec : undefined) ?? "anon";
     const r = engine.execClaim(
       executor,
@@ -300,7 +335,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     sendJson(res, 200, { rows: engine.usageSummary(user ?? undefined) });
     return true;
   }
-  if (req.method === "POST" && url.pathname === "/v1/triage/ask") {
+  if (req.method === "POST" && (url.pathname === "/v1/triage/ask" || url.pathname === "/v1/triage/reply")) {
     let raw: Record<string, unknown>;
     try {
       raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
@@ -308,22 +343,21 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       sendJson(res, 400, { error: "invalid JSON body" });
       return true;
     }
-    const options = Array.isArray(raw.options) ? raw.options.map(String) : [];
-    const r = engine.askHuman(String(raw.ticket_id ?? ""), {
-      question: typeof raw.question === "string" ? raw.question : "",
-      options,
-      defaultOption: typeof raw.default_option === "string" ? raw.default_option : undefined,
-      deadlineHours: typeof raw.deadline_hours === "number" ? raw.deadline_hours : undefined,
-    });
-    sendJson(res, r.ok ? 200 : 400, r);
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/v1/triage/reply") {
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      sendJson(res, 400, { error: "invalid JSON body" });
+    // issue#18 敏感写口:admin/legacy 或票主才可动人回合;他票 403、查无 404——零副作用。
+    const gate = ticketOwnerGate(engine, req, String(raw.ticket_id ?? ""));
+    if (!gate.ok) {
+      sendJson(res, gate.status, { error: gate.error });
+      return true;
+    }
+    if (url.pathname === "/v1/triage/ask") {
+      const options = Array.isArray(raw.options) ? raw.options.map(String) : [];
+      const r = engine.askHuman(String(raw.ticket_id ?? ""), {
+        question: typeof raw.question === "string" ? raw.question : "",
+        options,
+        defaultOption: typeof raw.default_option === "string" ? raw.default_option : undefined,
+        deadlineHours: typeof raw.deadline_hours === "number" ? raw.deadline_hours : undefined,
+      });
+      sendJson(res, r.ok ? 200 : 400, r);
       return true;
     }
     const r = engine.replyHuman(String(raw.ticket_id ?? ""), String(raw.choice ?? ""));
@@ -347,7 +381,18 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       sendJson(res, 400, { error: "target 需为 <repo>/<path.md>,acl 需为 public 或非空名单" });
       return true;
     }
-    engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
+    // issue#18 敏感写口:admin/legacy 或页主(workspaces/<caller>/ 本人页)才可改 ACL;他人页/_shared/普通仓=403 零副作用。
+    const repo = target.slice(0, slash);
+    const pagePath = target.slice(slash + 1);
+    if (!isAdminPrincipal(req)) {
+      const caller = verifiedUser(req);
+      const own = caller !== undefined && repo === "workspaces" && pagePath.startsWith(`${caller}/`);
+      if (!own) {
+        sendJson(res, 403, { error: `wiki-acl denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/wiki-acl"]?.resource}` });
+        return true;
+      }
+    }
+    engine.wiki.setAcl(repo, pagePath, acl);
     sendJson(res, 200, { ok: true, target, acl });
     return true;
   }
@@ -525,6 +570,83 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     }
     sendJson(res, 200, p);
     return true;
+  }
+  if (url.pathname === "/v1/admin/workspace/curate" || url.pathname === "/v1/admin/workspace/review") {
+    // issue#26(a) 工作区写收口 daemon 命令面(单写者);归属:curate 只以本人 person 提审,review=本人自审或 admin/legacy。
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "POST required" });
+      return true;
+    }
+    if (!workspace) {
+      sendJson(res, 503, { error: "workspace store unavailable" });
+      return true;
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+    const admin = isAdminPrincipal(req);
+    const caller = verifiedUser(req);
+    const { store, close } = workspace();
+    try {
+      if (url.pathname === "/v1/admin/workspace/curate") {
+        const person = claimedPerson(req, raw) ?? (!admin ? caller : undefined);
+        if (!person) {
+          sendJson(res, admin ? 400 : 403, { error: admin ? "person required" : "curate 只能以本人 person(admin/legacy 例外)" });
+          return true;
+        }
+        const id = store.curate(person, {
+          kind: raw.kind === "knowledge" ? "knowledge" : "memory",
+          path: str(raw.path) ?? "",
+          content: str(raw.content) ?? "",
+          summary: str(raw.summary),
+          tags: str(raw.tags),
+        });
+        sendJson(res, 201, { ok: true, id });
+        return true;
+      }
+      const id = str(raw.id) ?? "";
+      const decision = raw.decision === "reject" ? "reject" : raw.decision === "approve" ? "approve" : undefined;
+      if (!id || !decision) {
+        sendJson(res, 400, { error: "id 与 decision(approve|reject) required" });
+        return true;
+      }
+      const row = store.pending().find((r) => r.id === id) ?? store.stuck().find((r) => r.id === id);
+      if (!admin) {
+        if (caller === undefined || (row && row.person_id !== caller)) {
+          sendJson(res, 403, { error: "review 只能审本人 pending(admin/legacy 例外)" });
+          return true;
+        }
+      }
+      const ok = store.review(id, decision, str(raw.by) ?? caller ?? "admin");
+      sendJson(res, ok ? 200 : 409, ok ? { ok: true } : { ok: false, error: "不可审(已拒/查无;卡壳状态可重试)" });
+      return true;
+    } catch (e) {
+      sendJson(res, 500, { error: String((e as Error)?.message ?? e) });
+      return true;
+    } finally {
+      close();
+    }
+  }
+  if (req.method === "GET" && url.pathname === "/v1/admin/workspace/pending") {
+    if (!workspace) {
+      sendJson(res, 503, { error: "workspace store unavailable" });
+      return true;
+    }
+    const { store, close } = workspace();
+    try {
+      const admin = isAdminPrincipal(req);
+      const person = viewerPerson(req, url) ?? verifiedUser(req);
+      const rows = [...store.pending(), ...store.stuck()].filter((r) => admin || person === undefined || r.person_id === person);
+      sendJson(res, 200, { rows });
+      return true;
+    } finally {
+      close();
+    }
   }
   return false;
 }

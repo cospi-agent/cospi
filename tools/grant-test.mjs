@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openDb } from "../packages/core/src/db.ts";
 import { loadResources } from "../packages/core/src/catalog.ts";
-import { Grants } from "../packages/core/src/grants.ts";
+import { Grants, ResourceResolver } from "../packages/core/src/grants.ts";
 import { WorkView } from "../packages/core/src/workview.ts";
 import { WorkspaceStore } from "../packages/core/src/workspace.ts";
 import { Engine, ensureRuntime, PathGuard } from "../packages/core/src/index.ts";
@@ -197,7 +197,7 @@ assert.ok(grants.unassigned().some((r) => r.id === "skill:extra"), "撤销通配
 assert.equal(grants.allows(null, "skill:review", "use"), false, "撤销后回到默认策略(deny)");
 console.log("⑪ 资源通配基线(盖全部/撤销收紧/恒不悬空)✓");
 
-// ⑫ 技能注入按票过滤(P0-4):prompt 清单与共享技能目录同一收口,不再全量可见
+// ⑫ 技能注入按票过滤(P0-4 + issue#19):prompt 清单与技能视图同一收口——执行注入=require `use`(read≠use)
 {
   const home3 = join(root, "skills-filter");
   mkdirSync(join(home3, "skills"), { recursive: true });
@@ -206,22 +206,25 @@ console.log("⑪ 资源通配基线(盖全部/撤销收紧/恒不悬空)✓");
   const db3 = openDb(join(home3, "cospi.db"));
   const g3 = new Grants(db3);
   g3.syncCatalog(loadResources(home3).all);
-  const inv0 = skillsInventory(home3, "carol", g3);
+  const r3 = new ResourceResolver(g3);
+  const inv0 = skillsInventory(home3, "carol", r3);
   assert.ok(!inv0.includes("alpha") && !inv0.includes("beta"), "deny 默认:无 grant → 零技能注入");
   g3.grant("person:carol", "skill:alpha", "read");
-  const inv1 = skillsInventory(home3, "carol", g3);
-  assert.ok(inv1.includes("alpha") && !inv1.includes("beta"), "prompt 只注入 grant 允许的技能");
-  const v1 = skillView(home3, "carol", g3);
-  assert.deepEqual(v1.allow, ["alpha.md"], "共享技能目录视图同过滤(只落允许文件)");
-  assert.equal(v1.restricted, true, "被收窄 → 内核注入过滤视图");
-  assert.deepEqual(skillView(home3, "mallory", g3).allow, [], "无 grant 他人零可见");
+  assert.ok(!skillsInventory(home3, "carol", r3).includes("alpha"), "read≠use:只读不可执行注入(issue#19)");
+  assert.ok(r3.can("carol", "skill:alpha", "read") && !r3.can("carol", "skill:alpha", "use"), "只读可读不可用");
+  g3.grant("person:carol", "skill:alpha", "use");
+  const inv1 = skillsInventory(home3, "carol", r3);
+  assert.ok(inv1.includes("alpha") && !inv1.includes("beta"), "prompt 只注入 use 放行的技能");
+  assert.deepEqual(skillView(home3, "carol", r3).allow, ["alpha.md"], "每票物化视图只落允许文件");
+  assert.equal(r3.canPath("carol", "resources/skill:alpha", "use"), true, "override 派生路径归位同闸");
+  assert.equal(r3.canPath("carol", "resources/skill:beta", "use"), false, "override 路径不许旁路(归位后按 id 判)");
+  assert.deepEqual(skillView(home3, "mallory", r3).allow, [], "无 grant 他人零可见");
   g3.grant("*", "*", "use");
-  const inv2 = skillsInventory(home3, "carol", g3);
+  const inv2 = skillsInventory(home3, "carol", r3);
   assert.ok(inv2.includes("alpha") && inv2.includes("beta"), "种子通配基线 → 全量可见(新仓库开箱可用)");
-  assert.equal(skillView(home3, "carol", g3).restricted, false, "全放行=不收窄(普通票行为不变)");
-  assert.equal(skillView(home3, null, g3).restricted, false, "匿名同 `*` 基线");
+  assert.deepEqual(skillView(home3, null, r3).allow, ["alpha.md", "beta.md"], "匿名同 `*` 基线(全量物化)");
   db3.$client.close();
-  console.log("⑫ 技能注入按票过滤(prompt+共享目录同一收口)✓");
+  console.log("⑫ 技能注入按票过滤(use 闸/read≠use/override 归位)✓");
 }
 
 engine.db.$client.close();

@@ -14,6 +14,8 @@ export interface Principal {
   softCny?: number;
   /** true=COSPI_TOKEN 共享票:有权但不覆盖自报归因(存量零变化) */
   legacy?: boolean;
+  /** issue#31 归因随绑定:worker 票面绑定的可信任务上下文(assignment id)——预算主体从它派生,自报 header 换不了账。 */
+  assignment?: string;
   /** 访问面用途:panel=可看;chat=可对话/派单;admin=可改配置;worker=执行体工作票面(只到任务面:模型调用+poll/claim/heartbeat/report) */
   scope: "panel" | "chat" | "admin" | "worker";
 }

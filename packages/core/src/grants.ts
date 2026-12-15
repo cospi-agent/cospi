@@ -7,10 +7,12 @@
 // 两档 level:`read` | `use`,use 满足 read,read 不满足 use。默认策略显式(ctor defaultPolicy,默认 "deny");
 // subject 在检查期才解析(懒):组成员即时生效,授权条目不动。悬空即拒:dangling grant / 不在 catalog 的
 // resource_id 一律 allows=false——拒绝调用,不静默(`*` 通配行恒不悬空)。
+import { readFileSync } from "node:fs";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "./db.ts";
 import { resourceCatalog, resourceGrant, personGroup } from "./schema.ts";
 import { resourceId as catalogResourceId, type Resource } from "./catalog.ts";
+import { writeAtomic } from "./paths.ts";
 
 export type GrantLevel = "read" | "use";
 export type DefaultPolicy = "deny" | "public";
@@ -58,13 +60,83 @@ function toResource(r: { id: string; type: string; path: string; title: string |
   };
 }
 
+/** issue#21(a) 授权真源=版本化文件(config/grants.json,git 跟版本);SQLite 只是派生索引(启动对齐,写穿回文件+commit)。 */
+export interface GrantsTruth {
+  /** 真源文件路径(如 <home>/config/grants.json)。 */
+  path: string;
+  /** 写穿后 git 提交(资产树=git 真源);缺省=只写文件。 */
+  commit?: (msg: string) => void;
+}
+
+export interface GrantsFileEntry {
+  subject: string;
+  resource_id: string;
+  level: GrantLevel;
+  note?: string;
+}
+
+export interface GrantsFile {
+  version: 1;
+  grants: GrantsFileEntry[];
+  groups: { person_id: string; group: string }[];
+}
+
+/** issue#21(a) 启动对齐:真源文件 → 派生索引整体重建(resource_grant/person_group 以文件为准;坏文件=抛,启动侧显式报)。 */
+export function importGrantsFile(db: Db, path: string): number {
+  const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!raw || typeof raw !== "object" || !("grants" in raw) || !Array.isArray(raw.grants)) throw new Error(`grants 真源文件坏: ${path}`);
+  const file = raw as { version?: unknown; grants: unknown[]; groups?: unknown };
+  if (file.version !== 1) throw new Error(`grants 真源版本不识别: ${String(file.version)}`);
+  const grants = new Map<string, { subject: string; resource_id: string; level: GrantLevel; note: string | null }>();
+  for (const g of file.grants) {
+    if (!g || typeof g !== "object") throw new Error(`grants 真源条目坏: ${path}`);
+    const e = g as Record<string, unknown>;
+    if (typeof e.subject !== "string" || typeof e.resource_id !== "string" || (e.level !== "read" && e.level !== "use")) {
+      throw new Error(`grants 真源条目坏: ${JSON.stringify(e).slice(0, 120)}`);
+    }
+    grants.set(`${e.subject}\u0000${e.resource_id}`, {
+      subject: normalizeSubject(e.subject),
+      resource_id: e.resource_id,
+      level: e.level,
+      note: typeof e.note === "string" ? e.note : null,
+    });
+  }
+  const groups: { person_id: string; group_name: string }[] = [];
+  if (file.groups !== undefined) {
+    if (!Array.isArray(file.groups)) throw new Error(`grants 真源 groups 坏: ${path}`);
+    for (const m of file.groups) {
+      if (!m || typeof m !== "object") throw new Error(`grants 真源组成员坏: ${path}`);
+      const e = m as Record<string, unknown>;
+      if (typeof e.person_id !== "string" || typeof e.group !== "string") throw new Error(`grants 真源组成员坏: ${JSON.stringify(e).slice(0, 120)}`);
+      groups.push({ person_id: e.person_id, group_name: normalizeGroup(e.group) });
+    }
+  }
+  const t = now();
+  db.$client.exec("BEGIN"); // ⚠ 不可移植点
+  try {
+    db.delete(resourceGrant).run();
+    db.delete(personGroup).run();
+    for (const g of grants.values()) db.insert(resourceGrant).values({ ...g, created_ts: t }).run();
+    for (const m of groups) db.insert(personGroup).values({ ...m, created_ts: t }).run();
+    db.$client.exec("COMMIT"); // ⚠ 不可移植点
+  } catch (e) {
+    try {
+      db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
+    } catch { /* 已回滚 */ }
+    throw e;
+  }
+  return grants.size + groups.length;
+}
+
 export class Grants {
   private readonly db: Db;
   private readonly defaultPolicy: DefaultPolicy;
+  private readonly truth: GrantsTruth | undefined;
 
-  constructor(db: Db, opts: { defaultPolicy?: DefaultPolicy } = {}) {
+  constructor(db: Db, opts: { defaultPolicy?: DefaultPolicy; truth?: GrantsTruth } = {}) {
     this.db = db;
     this.defaultPolicy = opts.defaultPolicy ?? "deny";
+    this.truth = opts.truth;
   }
 
   // ---------- catalog:资源单份登记 ----------
@@ -139,6 +211,7 @@ export class Grants {
     } else {
       this.db.insert(resourceGrant).values({ subject: s, resource_id: resourceId, level, created_ts: now(), note: note ?? null }).run();
     }
+    this.syncTruth(); // issue#21(a) 写穿:真源文件重写(+commit),SQLite 只是派生索引
   }
 
   revoke(subject: string, resourceId: string): boolean {
@@ -146,6 +219,7 @@ export class Grants {
     const existing = this.db.select({ id: resourceGrant.id }).from(resourceGrant).where(and(eq(resourceGrant.subject, s), eq(resourceGrant.resource_id, resourceId))).get();
     if (!existing) return false;
     this.db.delete(resourceGrant).where(eq(resourceGrant.id, existing.id)).run();
+    this.syncTruth();
     return true;
   }
 
@@ -160,7 +234,10 @@ export class Grants {
     const g = normalizeGroup(group);
     const existing = this.db.select({ person_id: personGroup.person_id }).from(personGroup)
       .where(and(eq(personGroup.person_id, personId), eq(personGroup.group_name, g))).get();
-    if (!existing) this.db.insert(personGroup).values({ person_id: personId, group_name: g, created_ts: now() }).run();
+    if (!existing) {
+      this.db.insert(personGroup).values({ person_id: personId, group_name: g, created_ts: now() }).run();
+      this.syncTruth();
+    }
   }
 
   removeMember(personId: string, group: string): boolean {
@@ -169,6 +246,7 @@ export class Grants {
       .where(and(eq(personGroup.person_id, personId), eq(personGroup.group_name, g))).get();
     if (!existing) return false;
     this.db.delete(personGroup).where(and(eq(personGroup.person_id, personId), eq(personGroup.group_name, g))).run();
+    this.syncTruth();
     return true;
   }
 
@@ -228,5 +306,67 @@ export class Grants {
   covered(resourceId: string): boolean {
     return this.db.select({ id: resourceGrant.id }).from(resourceGrant)
       .where(inArray(resourceGrant.resource_id, [resourceId, "*"])).get() !== undefined;
+  }
+
+  /** 全量组成员(真源导出用)。 */
+  allMembers(): { person_id: string; group_name: string }[] {
+    return this.db.select({ person_id: personGroup.person_id, group_name: personGroup.group_name }).from(personGroup).all();
+  }
+
+  /** issue#21(a) 写穿:库改 → 真源文件重写(+git commit);也作启动自举(无文件时从库导出)。 */
+  syncTruth(): void {
+    if (!this.truth) return;
+    const data: GrantsFile = {
+      version: 1,
+      grants: this.grants().map(({ subject, resource_id, level, note }) => ({ subject, resource_id, level, ...(note ? { note } : {}) })),
+      groups: this.allMembers().map((m) => ({ person_id: m.person_id, group: m.group_name })),
+    };
+    writeAtomic(this.truth.path, JSON.stringify(data, null, 2) + "\n");
+    this.truth.commit?.(`grants: 授权真源更新(${data.grants.length} 条授权/${data.groups.length} 组成员)`);
+  }
+}
+
+export type ResourceAction = "read" | "use";
+
+/**
+ * issue#19 执行授权唯一闸:ResourceResolver(principal, resource_id, action)——技能注入、MCP 连接/调用、
+ * workflow 启动等一切执行入口都从这里判;UI 过滤不代替执行期硬闸。read≠use:只读可读,不可执行。
+ * 覆盖(override)路径同走本闸:路径先归位到其遮蔽/派生的资源 id(如 resources/skill:x),再按 id 判,
+ * 不得靠换路径旁路。
+ */
+export class ResourceResolver {
+  private readonly grants: Grants;
+
+  constructor(grants: Grants) {
+    this.grants = grants;
+  }
+
+  /** 资源级判定:null person 只吃 `*` 基线;未知/悬空资源一律 false(fail-closed)。 */
+  can(principal: string | null, resourceId: string, action: ResourceAction): boolean {
+    return this.grants.allows(principal, resourceId, action === "use" ? "use" : "read");
+  }
+
+  /** 批量过滤(执行面物化用):留下=有权,顺序不变。 */
+  filter(principal: string | null, resourceIds: string[], action: ResourceAction): string[] {
+    return resourceIds.filter((id) => this.can(principal, id, action));
+  }
+
+  /** 路径 → 资源 id:catalog 物理路径(如 skills/deploy.md)或派生覆盖路径(resources/<id>[.md])都归位。 */
+  idForPath(logicalPath: string): string | undefined {
+    const norm = logicalPath.split("\\").join("/").replace(/^\/+/, "");
+    const derived = norm.match(/^resources\/(.+?)(?:\.md)?$/);
+    if (derived) return derived[1];
+    for (const r of this.grants.resources()) {
+      const m = r.path.split("\\").join("/").match(/(?:^|\/)(skills|workflows|config)\/(.+)$/);
+      const rel = (m ? `${m[1]}/${m[2]}` : r.path).replace(/^\/+/, "");
+      if (rel === norm) return r.id;
+    }
+    return undefined;
+  }
+
+  /** 路径闸(override 不许旁路):先归位到资源 id 再判;归不了位=未知资源,fail-closed。 */
+  canPath(principal: string | null, logicalPath: string, action: ResourceAction): boolean {
+    const id = this.idForPath(logicalPath);
+    return id !== undefined && this.can(principal, id, action);
   }
 }

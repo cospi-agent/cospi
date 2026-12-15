@@ -11,6 +11,8 @@ export interface PrincipalDef {
   hard_cny?: number;
   /** 日预算软线(元):越过当日报警一次 */
   soft_cny?: number;
+  /** issue#31 归因随绑定:worker 票面绑定的可信任务上下文(assignment id)——预算主体从它派生,自报换不了账。 */
+  assignment?: string;
 }
 
 export interface AuthGate {
@@ -70,7 +72,7 @@ export function makeAuthGate(
     if (token && eqSafe(t, token)) return { user: "local", scope: "admin", legacy: true };
     if (localSecret && eqSafe(t, localSecret)) return { user: "local", scope: "admin", legacy: true };
     const def = principals()[t];
-    if (def) return { user: def.user, scope: def.scope ?? "chat", hardCny: def.hard_cny, softCny: def.soft_cny };
+    if (def) return { user: def.user, scope: def.scope ?? "chat", hardCny: def.hard_cny, softCny: def.soft_cny, assignment: def.assignment };
     const cfg = oauth.config();
     if (cfg && (cfg.secret || cfg.public_key_pem) && t.split(".").length === 3) {
       const claims = verifyJwt(t, cfg);

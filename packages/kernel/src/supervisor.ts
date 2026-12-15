@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { RepoFs, ticketBranch } from "@cospi/repofs";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { BusyError, PathGuard, type Engine } from "@cospi/core";
+import { BusyError, PathGuard, resolveRuntime, type Engine } from "@cospi/core";
 import { writeAgentDir } from "./agentdir.ts";
 import { sandboxLauncherPath, sandboxSpec, type SandboxConfig } from "./sandbox.ts";
 
@@ -45,10 +45,12 @@ export interface WorkerSpec {
   envTier?: "l0" | "l1";
   /** 托管仓库名:worker cwd 改为该仓库的 cospi/<ticket> worktree,结束后脏改动自动收口提交。 */
   repo?: string;
-  /** P0-4:grant 过滤后的技能面(src=stateDir/skills;allow=相对文件集;restricted=被收窄 → per-launch agent dir 注入过滤视图)。 */
-  skills?: { src: string; allow: string[]; restricted: boolean };
+  /** issue#19:resolver 过滤后的技能面(src=stateDir/skills;allow=相对文件集)——per-launch 逐文件物化,不指全局目录。 */
+  skills?: { src: string; allow: string[] };
   /** P0-5 计划段(ticket.dryrun ∈ plan/awaiting):写/执行工具物理不给(pi defaultTools 只读收窄)。 */
   planPhase?: boolean;
+  /** issue#19:resolver 过滤后的每票最小 MCP 配置(mcpServers 映射);缺省=不注入。 */
+  mcpServers?: Record<string, unknown>;
 }
 
 /**
@@ -57,41 +59,37 @@ export interface WorkerSpec {
  */
 export class Supervisor {
   private engine: Engine;
-  private agentDir: string;
   private maxSlots: number;
   private sandbox: SandboxConfig | undefined;
   private aliases: string[];
   private running = new Map<string, RpcClient>();
   private freeMem: () => number;
   private memFloor: number;
-  private internalToken: string;
   private gwPort: number | undefined;
 
   constructor(
     engine: Engine,
-    agentDir: string,
     maxSlots = 4,
-    opts: { sandbox?: SandboxConfig; aliases?: string[]; memFloorMb?: number; freeMem?: () => number; internalToken?: string; gwPort?: number } = {},
+    opts: { sandbox?: SandboxConfig; aliases?: string[]; memFloorMb?: number; freeMem?: () => number; gwPort?: number } = {},
   ) {
     this.engine = engine;
-    this.agentDir = agentDir;
     this.maxSlots = maxSlots;
     this.sandbox = opts.sandbox;
     this.aliases = opts.aliases ?? ["worker"];
     this.memFloor = (opts.memFloorMb ?? 2048) * 1048576;
-    this.internalToken = opts.internalToken ?? "";
     this.gwPort = opts.gwPort;
     this.freeMem = opts.freeMem ?? ((): number => freemem());
   }
 
-  /** per-launch agent dir:models 同构共享 dir;技能面按 grants 过滤(skillsAllow),计划段工具面只读。 */
-  private sealedAgentDir(dir: string, spec: WorkerSpec): string {
+  /** per-launch agent dir(issue#19 每票物化最小视图):凭据=本派遣票面(token 绑定 assignment,#31 归因随绑定);技能面逐文件物化,计划段工具面只读。 */
+  private sealedAgentDir(dir: string, spec: WorkerSpec, workerToken: string): string {
     const port = this.gwPort ?? this.sandbox?.gwPort;
     if (!port) throw new Error("per-launch agent dir 需要网关端口(Supervisor opts.gwPort)");
-    writeAgentDir(dir, "127.0.0.1", port, this.aliases, this.internalToken, {
+    writeAgentDir(dir, "127.0.0.1", port, this.aliases, workerToken, {
       skillsDir: spec.skills?.src,
       skillsAllow: spec.skills?.allow,
       readOnlyTools: spec.planPhase === true,
+      mcpServers: spec.mcpServers,
     });
     return dir;
   }
@@ -109,9 +107,10 @@ export class Supervisor {
     );
   }
 
-  /** repofs 落点统走 PathGuard(#16 runtime 契约):clone → runtime/repos/,worktree → runtime/worktrees/<ticket>。 */
+  /** repofs 落点统走 PathGuard(#16 runtime 契约,#22 唯一 RuntimeContext):clone → runtime/repos/,worktree → runtime/worktrees/<ticket>。 */
   private repoFs(): RepoFs {
-    return new RepoFs(new PathGuard({ home: this.engine.stateDir, runtime: process.env.COSPI_RUNTIME ?? join(this.engine.stateDir, "runtime") }));
+    const rt = resolveRuntime(this.engine.stateDir);
+    return new RepoFs(new PathGuard({ home: rt.home, runtime: rt.runtime }));
   }
 
   async launch(spec: WorkerSpec): Promise<void> {
@@ -143,6 +142,8 @@ export class Supervisor {
     // Session/agentdir live inside the ticket dir (9p-mounted at /work), so host-side
     // resume and archival keep working without touching the guest layout.
     const guestArgs = resumeFrom ? ["--session-dir", sessionDir, "--session", resumeFrom] : ["--session-dir", sessionDir];
+    // issue#31:每派遣铸窄作用域票面(token 绑定 assignment)——归因随绑定,收口即废(finishAssignment)。
+    const workerToken = this.engine.mintWorkerToken(spec.user, null, spec.assignmentId);
     let client: RpcClient;
     if (spec.envTier === "l1") {
       if (!this.sandbox) throw new BusyError(`ticket ${spec.ticketId} asks for L1 sandbox but none configured (set COSPI_SANDBOX=1)`);
@@ -150,7 +151,10 @@ export class Supervisor {
       if (this.freeMem() < this.memFloor) {
         throw new BusyError(`host free memory ${(this.freeMem() / 1048576) | 0}MB < floor ${(this.memFloor / 1048576) | 0}MB, L1 deferred`);
       }
-      writeAgentDir(join(cwd, ".agentdir"), "10.0.2.101", this.sandbox.gwPort, this.aliases, this.internalToken, {
+      writeAgentDir(join(cwd, ".agentdir"), "10.0.2.101", this.sandbox.gwPort, this.aliases, workerToken, {
+        skillsDir: spec.skills?.src, // issue#19:L1 同宿主:每票物化最小技能/MCP 视图
+        skillsAllow: spec.skills?.allow,
+        mcpServers: spec.mcpServers,
         readOnlyTools: spec.planPhase === true, // 计划段同宿主:写/执行工具物理不给
       });
       client = new RpcClient({
@@ -162,10 +166,9 @@ export class Supervisor {
         env: { ...pickWorkerEnv(processEnvTyped()), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) },
       });
     } else {
-      // P0-4/P0-5:技能面被 grants 收窄或计划段 → per-launch agent dir(过滤技能视图 / 只读工具面);
-      // 否则沿用共享 dir(全量技能=grant 放行,行为不变)。执行体凭据=worker 票面(internalToken),不再持 daemon.secret。
-      const sealed = spec.planPhase === true || spec.skills?.restricted === true;
-      const agentDir = sealed ? this.sealedAgentDir(join(cwd, ".agentdir"), spec) : this.agentDir;
+      // issue#19/P0-5:每票 per-launch agent dir(物化最小技能/MCP 视图,计划段工具面只读)——
+      // worker 不再指向全局 agent dir;执行体凭据=本派遣 worker 票面,不持 daemon.secret。
+      const agentDir = this.sealedAgentDir(join(cwd, ".agentdir"), spec, workerToken);
       client = new RpcClient({
         cliPath: piCliPath(),
         cwd,

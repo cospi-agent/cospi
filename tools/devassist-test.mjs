@@ -1,5 +1,6 @@
 // M18 开发助手验收(§46 / 设计单 07):破坏性四档、不可逆档 dry-run 两阶段+人批、
 // review 换执行体硬闸、create_approval 窄接口(宿主校验 fail-closed)。引擎级,CI 常跑。
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,11 @@ const ok = (c, m) => {
 };
 
 const state = mkdtempSync(join(tmpdir(), "devassist-"));
+// #30 dirty 闸三态:不可逆档只接受可核验的 clean——fixture 状态树必须 git 化,否则 unknown fail-closed。
+execFileSync("git", ["init", "-q"], { cwd: state });
+writeFileSync(join(state, ".gitignore"), "cospi.db\ncospi.db-*\ndaemon.pid\ndaemon.secret\nruntime/\nworkers/\nassets/\nsessions/\nlogs/\n"); // 库/运行面不进资产树版本(同 create 布局)
+execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "add", "-A"], { cwd: state });
+execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "base"], { cwd: state });
 const engine = new Engine(state);
 const launched = [];
 engine.on("launch_worker", (p) => {

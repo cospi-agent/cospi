@@ -36,7 +36,7 @@ export function migrate(db: Db): void {
     kind TEXT, budget_calls INTEGER, budget_tokens INTEGER, report_json TEXT, human TEXT,
     person TEXT, visibility TEXT NOT NULL DEFAULT 'owner', origin TEXT,
     destructive TEXT NOT NULL DEFAULT 'readonly', review_of TEXT, dryrun TEXT,
-    asset_sha TEXT, asset_dirty INTEGER NOT NULL DEFAULT 0
+    asset_sha TEXT, asset_dirty INTEGER NOT NULL DEFAULT 0, plan_hash TEXT
   );
   CREATE TABLE IF NOT EXISTS assignment (
     id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL,
@@ -93,7 +93,7 @@ export function migrate(db: Db): void {
   -- P0-5 执行体工作票面(worker scope 只到任务面;宿主票随 daemon 单份,租约票随收口作废)。
   CREATE TABLE IF NOT EXISTS worker_token (
     token TEXT PRIMARY KEY, user TEXT NOT NULL,
-    scope TEXT NOT NULL DEFAULT 'worker', lease_id TEXT, created_ts TEXT NOT NULL
+    scope TEXT NOT NULL DEFAULT 'worker', lease_id TEXT, assignment_id TEXT, created_ts TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_worker_token_lease ON worker_token(lease_id);
   -- M14 身份基座(§33.2):委托人 + 多对一身份映射 + 一次性认领码。
@@ -123,7 +123,7 @@ export function migrate(db: Db): void {
     id TEXT PRIMARY KEY, person_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL,
     content TEXT NOT NULL, summary TEXT, tags TEXT,
     status TEXT NOT NULL DEFAULT 'pending', created_ts TEXT NOT NULL,
-    decided_ts TEXT, decided_by TEXT
+    decided_ts TEXT, decided_by TEXT, apply_error TEXT
   );
   -- issue#15 资源授权:catalog / grant / 组;grant 独立于资源与人(资源增删不动授权)。
   CREATE TABLE IF NOT EXISTS resource_catalog (
@@ -142,4 +142,14 @@ export function migrate(db: Db): void {
     PRIMARY KEY (person_id, group_name)
   );
   `);
+  // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
+  for (const alter of [
+    "ALTER TABLE ticket ADD COLUMN plan_hash TEXT",
+    "ALTER TABLE worker_token ADD COLUMN assignment_id TEXT",
+    "ALTER TABLE workspace_pending ADD COLUMN apply_error TEXT",
+  ]) {
+    try {
+      db.$client.exec(alter);
+    } catch { /* 列已存在 */ }
+  }
 }

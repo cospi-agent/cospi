@@ -43,6 +43,8 @@ export const ticket = sqliteTable("ticket", {
   // issue#13 票面资产版本(commit SHA + dirty 标记,dirty 闸按档执法)
   asset_sha: text(),
   asset_dirty: integer().notNull().default(0),
+  // issue#20 执行授权=绑定计划哈希:批准只认批准时刻的清单,清单变更旧批准即失效。
+  plan_hash: text(),
 });
 
 export const assignment = sqliteTable(
@@ -170,6 +172,8 @@ export const workerToken = sqliteTable("worker_token", {
   user: text().notNull(),
   scope: text().notNull().default("worker"),
   lease_id: text(),
+  // issue#31 归因随绑定:派遣/租约绑定的票面才可信——换自报 header 不能换账。
+  assignment_id: text(),
   created_ts: text().notNull(),
 });
 
@@ -306,6 +310,8 @@ export const workspacePending = sqliteTable("workspace_pending", {
   created_ts: text().notNull(),
   decided_ts: text(),
   decided_by: text(),
+  // issue#26 落地状态机(approved → applying → applied|failed):失败留因,可重试。
+  apply_error: text(),
 });
 
 // ---- issue#15 资源授权:catalog 单份 + grant 独立关系 + 组;资源不复制进个人目录 ----

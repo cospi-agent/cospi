@@ -22,6 +22,10 @@ export interface ChatDeps {
   dayCost?: (user: string) => number;
   /** M12 票级硬顶:传票 id,超限返回拒因(429),未超返回 null。 */
   ticketOverBudget?: (ticket: string) => string | null;
+  /** issue#31 预算主体:worker 票面的可信任务上下文(token 绑定 assignment→ticket→归属人);缺省=无绑定不认自报。 */
+  accounteeOf?: (assignmentId: string) => { user: string; ticket: string } | undefined;
+  /** issue#31 worker 路由预算以任务归属人的额度执行(查其 hard_cny)。 */
+  hardLimitOf?: (user: string) => number | undefined;
 }
 
 const modelCache = new Map<string, LanguageModel>();
@@ -102,6 +106,17 @@ function sse(res: http.ServerResponse, obj: unknown): void {
 
 const numOpt = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
 
+/** issue#31(c) 在途计数(单网关进程内即全集):预算并发闸的预留口径。 */
+const inflight = new Map<string, number>();
+
+/** issue#31(c) 单笔预留估计(保守):输入 ≤ 每字符 1 token、输出按请求上界(max_tokens ?? 8192),各按出价折元。 */
+function estCallCny(alias: AliasConfig, body: Record<string, unknown>): number {
+  const maxOut = numOpt(body.max_tokens) ?? 8192;
+  const msgs = body.messages;
+  const chars = Array.isArray(msgs) ? JSON.stringify(msgs).length : 0;
+  return (chars / 1000) * (alias.cost_per_1k_in ?? 0) + (maxOut / 1000) * (alias.cost_per_1k_out ?? 0);
+}
+
 export function chatRoute(deps: ChatDeps) {
   return (req: http.IncomingMessage, res: http.ServerResponse, bodyBuf: Buffer): Promise<void> => {
     const started = performance.now();
@@ -121,12 +136,23 @@ async function runChat(deps: ChatDeps, bodyBuf: Buffer, gwId: string, started: n
   }
   const attr = parseAttribution(req.headers["x-mastrap-attribution"] as string | undefined);
   // M9:具名票=已验证归因(自报 header 作废);legacy 共享票维持自报,存量零变化。硬预算在派单前执法。
-  // P0-5:worker 票面只收窄任务面;模型台账归因仍沿用 Supervisor 注入的 attribution(ticket/assignment 内核背书),台账语义不变。
+  // issue#31:worker 票面的预算主体从 token 绑定的可信任务上下文派生(assignment→ticket→归属人),
+  // COSPI_ATTR 自报换不了账——header 里的 user/ticket/assignment 一概不采信。
   const principal = principalOf(req);
-  if (principal && !principal.legacy && principal.scope !== "worker") attr.user = principal.user;
-  if (principal?.hardCny !== undefined && deps.dayCost) {
-    const used = deps.dayCost(principal.user);
-    if (used >= principal.hardCny) return sendError(res, 429, `日预算耗尽:${principal.user} 已用 ${used.toFixed(4)} ≥ ${principal.hardCny} 元(本地零点重置)`);
+  if (principal && !principal.legacy && principal.scope === "worker") {
+    const bound = principal.assignment ? deps.accounteeOf?.(principal.assignment) : undefined;
+    attr.user = bound?.user ?? principal.user;
+    attr.ticket = bound?.ticket;
+    attr.assignment = principal.assignment;
+  } else if (principal && !principal.legacy) {
+    attr.user = principal.user;
+  }
+  // M9 hard 预算(实测口径):具名票=票面额度;worker=任务归属人额度(issue#31 worker 路由预算跟人走)。
+  const budgetUser = principal && !principal.legacy && principal.scope === "worker" ? attr.user : principal?.user;
+  const hardCny = principal?.scope === "worker" ? deps.hardLimitOf?.(attr.user ?? "") : principal?.hardCny;
+  if (hardCny !== undefined && deps.dayCost && budgetUser) {
+    const used = deps.dayCost(budgetUser);
+    if (used >= hardCny) return sendError(res, 429, `日预算耗尽:${budgetUser} 已用 ${used.toFixed(4)} ≥ ${hardCny} 元(本地零点重置)`);
   }
   // M12 票级硬顶:排障票的调用/token 上限在转发前执法(§36 停止条件③,宿主裁决非模型自觉)。
   if (attr.ticket && deps.ticketOverBudget) {
@@ -138,6 +164,28 @@ async function runChat(deps: ChatDeps, bodyBuf: Buffer, gwId: string, started: n
   if (!alias) return sendError(res, 404, `no alias configured for model "${String(body.model)}"`);
   // metering choke point: unknown models fall to default alias, never passthrough
 
+  // issue#31(c) 预算并发闸(软预检+落账收口,无成本预留):预留估计=单笔请求上界,常态收口;
+  // 唯一放宽=该主体零在途时的最后一笔越顶(串行口径=「最多超一笔」)——并发下越顶上界仍是一笔。
+  if (hardCny !== undefined && budgetUser !== undefined && deps.dayCost) {
+    const settled = deps.dayCost(budgetUser);
+    const est = estCallCny(alias, body);
+    const inflightN = inflight.get(budgetUser) ?? 0;
+    if (!(settled + est * (inflightN + 1) <= hardCny || (settled < hardCny && inflightN === 0))) {
+      return sendError(res, 429, `并发预算闸:${budgetUser} 在途 ${inflightN} 笔,放行将越顶(已用 ${settled.toFixed(4)} / ${hardCny} 元)`);
+    }
+    inflight.set(budgetUser, inflightN + 1);
+    try {
+      return await completeChat(deps, body, alias, aliasKey, attr, gwId, started, req, res);
+    } finally {
+      const n = (inflight.get(budgetUser) ?? 1) - 1;
+      if (n <= 0) inflight.delete(budgetUser);
+      else inflight.set(budgetUser, n);
+    }
+  }
+  return completeChat(deps, body, alias, aliasKey, attr, gwId, started, req, res);
+}
+
+async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias: AliasConfig, aliasKey: string, attr: Attribution, gwId: string, started: number, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const { messages, system } = toModelMessages(Array.isArray(body.messages) ? body.messages : []);
   const tools = toToolSet(body.tools);
   const toolChoice = toToolChoice(body.tool_choice, tools !== undefined);

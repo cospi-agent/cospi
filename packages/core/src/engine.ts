@@ -5,7 +5,7 @@ import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, not, or, s
 import { openDb, type Db } from "./db.ts";
 import * as schema from "./schema.ts";
 import { assetVersion, checkDirtyGate, ticketAssetStamp } from "./paths.ts";
-import { EventBus, isEventSource, type EventSource } from "./events.ts";
+import { EventBus, isEventSource, type EventSource, type SysEvent } from "./events.ts";
 import { WikiIndex } from "./wiki.ts";
 import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
@@ -216,11 +216,39 @@ export class Engine {
     });
   }
 
-  /** 域事件:落 domain_events 行,并上事件总线(总线即全系统订阅面,一条事件只投一次)。 */
+  /** issue#25 事务内只入 outbox:domain_events 行随事务落库,总线投递压到 COMMIT 之后——ROLLBACK 连缓冲一并丢,不漏回滚事件。 */
+  private txDepth = 0;
+  private txBusBuffer: SysEvent[] = [];
+
+  /** 事务收口:BEGIN→fn→COMMIT;抛错整体回滚并丢弃缓冲投递(事件行随库一起消失)。 */
+  private tx<T>(fn: () => T, mode: "" | " IMMEDIATE" = ""): T {
+    this.db.$client.exec(`BEGIN${mode}`); // ⚠ 不可移植点
+    this.txDepth++;
+    try {
+      const out = fn();
+      this.db.$client.exec("COMMIT"); // ⚠ 不可移植点
+      this.txDepth--;
+      if (this.txDepth === 0) {
+        const buffered = this.txBusBuffer;
+        this.txBusBuffer = [];
+        for (const ev of buffered) void this.bus.emit(ev).catch(() => undefined); // #24 异步总线:订阅失败不外溢
+      }
+      return out;
+    } catch (e) {
+      try {
+        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
+      } catch { /* 事务未开启/已回滚 */ }
+      this.txDepth--;
+      if (this.txDepth === 0) this.txBusBuffer = [];
+      throw e;
+    }
+  }
+
+  /** 域事件:落 domain_events 行(outbox),总线投递事务内压后、COMMIT 后出——订阅方永远看不到被回滚的状态。 */
   emit(type: string, subject: string, data: unknown = {}): void {
     const ts = now();
     this.db.insert(schema.domainEvents).values({ ts, type, subject, data: JSON.stringify(data) }).run();
-    this.bus.emit({
+    const ev: SysEvent = {
       type: "cospi",
       action: type,
       source: "domain",
@@ -228,7 +256,9 @@ export class Engine {
       context: { ...(data as Record<string, unknown>), subject, ts },
       timestamp: new Date(),
       messages: [],
-    });
+    };
+    if (this.txDepth > 0) this.txBusBuffer.push(ev);
+    else void this.bus.emit(ev).catch(() => undefined); // #24 异步总线:订阅失败不外溢,emit 保持同步收口语义
   }
 
   /**
@@ -358,8 +388,7 @@ export class Engine {
       this.emit("ticket.close_forbidden", `ticket:${ticketId}`, { stage: t.stage, note });
       return false;
     }
-    this.db.$client.exec("BEGIN"); // ⚠ 不可移植点
-    try {
+    this.tx(() => {
       this.db.update(schema.assignment)
         .set({ status: "cancelled" })
         .where(and(eq(schema.assignment.ticket_id, ticketId), eq(schema.assignment.status, "pending")))
@@ -372,11 +401,7 @@ export class Engine {
           sql`json_extract(payload,'$.ticketId') = ${ticketId}`,
         ))
         .run();
-      this.db.$client.exec("COMMIT"); // ⚠ 不可移植点
-    } catch (e) {
-      this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-      throw e;
-    }
+    });
     this.setStage(ticketId, "ended", note);
     return true;
   }
@@ -403,8 +428,7 @@ export class Engine {
     const ticketId = uid("tkt");
     const assignmentId = noLocalWorker ? "" : uid("asg");
     const title = input.text.slice(0, 72).replace(/\s+/g, " ");
-    this.db.$client.exec("BEGIN"); // ⚠ 不可移植点
-    try {
+    this.tx(() => {
       this.db.insert(schema.triggerMsg)
         .values({ id: triggerId, ts: now(), source: channel, channel, sender: user, text: input.text })
         .run();
@@ -424,11 +448,7 @@ export class Engine {
         this.db.insert(schema.assignment).values({ id: assignmentId, ticket_id: ticketId, created_ts: now(), status: "pending" }).run();
         this.addEffect("launch_worker", { assignmentId, ticketId });
       }
-      this.db.$client.exec("COMMIT"); // ⚠ 不可移植点
-    } catch (e) {
-      this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-      throw e;
-    }
+    });
     this.setStage(ticketId, "queued");
     if (external) {
       const need = input.caps?.length ? input.caps : Engine.MIN_CAPS;
@@ -492,6 +512,7 @@ export class Engine {
       status: ok ? "done" : "failed", ended_ts: now(), result: data.result ?? null, error: data.error ?? null,
       tokens_in: data.tokensIn ?? 0, tokens_out: data.tokensOut ?? 0, cost: data.cost ?? 0,
     }).where(eq(schema.assignment.id, assignmentId)).run();
+    this.db.delete(schema.workerToken).where(eq(schema.workerToken.assignment_id, assignmentId)).run(); // issue#31:派遣收口即废其绑定票面
     const a = this.getAssignment(assignmentId);
     if (!a) return;
     if (ok) {
@@ -643,14 +664,25 @@ export class Engine {
 
   // ------- 预算(M9) -------
 
-  /** 本地日切口的累计成本(元)。ts 存 UTC ISO,lexicographic 比较成立。 */
+  /** 本地日切口的累计成本(元;issue#31 settled 实测口径=网关预算执法口径)。ts 存 UTC ISO,lexicographic 比较成立。 */
   dayCost(user: string): number {
+    return this.dayCostByBasis(user).settled;
+  }
+
+  /** issue#31 两本账分列不混算:settled=网关实测,reported_external=外部执行体自报——报表按此呈现,不跨账相加。 */
+  dayCostByBasis(user: string): { settled: number; reported_external: number } {
     const start = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
-    const row = this.db.select({ c: sql<number>`COALESCE(SUM(cost),0)` })
+    const rows = this.db.select({ basis: sql<string>`COALESCE(basis,'settled')`, c: sql<number>`COALESCE(SUM(cost),0)` })
       .from(schema.usageLedger)
       .where(and(eq(schema.usageLedger.user, user), gte(schema.usageLedger.ts, start)))
-      .get();
-    return row?.c ?? 0;
+      .groupBy(sql`1`)
+      .all();
+    const out = { settled: 0, reported_external: 0 };
+    for (const r of rows) {
+      if (r.basis === "reported_external") out.reported_external += Number(r.c);
+      else out.settled += Number(r.c);
+    }
+    return out;
   }
 
   /**
@@ -849,58 +881,32 @@ export class Engine {
   /** 单行 CAS:并发双 claim 恰好一成功,其余 409(taken)。disabled/stale/forbidden(busy)=名册硬闸。 */
   execClaim(executor: string, ticketId: string, executorCaps: string[], ttlMs = Engine.LEASE_TTL_MS, opts: { selfReported?: boolean } = {}):
     { ok: true; leaseId: string; expiresAt: string } | { ok: false; conflict: "no_ticket" | "stage" | "taken" | "caps" | "disabled" | "busy" | "stale" | "forbidden" } {
-    this.db.$client.exec("BEGIN IMMEDIATE"); // ⚠ 不可移植点
-    try {
+    const out = this.tx((): { ok: true; leaseId: string; expiresAt: string } | { ok: false; conflict: "no_ticket" | "stage" | "taken" | "caps" | "disabled" | "busy" | "stale" | "forbidden" } => {
       const t = this.getTicket(ticketId);
-      if (!t || t.exec_hint !== "external") {
-        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-        return { ok: false, conflict: "no_ticket" };
-      }
+      if (!t || t.exec_hint !== "external") return { ok: false, conflict: "no_ticket" };
       const held = this.db.select({ id: schema.execLeases.id })
         .from(schema.execLeases)
         .where(and(eq(schema.execLeases.ticket_id, ticketId), eq(schema.execLeases.status, "active"), gt(schema.execLeases.expires_ts, now())))
         .get();
-      if (held) {
-        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-        return { ok: false, conflict: "taken" };
-      }
-      if (t.stage !== "queued" && t.stage !== "waiting_exec") {
-        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-        return { ok: false, conflict: "stage" };
-      }
-      const need = this.declaredCaps(t);
-      if (!executorCaps.length || !need.every((c) => executorCaps.includes(c))) {
-        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-        return { ok: false, conflict: "caps" };
-      }
+      if (held) return { ok: false, conflict: "taken" };
+      if (t.stage !== "queued" && t.stage !== "waiting_exec") return { ok: false, conflict: "stage" };
       const def = this.executors().find((e) => e.id === executor);
+      const need = this.declaredCaps(t);
+      // issue#18:名册 caps ∩ 自报 caps 才是有效能力(名册之外的自报能力不采信);无名册条目=自报即全部(名册非空闸兜底)。
+      const effective = def ? executorCaps.filter((c) => def.caps.includes(c)) : executorCaps;
+      if (!effective.length || !need.every((c) => effective.includes(c))) return { ok: false, conflict: "caps" };
       // fail-closed(中危#10):名册非空且自报名字不在册=非法执行体直接拒——否则 owner/禁用/并发硬闸全被绕过。
       const allExecs = this.executors();
-      if (allExecs.length && !allExecs.some((e) => e.id === executor)) {
-        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-        return { ok: false, conflict: "disabled" };
-      }
-      if (def && def.enabled === false) {
-        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-        return { ok: false, conflict: "disabled" };
-      }
-      if (def && this.staleIds(this.registry().staleAfterS).has(executor)) {
-        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-        return { ok: false, conflict: "stale" };
-      }
-      if (!Engine.ownerOk(def, t.user)) {
-        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-        return { ok: false, conflict: "forbidden" };
-      }
+      if (allExecs.length && !allExecs.some((e) => e.id === executor)) return { ok: false, conflict: "disabled" };
+      if (def && def.enabled === false) return { ok: false, conflict: "disabled" };
+      if (def && this.staleIds(this.registry().staleAfterS).has(executor)) return { ok: false, conflict: "stale" };
+      if (!Engine.ownerOk(def, t.user)) return { ok: false, conflict: "forbidden" };
       if (def?.max_parallel !== undefined) {
         const active = this.db.select({ n: sql<number>`COUNT(*)` })
           .from(schema.execLeases)
           .where(and(eq(schema.execLeases.executor, executor), eq(schema.execLeases.status, "active"), gt(schema.execLeases.expires_ts, now())))
           .get();
-        if ((active?.n ?? 0) >= def.max_parallel) {
-          this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-          return { ok: false, conflict: "busy" };
-        }
+        if ((active?.n ?? 0) >= def.max_parallel) return { ok: false, conflict: "busy" };
       }
       this.touchHealth(executor);
       const leaseId = uid("lse");
@@ -912,16 +918,13 @@ export class Engine {
       this.db.insert(schema.execLeases)
         .values({ id: leaseId, ticket_id: ticketId, executor, created_ts: now(), expires_ts: expiresAt, assignment_id: assignmentId, status: "active" })
         .run();
-      this.db.$client.exec("COMMIT"); // ⚠ 不可移植点
-      this.setStage(ticketId, "working", `claimed by ${executor}`);
-      this.emit("exec.claimed", `ticket:${ticketId}`, { executor, lease: leaseId, ...(opts.selfReported ? { self_reported: true } : {}) });
       return { ok: true, leaseId, expiresAt };
-    } catch (e) {
-      try {
-        this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-      } catch { /* outer caller surfaces */ }
-      throw e;
+    }, " IMMEDIATE");
+    if (out.ok) {
+      this.setStage(ticketId, "working", `claimed by ${executor}`);
+      this.emit("exec.claimed", `ticket:${ticketId}`, { executor, lease: out.leaseId, ...(opts.selfReported ? { self_reported: true } : {}) });
     }
+    return out;
   }
 
   /** 心跳续租:P0-3 所有权闸——租约只许其 executor(已验证身份)续;不符 403 留痕,不静默。 */
@@ -957,8 +960,7 @@ export class Engine {
     // 原子收口(issue#9 P3):先落终态与台账、最后置 consumed——中途抛错整体回滚,租约仍在,
     // 由 watchdog 回收路径一致接手;绝不留「票卡 working 且无租约」的半态。
     const t = this.getTicket(l.ticket_id);
-    this.db.$client.exec("BEGIN"); // ⚠ 不可移植点
-    try {
+    this.tx(() => {
       if (l.assignment_id) {
         this.finishAssignment(l.assignment_id, ok, {
           result: data.result,
@@ -980,11 +982,7 @@ export class Engine {
       }
       this.db.update(schema.execLeases).set({ status: "consumed" }).where(eq(schema.execLeases.id, leaseId)).run();
       this.dropWorkerTokens(leaseId); // 租约收口即废其绑定工作票面
-      this.db.$client.exec("COMMIT"); // ⚠ 不可移植点
-    } catch (e) {
-      this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-      throw e;
-    }
+    });
     this.emit("exec.reported", `ticket:${l.ticket_id}`, { executor: l.executor, ok, basis: data.usage ? "reported_external" : "none" });
     return { ok: true };
   }
@@ -1022,18 +1020,21 @@ export class Engine {
 
   // ------- P0-5 执行体工作票面:worker scope 只到任务面(daemon.secret 不再下发执行体) -------
 
-  /** 铸执行体凭据(scope=worker):宿主票随 daemon 单份(再铸即废旧),租约票绑定 lease(收口即废)。 */
-  mintWorkerToken(user: string, leaseId?: string | null): string {
+  /** 铸执行体凭据(scope=worker):宿主票随 daemon 单份(再铸即废旧),租约票绑 lease、派遣票绑 assignment(收口即废)。
+   *  issue#31 归因随绑定:预算主体从 token 绑定的可信任务上下文派生,自报 header 换不了账。 */
+  mintWorkerToken(user: string, leaseId?: string | null, assignmentId?: string | null): string {
     if (leaseId) this.db.delete(schema.workerToken).where(eq(schema.workerToken.lease_id, leaseId)).run();
-    else this.db.delete(schema.workerToken).where(isNull(schema.workerToken.lease_id)).run();
+    else if (assignmentId) this.db.delete(schema.workerToken).where(eq(schema.workerToken.assignment_id, assignmentId)).run();
+    else this.db.delete(schema.workerToken).where(and(isNull(schema.workerToken.lease_id), isNull(schema.workerToken.assignment_id))).run();
     const token = randomBytes(32).toString("hex");
-    this.db.insert(schema.workerToken).values({ token, user, scope: "worker", lease_id: leaseId ?? null, created_ts: now() }).run();
+    this.db.insert(schema.workerToken).values({ token, user, scope: "worker", lease_id: leaseId ?? null, assignment_id: assignmentId ?? null, created_ts: now() }).run();
     return token;
   }
 
-  /** 现存工作票面(token→user):鉴权闸 principals 合并用,每次现读。 */
-  workerTokens(): { token: string; user: string }[] {
-    return this.db.select({ token: schema.workerToken.token, user: schema.workerToken.user }).from(schema.workerToken).all();
+  /** 现存工作票面(token→user+绑定):鉴权闸 principals 合并与预算主体解析用,每次现读。 */
+  workerTokens(): { token: string; user: string; assignment: string | null }[] {
+    return this.db.select({ token: schema.workerToken.token, user: schema.workerToken.user, assignment: schema.workerToken.assignment_id })
+      .from(schema.workerToken).all();
   }
 
   /** 租约收口即废其绑定票面。 */
@@ -1100,7 +1101,7 @@ export class Engine {
     return { ok: true, demoted };
   }
 
-  /** 票级硬顶=达顶即拒下一笔(M9 同款语义):超限返回拒因,未超 null。票面账(settled+外报)全计入。 */
+  /** 票级硬顶=达顶即拒下一笔(M9 同款语义):超限返回拒因,未超 null。票面账(settled+外报+未报未知)全计入。 */
   ticketOverBudget(ticketId: string): string | null {
     const t = this.getTicket(ticketId);
     if (!t || (t.budget_calls === null && t.budget_tokens === null)) return null;
@@ -1110,16 +1111,85 @@ export class Engine {
     return null;
   }
 
-  /** 本票台账权威计数(宿主裁决用:calls/tokens 不信任模型自报)。 */
-  ticketUsage(ticketId: string): { calls: number; tokens: number } {
-    const agg = this.db.select({
+  /**
+   * 本票台账权威计数(宿主裁决用:calls/tokens 不信任模型自报)。issue#31 两本账分列不混算:
+   * settled=网关实测、reported=外部自报;未报=已交付(done)却零账行的派遣,显式计 UNKNOWN
+   * (保守按每派遣 ≥1 call),绝不并 0。cap 口径 calls = settled + reported + unknown。
+   */
+  ticketUsage(ticketId: string): {
+    calls: number; tokens: number;
+    settled: { calls: number; tokens: number };
+    reported: { calls: number; tokens: number };
+    unknown: { calls: number };
+  } {
+    const rows = this.db.select({
+      basis: sql<string>`COALESCE(basis,'settled')`,
       calls: sql<number>`COUNT(*)`,
       tokens: sql<number>`COALESCE(SUM(COALESCE(tokens_in,0)+COALESCE(tokens_out,0)),0)`,
     })
       .from(schema.usageLedger)
       .where(eq(schema.usageLedger.ticket, ticketId))
-      .get();
-    return { calls: agg?.calls ?? 0, tokens: agg?.tokens ?? 0 };
+      .groupBy(sql`1`)
+      .all();
+    const settled = { calls: 0, tokens: 0 };
+    const reported = { calls: 0, tokens: 0 };
+    for (const r of rows) {
+      const bucket = r.basis === "reported_external" ? reported : settled;
+      bucket.calls += Number(r.calls);
+      bucket.tokens += Number(r.tokens);
+    }
+    // 未报未知:已交付(done)却没有任何账行的派遣——外部执行体不自报即未知,报表不许当 0。
+    const unknown = {
+      calls: Number(this.db.select({ n: sql<number>`COUNT(*)` })
+        .from(schema.assignment)
+        .where(and(
+          eq(schema.assignment.ticket_id, ticketId),
+          eq(schema.assignment.status, "done"),
+          sql`NOT EXISTS (SELECT 1 FROM usage_ledger u WHERE u.assignment = ${schema.assignment.id})`,
+        ))
+        .get()?.n ?? 0),
+    };
+    return {
+      calls: settled.calls + reported.calls + unknown.calls,
+      tokens: settled.tokens + reported.tokens,
+      settled,
+      reported,
+      unknown,
+    };
+  }
+
+  /** issue#20 计划哈希(批准绑定物):清单内容一变哈希即变,旧批准自然失效。 */
+  static planHash(plan: string): string {
+    return createHash("sha256").update(plan).digest("hex").slice(0, 32);
+  }
+
+  /**
+   * issue#20 执行授权(execute 时收口):批准绑定批准时刻的计划哈希——清单变更后旧批准即失效,
+   * 不可复用;通过才把「获批计划」本体交执行体。
+   */
+  planRunAuthorized(ticketId: string): { ok: true; plan: string } | { ok: false; reason: string } {
+    const t = this.getTicket(ticketId);
+    if (!t) return { ok: false, reason: "no ticket" };
+    if (t.dryrun !== "approved") return { ok: false, reason: `dryrun=${t.dryrun ?? "null"},未获批准` };
+    const plan = t.report ?? "";
+    if (!t.plan_hash || t.plan_hash !== Engine.planHash(plan)) return { ok: false, reason: "执行计划已变更,旧批准失效(须重新人批)" };
+    return { ok: true, plan };
+  }
+
+  /** issue#20 批准失效:收回 approved 回到人回合,旧批准不可复用(留痕 plan.approval_voided)。 */
+  voidPlanApproval(ticketId: string, reason: string): void {
+    const r = this.db.update(schema.ticket)
+      .set({ dryrun: "awaiting", updated_ts: now() })
+      .where(and(eq(schema.ticket.id, ticketId), eq(schema.ticket.dryrun, "approved")))
+      .run();
+    if (Number(r.changes) === 0) return;
+    this.emit("plan.approval_voided", `ticket:${ticketId}`, { reason });
+    this.askHuman(ticketId, {
+      question: `执行计划已变更(${reason}):原批准失效。按新清单重新批准?`,
+      options: ["批准执行", "拒绝"],
+      deadlineHours: 168,
+      role: "approval",
+    });
   }
 
   /**
@@ -1207,7 +1277,8 @@ export class Engine {
     if (item.role === "approval") {
       // M18 不可逆档人批(§46):批准=建执行派遣重跑(计划随票面);拒绝=收口不留尾巴。
       if (choice === "批准执行") {
-        this.db.update(schema.ticket).set({ dryrun: "approved" }).where(eq(schema.ticket.id, ticketId)).run();
+        // issue#20 执行授权=绑定计划哈希:批准只对当前清单有效,清单变了旧批准即失效(execute 时校验)。
+        this.db.update(schema.ticket).set({ dryrun: "approved", plan_hash: Engine.planHash(t.report ?? "") }).where(eq(schema.ticket.id, ticketId)).run();
         const aid = uid("asg");
         this.db.insert(schema.assignment).values({ id: aid, ticket_id: ticketId, created_ts: now(), status: "pending" }).run();
         this.addEffect("launch_worker", { assignmentId: aid, ticketId });
@@ -1362,8 +1433,7 @@ export class Engine {
     if (!row) return { ok: false, error: "认领码不存在" };
     if (row.used_ts) return { ok: false, error: "认领码已使用(一次性)" };
     if (row.expires_ts < now()) return { ok: false, error: "认领码已过期,请重新生成" };
-    this.db.$client.exec("BEGIN IMMEDIATE"); // ⚠ 不可移植点
-    try {
+    this.tx(() => {
       this.db.insert(schema.person).values({ id: personId, display: personId, role: "user", created_ts: now() }).onConflictDoNothing().run();
       this.db.insert(schema.identity).values({ provider: row.provider, external_id: row.external_id }).onConflictDoNothing().run();
       this.db.update(schema.identity)
@@ -1371,11 +1441,7 @@ export class Engine {
         .where(and(eq(schema.identity.provider, row.provider), eq(schema.identity.external_id, row.external_id)))
         .run();
       this.db.update(schema.claimCode).set({ used_ts: now() }).where(eq(schema.claimCode.code, code.trim().toUpperCase())).run();
-      this.db.$client.exec("COMMIT"); // ⚠ 不可移植点
-    } catch (e) {
-      this.db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
-      throw e;
-    }
+    });
     this.emit("identity.claim", `identity:${row.provider}:${row.external_id}`, { person: personId });
     return { ok: true };
   }

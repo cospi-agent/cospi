@@ -116,10 +116,14 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
 // P0-3 ④:claim executor 票面优先;legacy 自报照旧但留痕 self_reported
 {
   const ext1 = engine.submit({ text: "外部任务A", user: "bob", execHint: "external", caps: ["model.local"] });
-  const cl = await call("alice-tok", "POST", "/v1/exec/claim", { executor: "fake-runner", ticket_id: ext1.ticketId, caps: ["model.local"] });
+  // issue#18:具名票 body executor 与票面不符=伪造 → 403 零副作用(执行体身份绑定 token,不再静默覆盖);
+  const forged = await call("alice-tok", "POST", "/v1/exec/claim", { executor: "fake-runner", ticket_id: ext1.ticketId, caps: ["model.local"] });
+  assert.equal(forged.status, 403, "伪造 executor=403(执行体身份绑定 token)");
+  assert.equal(engine.db.$client.prepare("SELECT COUNT(*) c FROM exec_leases WHERE ticket_id=?").get(ext1.ticketId).c, 0, "伪造 claim 零副作用(无租约行)");
+  const cl = await call("alice-tok", "POST", "/v1/exec/claim", { ticket_id: ext1.ticketId, caps: ["model.local"] });
   assert.equal(cl.status, 200);
   const lease = engine.db.$client.prepare("SELECT * FROM exec_leases WHERE ticket_id=?").get(ext1.ticketId);
-  assert.equal(lease.executor, "alice", "claim executor=票面 user(自报 fake-runner 作废)");
+  assert.equal(lease.executor, "alice", "claim executor=票面 user");
   assert.equal(typeof cl.data.token, "string", "claim 随租约发 worker 票面");
   assert.equal(cl.data.token.length, 64, "票面=32 字节 hex");
   const ev1 = engine.db.$client.prepare("SELECT data FROM domain_events WHERE type='exec.claimed' AND subject=?").get(`ticket:${ext1.ticketId}`);
@@ -184,13 +188,13 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
   assert.ok(existsSync(join(planDir, "skills", "a.md")), "grant 允许的技能注入");
   assert.equal(existsSync(join(planDir, "skills", "b.md")), false, "未放行技能不落(共享目录不全量可见)");
   assert.equal(existsSync(join(planDir, "skills", "sub")), false, "越界/缺失路径不落");
-  // 普通票:行为不变(无 defaultTools;全量软链)
+  // 普通票:行为不变(无 defaultTools;全量=逐文件物化视图,issue#19 不指全局目录)
   const normalDir = join(root, "agentdir-normal");
   writeAgentDir(normalDir, "127.0.0.1", 3470, ["worker"], "tok", { skillsDir: skillsSrc });
   const s2 = JSON.parse(readFileSync(join(normalDir, "settings.json"), "utf8"));
   assert.equal("defaultTools" in s2, false, "普通票工具面不变");
-  assert.deepEqual(s2.skills, [skillsSrc], "全量=软链整目录(settings.skills 指源目录)");
-  assert.ok(readFileSync(join(normalDir, "skills", "b.md"), "utf8").includes("beta"), "全量软链行为不变");
+  assert.deepEqual(s2.skills, [join(normalDir, "skills")], "全量=逐文件物化视图(settings.skills 指每票视图)");
+  assert.ok(readFileSync(join(normalDir, "skills", "b.md"), "utf8").includes("beta"), "全量视图含全部技能(行为不变)");
 }
 
 // P0-5 ⑨:engine 兜底——计划段票的写/执行类工具拒记成功 + 留痕;只读工具与普通票不受限

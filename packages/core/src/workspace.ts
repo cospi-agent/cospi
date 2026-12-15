@@ -5,12 +5,12 @@
 // 写入:直接写(个人空间)+ cospi curate → pending → review 批准 → 落地;拒绝不落地;_shared/ 写入必须走 curate 审批。
 // 检索:vfs_node FTS5 + wiki FTS5 两源并查、标 source;可见范围(自己的 workspace + _shared + 共享条目 + 自己的 memory 树)在仓储层收口。
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "./db.ts";
 import { vfsNode, workspacePending } from "./schema.ts";
-import { assertLogicalPath, writeAtomic, type PathGuard } from "./paths.ts";
+import { assertLogicalPath, writeCas, type PathGuard } from "./paths.ts";
 import type { WikiIndex } from "./wiki.ts";
 
 export type VfsKind = "memory" | "preference" | "note";
@@ -52,7 +52,7 @@ export interface PendingRow {
 
 const SHARED = "_shared";
 const now = (): string => new Date().toISOString();
-const hashOf = (s: string): string => createHash("sha256").update(s).digest("hex");
+const hashOf = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
 
 /** person_id fail-closed:空/未映射一律拒写(归属先于一切写入)。 */
 function assertPerson(person: string | undefined | null): string {
@@ -69,9 +69,9 @@ export class WorkspaceStore {
   private readonly db: Db;
   private readonly wiki: WikiIndex | undefined;
   private readonly guard: PathGuard;
-  private readonly commitAssets: ((msg: string) => void) | undefined;
+  private readonly commitAssets: ((msg: string, paths: string[]) => void) | undefined;
 
-  constructor(db: Db, opts: { wiki?: WikiIndex; guard: PathGuard; commitAssets?: (msg: string) => void }) {
+  constructor(db: Db, opts: { wiki?: WikiIndex; guard: PathGuard; commitAssets?: (msg: string, paths: string[]) => void }) {
     this.db = db;
     this.wiki = opts.wiki;
     this.guard = opts.guard;
@@ -137,8 +137,11 @@ export class WorkspaceStore {
     const shared = relPath.split("/")[0] === SHARED;
     const targetRel = shared ? relPath : `${person}/${relPath}`;
     const abs = this.guard.assetPath(`workspaces/${targetRel}`);
-    writeAtomic(abs, content);
-    this.commitAssets?.(`workspace(${shared ? SHARED : person}): ${relPath}`);
+    mkdirSync(dirname(abs), { recursive: true }); // writeCas 的锁目录需要父目录在场
+    // issue#26(c):CAS 写(落地窗口防并发改)+ 只提交本次批准的精确路径(绝不 git add -A;HEAD 移动由提交侧拒绝)。
+    const expected = existsSync(abs) ? hashOf(readFileSync(abs)) : null;
+    writeCas(abs, content, expected);
+    this.commitAssets?.(`workspace(${shared ? SHARED : person}): ${relPath}`, [`workspaces/${targetRel}`]);
     this.wiki?.upsertPage({
       repo: "workspaces",
       path: targetRel,
@@ -170,23 +173,47 @@ export class WorkspaceStore {
     return id;
   }
 
-  /** 审批:approve=落地(memory 入库 / knowledge 落文件+commit);reject=只记状态,不落地。 */
+  /**
+   * 审批落地状态机(issue#26):pending → approved → applying → applied|failed。approve=落地
+   * (memory 入库 / knowledge 落文件+commit);reject=只记状态,不落地、不可复审。
+   * 落地失败可重试(applying/failed 再 approve 即续跑),绝不出现「approved 但没落地」。
+   */
   review(pendingId: string, decision: "approve" | "reject", by: string): boolean {
     const row = this.db.select().from(workspacePending).where(eq(workspacePending.id, pendingId)).get();
-    if (!row || row.status !== "pending") return false;
-    this.db.update(workspacePending).set({ status: decision === "approve" ? "approved" : "rejected", decided_ts: now(), decided_by: by }).where(eq(workspacePending.id, pendingId)).run();
-    if (decision !== "approve") return true;
-    if (row.kind === "memory") {
-      this.writeMemoryRow(row.person_id, row.path, row.content, { summary: row.summary ?? undefined, tags: row.tags ?? undefined });
-    } else {
-      // 批准即授权:_shared 目标由此落地(acl=public),个人空间按本人 acl。
-      this.writeKnowledgeFile(row.person_id, row.path, row.content, { acl: row.path.split("/")[0] === SHARED ? "public" : [row.person_id] });
+    if (!row) return false;
+    if (row.status === "rejected") return false; // 已拒不可复审
+    if (row.status === "applied") return true; // 幂等:落地过=成功(重放安全)
+    if (row.status === "pending") {
+      this.db.update(workspacePending).set({ status: decision === "approve" ? "approved" : "rejected", decided_ts: now(), decided_by: by }).where(eq(workspacePending.id, pendingId)).run();
+      if (decision !== "approve") return true;
+    } else if (decision !== "approve") {
+      return false; // 已批待落地:不许改判 reject(决定已留痕)
     }
+    // approved / applying / failed → 落地(可重试)
+    this.db.update(workspacePending).set({ status: "applying", apply_error: null }).where(eq(workspacePending.id, pendingId)).run();
+    try {
+      if (row.kind === "memory") {
+        this.writeMemoryRow(row.person_id, row.path, row.content, { summary: row.summary ?? undefined, tags: row.tags ?? undefined });
+      } else {
+        // 批准即授权:_shared 目标由此落地(acl=public),个人空间按本人 acl。
+        this.writeKnowledgeFile(row.person_id, row.path, row.content, { acl: row.path.split("/")[0] === SHARED ? "public" : [row.person_id] });
+      }
+    } catch (e) {
+      this.db.update(workspacePending).set({ status: "failed", apply_error: String((e as Error)?.message ?? e).slice(0, 400) }).where(eq(workspacePending.id, pendingId)).run();
+      return false;
+    }
+    this.db.update(workspacePending).set({ status: "applied", apply_error: null }).where(eq(workspacePending.id, pendingId)).run();
     return true;
   }
 
   pending(): PendingRow[] {
     return this.db.select().from(workspacePending).where(eq(workspacePending.status, "pending")).orderBy(asc(workspacePending.created_ts)).all();
+  }
+
+  /** issue#26 落地卡壳面:approved/applying/failed(待续跑/待重试)——「approved 但没落地」在此可见、可重试。 */
+  stuck(): PendingRow[] {
+    return this.db.select().from(workspacePending).orderBy(asc(workspacePending.created_ts)).all()
+      .filter((r) => r.status !== "pending" && r.status !== "rejected");
   }
 
   // ---------- 检索:vfs_node FTS + wiki FTS 两源并查,标 source;可见范围仓储层收口 ----------
