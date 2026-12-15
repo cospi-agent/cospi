@@ -2,16 +2,46 @@
 // P0-3 归因出身铁律:identity/user 只来自 ①已验证票面(principalOf)或 ②受信渠道面(legacy 共享票上的
 // resolveSender / 门面 person 声明)——自报字段仅 legacy 共享票照旧(存量零变化),其余一概不采信。
 // 查看视角 ?person=(MCP 门面 COSPI_MCP_PERSON 每请求带):即使 admin/legacy 也照此收窄(读泄漏收口)。
-import { closeSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
-import { basename } from "node:path";
+import { closeSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync } from "node:fs";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, resolveIgnoredPath, resolveRuntime, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard } from "@cospi/core";
+import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard } from "@cospi/core";
 import type { Router } from "@cospi/router";
 import {
   DEFAULT_MARKETPLACE_URL, installPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl,
+  addSource, removeSource, setDefaultSource,
 } from "@cospi/plugin";
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8MiB(issue#9 P3):与 modelgw 同限
+
+/**
+ * issue#36 读口路径校验:逻辑路径先过形状闸(绝对路径与 ".." 段一律拒),再过落点闸——
+ * 逐段解析符号链接后必须仍落在 home 或 runtime 根内。清单命中 + 本校验双闸:
+ * 绕过清单(伪造 path)与 symlink 逃逸(清单里的链接指向根外)都在此拒,读口不再只信清单。
+ * @returns 可安全打开的绝对路径;null=拒绝(调用方按 403/404 处理)
+ */
+function guardedReadPath(rt: { home: string; runtime: string }, key: string): string | null {
+  if (!key || isAbsolute(key) || /^[a-zA-Z]:[\\/]/.test(key)) return null;
+  const segs = key.split(/[\\/]+/).filter((s) => s !== "" && s !== ".");
+  if (segs.length === 0 || segs.includes("..")) return null;
+  const candidate = resolveIgnoredPath(rt, key);
+  let real: string;
+  try {
+    real = realpathSync(candidate);
+  } catch {
+    return null; // 不存在/悬空链接:没有可读内容
+  }
+  for (const root of [resolve(rt.home), resolve(rt.runtime)]) {
+    let rootReal = root;
+    try {
+      rootReal = realpathSync(root);
+    } catch {
+      /* 根不存在:按字面根比较 */
+    }
+    if (real === rootReal || real.startsWith(rootReal.endsWith(sep) ? rootReal : rootReal + sep)) return candidate;
+  }
+  return null;
+}
 
 function readReqBody(req: IncomingMessage): Promise<Buffer> {
   const { promise, resolve: done, reject } = Promise.withResolvers<Buffer>();
@@ -120,6 +150,7 @@ const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource
   "/v1/admin/drift/scan": { scope: "admin", resource: "工程目录漂移处置(保底/清理/转 MR)" },
   "/v1/admin/drift/patch": { scope: "admin", resource: "漂移补丁导出(入档保底)" },
   "/v1/admin/drift/propose": { scope: "admin", resource: "漂移转 MR(调 onPropose)" },
+  "/v1/trigger": { scope: "admin", resource: "全局触发队列(具名票仅允许 manual)" },
 };
 
 /** admin/legacy(受信内部面)判定;具名票一律不算。 */
@@ -279,6 +310,10 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
     const source = str(raw.source) ?? "manual";
+    if (source !== "manual" && !isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: `trigger source denied: ${SENSITIVE_WRITE_PORTS["/v1/trigger"]?.resource}` });
+      return true;
+    }
     if (!isEventSource(source)) {
       sendJson(res, 400, { error: `unknown source "${source}"(事件源:manual|webhook|cron|domain|watchdog|channel)` });
       return true;
@@ -512,7 +547,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
             sendJson(res, 400, { error: "name required" });
             return true;
           }
-          const rs = await installPlugin({ stateDir: sd, spec: name });
+          const from = typeof raw.from === "string" && raw.from ? raw.from : undefined; // CLI --from 透传:不传=默认源
+          const rs = await installPlugin({ stateDir: sd, spec: name, from });
           sendJson(res, 200, { ok: true, installed: rs.map((r) => r.entry), warnings: rs.flatMap((r) => r.warnings) });
           return true;
         }
@@ -537,6 +573,30 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
           // url=null 或 "default" → 回到内置官方市场
           const u = raw.url === null || raw.url === "default" ? null : String(raw.url ?? "");
           sendJson(res, 200, { ok: true, market_url: setMarketUrl(sd, u) });
+          return true;
+        }
+        // 市场源登记(CLI `cospi plugin source …` 走这条,与离线直写同一实现):源名/URL 都在 daemon 侧校验。
+        if (op === "source-add") {
+          const url = String(raw.url ?? "");
+          if (!name || !url) {
+            sendJson(res, 400, { error: "name and url required" });
+            return true;
+          }
+          sendJson(res, 200, { ok: true, source: addSource(sd, name, url).url });
+          return true;
+        }
+        if (op === "source-remove") {
+          sendJson(res, 200, { ok: true, removed: removeSource(sd, name) });
+          return true;
+        }
+        if (op === "source-use") {
+          try {
+            setDefaultSource(sd, name);
+          } catch (e) {
+            sendJson(res, 404, { error: String(e instanceof Error ? e.message : e) });
+            return true;
+          }
+          sendJson(res, 200, { ok: true, default: name });
           return true;
         }
         sendJson(res, 400, { error: `unknown op: ${op}` });
@@ -699,10 +759,18 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       sendJson(res, 405, { error: "method not allowed" });
       return true;
     }
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "ignored-files denied: admin/legacy required" });
+      return true;
+    }
     sendJson(res, 200, enumerateIgnored(resolveRuntime(engine.stateDir), { ticketStage: (id) => engine.getTicket(id)?.stage }));
     return true;
   }
   if (req.method === "GET" && (url.pathname === "/v1/admin/ignored-files/tail" || url.pathname === "/v1/admin/ignored-files/download")) {
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "ignored-files denied: admin/legacy required" });
+      return true;
+    }
     const key = url.searchParams.get("path") ?? "";
     // 敏感红线:daemon.secret/*.secret/principals.json/oauth.json/私钥/库原始文件——预览/下载一律拒,先于清单校验(探测也拒)。
     if (isSensitivePath(key)) {
@@ -715,7 +783,26 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       sendJson(res, 404, { error: "不在被忽略文件清单内" });
       return true;
     }
-    const abs = resolveIgnoredPath(ctx, key);
+    const abs = guardedReadPath(ctx, key);
+    if (abs === null) {
+      // 清单里有这个名字但落点不可读:要么形状不合法(绝对路径/.. 段),要么经符号链接出根。零副作用拒绝。
+      sendJson(res, 403, { error: "路径不可读(形状不合法或经符号链接出根)" });
+      return true;
+    }
+    // 模板类(.env.example 等)按文件名放行,但误填真凭据时同样拒预览/下载(issue#42:文件名豁免≠内容豁免)。
+    // 读不动=不知道内容安不安全,同样 fail-closed 拒绝,不拿「读到了 403 之外的结果」当放行。
+    let templateRisky = false;
+    if (isTemplateConfigPath(key)) {
+      try {
+        templateRisky = findSecretText(readFileSync(abs, "utf8")).length > 0;
+      } catch {
+        templateRisky = true;
+      }
+    }
+    if (templateRisky) {
+      sendJson(res, 403, { error: "模板类文件含明文凭据特征,预览/下载拒绝(改走 env: 引用)" });
+      return true;
+    }
     if (url.pathname === "/v1/admin/ignored-files/tail") {
       if (!isTextFile(abs)) {
         sendJson(res, 400, { error: "非文本文件,尾行查看拒绝" });

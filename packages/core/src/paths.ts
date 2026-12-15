@@ -6,6 +6,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { execFileSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
+import { findSecretText, isSensitivePath } from "./secrets.ts"; // issue#42:密钥面判定不在这里另立清单
 
 export class PathEscapeError extends Error {
   readonly rel: string;
@@ -512,6 +513,16 @@ export function finalizeTicket(guard: PathGuard, ticketId: string, opts: Finaliz
   }
   if (capture.diff.trim() || capture.files.length > 0) {
     if (!opts.exportPatch) return keep("有改动但无 exportPatch 回调,无法归档,目录保留");
+    // 密钥面硬闸(issue#42):敏感文件与明文凭据都不许进归档文本——归档会被整体导出甚至推远端,
+    // 明文一旦入档等于二次扩散。命中=fail-closed 保留原目录(既不归档也不回收),宁可占位不泄密。
+    const secretFaces = [
+      ...new Set([
+        ...capture.files.filter((f) => isSensitivePath(f.path)).map((f) => f.path),
+        ...findSecretText(capture.diff),
+        ...capture.files.filter((f) => findSecretText(f.data.toString("utf8")).length > 0).map((f) => f.path),
+      ]),
+    ];
+    if (secretFaces.length) return keep(`归档含密钥面,目录保留(不导出、不回收):${secretFaces.slice(0, 3).join(", ")}${secretFaces.length > 3 ? ` 等 ${secretFaces.length} 项` : ""}`);
     try {
       readArchive(capture.text); // 归档自校验:可读且各段 sha256/size 对得上才许删
     } catch (e) {

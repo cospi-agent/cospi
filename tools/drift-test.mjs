@@ -6,13 +6,18 @@
 //   ⑤ 敏感文件预览/下载负向被拒(daemon.secret/*.secret/principals.json/oauth.json/私钥/cospi.db);
 //   ⑥ 清理只删安全类(cache/、已终态 tmp/、过期日志、孤立无主),业务文件不动。
 //   ⑦(附加)drift 端点 scan/patch 导出/propose 转 MR 调 onPropose 六字段票面。全程临时仓,CI 常跑。
+//   ⑧(issue#38 缺省 prompt 不动工作树;auto 才还原)+ ⑨(issue#36 读口鉴权:chat 票面 403 / .. 与 symlink 逃逸拒)
+//   + ⑩(issue#38 漂移转 MR 闭环:真 Engine + 真托管仓副本 → 进化票 + create_mr 效果入队)。
 import assert from "node:assert";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, createDriftGuard, resolveRuntime, setPrincipal } from "../packages/core/src/index.ts";
+import { PathGuard } from "../packages/core/src/paths.ts";
+import { RepoFs } from "../packages/repofs/src/index.ts";
+import { createDriftPropose } from "../packages/cli/src/drift-mr.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 
 let failures = 0;
@@ -378,6 +383,107 @@ const ADMIN = { user: "root", scope: "admin" };
   ok(r2.ok === false && String(r2.reason).includes("无漂移"), "⑦clean 时 patch 导出明确 no-drift");
   engine.db.$client.close();
   console.log("⑦ drift 端点(scan/patch/propose) ✓");
+}
+
+rmSync(sandbox, { recursive: true, force: true });
+// ---- ⑧ issue#38:缺省 prompt 模式绝不动工作树(只有 auto 才还原) ----
+{
+  const dir = join(sandbox, "p8");
+  makeRepo(dir);
+  const engine = stubEngine(dir);
+  writeFileSync(join(dir, "config", "app.json"), "HALF-WRITTEN\n"); // 开发者写到一半的改动
+  writeFileSync(join(dir, "draft.ts"), "export const wip = 1;\n");
+  const guard = createDriftGuard(engine, {
+    onPropose: () => ({ ok: true, branch: "cospi/drift/x" }),
+    mode: "prompt", // 缺省模式
+    intervalMs: 0,
+    archiveDir: join(dir, "runtime", "archive"),
+  });
+  const r = guard.scan();
+  const st = git(dir, ["status", "--porcelain"]);
+  ok(r.drift === true && r.action === "prompted", "⑧prompt 模式出提案(prompted)");
+  ok(r.restored === false, "⑧prompt 模式 restored=false(未还原工作树)");
+  ok(st.includes("config/app.json") && st.includes("draft.ts"), "⑧扫描后 git status 仍有未提交改动(未被 reset)");
+  ok(existsSync(join(dir, "draft.ts")) && readFileSync(join(dir, "config", "app.json"), "utf8").includes("HALF-WRITTEN"), "⑧写到一半的文件原样在场(修改+新增都没被删)");
+  ok(guard.archiveList().length === 1, "⑧补丁仍入档(保底可用)");
+
+  // 对照:auto 模式(显式无人值守)才允许还原 clean——归档校验成功后才动手
+  const dir2 = join(sandbox, "p8b");
+  makeRepo(dir2);
+  const engine2 = stubEngine(dir2);
+  writeFileSync(join(dir2, "config", "app.json"), "AUTO-MODE\n");
+  const g2 = createDriftGuard(engine2, { onPropose: () => ({ ok: true, branch: "b" }), mode: "auto", intervalMs: 0, archiveDir: join(dir2, "runtime", "archive") });
+  const r2 = g2.scan();
+  ok(r2.restored === true && git(dir2, ["status", "--porcelain"]).trim() === "", "⑧对照:auto 模式归档校验后才还原 clean");
+  console.log("⑧ 缺省 prompt 不动工作树;auto 才还原 ✓");
+}
+
+// ---- ⑨ issue#36:读口鉴权(chat scope 403)+ 路径校验(.. / symlink 逃逸)----
+{
+  const home = join(sandbox, "p9");
+  makeRepo(home);
+  mkdirSync(join(home, "runtime", "logs"), { recursive: true });
+  writeFileSync(join(home, "runtime", "logs", "daemon.log"), "secret-ish line\n");
+  const engine = new Engine(home);
+  const guard = createDriftGuard({ stateDir: home, emit: () => {} }, { onPropose: () => ({ ok: false, reason: "x" }), mode: "local", intervalMs: 0 });
+  const CHAT = { user: "mallory", scope: "chat" }; // 普通具名票面(非 admin/legacy)
+  for (const p of ["/v1/admin/ignored-files", "/v1/admin/ignored-files/tail?path=runtime%2Flogs%2Fdaemon.log", "/v1/admin/ignored-files/download?path=runtime%2Flogs%2Fdaemon.log"]) {
+    const r = await call(engine, guard, "GET", p, undefined, CHAT);
+    ok(r.status === 403, `⑨chat 票面被拒(零内容泄漏):${p.split("?")[0]}`);
+    ok(!r.raw.toString().includes("secret-ish"), `⑨${p.split("?")[0]} 响应不含文件内容`);
+  }
+  // 形状不合法(.. 段)与清单外路径:连 admin 也不给读
+  const escape = await call(engine, guard, "GET", "/v1/admin/ignored-files/tail?path=runtime%2F..%2F..%2Fetc%2Fpasswd", undefined, ADMIN);
+  ok(escape.status === 403 || escape.status === 404, `⑨".." 逃逸被拒:${escape.status}`);
+  ok(!escape.raw.toString().includes("root:"), "⑨逃逸响应不回显文件内容");
+  // symlink 逃逸:清单里那条链接指向工程根之外 → 即使 admin 也拒
+  const outside = join(sandbox, "outside-secret.txt");
+  writeFileSync(outside, "OUTSIDE-SECRET\n");
+  const linkRel = join(home, "runtime", "logs", "link.log");
+  symlinkSync(outside, linkRel);
+  const via = await call(engine, guard, "GET", "/v1/admin/ignored-files/tail?path=runtime%2Flogs%2Flink.log", undefined, ADMIN);
+  ok(via.status === 403 || via.status === 404, `⑨symlink 出根被拒(admin):${via.status}`);
+  ok(!via.raw.toString().includes("OUTSIDE-SECRET"), "⑨symlink 逃逸不回显目标内容");
+  engine.db.$client.close();
+  console.log("⑨ 读口鉴权 + 路径校验(chat 403 / .. 与 symlink 拒)✓");
+}
+
+// ---- ⑩ issue#38:漂移转 MR 闭环(真 Engine + 真托管仓副本 → 进化票 + create_mr 入队)----
+{
+  const home = join(sandbox, "p10");
+  makeRepo(home);
+  // 真 origin + 真托管仓副本:proposeEvolution 只认 runtime/repos/<name> 下注册过的仓
+  git(sandbox, ["init", "-q", "--bare", "-b", "main", join(sandbox, "o10.git")]);
+  git(sandbox, ["clone", "-q", join(sandbox, "o10.git"), join(sandbox, "seed10")]);
+  git(join(sandbox, "seed10"), ["checkout", "-q", "-b", "main"]);
+  writeFileSync(join(sandbox, "seed10", "app.txt"), "line-a\n");
+  git(join(sandbox, "seed10"), ["add", "-A"]);
+  git(join(sandbox, "seed10"), ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-qm", "seed"]);
+  git(join(sandbox, "seed10"), ["push", "-q", "origin", "main"]);
+
+  const engine = new Engine(home);
+  const rt = resolveRuntime(home);
+  new RepoFs(new PathGuard({ home: rt.home, runtime: rt.runtime })).add("demo", join(sandbox, "o10.git"));
+  const clone = join(rt.runtime, "repos", "demo");
+
+  // 缺省接线 = 装配线上的 createDriftPropose(与 daemon 启动时同一实现);dir 指托管仓副本=托管态漂移
+  writeFileSync(join(clone, "drift-edit.txt"), "DRIFT-EDIT\n");
+  const guard = createDriftGuard(engine, { onPropose: createDriftPropose(engine, rt), mode: "prompt", intervalMs: 0, dir: clone, archiveDir: join(rt.runtime, "archive") });
+  const r = guard.scan();
+  ok(r.drift === true && r.proposal?.ok === true, `⑩托管仓副本的漂移能转 MR:${JSON.stringify(r.proposal)}`);
+  const t = engine.listTickets().find((x) => x.repo === "demo");
+  ok(!!t, "⑩自动为该漂移建了进化票(绑定托管仓)");
+  ok(t?.exec_hint === "external", "⑩进化票 exec_hint=external(不给本地 worker 自派自审)");
+  const mr = engine.db.$client.prepare("SELECT kind, payload FROM effects WHERE kind='create_mr'").all();
+  ok(mr.length === 1 && String(mr[0].payload).includes("drift-edit.txt"), "⑩create_mr 效果入队(闭环不再空转)");
+
+  // 资产树(非托管仓副本)的漂移:诚实拒绝,不编一个 proposeEvolution 认不出的假票号
+  writeFileSync(join(home, "notes.md"), "ASSET-DRIFT\n");
+  const homeGuard = createDriftGuard(engine, { onPropose: createDriftPropose(engine, rt), mode: "prompt", intervalMs: 0, dir: home, archiveDir: join(rt.runtime, "archive") });
+  const rejected = homeGuard.propose();
+  ok(rejected.ok === false && rejected.reason.includes("不是托管仓副本"), `⑩资产树漂移诚实拒绝:${rejected.reason}`);
+  engine.db.$client.close();
+  console.log("⑩ 漂移转 MR 闭环(建票 + create_mr 入队)✓");
 }
 
 rmSync(sandbox, { recursive: true, force: true });

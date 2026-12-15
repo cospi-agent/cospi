@@ -1,13 +1,14 @@
 // issue#34 工程目录运行期零变更守卫 + 被忽略文件面板管理:
 // ① 运行期漂移巡检:周期检测工程目录(git 跟踪区变脏 + 未被忽略的新增文件),发域事件 asset.drift,
 //    携带变更文件清单 + diff 摘要(截断限长)。
-// ② 保底→清理→转 MR(三态):
-//    - prompt(默认):保底(漂移改动导出可恢复 patch 归档,archive 可取回;或切隔离分支 cospi/drift/<ts>)
-//      → 归档校验成功才还原 clean → 调 onPropose 提示转 MR;被拒则补丁/分支保留,待确认丢弃(discard)。
-//    - auto(配置显式开启,无人值守托管):归档校验成功后还原 clean 并通知「已清理,分支/补丁保留」;
-//      归档任一步失败一律 fail-closed 不清理。
-//    - local(本地开发态):只提示不还原(不归档、不还原、不提议)。
-// 装配点由调度者接线:本文件不 import evolve.ts;onPropose 回调由装配方注入(签名见 DriftPropose)。
+// ② 三态边界(issue#38 起,按「会不会动开发者正在写的代码」切分):
+//    - prompt(默认):只检测 + 发事件 + 导出可恢复 patch 归档,**绝不动工作树**(不 reset/不删未跟踪文件);
+//      归档成功后调 onPropose 出「转为 MR」提案,由人决定合入还是 `discard` 确认清理。
+//    - auto(显式 COSPI_DRIFT_MODE=auto,无人值守托管):归档校验成功后才还原 clean 并通知「已清理,分支/补丁保留」;
+//      归档/还原任一步失败一律 fail-closed 保持原状。
+//    - local(显式 COSPI_DRIFT_MODE=local):只发事件提示,不归档、不还原、不提议。
+// 装配点由调度者接线:本文件不 import evolve.ts;onPropose 回调由装配方注入(签名见 DriftPropose);
+// 转 MR 需要的进化票由装配方经 ticketOf 供给(proposeEvolution 只认已存在且绑了托管仓的票)。
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, type Stats } from "node:fs";
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ArchiveError, readArchive, writeAtomic } from "./paths.ts";
 import { resolveRuntime, type RuntimeContext } from "./runtime.ts";
+import { isSensitivePath } from "./secrets.ts"; // issue#42:敏感文件判定唯一真源,不在这里另立清单
 
 const MAX_GIT_OUTPUT = 256 * 1024 * 1024;
 
@@ -37,7 +39,13 @@ export interface DriftProposeInput {
 }
 
 export type DriftProposeResult = { ok: true; branch: string } | { ok: false; reason: string };
-export type DriftPropose = (o: DriftProposeInput) => DriftProposeResult;
+/**
+ * 转 MR 回调。**二阶段口径(issue#38)**:提案 = ① 归档保底 + ② 转 MR;prompt 只出提案不动工作树,
+ * auto 才校验后清理。装配方负责把提案变成真 MR(建进化票 + 调 evolve 流);本模块不认识 evolve.ts。
+ * @param o 提案六字段
+ * @param ctx.dir 漂移所在目录(guard.dir)——装配方据此判断漂移处是不是托管仓副本
+ */
+export type DriftPropose = (o: DriftProposeInput, ctx: { dir: string }) => DriftProposeResult;
 
 /** 巡检模式:prompt=保底→清理→提示转 MR(缺省);auto=自动清理(无人值守);local=只提示不还原。 */
 export type DriftMode = "prompt" | "auto" | "local";
@@ -376,8 +384,11 @@ export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): 
         return { drift: true, mode, snapshot, action: "kept", archived: false, restored: false, branch: null, proposal: null, notice };
       }
 
-      // ③ 清理:保底校验成功才还原 clean(隔离分支路线切分支即 clean)
-      if (preserve !== "branch") {
+      // ③ 清理:issue#38 起只有 auto(显式开启的无人值守托管)才动工作树。
+      //    prompt 是缺省模式,工作树里可能是开发者刚写到一半的插件/配置,硬 reset 等于删劳动成果——
+      //    因此 prompt 只归档保底,改动原样留着,由人决定「转 MR」还是「确认清理(discard)」。
+      const cleaned = mode === "auto" && preserve !== "branch";
+      if (cleaned) {
         try {
           restoreClean(dir, cap.changes);
         } catch (e) {
@@ -387,18 +398,19 @@ export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): 
         }
       }
 
-      // ④ 转 MR:默认模式提示 onPropose(被拒=待确认丢弃);auto 只通知,不打扰
-      const proposal: DriftProposeResult | null = mode === "prompt" ? opts.onPropose(buildProposal(ticket, cap, { branch, archived })) : null;
+      // ④ 转 MR:prompt 只出提案(不动工作树);auto 已清理,不再打扰人。onPropose 由装配方注入,
+      //    它才知道「漂移处到底是资产树还是某个托管仓」——所以第二参把 dir 交回去,由装配方裁决。
+      const proposal: DriftProposeResult | null = mode === "prompt" ? opts.onPropose(buildProposal(ticket, cap, { branch, archived }), { dir }) : null;
       const notice = proposal
         ? proposal.ok
           ? `已转 MR(分支 ${proposal.branch});补丁归档 ${ticket} 保留为回滚依据`
           : `转 MR 未通过:${proposal.reason};补丁/分支保留,待确认丢弃(discard ${ticket})`
         : "已清理,分支/补丁保留";
-      emit(proposal ? "prompted" : "cleaned", { ticket, notice, archived, restored: true, branch, proposal });
+      emit(proposal ? "prompted" : "cleaned", { ticket, notice, archived, restored: cleaned, branch, proposal });
       return {
         drift: true, mode, snapshot,
         action: proposal ? "prompted" : "cleaned",
-        archived, restored: true, branch, proposal, notice,
+        archived, restored: cleaned, branch, proposal, notice,
       };
     },
 
@@ -410,7 +422,7 @@ export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): 
     propose(): DriftProposeResult {
       const r = captureTicket();
       if (!r.ok) return { ok: false, reason: r.reason };
-      return opts.onPropose(buildProposal(r.ticket, r.cap, { branch: null, archived: r.archived }));
+      return opts.onPropose(buildProposal(r.ticket, r.cap, { branch: null, archived: r.archived }), { dir });
     },
 
     discard(ticket: string): boolean {
@@ -519,18 +531,7 @@ export function classifyIgnored(rel: string): IgnoredCategory {
   return "other";
 }
 
-/** 敏感红线:daemon.secret、*.secret、principals.json、oauth.json、私钥、cospi.db 原始库文件。 */
-export function isSensitivePath(rel: string): boolean {
-  const name = rel.replace(/\\/g, "/").split("/").pop() ?? rel;
-  if (name === "daemon.secret" || name === "principals.json" || name === "oauth.json") return true;
-  if (name.endsWith(".secret")) return true;
-  if (/^id_(rsa|dsa|ecdsa|ed25519)$/.test(name)) return true;
-  if (/\.(pem|key|p12|pfx|jks|keystore|kdbx)$/.test(name)) return true;
-  if (name === "cospi.db" || name.startsWith("cospi.db-")) return true;
-  return false;
-}
-
-/** 清理安全口径:仅 cache/、已终态 tmp/、过期日志、孤立无主可删;敏感红线恒拒。 */
+/** 清理安全口径:仅 cache/、已终态 tmp/、过期日志、孤立无主可删;敏感红线恒拒(判定=secrets.ts isSensitivePath)。 */
 function deletableOf(rel: string, mtimeMs: number, opts: IgnoredOptions): { deletable: boolean; reason?: string } {
   if (isSensitivePath(rel)) return { deletable: false, reason: "敏感红线文件,清理拒绝" };
   const cat = classifyIgnored(rel);

@@ -42,11 +42,24 @@ interface SrcConfig {
   timeout_ms?: number;
 }
 
+/**
+ * 子进程环境白名单(与 kernel 的 worker 环境白名单同口径):只放解释器跑起来需要的
+ * 路径/locale/代理设置,其余一概不继承——尤其不继承 daemon 注入进 process.env 的 env_kv 键值。
+ */
+const CHILD_ENV_ALLOW = new Set(["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "SHELL", "TERM", "USER", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"]);
+function childBaseEnv(src: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(src)) if (v !== undefined && CHILD_ENV_ALLOW.has(k)) out[k] = v;
+  return out;
+}
+
 /** 极简 MCP stdio client:initialize → initialized → tools/call;一行一条 JSON-RPC。 */
 function mcpCall(cfg: SrcConfig, cursor: string | null): Promise<SrcPayload> {
   return new Promise((resolve, reject) => {
+    // 子进程环境最小供给:整份继承 process.env 会把 daemon 侧凭据(env_kv 注入的键值、代理口令等)
+    // 原样交给外部 MCP server。只给运行必需白名单 + 本条源自己声明的 env(issue#41)。
     const proc = spawn(cfg.command, cfg.args ?? [], {
-      env: { ...process.env, ...(cfg.env ?? {}) },
+      env: { ...childBaseEnv(process.env), ...(cfg.env ?? {}) },
       stdio: ["pipe", "pipe", "ignore"],
     });
     const timeout = setTimeout(() => {

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, proposeEvolution, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
@@ -16,6 +16,7 @@ import { ExecRegistry, PluginHttpRegistry, PluginHost, installPlugin, inspectPlu
 import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, scaffoldRepo, SEED_GRANT } from "./scaffold.ts";
 import { adminRouter } from "./routes.ts";
+import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
 import { skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { WriteLock, withWriteLock } from "./lock.ts";
@@ -374,10 +375,25 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   }
 
   // issue#34 运行期零变更守卫:巡检/归档/清理/转 MR(#33 onPropose→proposeEvolution);COSPI_DRIFT_MODE=auto 为无人值守托管开自动清理(缺省 prompt 只提示)
+  // issue#38:缺省 prompt 不再自动还原工作树(会连开发者写到一半的改动一起 reset 掉),只归档 + 提示。
+  const rt = resolveRuntime(stateDir);
+  const driftDir = process.env.COSPI_DRIFT_DIR ? resolve(process.env.COSPI_DRIFT_DIR) : stateDir;
+  // 转 MR 必须落在「漂移处所属的那个仓」上:认不出仓就明说「只入档不建 MR」,
+  // 认得出也要先建合法进化票再走四道硬闸——装配线在 drift-mr.ts(可测,CI 断言直跑)。
   const driftGuard = createDriftGuard(engine, {
-    onPropose: (o) => proposeEvolution(engine, o),
     mode: process.env.COSPI_DRIFT_MODE === "auto" ? "auto" : "prompt",
+    dir: driftDir,
+    archiveDir: join(rt.runtime, "archive"),
+    onPropose: createDriftPropose(engine, rt),
   });
+  const drain = <T>(p: Promise<T> | undefined, ms: number): Promise<T | undefined> => {
+    const r = Promise.withResolvers<T | undefined>();
+    const timer = setTimeout(() => r.resolve(undefined), ms);
+    timer.unref();
+    if (!p) return Promise.resolve(undefined);
+    p.then((v) => r.resolve(v), () => r.resolve(undefined));
+    return r.promise;
+  };
   const server = createGwServer({
     config,
     reload: () => {
@@ -396,6 +412,14 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     },
     dayCost: (u) => engine.dayCost(u),
     ticketOverBudget: (t) => engine.ticketOverBudget(t),
+    // issue#35:worker 用任务票面调模型时,预算主体从 token 绑定的 assignment 反查(自报 header 一律作废),
+    // 并按「任务归属人的 hard_cny」执法——否则 worker 这条路的日预算硬顶与票级硬顶都空转。
+    accounteeOf: (assignmentId) => {
+      const a = engine.getAssignment(assignmentId);
+      const t = a ? engine.getTicket(a.ticket_id) : undefined;
+      return t ? { user: t.user, ticket: t.id } : undefined;
+    },
+    hardLimitOf: (user) => Object.values(principals()).find((d) => d.user === user)?.hard_cny,
     auth: makeAuthGate(process.env.COSPI_TOKEN, principals, {
       config: () => loadOauth(stateDir),
       identityOf: (sub, auto) => engine.oauthPerson(sub, auto),
@@ -413,6 +437,8 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   });
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));
+  // issue#36:周期巡检必须在监听就绪后真启动,否则运行期零变更守卫只是摆设(手动 scan 才生效)。
+  driftGuard.start();
   console.log(`cospi daemon on 127.0.0.1:${config.port} · root ${stateDir} · recovered ${recovered}`);
   console.log(`auth: 本地密钥 daemon.secret 生效(0600;CLI 自动携带,面板登录填该文件内容)${process.env.COSPI_TOKEN ? " · COSPI_TOKEN 共享票并行" : ""}`);
   {
@@ -450,15 +476,15 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     server.close();
     engine.stopLoop();
     triage.stop();
+    driftGuard.stop(); // issue#36:周期巡检随关停摘掉(与 start 成对)
     scheduler.stop(); // 共享 Scheduler 的唯一 interval(subs.stop 只摘自己的 schedule,不动 timer)
-    void hooks.dispatch({ type: "gateway", action: "shutdown", source: "domain", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
-    hooks.stop();
     void (async () => {
+      // issue#39:关停是一条 await 链——先等订阅面把 shutdown 事件跑完再摘订阅,
+      // 再等插件 onStop(异步收尾要写库),最后才 supervisor 收口;每段都有超时兜底,坏插件不得挂死关停。
+      await drain(hooks.dispatch({ type: "gateway", action: "shutdown", source: "domain", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] }), 3000);
+      hooks.stop();
       try {
-        const stopTimeout = Promise.withResolvers<void>();
-        const timer = setTimeout(() => stopTimeout.resolve(), 5000);
-        timer.unref();
-        await Promise.race([Promise.resolve(pluginHost?.stop()), stopTimeout.promise]);
+        await drain(pluginHost?.stop(), 5000);
       } catch (e) {
         console.error("plugin stop:", String((e as Error)?.message ?? e).slice(0, 120));
       }
@@ -702,7 +728,9 @@ function cmdIntegrate(args: string[], flags: Record<string, string>): void {
     process.exitCode = 1;
     return;
   }
-  const rfs = new RepoFs(new PathGuard({ home: stateDir, runtime: process.env.COSPI_RUNTIME ?? join(stateDir, "runtime") }));
+  // issue#40:统一走 resolveRuntime(唯一 RuntimeContext),不再手拼 stateDir/COSPI_RUNTIME——外置运行树时这里必须跟得上。
+  const rt = resolveRuntime(stateDir);
+  const rfs = new RepoFs(new PathGuard({ home: rt.home, runtime: rt.runtime }));
   const useBut = flags.but === "true";
   const r = useBut
     ? rfs.integrateBut(name, tickets)
@@ -1230,12 +1258,26 @@ function daemonAlive(): number | null {
   }
 }
 
+/**
+ * 离线直写的独占锁包装(issue#40,与 cmdEnv/cmdIdentity 同口径):取锁 → 写完 → 才放锁。
+ * 同步版 withWriteLock 不够用——插件装载面(插件文件 + plugins.json/sources.json)的写入是异步的,
+ * 同步包装会在写完成前归还锁,等于没有单写者。锁被活着的主人持有时 acquire 抛错=拒写(fail-closed)。
+ */
+async function offlineWrite<T>(fn: () => Promise<T> | T): Promise<T> {
+  const release = new WriteLock(join(stateDir, "write.lock")).acquire();
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 /** issue#12 工作区 CLI 面:curate 提审 → review 批准/拒绝;pending 列队。直连 state 库(WAL 多进程安全)。 */
 function workspaceStore(): { store: WorkspaceStore; close: () => void } {
   const engine = new Engine(stateDir);
   const store = new WorkspaceStore(engine.db, {
     wiki: engine.wiki,
-    guard: new PathGuard({ home: stateDir }),
+    guard: new PathGuard({ home: stateDir, runtime: resolveRuntime(stateDir).runtime }), // issue#40:外置 COSPI_RUNTIME 时写边界跟着 RuntimeContext 走
     commitAssets: (m, paths) => {
       // issue#26(c):只 stage 本次批准的精确路径(绝不 git add -A);记录 expected HEAD,HEAD 被移动=拒(可重试)。
       const headBefore = execFileSync("git", ["-C", stateDir, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -1447,6 +1489,35 @@ function cmdRestore(file: string, force: boolean): void {
   }
 }
 
+/**
+ * 插件/市场源写操作的统一出口(issue#40):daemon 在跑 → 写走 /v1/admin/plugin 命令面(daemon 侧单写者);
+ * 没有 daemon → 先取 write.lock 再离线直写,写完才归还(「网络失败」≠「没有其他写者」,锁拿不到就拒写)。
+ * plugins.json / sources.json / 插件文件同时被 daemon 装载面读取,所以运行期绝不许绕过命令面直改。
+ * @param op 给 daemon 命令面的 body(CLI 与 daemon 同一实现,只是执行位置不同)
+ * @param offline 离线分支:独占锁下直写并给出要打印的行
+ */
+async function pluginWrite(op: Record<string, unknown>, offline: () => Promise<{ lines: string[]; failed?: boolean }>): Promise<void> {
+  const alive = daemonAlive();
+  if (alive === null) {
+    const r = await offlineWrite(offline);
+    for (const l of r.lines) console.log(l);
+    if (r.failed) process.exitCode = 1;
+    return;
+  }
+  const via = await daemonWrite("/v1/admin/plugin", op);
+  if (via === undefined) {
+    console.error(`daemon 不可达(pid ${alive}):拒绝绕过命令面直改。先 \`cospi service restart\` 恢复,或 \`cospi stop\` 后再试`);
+    process.exitCode = 1;
+    return;
+  }
+  if (!via.ok) {
+    console.error(`daemon 拒绝: ${String(via.body.error ?? "未知拒绝")}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`via daemon: ${JSON.stringify(via.body)}`);
+  }
+}
+
 /** 插件管理:插件住 <stateDir>/plugins/ 随 state 迁移;安装源=本地文件/目录 或在册市场(多源并存:官方内置 + 自建,`cospi plugin source` 管理,--from 可给源名或 URL)。 */
 async function cmdPlugin(args: string[], flags: Record<string, string>): Promise<void> {
   const sub = args[0] ?? "";
@@ -1466,11 +1537,12 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
     }
     if (sub === "market") {
       if (flags.reset !== undefined || args[1] === "default") {
-        console.log(`market → ${setMarketUrl(stateDir, null)}(已回到内置官方市场)`);
+        await pluginWrite({ op: "market", url: null }, async () => ({ lines: [`market → ${setMarketUrl(stateDir, null)}(已回到内置官方市场)`] }));
         return;
       }
       if (args[1]) {
-        console.log(`market → ${setMarketUrl(stateDir, args[1])}(state/market.json)`);
+        const url = args[1];
+        await pluginWrite({ op: "market", url }, async () => ({ lines: [`market → ${setMarketUrl(stateDir, url)}(state/market.json)`] }));
         return;
       }
       if (flags.all !== undefined) {
@@ -1495,18 +1567,23 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
         const name = args[2];
         const url = args[3];
         if (!name || !url) throw new Error("用法: cospi plugin source add <名> <marketplace.json URL>");
-        console.log(`source + ${addSource(stateDir, name, url).name} → ${url}`);
+        await pluginWrite({ op: "source-add", name, url }, async () => ({ lines: [`source + ${addSource(stateDir, name, url).name} → ${url}`] }));
         return;
       }
       if (op === "remove") {
         const name = args[2] ?? "";
-        console.log(removeSource(stateDir, name) ? `source - ${name}` : `没有源: ${name}`);
+        await pluginWrite({ op: "source-remove", name }, async () => {
+          const gone = removeSource(stateDir, name);
+          return { lines: [gone ? `source - ${name}` : `没有源: ${name}`], failed: !gone };
+        });
         return;
       }
       if (op === "use") {
         const name = args[2] ?? "";
-        setDefaultSource(stateDir, name);
-        console.log(`默认源 → ${name}`);
+        await pluginWrite({ op: "source-use", name }, async () => {
+          setDefaultSource(stateDir, name);
+          return { lines: [`默认源 → ${name}`] };
+        });
         return;
       }
       const cfg = listSources(stateDir);
@@ -1518,31 +1595,31 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
     if (sub === "install") {
       const spec = args[1];
       if (!spec) throw new Error("用法: cospi plugin install <本地.ts|本地目录|市场插件名> [--from <marketplace.json URL>](市场名缺省走当前商店)");
-      for (const r of await installPlugin({ stateDir, spec, from })) {
-        for (const w of r.warnings) console.log(`  · ${w}`);
-        console.log(`installed ${r.entry.name} → ${r.path}`);
-        console.log(`  permissions: ${(r.entry.permissions ?? []).join(",") || "(无——按需在 plugins.json 补)"};重启 daemon 生效`);
-      }
+      await pluginWrite({ op: "install", name: spec, from }, async () => {
+        const lines: string[] = [];
+        for (const r of await installPlugin({ stateDir, spec, from })) {
+          for (const w of r.warnings) lines.push(`  · ${w}`);
+          lines.push(`installed ${r.entry.name} → ${r.path}`);
+          lines.push(`  permissions: ${(r.entry.permissions ?? []).join(",") || "(无——按需在 plugins.json 补)"};重启 daemon 生效`);
+        }
+        return { lines };
+      });
       return;
     }
     if (sub === "remove") {
-      const r = removePlugin(stateDir, args[1] ?? "");
-      if (!r.removed) {
-        console.error(`没有插件: ${args[1]}`);
-        process.exitCode = 1;
-        return;
-      }
-      console.log(`removed ${args[1]}${r.fileRemoved ? "(文件已删)" : ""};重启 daemon 生效`);
+      const name = args[1] ?? "";
+      await pluginWrite({ op: "remove", name }, async () => {
+        const r = removePlugin(stateDir, name);
+        return { lines: [r.removed ? `removed ${name}${r.fileRemoved ? "(文件已删)" : ""};重启 daemon 生效` : `没有插件: ${name}`], failed: !r.removed };
+      });
       return;
     }
     if (sub === "enable" || sub === "disable") {
-      const done = setEnabled(stateDir, args[1] ?? "", sub === "enable");
-      if (!done) {
-        console.error(`没有插件: ${args[1]}`);
-        process.exitCode = 1;
-        return;
-      }
-      console.log(`${sub}d ${args[1]};重启 daemon 生效`);
+      const name = args[1] ?? "";
+      await pluginWrite({ op: sub, name }, async () => {
+        const done = setEnabled(stateDir, name, sub === "enable");
+        return { lines: [done ? `${sub}d ${name};重启 daemon 生效` : `没有插件: ${name}`], failed: !done };
+      });
       return;
     }
     if (sub === "inspect") {

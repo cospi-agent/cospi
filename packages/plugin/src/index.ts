@@ -364,13 +364,17 @@ export class PluginHost {
     console.log(`ext ${name}: loaded`);
   }
 
-  stop(): void {
+  /**
+   * 关停收口(issue#39):逆序 await 每个 onStop,单个钩子抛错只记日志、不阻断其余。
+   * 同步放飞等于没等——插件的异步收尾(关连接/写库)会在库连接关完之后才落地,那时已无连接可写。
+   */
+  async stop(): Promise<void> {
     for (const n of this.cronNames) this.scheduler.remove(n); // 共享 Scheduler:只摘自己的 schedule,不动公共 timer
     this.cronNames.clear();
     // Reverse order: later plugins may depend on earlier ones (e.g. channel bus consumers).
     for (const fn of this.stopHooks.reverse()) {
       try {
-        void Promise.resolve(fn()).catch((e) => console.error("ext onStop hook failed:", e));
+        await fn();
       } catch (e) {
         console.error("ext onStop hook failed:", e);
       }

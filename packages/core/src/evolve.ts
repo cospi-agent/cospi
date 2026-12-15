@@ -18,6 +18,7 @@ import { eq } from "drizzle-orm";
 import type { Engine, TicketRow } from "./engine.ts";
 import * as schema from "./schema.ts";
 import { checkPatchPaths } from "./selfdev.ts";
+import { findSecretText, isSensitivePath } from "./secrets.ts";
 import { PathGuard, assetVersion, checkDirtyGate } from "./paths.ts";
 
 /** git 调用统一带固定身份(与 repofs 同口径,不依赖宿主 global config)。 */
@@ -235,6 +236,16 @@ export function proposeEvolution(engine: Engine, opts: { ticket: string; title: 
     if (changed.length === 0) return failAndClean("patch 无有效变更");
     const g1 = checkPatchPaths(changed);
     if (!g1.ok) return failAndClean(`硬闸①不可自改硬拦:命中受保护路径 ${g1.violations.join(", ")}(fail-closed)`);
+
+    // ①b 密钥硬拦(issue#42):补丁里不许带敏感文件(.env 系列/私钥/原始库…)或明文凭据特征。
+    //     只给规则名与文件路径,补丁原文与命中值一律不回显。
+    const secretFiles = changed.filter((p) => isSensitivePath(p));
+    const secretHits = findSecretText(opts.patch);
+    if (secretFiles.length || secretHits.length) {
+      return failAndClean(
+        `硬闸①b 密钥面 fail-closed:${secretFiles.length ? `敏感文件 ${secretFiles.slice(0, 3).join(", ")}` : ""}${secretFiles.length && secretHits.length ? " / " : ""}${secretHits.length ? `明文凭据特征 ${secretHits.join(", ")}` : ""}`,
+      );
+    }
 
     // ② 自动验收:默认审计套件 + 目标仓自定义命令;结果摘要进返回值(失败 reason)与 MR 描述。
     const results = runChecks(wt, [...DEFAULT_CHECKS, ...customChecks(engine.stateDir, repoName)]);

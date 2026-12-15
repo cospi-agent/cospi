@@ -243,7 +243,30 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
   push(".githooks/pre-commit");
   writeFileSync(
     join(home, ".gitignore"),
-    ["runtime/", "node_modules/", "workers/", "assets/", "*.secret", "daemon.pid", "daemon.secret", "cospi.db", "cospi.db-*", "sessions/", "logs/"].join("\n") + "\n",
+    // issue#42:密钥形态一律不进 git。.env 全家桶默认忽略,模板三件反向放行(文件名可入库,内容仍由 cospi audit 扫密钥特征)。
+    [
+      "runtime/",
+      "node_modules/",
+      "workers/",
+      "assets/",
+      "sessions/",
+      "logs/",
+      "cospi.db",
+      "cospi.db-*",
+      "daemon.secret",
+      "*.secret",
+      "daemon.pid",
+      ".env",
+      ".env.*",
+      "!.env.example",
+      "!.env.sample",
+      "!.env.template",
+      "*.pem",
+      "*.key",
+      ".npmrc",
+      ".netrc",
+      ".pypirc",
+    ].join("\n") + "\n",
   );
   push(".gitignore");
 

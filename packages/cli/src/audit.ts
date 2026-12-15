@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { findSecretText, isSensitivePath } from "@cospi/core"; // issue#42:敏感面判定与密钥特征扫描走 core 唯一真源
 
 export interface AuditResult {
   problems: string[];
@@ -26,6 +27,20 @@ function stagedPaths(home: string): string[] {
 
 function stagedContent(home: string, path: string): string {
   return execFileSync("git", ["show", `:${path}`], { cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+/** 本轮改动过的暂存路径(相对 HEAD 的新增/修改)。整棵 index 里有历史文件,不能当本轮改动扫。 */
+function changedPaths(home: string): string[] {
+  try {
+    const out = execFileSync("git", ["diff", "--cached", "--name-status", "--diff-filter=ACMRT", "--no-renames"], {
+      cwd: home,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return out.split("\n").filter(Boolean).map((line) => line.split("\t").pop() ?? "").filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 /** 暂存区资源清单(index 里的真源,不是工作树):skills/ 递归 md、workflows/ 各目录、config/mcp.json 的 server。 */
@@ -73,6 +88,8 @@ export function auditGrants(home: string): AuditResult {
   }
   const inv = stagedInventory(home, paths);
   problems.push(...inv.problems);
+  // ④(issue#42) 密钥面:只扫本轮改动过的暂存路径(敏感文件名 + 内容明文凭据特征)。
+  problems.push(...auditSecrets(home, changedPaths(home)));
 
   // ① 悬空授权:resource_id 不在暂存清单(含暂存删除的资源);`*` 通配恒不悬空。
   let grantsCount = 0;
@@ -138,4 +155,30 @@ export function auditGrants(home: string): AuditResult {
   }
 
   return { problems, resources: inv.ids.size, grants: grantsCount };
+}
+
+/**
+ * issue#42 ④:提交面密钥硬拦。只看 git 暂存区(index 里的真源),两条都要过:
+ * ① 文件名命中敏感清单(.env 全家桶 / .npmrc / 私钥 / 原始库文件…)——已被跟踪的敏感文件
+ *    不因 .gitignore 而豁免,进了暂存区就是要把明文带进历史;
+ * ② 内容含明文凭据特征(sk-/Bearer/PRIVATE KEY/…):.env.example 这类「名字放行」的模板同样要扫。
+ * 命中一律 fail-closed(由调用方决定 exit 1),不回显原值,只给规则名与路径。
+ */
+export function auditSecrets(home: string, paths: string[]): string[] {
+  const problems: string[] = [];
+  for (const path of paths) {
+    let content = "";
+    try {
+      content = stagedContent(home, path);
+    } catch {
+      continue; // 暂存区里读不到(目录/二进制删除等):不是本轮密钥面判定对象
+    }
+    if (isSensitivePath(path)) {
+      problems.push(`敏感文件进暂存区: ${path}(密钥/凭据文件不进 git,改走 env: 引用或面板授权面)`);
+      continue;
+    }
+    const hits = findSecretText(content);
+    if (hits.length) problems.push(`暂存内容含明文凭据特征: ${path}(${hits.join(", ")})`);
+  }
+  return problems;
 }

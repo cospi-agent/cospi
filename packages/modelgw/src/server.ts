@@ -15,6 +15,10 @@ export interface GwDeps {
   dayCost?: (user: string) => number;
   /** M12 票级硬顶 enforcement input (see ChatDeps). */
   ticketOverBudget?: (ticket: string) => string | null;
+  /** issue#35:worker 调用的预算主体从 token 绑定的 assignment 反查(缺省=无绑定不认自报)。 */
+  accounteeOf?: (assignmentId: string) => { user: string; ticket: string } | undefined;
+  /** issue#35:worker 路由以任务归属人的 hard_cny 执行日预算硬顶。 */
+  hardLimitOf?: (user: string) => number | undefined;
   /** Extra routes (daemon admin API). Return true when the request was handled. */
   admin?: (req: http.IncomingMessage, res: http.ServerResponse, url: URL) => boolean | Promise<boolean>;
   /** Optional static-Bearer gate covering every route except /admin/health (model endpoints included — an open gateway invites token burn). */
