@@ -84,10 +84,17 @@ export function createGwServer(deps: GwDeps): http.Server {
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/models") {
+      // issue#45:只投影非敏感元信息。整份 AliasConfig 里 key 是**已解析**的上游密钥
+      // (config.ts 的 resolveSecrets 把 "env:VAR" 就地解开),原样回显等于把全部上游凭据
+      // 交给任何持票面的人——chat/worker 级票面都读得到这个口。base 一并去掉:
+      // 内网端点+模型名足够拼出直连目标,列表形状(object/data[].id)不变。
       json(res, 200, {
         object: "list",
         data: Object.entries(deps.config.aliases).map(([id, a]) => ({
-          id, object: "model", owned_by: `cospi-${a.provider ?? "openai-compatible"}`, cospi: a,
+          id,
+          object: "model",
+          owned_by: `cospi-${a.provider ?? "openai-compatible"}`,
+          cospi: { provider: a.provider ?? "openai-compatible", model: a.model, class: a.class, transport: a.transport },
         })),
       });
       return;

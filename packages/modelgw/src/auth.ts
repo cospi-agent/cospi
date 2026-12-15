@@ -30,9 +30,14 @@ function workerAllowed(path: string): boolean {
   return path === "/v1/chat/completions" || path === "/v1/models" || path.startsWith("/v1/exec/");
 }
 
+/** 配置重载口:改的是**运行中**的网关配置(别名/上游/密钥),改坏一次全体 worker 立刻断线。
+ *  与 /admin/health 不同——health 只读且零数据,重载是写口,不给 chat/worker 级票面。 */
+const ADMIN_ONLY = ["/admin/reload"];
+
 /** health/auth/面板 HTML 已在 server 层豁免到这里;其余按 scope 等级卡(worker 走白名单)。 */
 function rankOfPath(path: string): number {
   if (path === "/panel" || path.startsWith("/panel/")) return 1;
+  if (ADMIN_ONLY.some((p) => path === p || path.startsWith(p + "/"))) return 3; // 只有 admin 级票面够得着
   return 2; // 其余(模型端点/submit/chat/wiki/插件路由)至少 chat 级
 }
 

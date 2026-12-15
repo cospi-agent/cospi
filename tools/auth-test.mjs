@@ -82,4 +82,43 @@ const serve = async (token) => {
   ok(chk.required === true && chk.ok === false, "check 报告 required/未登录");
   s.close();
 }
+
+// —— issue#45:模型目录不回显上游凭据 + 配置重载口收 admin 级
+{
+  const KEY = "sk-upstream-1f4a9c7e2b6d8035aabbcc";
+  const base = { base: "http://127.0.0.1:3425/v1", key: KEY, model: "auto/deepseek-flash", class: "s", transport: "gateway" };
+  const cfg = { port: 3470, default_alias: "worker", aliases: { worker: { ...base }, direct: { ...base, transport: "direct", class: "l" } } };
+  const gate = (principals) =>
+    createGwServer({
+      config: structuredClone(cfg),
+      reload: () => structuredClone(cfg),
+      recordLedger: () => {},
+      auth: makeAuthGate(undefined, () => principals, undefined, "localsecret-xyz"),
+      admin: (_req, res) => (res.writeHead(200, { "content-type": "text/plain" }), res.end(ADMIN_MARKER), true),
+    });
+  const serve = async (principals) => {
+    const s = gate(principals);
+    await new Promise((r) => s.listen(0, "127.0.0.1", r));
+    return { s, base: `http://127.0.0.1:${s.address().port}` };
+  };
+
+  // ① 任何票面读到的模型目录都不许带出上游密钥(含派生形式)
+  {
+    const { s, base } = await serve({});
+    const text = await (await fetch(base + "/v1/models", { headers: { authorization: "Bearer localsecret-xyz" } })).text();
+    ok(!text.includes(KEY) && !text.includes(Buffer.from(KEY).toString("base64")), "models 响应不含 alias.key 原文/派生形式");
+    ok(JSON.parse(text).data.every((d) => d.cospi && d.cospi.key === undefined && d.cospi.base === undefined), "投影面只剩非敏感元信息");
+    s.close();
+  }
+
+  // ② 配置重载口要 admin 级:chat 与 worker 票面一律 403(改坏运行中的网关配置=全体 worker 断线)
+  {
+    const { s, base } = await serve({ "chat-tok": { user: "guest", scope: "chat" }, "wk-tok": { user: "runner", scope: "worker" }, "ad-tok": { user: "ops", scope: "admin" } });
+    ok((await (await fetch(base + "/admin/reload", { method: "POST", headers: { authorization: "Bearer chat-tok" } })).status) === 403, "chat 票面打 /admin/reload = 403");
+    ok((await (await fetch(base + "/admin/reload", { method: "POST", headers: { authorization: "Bearer wk-tok" } })).status) === 403, "worker 票面打 /admin/reload = 403");
+    ok((await (await fetch(base + "/admin/reload", { method: "POST", headers: { authorization: "Bearer ad-tok" } })).status) === 200, "admin 票面仍可重载(能力没被削掉)");
+    s.close();
+  }
+}
+
 console.log("auth-test: 全部通过");
