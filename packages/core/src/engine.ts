@@ -9,6 +9,7 @@ import { EventBus, isEventSource, type EventSource, type SysEvent } from "./even
 import { WikiIndex } from "./wiki.ts";
 import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
+import { SecretVault } from "./secrets.ts";
 
 export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended";
 
@@ -178,6 +179,11 @@ export class Engine {
   private handlers = new Map<string, Handler>();
   /** 事件总线:emit 上总线,onEvent 从总线订阅(issue#14:全系统一条总线)。 */
   readonly bus: EventBus;
+  /**
+   * 已知凭据名单(issue#41):驻留内存,只用于把明文从「要离开可信内存的文本」里拔掉。
+   * 任何出口都不得从这里读回原值,审计也只记规则名与次数。
+   */
+  readonly vault = new SecretVault();
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(stateDir: string, opts: { readOnly?: boolean; bus?: EventBus } = {}) {
@@ -188,6 +194,7 @@ export class Engine {
     mkdirSync(this.workersDir, { recursive: true });
     this.db = openDb(join(stateDir, "cospi.db"), opts);
     this.wiki = new WikiIndex(this.db, join(stateDir, "wiki"), opts);
+    this.refreshVault(); // 库里已有的键值先入名单(含轮换前的旧值:活跃会话窗口里它们仍解得开)
     this.on("deliver_report", async (p) => {
       const ticketId = String(p.ticketId);
       this.db.update(schema.ticket).set({ report_ts: now(), updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
@@ -323,6 +330,32 @@ export class Engine {
 
   /** 逐工具轨迹(issue#9 P2):卡片 toolTrace 与复盘共用;seq=作业内工具序号(从 1 起)。 */
   private toolHistoryReady = false;
+
+  /**
+   * 重算已知凭据名单:库内 env_kv 全量 + 宿主环境里明显是凭据的键(轮换前的旧值也在名单里,
+   * 活跃会话窗口里它们仍然解得开)。名单只用于输出面把明文拔掉,不是任何注入口。
+   */
+  private refreshVault(): void {
+    this.vault.clear();
+    try {
+      for (const r of this.db.select({ value: schema.envKv.value }).from(schema.envKv).all()) this.vault.add(r.value);
+    } catch {
+      /* 表还没建(首次启动/只读探针):名单留空,特征规则仍然生效 */
+    }
+    for (const [name, v] of Object.entries(process.env)) {
+      if (v === undefined) continue;
+      if (/^(COSPI_|MASTRAP_|PI_)/.test(name) || /_(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)$/.test(name)) this.vault.add(v);
+    }
+  }
+
+  /** 出口脱敏:没命中=原文逐字不变;命中才改写并发审计事件(只记规则名与次数,不回显原值)。 */
+  private scrubOut(text: string | undefined, where: string, subject: string): string | undefined {
+    if (!text) return text;
+    const r = this.vault.redact(text);
+    if (Object.keys(r.hits).length === 0) return text;
+    this.emit("secret.redacted", subject, { where, hits: r.hits });
+    return r.text;
+  }
 
   /** P0-5 计划段兜底名单:写/执行类工具(pi 内建 write/edit/bash/powershell + codemode 脚本面)。 */
   static readonly PLAN_BLOCKED_TOOLS: Record<string, true> = { write: true, edit: true, bash: true, powershell: true, codemode: true };
@@ -520,15 +553,19 @@ export class Engine {
   finishAssignment(assignmentId: string, ok: boolean, data: {
     result?: string; error?: string; tokensIn?: number; tokensOut?: number; cost?: number;
   }): void {
+    // issue#41:worker 回包先过脱敏再落库。这一处同时喂三张出口(派遣行→面板、
+    // ticket.report→IM 回推、以及面板详情),漏一处就是三处一起漏。
+    const result = this.scrubOut(data.result, "assignment.result", `assignment:${assignmentId}`);
+    const error = this.scrubOut(data.error, "assignment.error", `assignment:${assignmentId}`);
     this.db.update(schema.assignment).set({
-      status: ok ? "done" : "failed", ended_ts: now(), result: data.result ?? null, error: data.error ?? null,
+      status: ok ? "done" : "failed", ended_ts: now(), result: result ?? null, error: error ?? null,
       tokens_in: data.tokensIn ?? 0, tokens_out: data.tokensOut ?? 0, cost: data.cost ?? 0,
     }).where(eq(schema.assignment.id, assignmentId)).run();
     this.db.delete(schema.workerToken).where(eq(schema.workerToken.assignment_id, assignmentId)).run(); // issue#31:派遣收口即废其绑定票面
     const a = this.getAssignment(assignmentId);
     if (!a) return;
     if (ok) {
-      this.db.update(schema.ticket).set({ report: data.result ?? "", updated_ts: now() }).where(eq(schema.ticket.id, a.ticket_id)).run();
+      this.db.update(schema.ticket).set({ report: result ?? "", updated_ts: now() }).where(eq(schema.ticket.id, a.ticket_id)).run();
       const done = this.getTicket(a.ticket_id);
       if (done?.dryrun === "plan") {
         // M18 不可逆档 dry-run(§46):报告即清单,先人批后执行;不批不落地。
@@ -543,7 +580,7 @@ export class Engine {
       if (this.getTicket(a.ticket_id)?.kind === "triage" && data.result) {
         // 排障票:报告必须过证据链铁律。解析不了=不结构化,留痕不入库。
         try {
-          this.reportJsonSet(a.ticket_id, JSON.parse(data.result));
+          this.reportJsonSet(a.ticket_id, JSON.parse(result ?? ""));
         } catch {
           this.emit("triage.report_unstructured", `ticket:${a.ticket_id}`, {});
         }
@@ -1556,6 +1593,7 @@ export class Engine {
       .onConflictDoUpdate({ target: schema.envKv.key, set: { value: sql`excluded.value`, updated_ts: sql`excluded.updated_ts` } })
       .run();
     process.env[key] = value;
+    this.refreshVault(); // 轮换即换名单:旧值留在名单里(仍可能出现在迟到输出里),新值同时受保
     return { ok: true, hint: envHint(value) };
   }
 
@@ -1572,6 +1610,7 @@ export class Engine {
   envDelete(key: string): boolean {
     this.ensureEnvKv();
     delete process.env[key];
+    this.refreshVault();
     return this.db.delete(schema.envKv).where(eq(schema.envKv.key, key)).run().changes > 0;
   }
 
@@ -1580,6 +1619,7 @@ export class Engine {
     this.ensureEnvKv();
     const rows = this.db.select({ key: schema.envKv.key, value: schema.envKv.value }).from(schema.envKv).all();
     for (const r of rows) process.env[r.key] = r.value;
+    this.refreshVault();
     return rows.length;
   }
 

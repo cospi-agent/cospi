@@ -90,6 +90,13 @@ const SECRET_TEXT_RES: { name: string; re: RegExp }[] = [
   { name: "private-key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g },
   { name: "bearer", re: /\bBearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}/gi },
   { name: "quoted-secret", re: /[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY)[A-Z0-9_]*[ \t]*[:=][ \t]*["'][^"'\s]{6,}["']/g },
+  // 带口令的连接串(postgres://user:pass@host、mysql://…):整串就是凭据,不要求口令本身像密钥。
+  { name: "conn-string", re: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|mssql|sqlserver):\/\/[^\s/'"]*:[^\s/'"]@[^\s"']+/gi },
+  // 键名带凭据词 + 值带引号(≥8 位):"token: value" 与 password = computeHash(x) 这类散文/代码形状
+  // 不算凭据——宁可少拦,也不要让文档和代码片段把审计与备份闸门永久弄红。
+  { name: "secret-name", re: /\b[A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)[A-Za-z0-9_]*\s*[:=]\s*["'][^"'\s]{8,}["']/g },
+  // .env 形状(行首大写变量名 = 裸值):.env / .env.example / 配置样例里的真实赋值。
+  { name: "env-assign", re: /^[ \t]*[A-Z0-9_]*_(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)[A-Z0-9_]*[ \t]*=[ \t]*\S/gm },
 ];
 
 /** 文本里是否含明文凭据特征(提交审计/进化流/归档导出的内容闸门)。 */
@@ -133,9 +140,12 @@ export interface RedactResult {
 export function redactSecrets(text: string, values?: Iterable<string>): RedactResult {
   const hits: Record<string, number> = {};
   let out = text;
+  // 调用方可以直接给已编码好的片段(SecretVault 缓存过),也可以是原值——这里一律再展开一次,
+  // 子串命中才能被连根拔掉。
   const known = new Set<string>();
   for (const v of values ?? []) {
-    if (typeof v === "string" && v.length >= 6) for (const f of secretForms(v)) known.add(f);
+    if (typeof v !== "string" || v.length < 6) continue;
+    for (const f of secretForms(v)) known.add(f);
   }
   // 长的先替:短片段往往是长值的子串,后替会把残留拼回去。
   for (const form of [...known].sort((a, b) => b.length - a.length)) {
@@ -152,4 +162,82 @@ export function redactSecrets(text: string, values?: Iterable<string>): RedactRe
     out = out.replace(re, REDACTED(p.name));
   }
   return { text: out, hits };
+}
+
+/**
+ * 已知凭据集合(issue#41):只驻留内存,不给任何出口读回原值。
+ * 两个来源:① env_kv 键值(含轮换前的旧值——活跃会话窗口里它们仍然解得开);
+ * ② 任务自己那份 .env/.env.*(纯文本解析,不执行 shell、不扫家目录)。
+ * 名单只用于把 ② 这类低熵短口令从输出里拔掉:工具照常能读 .env(靠引用与白名单供给),
+ * 回显与落盘面见不到明文。
+ */
+export class SecretVault {
+  private readonly forms = new Set<string>();
+
+  /** 清空名单(重算用:轮换后旧值也要重新展开,免得漏掉新值)。 */
+  clear(): void {
+    this.forms.clear();
+  }
+
+  /** 登记一个已知凭据值(含其编码派生形式);短于 6 位不参与——必然误伤。 */
+  add(value: string | null | undefined): this {
+    if (typeof value === "string" && value.length >= 6) for (const f of secretForms(value)) this.forms.add(f);
+    return this;
+  }
+
+  /** 从 .env 风格文本收键值(行级解析,不猜 shell 语法)。 */
+  addEnvText(text: string): this {
+    for (const line of text.split("\n")) {
+      const m = line.match(/^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.+?)\s*$/);
+      if (m) this.add(m[1].replace(/^["']|["']$/g, ""));
+    }
+    return this;
+  }
+
+  get size(): number {
+    return this.forms.size;
+  }
+
+  /** 出口脱敏:先拨已知值(含派生形式),再用特征规则兜底。 */
+  redact(text: string): RedactResult {
+    return redactSecrets(text, this.forms);
+  }
+
+  /** 名单过大时跳过「已知值」层:每多一个片段,出口脱敏就多扫一遍全文(长报告会被拖死)。 */
+  get dense(): boolean {
+    return this.forms.size > 256;
+  }
+
+  /** 只问「有没有命中」,不改写:给「宁可整段抑制」的调用方当开关用。 */
+  leaks(text: string): boolean {
+    const r = this.redact(text);
+    return Object.keys(r.hits).length > 0;
+  }
+
+  /**
+   * 只问「这段里有没有已知的真实凭据」(含其编码派生形式),不看形态猜测。
+   * 硬拦口用这个:按形态拦会把「代码里引用了 token 字样」一并拒掉——那是把工具废掉,
+   * 不是安全。已知值漏出去才是真泄漏。
+   */
+  known(text: string): boolean {
+    if (this.forms.size === 0) return false;
+    for (const f of this.forms) if (text.includes(f)) return true;
+    return false;
+  }
+}
+
+/** 已知凭据 + 特征规则的单次脱敏入口(不给任何调用方读回原值的口)。 */
+export function redactWith(vault: SecretVault, text: string): RedactResult {
+  return vault.redact(text);
+}
+
+/**
+ * 递归扫一段结构化载荷(数组/对象/嵌套字符串),问「有没有夹带凭据」。
+ * 上行请求体走这里:结构里的密钥和散在文本里的密钥一样要拦。
+ */
+export function payloadLeaks(vault: SecretVault, value: unknown): boolean {
+  if (typeof value === "string") return vault.known(value);
+  if (Array.isArray(value)) return value.some((v) => payloadLeaks(vault, v));
+  if (value && typeof value === "object") return Object.values(value as Record<string, unknown>).some((v) => payloadLeaks(vault, v));
+  return false;
 }

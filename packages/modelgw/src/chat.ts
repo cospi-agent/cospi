@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { APICallError, generateText, streamText, type LanguageModel } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { principalOf, type LedgerRecord } from "@cospi/core";
+import { payloadLeaks, principalOf, type LedgerRecord, type SecretVault } from "@cospi/core";
 import type { AliasConfig, GwConfig } from "./config.ts";
 import { mapFinishReason, toModelMessages, toOpenAiUsage, toToolChoice, toToolSet, type OpenAiUsageJson } from "./translate.ts";
 
@@ -26,6 +26,11 @@ export interface ChatDeps {
   accounteeOf?: (assignmentId: string) => { user: string; ticket: string } | undefined;
   /** issue#31 worker 路由预算以任务归属人的额度执行(查其 hard_cny)。 */
   hardLimitOf?: (user: string) => number | undefined;
+  /**
+   * issue#41:已知凭据名单。给了就在发往上游前扫一遍完整载荷(消息、指令、工具参数与
+   * 嵌套字符串),命中即拒发——密钥不该顺着请求体出网。不给=不扫(存量零变化)。
+   */
+  vault?: SecretVault;
 }
 
 const modelCache = new Map<string, LanguageModel>();
@@ -191,6 +196,12 @@ async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias
   const toolChoice = toToolChoice(body.tool_choice, tools !== undefined);
   const streaming = body.stream === true;
   const includeUsage = (body.stream_options as Record<string, unknown> | undefined)?.include_usage === true;
+
+  // 发往上游前扫一遍:载荷里夹着已知凭据=拒发(错误串不含原文)。
+  if (deps.vault && payloadLeaks(deps.vault, body)) {
+    deps.recordLedger({ ...baseLedger(alias, attr, gwId, started, alias.model), status: "redacted" });
+    return sendError(res, 400, "request payload contains a known credential (redacted at the gateway)");
+  }
 
   const closeCtrl = new AbortController();
   res.on("close", () => closeCtrl.abort());
