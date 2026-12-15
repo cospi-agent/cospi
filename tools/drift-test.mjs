@@ -1,0 +1,388 @@
+// issue#34 验收:工程目录运行期零变更守卫 + 被忽略文件面板管理。
+//   ① 巡检发 asset.drift 且清单/摘要正确(含 diff 摘要截断限长);
+//   ② patch 归档 → 还原 clean → 归档可取回(git apply 实证可恢复);
+//   ③ 归档失败不清理(fail-closed);
+//   ④ 本地态只提示不还原(不归档、不提议);
+//   ⑤ 敏感文件预览/下载负向被拒(daemon.secret/*.secret/principals.json/oauth.json/私钥/cospi.db);
+//   ⑥ 清理只删安全类(cache/、已终态 tmp/、过期日志、孤立无主),业务文件不动。
+//   ⑦(附加)drift 端点 scan/patch 导出/propose 转 MR 调 onPropose 六字段票面。全程临时仓,CI 常跑。
+import assert from "node:assert";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Engine, createDriftGuard, resolveRuntime, setPrincipal } from "../packages/core/src/index.ts";
+import { adminRouter } from "../packages/cli/src/routes.ts";
+
+let failures = 0;
+const ok = (cond, name) => {
+  try {
+    assert.ok(cond, name);
+    console.log(`  ✓ ${name}`);
+  } catch {
+    failures++;
+    console.error(`  ✗ ${name}`);
+  }
+};
+
+const sandbox = mkdtempSync(join(tmpdir(), "cospi-drift-test-"));
+const git = (dir, args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+// 临时工程目录(git 仓 + 与 scaffold 同款 .gitignore)
+function makeRepo(dir) {
+  mkdirSync(join(dir, "config"), { recursive: true });
+  writeFileSync(join(dir, ".gitignore"), ["runtime/", "node_modules/", "workers/", "assets/", "*.secret", "daemon.pid", "daemon.secret", "cospi.db", "cospi.db-*", "sessions/", "logs/"].join("\n") + "\n");
+  writeFileSync(join(dir, "config", "app.json"), "ONE-ORIGINAL\n");
+  git(dir, ["init", "-q"]);
+  git(dir, ["add", "-A"]);
+  git(dir, ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-q", "-m", "init"]);
+}
+
+const stubEngine = (dir) => {
+  const events = [];
+  return { stateDir: dir, events, emit: (type, subject, data) => void events.push({ type, subject, data }) };
+};
+
+// ---- adminRouter 直呼(最小 req/res 形制,真鉴权票面经 setPrincipal 注入) ----
+function mockReq(method, body) {
+  const req = new EventEmitter();
+  req.method = method;
+  req.headers = {};
+  req.destroy = () => {};
+  if (body !== undefined) {
+    queueMicrotask(() => {
+      req.emit("data", Buffer.from(JSON.stringify(body)));
+      req.emit("end");
+    });
+  } else {
+    queueMicrotask(() => req.emit("end"));
+  }
+  return req;
+}
+
+function mockRes() {
+  const chunks = [];
+  const res = {
+    chunks,
+    statusCode: 0,
+    headers: {},
+    writeHead(status, headers) {
+      this.statusCode = status;
+      this.headers = headers ?? {};
+      return this;
+    },
+    setHeader(k, v) {
+      this.headers[k] = v;
+    },
+    end(chunk) {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      res.resolve();
+    },
+  };
+  res.done = new Promise((r) => (res.resolve = r));
+  return res;
+}
+
+async function call(engine, guard, method, path, body, principal) {
+  const req = mockReq(method, body);
+  if (principal) setPrincipal(req, principal);
+  const res = mockRes();
+  await adminRouter(engine, undefined, req, res, new URL(path, "http://t"), undefined, guard);
+  await res.done;
+  const raw = Buffer.concat(res.chunks);
+  return {
+    status: res.statusCode,
+    headers: res.headers,
+    raw,
+    json: () => JSON.parse(raw.toString("utf8")),
+  };
+}
+
+const ADMIN = { user: "root", scope: "admin" };
+
+// ---- ① 巡检发 asset.drift 且清单/摘要正确 ----
+{
+  const dir = join(sandbox, "p1");
+  makeRepo(dir);
+  const engine = stubEngine(dir);
+  writeFileSync(join(dir, "config", "app.json"), "DRIFT-MARKER-ONE\n"); // 跟踪区脏
+  writeFileSync(join(dir, "notes.md"), "ADD-MARKER\n"); // 未被忽略的新增
+  mkdirSync(join(dir, "runtime", "cache"), { recursive: true });
+  writeFileSync(join(dir, "runtime", "cache", "junk"), "IGNORED-MARKER"); // 被忽略,不算漂移
+
+  const guard = createDriftGuard(engine, { onPropose: () => ({ ok: false, reason: "未接线" }), mode: "local", intervalMs: 0 });
+  const r = guard.scan();
+  ok(r.drift === true, "①检出漂移(git 跟踪区变脏 + 未被忽略新增)");
+  const ev = engine.events.find((e) => e.type === "asset.drift" && e.data.phase === "detected");
+  ok(!!ev, "①发 asset.drift 域事件");
+  const paths = ev.data.files.map((f) => f.path).sort();
+  ok(paths.includes("config/app.json") && paths.includes("notes.md"), "①清单含跟踪区脏 + 未被忽略新增");
+  ok(!paths.some((p) => p.includes("junk")), "①被忽略文件不入清单");
+  ok(ev.data.files.find((f) => f.path === "notes.md").status === "??" && ev.data.files.find((f) => f.path === "config/app.json").status.includes("M"), "①变更状态字母正确(??=新增)");
+  ok(ev.data.diff.includes("+DRIFT-MARKER-ONE") && ev.data.diff.includes("+ADD-MARKER") && !ev.data.diff.includes("IGNORED-MARKER"), "①diff 摘要含变更内容、不含被忽略件");
+  ok(ev.data.truncated === false, "①未超限长不截断");
+
+  // 截断限长:maxDiffChars 显式收紧 → 摘要截断 + truncated 标记
+  const engine2 = stubEngine(dir);
+  const guard2 = createDriftGuard(engine2, { onPropose: () => ({ ok: false, reason: "未接线" }), mode: "local", intervalMs: 0, maxDiffChars: 32 });
+  const r2 = guard2.scan();
+  ok(r2.snapshot.truncated === true && r2.snapshot.diff.length < 120 && r2.snapshot.diff.includes("截断"), "①diff 摘要截断限长(truncated 标记)");
+  console.log("① asset.drift 巡检清单/摘要 ✓");
+}
+
+// ---- ② patch 归档 → 还原 clean → 归档可取回 ----
+{
+  const dir = join(sandbox, "p2");
+  makeRepo(dir);
+  const engine = stubEngine(dir);
+  writeFileSync(join(dir, "config", "app.json"), "NINE-MARKER\n");
+  writeFileSync(join(dir, "new-note.md"), "RECOVER-MARKER\n");
+  let proposed = 0;
+  const guard = createDriftGuard(engine, {
+    onPropose: () => {
+      proposed++;
+      return { ok: true, branch: "x" };
+    },
+    mode: "auto", // 自动清理模式:归档校验成功 → 还原 clean + 通知
+    intervalMs: 0,
+    archiveDir: join(dir, "runtime", "archive"),
+  });
+  const r = guard.scan();
+  ok(r.archived === true && r.restored === true, "②归档校验成功后还原 clean");
+  ok(git(dir, ["status", "--porcelain"]).trim() === "", "②工程目录回到 clean");
+  const noticeEv = engine.events.find((e) => e.type === "asset.drift" && e.data.phase === "cleaned");
+  ok(!!noticeEv && String(noticeEv.data.notice).includes("已清理,分支/补丁保留"), "②通知「已清理,分支/补丁保留」");
+  ok(proposed === 0 && r.proposal === null, "②auto 无人值守不调 onPropose");
+  ok(guard.archiveList().length === 1, "②归档入档(archive 可取回)");
+  const ticket = guard.archiveList()[0];
+  const patch = guard.archiveGet(ticket); // 取回 + 自校验(坏档抛 ArchiveError)
+  ok(patch.includes("+NINE-MARKER") && patch.includes("+RECOVER-MARKER"), "②取回补丁含全部漂移内容");
+  ok(ticket.startsWith("drift-") && noticeEv.data.ticket === ticket, "②归档工单号与事件对得上");
+  // 可恢复实证:clean 树上 git apply 补丁 → 漂移逐字重现
+  const patchFile = join(sandbox, "p2.patch");
+  writeFileSync(patchFile, patch);
+  execFileSync("git", ["-C", dir, "apply", patchFile], { stdio: "pipe" });
+  ok(readFileSync(join(dir, "new-note.md"), "utf8").includes("RECOVER-MARKER") && readFileSync(join(dir, "config", "app.json"), "utf8").includes("NINE-MARKER"), "②git apply 补丁漂移逐字重现(真可恢复)");
+  console.log("② patch 归档 → 还原 clean → 归档可取回 ✓");
+}
+
+// ---- ③ 归档失败不清理(fail-closed) ----
+{
+  const dir = join(sandbox, "p3");
+  makeRepo(dir);
+  const engine = stubEngine(dir);
+  writeFileSync(join(dir, "config", "app.json"), "SEVEN-MARKER\n");
+  writeFileSync(join(dir, "keep-me.md"), "MUST-STAY\n");
+  const badArchive = {
+    put() {
+      throw new Error("归档盘满");
+    },
+    get: () => undefined,
+    list: () => [],
+    drop: () => false,
+  };
+  const guard = createDriftGuard(engine, { onPropose: () => ({ ok: true, branch: "x" }), mode: "auto", intervalMs: 0, archive: badArchive });
+  const r = guard.scan();
+  ok(r.action === "kept" && r.archived === false && r.restored === false, "③归档失败 fail-closed:不清理");
+  const st = git(dir, ["status", "--porcelain"]);
+  ok(st.includes("keep-me.md") && st.includes("config/app.json"), "③漂移原样保留(新增与修改都没动)");
+  ok(readFileSync(join(dir, "keep-me.md"), "utf8").includes("MUST-STAY"), "③新增文件内容原样");
+  const keptEv = engine.events.find((e) => e.type === "asset.drift" && e.data.phase === "kept");
+  ok(!!keptEv && String(keptEv.data.notice).includes("fail-closed"), "③fail-closed 事件留痕");
+  console.log("③ 归档失败不清理(fail-closed) ✓");
+}
+
+// ---- ④ 本地态只提示不还原 ----
+{
+  const dir = join(sandbox, "p4");
+  makeRepo(dir);
+  const engine = stubEngine(dir);
+  let proposed = 0;
+  const guard = createDriftGuard(engine, {
+    onPropose: () => {
+      proposed++;
+      return { ok: true, branch: "b" };
+    },
+    mode: "local",
+    intervalMs: 0,
+    archiveDir: join(dir, "runtime", "archive"),
+  });
+  writeFileSync(join(dir, "wip.md"), "WIP-MARKER\n");
+  const r = guard.scan();
+  ok(r.drift === true && r.action === "kept" && r.restored === false, "④本地态只提示");
+  ok(git(dir, ["status", "--porcelain"]).includes("wip.md"), "④不还原,改动原样在工作区");
+  ok(proposed === 0, "④不调 onPropose");
+  ok(guard.archiveList().length === 0, "④不入档");
+  ok(engine.events.some((e) => e.type === "asset.drift" && e.data.phase === "detected"), "④提示事件照发");
+  console.log("④ 本地态只提示不还原 ✓");
+}
+
+// ---- ⑤ 敏感文件预览/下载负向被拒 ----
+{
+  const home = join(sandbox, "p5");
+  makeRepo(home);
+  writeFileSync(join(home, "daemon.secret"), "TOPSECRET-DAEMON");
+  writeFileSync(join(home, "principals.json"), "TOPSECRET-PRINCIPALS");
+  writeFileSync(join(home, "oauth.json"), "TOPSECRET-OAUTH");
+  writeFileSync(join(home, "id_rsa"), "TOPSECRET-KEY");
+  writeFileSync(join(home, "deploy.secret"), "TOPSECRET-DEPLOY");
+  mkdirSync(join(home, "assets", "objects"), { recursive: true });
+  writeFileSync(join(home, "assets", "objects", "report.txt"), "artifact-body\n");
+  writeFileSync(join(home, "assets", "objects", "leak.secret"), "TOPSECRET-ASSET");
+  mkdirSync(join(home, "runtime", "logs"), { recursive: true });
+  writeFileSync(join(home, "runtime", "logs", "daemon.log"), "log line 1\nlog line 2\n");
+
+  const engine = new Engine(home);
+  const guard = createDriftGuard({ stateDir: home, emit: () => {} }, { onPropose: () => ({ ok: false, reason: "x" }), mode: "local", intervalMs: 0 });
+  for (const p of ["daemon.secret", "principals.json", "oauth.json", "id_rsa", "deploy.secret", "cospi.db", "assets/objects/leak.secret"]) {
+    const t = await call(engine, guard, "GET", `/v1/admin/ignored-files/tail?path=${encodeURIComponent(p)}`, undefined, ADMIN);
+    ok(t.status === 403, `⑤敏感预览被拒:${p}`);
+    const d = await call(engine, guard, "GET", `/v1/admin/ignored-files/download?path=${encodeURIComponent(p)}`, undefined, ADMIN);
+    ok(d.status === 403, `⑤敏感下载被拒:${p}`);
+    ok(!d.raw.includes("TOPSECRET") && !t.raw.includes("TOPSECRET"), `⑤${p} 无内容泄漏`);
+  }
+  // 正向对照:普通日志尾行可看、非敏感制品可下(红线之外照常)
+  const tail = await call(engine, guard, "GET", "/v1/admin/ignored-files/tail?path=runtime%2Flogs%2Fdaemon.log&limit=1", undefined, ADMIN);
+  ok(tail.status === 200 && tail.json().lines.includes("log line 2") && tail.json().lines.length === 1, "⑤普通日志尾行可看(每请求行数上限生效)");
+  const page2 = await call(engine, guard, "GET", "/v1/admin/ignored-files/tail?path=runtime%2Flogs%2Fdaemon.log&limit=1&offset=1", undefined, ADMIN);
+  ok(page2.status === 200 && page2.json().lines.includes("log line 1") && page2.json().eof === true, "⑤尾行分页(offset 翻页)");
+  const dl = await call(engine, guard, "GET", "/v1/admin/ignored-files/download?path=assets%2Fobjects%2Freport.txt", undefined, ADMIN);
+  ok(dl.status === 200 && dl.raw.toString().includes("artifact-body"), "⑤非敏感制品可下载");
+  // 清单只给敏感件元信息(sensitive 标记),内容不出现
+  const list = await call(engine, guard, "GET", "/v1/admin/ignored-files", undefined, ADMIN);
+  const files = list.json().files;
+  const sens = files.find((f) => f.path === "daemon.secret");
+  ok(!!sens && sens.sensitive === true && typeof sens.size === "number" && typeof sens.mtime === "string", "⑤清单敏感件仅元信息 + sensitive 标记");
+  ok(!list.raw.toString().includes("TOPSECRET"), "⑤清单不含敏感内容");
+  engine.db.$client.close();
+  console.log("⑤ 敏感文件预览/下载负向被拒 ✓");
+}
+
+// ---- ⑥ 清理只删安全类,业务文件不动 ----
+{
+  const home = join(sandbox, "p6");
+  makeRepo(home);
+  const engine = new Engine(home);
+  const oldTicket = engine.submit({ text: "旧工单", user: "u" }).ticketId;
+  engine.setStage(oldTicket, "ended"); // 已终态
+  const liveTicket = engine.submit({ text: "进行中", user: "u" }).ticketId;
+  engine.setStage(liveTicket, "working"); // 未终态
+  const rt = resolveRuntime(home);
+
+  // 安全可删:cache/、已终态 tmp/、过期日志、孤立无主
+  mkdirSync(join(rt.runtime, "cache"), { recursive: true });
+  writeFileSync(join(rt.runtime, "cache", "junk.bin"), "junk");
+  mkdirSync(join(rt.runtime, "logs"), { recursive: true });
+  writeFileSync(join(rt.runtime, "logs", "old.log"), "old log\n");
+  const past = new Date(Date.now() - 30 * 86_400_000);
+  utimesSync(join(rt.runtime, "logs", "old.log"), past, past);
+  mkdirSync(join(rt.runtime, "tmp", oldTicket), { recursive: true });
+  writeFileSync(join(rt.runtime, "tmp", oldTicket, "scratch.txt"), "s");
+  mkdirSync(join(rt.runtime, "worktrees", "w-orphan"), { recursive: true });
+  writeFileSync(join(rt.runtime, "worktrees", "w-orphan", "left.md"), "orphan");
+  // 不可删:未过期日志、活票 tmp、制品、业务文件
+  writeFileSync(join(rt.runtime, "logs", "fresh.log"), "fresh\n");
+  mkdirSync(join(rt.runtime, "tmp", liveTicket), { recursive: true });
+  writeFileSync(join(rt.runtime, "tmp", liveTicket, "keep.txt"), "k");
+  mkdirSync(join(home, "assets", "objects"), { recursive: true });
+  writeFileSync(join(home, "assets", "objects", "report.txt"), "artifact");
+  writeFileSync(join(home, "business.md"), "BUSINESS-MARKER\n"); // 未被忽略的业务文件
+
+  const all = [
+    "runtime/cache/junk.bin",
+    "runtime/logs/old.log",
+    `runtime/tmp/${oldTicket}/scratch.txt`,
+    "runtime/worktrees/w-orphan/left.md",
+    "runtime/logs/fresh.log",
+    `runtime/tmp/${liveTicket}/keep.txt`,
+    "assets/objects/report.txt",
+    "business.md",
+  ];
+  const r = await call(engine, undefined, "POST", "/v1/admin/ignored-files/clean", { paths: all }, ADMIN);
+  ok(r.status === 200, "⑥清理端点 200");
+  const body = r.json();
+  const deleted = body.deleted.map((d) => d.path);
+  ok(
+    deleted.includes("runtime/cache/junk.bin") &&
+      deleted.includes("runtime/logs/old.log") &&
+      deleted.includes(`runtime/tmp/${oldTicket}/scratch.txt`) &&
+      deleted.includes("runtime/worktrees/w-orphan/left.md"),
+    "⑥安全类被删(cache/过期日志/已终态 tmp/孤立无主)",
+  );
+  ok(
+    !existsSync(join(rt.runtime, "cache", "junk.bin")) &&
+      !existsSync(join(rt.runtime, "logs", "old.log")) &&
+      !existsSync(join(rt.runtime, "tmp", oldTicket, "scratch.txt")) &&
+      !existsSync(join(rt.runtime, "worktrees", "w-orphan", "left.md")),
+    "⑥磁盘上确实删了安全项",
+  );
+  const rejected = body.rejected.map((x) => x.path);
+  ok(
+    rejected.includes("runtime/logs/fresh.log") &&
+      rejected.includes(`runtime/tmp/${liveTicket}/keep.txt`) &&
+      rejected.includes("assets/objects/report.txt") &&
+      rejected.includes("business.md"),
+    "⑥非安全项全拒(未过期日志/活票分区/制品/业务文件)",
+  );
+  ok(
+    existsSync(join(rt.runtime, "logs", "fresh.log")) &&
+      existsSync(join(rt.runtime, "tmp", liveTicket, "keep.txt")) &&
+      existsSync(join(home, "assets", "objects", "report.txt")) &&
+      readFileSync(join(home, "business.md"), "utf8").includes("BUSINESS-MARKER"),
+    "⑥业务文件/未过期日志/活票分区原样不动",
+  );
+  engine.db.$client.close();
+  console.log("⑥ 清理只删安全类,业务文件不动 ✓");
+}
+
+// ---- ⑦(附加)drift 端点:scan / patch 导出 / propose 转 MR 调 onPropose ----
+{
+  const home = join(sandbox, "p7");
+  makeRepo(home);
+  const engine = new Engine(home);
+  writeFileSync(join(home, "config", "app.json"), "V3-MARKER\n");
+  let proposed = null;
+  const guard = createDriftGuard(
+    { stateDir: home, emit: () => {} },
+    {
+      onPropose: (o) => {
+        proposed = o;
+        return { ok: true, branch: "cospi/drift/mr-1" };
+      },
+      mode: "local",
+      intervalMs: 0,
+      archiveDir: join(home, "runtime", "archive"),
+    },
+  );
+  const scanR = await call(engine, guard, "POST", "/v1/admin/drift/scan", undefined, ADMIN);
+  ok(scanR.status === 200 && scanR.json().drift === true, "⑦drift/scan 端点出巡检结果");
+  const patchR = await call(engine, guard, "POST", "/v1/admin/drift/patch", undefined, ADMIN);
+  ok(patchR.status === 200 && patchR.json().ok === true && patchR.json().patch.includes("+V3-MARKER"), "⑦drift/patch 端点导出可恢复补丁");
+  const propR = await call(engine, guard, "POST", "/v1/admin/drift/propose", undefined, ADMIN);
+  ok(propR.status === 200 && propR.json().ok === true && propR.json().branch === "cospi/drift/mr-1", "⑦drift/propose 调 onPropose 转 MR");
+  ok(
+    !!proposed &&
+      proposed.ticket.startsWith("drift-") &&
+      proposed.title.length > 0 &&
+      proposed.patch.includes("+V3-MARKER") &&
+      proposed.summary.length > 0 &&
+      proposed.risk.length > 0 &&
+      proposed.rollback.length > 0,
+    "⑦onPropose 票面六字段齐(ticket/title/patch/summary/risk/rollback)",
+  );
+  const noDrift = join(sandbox, "p7b");
+  makeRepo(noDrift);
+  const guard2 = createDriftGuard({ stateDir: noDrift, emit: () => {} }, { onPropose: () => ({ ok: true, branch: "b" }), mode: "local", intervalMs: 0 });
+  const r2 = guard2.exportPatch();
+  ok(r2.ok === false && String(r2.reason).includes("无漂移"), "⑦clean 时 patch 导出明确 no-drift");
+  engine.db.$client.close();
+  console.log("⑦ drift 端点(scan/patch/propose) ✓");
+}
+
+rmSync(sandbox, { recursive: true, force: true });
+if (failures) {
+  console.error(`drift-test: ${failures} 项失败`);
+  process.exit(1);
+}
+console.log("drift-test: OK");

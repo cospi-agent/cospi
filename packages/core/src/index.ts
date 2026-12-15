@@ -33,3 +33,7 @@ export type { LowerEntry, UpperView, WorkspaceView } from "./workview.ts";
 export { PathGuard, TicketPaths, PathEscapeError, DirtyGateError, CasConflictError, ArchiveError, assertLogicalPath, writeAtomic, writeCas, runtimeLayout, ensureRuntime, finalizeTicket, readArchive, assetVersion, checkDirtyGate, ticketAssetStamp, RESIDENT_DIRS } from "./paths.ts";
 export type { Violation, PathGuardOptions, RuntimeLayout, FinalizeResult, FinalizeOptions, AssetVersion, AssetState, TicketTier, ArchiveFile } from "./paths.ts";
 export { PERMISSIONS, DEFAULT_PLUGIN_PERMISSIONS, validatePermissions, type Permission } from "./perms.ts";
+
+// ---- issue#34 运行期零变更守卫 + 被忽略文件面板 ----
+export { createDriftGuard, enumerateIgnored, classifyIgnored, isSensitivePath, resolveIgnoredPath, IGNORED_CATEGORIES } from "./drift.ts";
+export type { DriftEngine, DriftGuard, DriftGuardOptions, DriftMode, DriftPreserve, DriftArchive, DriftFileChange, DriftSnapshot, DriftScanResult, DriftPatchResult, DriftPropose, DriftProposeInput, DriftProposeResult, IgnoredFile, IgnoredCategory, IgnoredCategoryTotal, IgnoredListing, IgnoredOptions } from "./drift.ts";

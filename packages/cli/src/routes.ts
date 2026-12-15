@@ -2,8 +2,10 @@
 // P0-3 归因出身铁律:identity/user 只来自 ①已验证票面(principalOf)或 ②受信渠道面(legacy 共享票上的
 // resolveSender / 门面 person 声明)——自报字段仅 legacy 共享票照旧(存量零变化),其余一概不采信。
 // 查看视角 ?person=(MCP 门面 COSPI_MCP_PERSON 每请求带):即使 admin/legacy 也照此收窄(读泄漏收口)。
+import { closeSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { basename } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, type Engine, type TicketRow, type WorkspaceStore } from "@cospi/core";
+import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, resolveIgnoredPath, resolveRuntime, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard } from "@cospi/core";
 import type { Router } from "@cospi/router";
 import {
   DEFAULT_MARKETPLACE_URL, installPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl,
@@ -32,6 +34,45 @@ function readReqBody(req: IncomingMessage): Promise<Buffer> {
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
+}
+
+// ---- issue#34 被忽略文件面板:文本日志尾行(尾部窗口 + 行分页,每请求行数上限) ----
+const TAIL_MAX_LINES = 500;
+const TAIL_WINDOW_BYTES = 4 * 1024 * 1024;
+
+/** 尾行分页:offset=从尾部跳过的行数;windowed=文件超出尾部窗口(totalLines 只数窗口内行)。 */
+function tailText(abs: string, limit: number, offset: number): { lines: string[]; totalLines: number; nextOffset: number; eof: boolean; windowed: boolean } {
+  const size = statSync(abs).size;
+  const windowBytes = Math.min(size, TAIL_WINDOW_BYTES);
+  const fd = openSync(abs, "r");
+  let text: string;
+  try {
+    const buf = Buffer.allocUnsafe(windowBytes);
+    readSync(fd, buf, 0, windowBytes, size - windowBytes);
+    text = buf.toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+  const windowed = windowBytes < size;
+  if (windowed) text = text.slice(text.indexOf("\n") + 1); // 窗口首行可能半截,弃掉
+  const all = text.split("\n");
+  if (all.length && all[all.length - 1] === "") all.pop();
+  const end = Math.max(0, all.length - Math.max(0, offset));
+  const start = Math.max(0, end - limit);
+  return { lines: all.slice(start, end), totalLines: all.length, nextOffset: offset + (end - start), eof: start === 0, windowed };
+}
+
+/** 文本判定:头 8KB 见 NUL 即二进制(日志尾行只对文本开放)。 */
+function isTextFile(abs: string): boolean {
+  const fd = openSync(abs, "r");
+  try {
+    const head = Buffer.allocUnsafe(Math.min(statSync(abs).size, 8192));
+    if (head.length === 0) return true;
+    readSync(fd, head, 0, head.length, 0);
+    return !head.includes(0);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** 已验证具名票 → 票面 user(自报作废);legacy 共享票 / 无票 → undefined(自报是否采信见 selfReportTrusted)。 */
@@ -75,6 +116,10 @@ const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource
   "/v1/admin/env": { scope: "admin", resource: "env_kv 写" },
   "/v1/admin/plugin": { scope: "admin", resource: "plugins 写" },
   "/v1/exec/claim": { scope: "owner", resource: "executor 身份=token 票面(body 自报名与票面不符=伪造 403)" },
+  "/v1/admin/ignored-files/clean": { scope: "admin", resource: "被忽略文件清理(仅 cache/、已终态 tmp/、过期日志、孤立无主)" },
+  "/v1/admin/drift/scan": { scope: "admin", resource: "工程目录漂移处置(保底/清理/转 MR)" },
+  "/v1/admin/drift/patch": { scope: "admin", resource: "漂移补丁导出(入档保底)" },
+  "/v1/admin/drift/propose": { scope: "admin", resource: "漂移转 MR(调 onPropose)" },
 };
 
 /** admin/legacy(受信内部面)判定;具名票一律不算。 */
@@ -93,7 +138,7 @@ function ticketOwnerGate(engine: Engine, req: IncomingMessage, ticketId: string)
   return { ok: false, status: 403, error: `ticket write denied: ${SENSITIVE_WRITE_PORTS["/v1/triage/reply"]?.resource}` };
 }
 
-export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }): Promise<boolean> {
+export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }, drift?: DriftGuard): Promise<boolean> {
   if (req.method === "POST" && url.pathname === "/v1/chat") {
     if (!router) {
       sendJson(res, 503, { error: "router alias not configured in gw.json" });
@@ -647,6 +692,111 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     } finally {
       close();
     }
+  }
+  // ---- issue#34 被忽略文件面板(枚举/日志尾行/下载/清理) + drift 端点(scan/patch 导出/propose 转 MR) ----
+  if (url.pathname === "/v1/admin/ignored-files") {
+    if (req.method !== "GET") {
+      sendJson(res, 405, { error: "method not allowed" });
+      return true;
+    }
+    sendJson(res, 200, enumerateIgnored(resolveRuntime(engine.stateDir), { ticketStage: (id) => engine.getTicket(id)?.stage }));
+    return true;
+  }
+  if (req.method === "GET" && (url.pathname === "/v1/admin/ignored-files/tail" || url.pathname === "/v1/admin/ignored-files/download")) {
+    const key = url.searchParams.get("path") ?? "";
+    // 敏感红线:daemon.secret/*.secret/principals.json/oauth.json/私钥/库原始文件——预览/下载一律拒,先于清单校验(探测也拒)。
+    if (isSensitivePath(key)) {
+      sendJson(res, 403, { error: "敏感红线文件,预览/下载一律拒绝(daemon.secret/*.secret/principals.json/oauth.json/私钥/库原始文件)" });
+      return true;
+    }
+    const ctx = resolveRuntime(engine.stateDir);
+    const entry = enumerateIgnored(ctx, { ticketStage: (id) => engine.getTicket(id)?.stage }).files.find((f) => f.path === key);
+    if (!entry) {
+      sendJson(res, 404, { error: "不在被忽略文件清单内" });
+      return true;
+    }
+    const abs = resolveIgnoredPath(ctx, key);
+    if (url.pathname === "/v1/admin/ignored-files/tail") {
+      if (!isTextFile(abs)) {
+        sendJson(res, 400, { error: "非文本文件,尾行查看拒绝" });
+        return true;
+      }
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 200) || 200, 1), TAIL_MAX_LINES);
+      const offset = Math.max(Number(url.searchParams.get("offset") ?? 0) || 0, 0);
+      sendJson(res, 200, { path: key, ...tailText(abs, limit, offset) });
+      return true;
+    }
+    // 下载:只放非敏感制品(artifacts);其余分类一律 403。
+    if (entry.category !== "artifacts") {
+      sendJson(res, 403, { error: "只可下载非敏感制品(分类 artifacts)" });
+      return true;
+    }
+    const buf = readFileSync(abs);
+    res.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-length": String(buf.length),
+      "content-disposition": `attachment; filename="${basename(key).replace(/"/g, "")}"`,
+    });
+    res.end(buf);
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/admin/ignored-files/clean") {
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: `ignored-files clean denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/ignored-files/clean"]?.resource}` });
+      return true;
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const paths = Array.isArray(raw.paths) ? raw.paths.map(String) : [];
+    const ctx = resolveRuntime(engine.stateDir);
+    const byPath = new Map(enumerateIgnored(ctx, { ticketStage: (id) => engine.getTicket(id)?.stage }).files.map((f) => [f.path, f]));
+    const deleted: { path: string; bytes: number }[] = [];
+    const rejected: { path: string; reason: string }[] = [];
+    for (const key of paths) {
+      const entry = byPath.get(key);
+      // 只删清单内安全可删项(cache/、已终态 tmp/、过期日志、孤立无主);敏感红线与业务文件一律拒。
+      if (!entry) {
+        rejected.push({ path: key, reason: "不在被忽略文件清单内,不删" });
+        continue;
+      }
+      if (!entry.deletable) {
+        rejected.push({ path: key, reason: entry.reason ?? "非安全可删项" });
+        continue;
+      }
+      rmSync(resolveIgnoredPath(ctx, key), { force: true });
+      deleted.push({ path: key, bytes: entry.size });
+    }
+    sendJson(res, 200, { ok: true, deleted, rejected, freed_bytes: deleted.reduce((n, d) => n + d.bytes, 0) });
+    return true;
+  }
+  if (url.pathname === "/v1/admin/drift/scan" || url.pathname === "/v1/admin/drift/patch" || url.pathname === "/v1/admin/drift/propose") {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "POST required" });
+      return true;
+    }
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: `drift op denied: ${SENSITIVE_WRITE_PORTS[url.pathname]?.resource}` });
+      return true;
+    }
+    if (!drift) {
+      sendJson(res, 503, { error: "drift guard 未接线(装配点由调度者接线)" });
+      return true;
+    }
+    if (url.pathname === "/v1/admin/drift/scan") {
+      sendJson(res, 200, { ok: true, ...drift.scan() });
+      return true;
+    }
+    if (url.pathname === "/v1/admin/drift/patch") {
+      sendJson(res, 200, drift.exportPatch());
+      return true;
+    }
+    sendJson(res, 200, drift.propose());
+    return true;
   }
   return false;
 }

@@ -226,3 +226,137 @@ export function fmtTime(iso: string | null | undefined): string {
   const d = new Date(iso);
   return Number.isFinite(d.getTime()) ? d.toLocaleString("zh-CN", { hour12: false }) : iso;
 }
+
+// ---------- issue#34 运行文件面板(被忽略文件 + drift 提示条) ----------
+
+export type IgnoredCategory = "logs" | "cache" | "artifacts" | "worktrees-tmp" | "mirrors" | "db-sessions" | "other";
+
+export const IGNORED_CATEGORY_LABEL: Record<IgnoredCategory, string> = {
+  logs: "日志",
+  cache: "缓存",
+  artifacts: "制品",
+  "worktrees-tmp": "工单分区(worktrees/tmp)",
+  mirrors: "托管仓库镜像",
+  "db-sessions": "数据库与会话",
+  other: "其他",
+};
+
+export interface IgnoredFileRow {
+  path: string;
+  size: number;
+  mtime: string;
+  category: IgnoredCategory;
+  /** 敏感红线(daemon.secret/*.secret/principals.json/oauth.json/私钥/库原始):列表仅元信息,预览/下载一律拒。 */
+  sensitive: boolean;
+  /** 清理安全可删项(仅 cache/、已终态 tmp/、过期日志、孤立无主)。 */
+  deletable: boolean;
+  reason?: string;
+}
+
+export interface IgnoredCategoryTotal {
+  category: IgnoredCategory;
+  count: number;
+  bytes: number;
+}
+
+export interface IgnoredListing {
+  files: IgnoredFileRow[];
+  categories: IgnoredCategoryTotal[];
+  totalBytes: number;
+  truncated: boolean;
+}
+
+export interface LogTail {
+  path: string;
+  lines: string[];
+  totalLines: number;
+  nextOffset: number;
+  eof: boolean;
+  windowed: boolean;
+}
+
+export interface CleanResult {
+  ok: boolean;
+  deleted: { path: string; bytes: number }[];
+  rejected: { path: string; reason: string }[];
+  freed_bytes: number;
+}
+
+export interface DriftScanView {
+  ok: boolean;
+  drift: boolean;
+  action: string;
+  archived: boolean;
+  restored: boolean;
+  branch: string | null;
+  proposal: { ok: boolean; branch?: string; reason?: string } | null;
+  notice: string;
+  snapshot?: {
+    ticket: string;
+    ts: string;
+    files: { path: string; status: string }[];
+    diff: string;
+    truncated: boolean;
+  } | null;
+}
+
+export async function fetchIgnoredFiles(): Promise<IgnoredListing> {
+  const r = await fetch("/v1/admin/ignored-files");
+  if (!r.ok) throw new Error(`ignored-files ${r.status}`);
+  return (await r.json()) as IgnoredListing;
+}
+
+export async function fetchLogTail(path: string, limit = 200, offset = 0): Promise<LogTail> {
+  const r = await fetch(`/v1/admin/ignored-files/tail?path=${encodeURIComponent(path)}&limit=${limit}&offset=${offset}`);
+  if (!r.ok) throw new Error(`tail ${r.status}:${await r.text()}`);
+  return (await r.json()) as LogTail;
+}
+
+export async function cleanIgnored(paths: string[]): Promise<CleanResult> {
+  const r = await fetch("/v1/admin/ignored-files/clean", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ paths }),
+  });
+  if (!r.ok) throw new Error(`clean ${r.status}`);
+  return (await r.json()) as CleanResult;
+}
+
+export function downloadIgnored(path: string): void {
+  const a = document.createElement("a");
+  a.href = `/v1/admin/ignored-files/download?path=${encodeURIComponent(path)}`;
+  a.download = "";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+export async function driftScan(): Promise<DriftScanView> {
+  const r = await fetch("/v1/admin/drift/scan", { method: "POST" });
+  if (!r.ok) throw new Error(`drift scan ${r.status}`);
+  return (await r.json()) as DriftScanView;
+}
+
+/** 域事件订阅(drift 提示条事件驱动):具名 `domain` 帧逐条回调,坏帧吞掉不外溢。 */
+export function subscribeDomainEvents(onEvent: (e: EventRow) => void): () => void {
+  const es = new EventSource("/panel/events");
+  const handler = (ev: MessageEvent<string>): void => {
+    try {
+      onEvent(JSON.parse(ev.data) as EventRow);
+    } catch {
+      /* 坏帧不外溢 */
+    }
+  };
+  es.addEventListener("domain", handler);
+  return () => {
+    es.removeEventListener("domain", handler);
+    es.close();
+  };
+}
+
+export function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}

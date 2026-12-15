@@ -2,20 +2,30 @@ import * as React from "react";
 import {
   type BudgetRow,
   type EventRow,
+  type IgnoredListing,
+  type LogTail,
   type PanelState,
   type ResourceSummary,
   type TicketView,
   type TriggerView,
   type UsageGroup,
+  IGNORED_CATEGORY_LABEL,
   STAGES,
   STAGE_LABEL,
+  cleanIgnored,
+  downloadIgnored,
+  driftScan,
+  fetchIgnoredFiles,
+  fetchLogTail,
   fetchState,
+  fmtBytes,
   fmtCost,
   fmtDuration,
   fmtTime,
   fmtTokens,
-  subscribeRefresh,
   login,
+  subscribeDomainEvents,
+  subscribeRefresh,
   UnauthorizedError,
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
@@ -492,6 +502,205 @@ function PluginsPanel() {
   );
 }
 
+/** issue#34「运行文件」:被忽略文件分类面板(磁盘总占用/日志尾行/安全清理)+ drift 提示条(域事件驱动)。 */
+function RunsPanel() {
+  const [listing, setListing] = React.useState<IgnoredListing | null>(null);
+  const [msg, setMsg] = React.useState("");
+  const [tail, setTail] = React.useState<LogTail | null>(null);
+  const [drift, setDrift] = React.useState<{ ticket: string; files: { path: string; status: string }[]; diff: string; truncated: boolean } | null>(null);
+
+  const refresh = React.useCallback(() => {
+    fetchIgnoredFiles().then(setListing).catch((e: Error) => setMsg(`清单不可达:${e.message}`));
+  }, []);
+  React.useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  // drift 提示条:asset.drift 域事件驱动(SSE 具名 domain 帧)
+  React.useEffect(
+    () =>
+      subscribeDomainEvents((e: EventRow) => {
+        if (e.type !== "asset.drift") return;
+        const d = e.data as { ticket?: string; files?: { path: string; status: string }[]; diff?: string; truncated?: boolean };
+        if (Array.isArray(d.files)) setDrift({ ticket: d.ticket ?? "", files: d.files, diff: d.diff ?? "", truncated: !!d.truncated });
+      }),
+    [],
+  );
+
+  const cleanPaths = async (paths: string[], note: string): Promise<void> => {
+    const r = await cleanIgnored(paths).catch((e: Error) => {
+      setMsg(`清理失败:${e.message}`);
+      return null;
+    });
+    if (!r) return;
+    setMsg(`${note}:已清理 ${r.deleted.length} 项,释放 ${fmtBytes(r.freed_bytes)}${r.rejected.length ? `;拒绝 ${r.rejected.length} 项` : ""}`);
+    refresh();
+  };
+
+  const cleanSafe = async (): Promise<void> => {
+    const safe = (listing?.files ?? []).filter((f) => f.deletable).map((f) => f.path);
+    if (!safe.length) {
+      setMsg("没有安全可删项(仅 cache/、已终态 tmp/、过期日志、孤立无主可删)");
+      return;
+    }
+    await cleanPaths(safe, "一键清理");
+  };
+
+  const runDriftScan = async (): Promise<void> => {
+    const r = await driftScan().catch((e: Error) => {
+      setMsg(`巡检失败:${e.message}`);
+      return null;
+    });
+    if (!r) return;
+    setMsg(r.notice);
+    setDrift(r.snapshot ? { ticket: r.snapshot.ticket, files: r.snapshot.files, diff: r.snapshot.diff, truncated: r.snapshot.truncated } : null);
+    refresh();
+  };
+
+  const showTail = async (path: string, offset = 0): Promise<void> => {
+    const t = await fetchLogTail(path, 200, offset).catch((e: Error) => {
+      setMsg(`尾行读取失败:${e.message}`);
+      return null;
+    });
+    if (!t) return;
+    setTail(offset > 0 && tail ? { ...t, lines: [...t.lines, ...tail.lines] } : t);
+  };
+
+  return (
+    <div className="grid gap-4">
+      {drift ? (
+        <Card className="border-warning/40 bg-warning/5">
+          <CardHeader className="p-4 pb-2">
+            <CardTitle className="text-sm">工程目录漂移:检测到 {drift.files.length} 个文件变更({drift.ticket})</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-2 p-4 pt-0">
+            <div className="flex flex-wrap gap-1">
+              {drift.files.slice(0, 20).map((f) => (
+                <Badge key={f.path} variant="outline" className="font-mono text-xs">
+                  {f.status} {f.path}
+                </Badge>
+              ))}
+              {drift.files.length > 20 ? <Badge variant="outline">… 等 {drift.files.length} 项</Badge> : null}
+            </div>
+            <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">
+              {drift.diff}
+              {drift.truncated ? "\n…(diff 摘要截断)" : ""}
+            </pre>
+            <div>
+              <Button size="sm" variant="ghost" onClick={() => setDrift(null)}>知道了</Button>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">分类磁盘总占用(被忽略文件)</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-3 p-4 pt-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={() => void runDriftScan()}>漂移巡检</Button>
+            <Button size="sm" variant="outline" onClick={() => void cleanSafe()}>安全项一键清理</Button>
+            <Button size="sm" variant="ghost" onClick={refresh}>刷新</Button>
+            {msg ? <span className="text-xs text-muted-foreground">{msg}</span> : null}
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>分类</TableHead>
+                <TableHead>文件数</TableHead>
+                <TableHead className="text-right">磁盘占用</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(listing?.categories ?? []).map((c) => (
+                <TableRow key={c.category}>
+                  <TableCell>{IGNORED_CATEGORY_LABEL[c.category]}</TableCell>
+                  <TableCell className="tabular-nums text-xs">{c.count}</TableCell>
+                  <TableCell className="text-right tabular-nums text-xs">{fmtBytes(c.bytes)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <div className="text-xs text-muted-foreground">
+            合计 {fmtBytes(listing?.totalBytes ?? 0)}
+            {listing?.truncated ? "(枚举触顶截断)" : ""}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">被忽略文件(敏感红线仅元信息;仅安全项可清理)</CardTitle>
+        </CardHeader>
+        <CardContent className="p-4 pt-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>路径</TableHead>
+                <TableHead>分类</TableHead>
+                <TableHead>大小</TableHead>
+                <TableHead>修改</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(listing?.files ?? []).map((f) => (
+                <TableRow key={f.path}>
+                  <TableCell className="max-w-md truncate font-mono text-xs">
+                    {f.path}
+                    {f.sensitive ? <Badge variant="destructive" className="ml-2">敏感·仅元信息</Badge> : null}
+                  </TableCell>
+                  <TableCell className="text-xs">{IGNORED_CATEGORY_LABEL[f.category]}</TableCell>
+                  <TableCell className="tabular-nums text-xs">{fmtBytes(f.size)}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{fmtTime(f.mtime)}</TableCell>
+                  <TableCell className="space-x-1 text-right">
+                    {f.sensitive ? null : (
+                      <>
+                        <Button size="sm" variant="ghost" onClick={() => void showTail(f.path)}>尾行</Button>
+                        {f.category === "artifacts" ? (
+                          <Button size="sm" variant="ghost" onClick={() => downloadIgnored(f.path)}>下载</Button>
+                        ) : null}
+                      </>
+                    )}
+                    {f.deletable ? (
+                      <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void cleanPaths([f.path], f.path)}>清理</Button>
+                    ) : null}
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!listing?.files.length && (
+                <TableRow>
+                  <TableCell colSpan={5} className="text-center text-xs text-muted-foreground">（无被忽略文件）</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      {tail ? (
+        <Card>
+          <CardHeader className="p-4 pb-2">
+            <CardTitle className="text-sm">
+              日志尾行:{tail.path}(窗口内 {tail.totalLines} 行{tail.windowed ? ",仅尾部窗口" : ""})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-2 p-4 pt-0">
+            <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">{tail.lines.join("\n") || "(空)"}</pre>
+            <div className="flex gap-2">
+              {!tail.eof ? (
+                <Button size="sm" variant="outline" onClick={() => void showTail(tail.path, tail.nextOffset)}>加载更早</Button>
+              ) : null}
+              <Button size="sm" variant="ghost" onClick={() => setTail(null)}>关闭</Button>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
+
 export function App() {
   const [state, setState] = React.useState<PanelState | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -594,6 +803,7 @@ export function App() {
           <TabsTrigger value="usage">用量</TabsTrigger>
           <TabsTrigger value="plugins">插件</TabsTrigger>
           <TabsTrigger value="resources">资源</TabsTrigger>
+          <TabsTrigger value="runs">运行文件</TabsTrigger>
         </TabsList>
 
         <TabsContent value="board" className="mt-4">
@@ -640,6 +850,9 @@ export function App() {
         </TabsContent>
         <TabsContent value="resources" className="mt-4">
           <ResourcePanel summary={state.resources} />
+        </TabsContent>
+        <TabsContent value="runs" className="mt-4">
+          <RunsPanel />
         </TabsContent>
       </Tabs>
 
