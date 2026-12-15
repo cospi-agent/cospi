@@ -98,7 +98,8 @@ export class PluginHttpRegistry {
  * 全局字=create_approval(公司集成消费钩子,core 产出、任意插件可接)不加前缀。
  */
 const RESERVED_EFFECTS: Record<string, true> = { launch_worker: true, deliver_report: true };
-const GLOBAL_EFFECTS: Record<string, true> = { create_approval: true };
+// 全局字补充(issue#33 进化流):create_mr=核心出站建变更单、mr_created=托管插件建成回执,均不加前缀。
+const GLOBAL_EFFECTS: Record<string, true> = { create_approval: true, create_mr: true, mr_created: true };
 function effectKind(plugin: string, kind: string): string {
   if (RESERVED_EFFECTS[kind]) throw new Error(`effect kind "${kind}" 是内核保留字(调度面),插件不可注册或投递`);
   return GLOBAL_EFFECTS[kind] ? kind : `${plugin}:${kind}`;

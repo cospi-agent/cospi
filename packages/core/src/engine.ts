@@ -196,6 +196,17 @@ export class Engine {
       // onReport 抛错=effects 队列退避重试(中危#10):IM 报告不再丢——排期由退避承担,attempts 留痕。
       if (ticket) await this.onReport?.(ticket, typeof p.assignmentId === "string" ? p.assignmentId : null);
     });
+    // 接线(issue#33 进化流):git 托管插件回执变更单已建(mr_created)→报告补链接,
+    // 再经原渠道回推(deliver_report→onReport→渠道 notify:im_notify 恰好一次,群聊产出隔离随 notify 执法)。
+    this.on("mr_created", (p) => {
+      const ticketId = String(p.ticketId ?? "");
+      const url = typeof p.url === "string" ? p.url : "";
+      const t = this.getTicket(ticketId);
+      if (!t || !url) return;
+      const report = t.report && t.report.includes(url) ? t.report : `${t.report ? `${t.report}\n` : ""}变更单: ${url}`;
+      this.db.update(schema.ticket).set({ report, updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
+      this.addEffect("deliver_report", { ticketId, assignmentId: "mr_link" }, `deliver:mr:${ticketId}`);
+    });
   }
 
   /** 每个 kind 只许一个处理器:重复注册=劫持/误配,直接抛错(§49)。 */
