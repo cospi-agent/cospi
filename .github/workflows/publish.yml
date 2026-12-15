@@ -24,6 +24,7 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - run: npx tsc --noEmit
+      - run: pnpm --filter @cospi/webview build
       # 发布从暂存产物取(node 不给 node_modules 剥 TS——包必须是 dist + 改写过的清单;0.2.0 曾直发 TS 源,教训)。
       - name: build staged packages (dist + rewritten manifests)
         run: node tools/build-packages.mjs
