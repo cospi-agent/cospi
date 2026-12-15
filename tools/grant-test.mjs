@@ -1,6 +1,6 @@
 // issue#15 验收:资源授权(catalog / grant / 组 / 懒建)、lower–upper 工作区视图、双向检测(未分配 / 悬空)。
 import assert from "node:assert";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import { WorkspaceStore } from "../packages/core/src/workspace.ts";
 import { Engine, ensureRuntime, PathGuard } from "../packages/core/src/index.ts";
 import { buildState } from "../packages/webview/src/state.ts";
 import { skillView, skillsInventory } from "../packages/cli/src/skills.ts";
+import { PRE_COMMIT_HOOK } from "../packages/cli/src/scaffold.ts";
 
 const root = mkdtempSync(join(tmpdir(), "cospi-grant-"));
 const home = join(root, "state");
@@ -138,33 +139,85 @@ assert.equal(open.allows("nobody", "skill:notes", "read"), true, "public 对已�
 assert.equal(open.allows("nobody", "skill:ghost", "read"), false, "悬空资源任何策略都拒");
 console.log("⑧ 默认策略(deny 全拒 / public 只给 read;悬空恒拒)✓");
 
-// ⑨ 双向检测工具:干净 → 退出 0;个人声明 / grant 指向已删资源 → 退出 1(pre-commit 同体)
+// ⑨ 双向检测工具(issue#21(b) 纯读):manifest + git 暂存清单交叉核对——缺必要清单报错、暂存删资源拦提交、
+// 悬空授权/声明报错;不建库不写 catalog(同步归 daemon boot,此处显式 syncCatalog 对齐调用面)。
 const audit = fileURLToPath(new URL("./grant-audit.mjs", import.meta.url));
 const runAudit = () => spawnSync(process.execPath, [audit], { env: { ...process.env, COSPI_HOME: home }, encoding: "utf8" });
-mkdirSync(join(home, "workspaces", "alice"), { recursive: true });
-const declPath = join(home, "workspaces", "alice", "resources.json");
-writeFileSync(declPath, JSON.stringify([{ resource_id: "skill:notes", note: "常用" }]));
-let r = runAudit();
-assert.equal(r.status, 0, `干净应退出 0:${r.stdout}${r.stderr}`);
-assert.ok(r.stdout.includes("grant-audit: clean"), "干净输出约定文案");
+{
+  mkdirSync(join(home, "config"), { recursive: true });
+  writeFileSync(join(home, "cospi.json"), JSON.stringify({ version: 1, createdAt: "2026-01-01T00:00:00.000Z", topLevel: [], runtime: "runtime" }));
+  writeFileSync(join(home, ".gitignore"), "cospi.db\ncospi.db-*\n");
+  const grantsFile = join(home, "config", "grants.json");
+  const grantsJson = JSON.stringify({
+    version: 1,
+    grants: [
+      { subject: "person:alice", resource_id: "skill:deploy", level: "use" },
+      { subject: "person:alice", resource_id: "skill:notes", level: "use" },
+    ],
+    groups: [],
+  }, null, 2);
+  writeFileSync(grantsFile, grantsJson);
+  writeFileSync(join(home, "config", "repos.json"), JSON.stringify({ version: 1, repos: {} }, null, 2));
+  execFileSync("git", ["init", "-q"], { cwd: home });
+  execFileSync("git", ["add", "-A"], { cwd: home });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "base"], { cwd: home });
+  mkdirSync(join(home, ".githooks"), { recursive: true });
+  writeFileSync(join(home, ".githooks", "pre-commit"), PRE_COMMIT_HOOK);
+  mkdirSync(join(home, "workspaces", "alice"), { recursive: true });
+  const declPath = join(home, "workspaces", "alice", "resources.json");
+  writeFileSync(declPath, JSON.stringify([{ resource_id: "skill:notes", note: "常用" }]));
+  execFileSync("git", ["add", "--", "workspaces/alice/resources.json"], { cwd: home });
+  let r = runAudit();
+  assert.equal(r.status, 0, `干净应退出 0:${r.stdout}${r.stderr}`);
+  assert.ok(r.stdout.includes("grant-audit: clean"), "干净输出约定文案");
 
-writeFileSync(declPath, JSON.stringify([{ resource_id: "skill:vanished", note: "已删" }]));
-r = runAudit();
-assert.equal(r.status, 1, "个人声明指向已删资源应退出 1");
-assert.ok(r.stdout.includes("dangling declaration") && r.stdout.includes("skill:vanished"), `声明悬空应报出:${r.stdout}`);
+  // 缺必要清单=报错,绝不静默 clean(CI 缺清单不放行)
+  rmSync(grantsFile);
+  r = runAudit();
+  assert.equal(r.status, 1, "缺授权真源清单必须报错(不静默 clean)");
+  assert.ok(r.stdout.includes("缺必要清单"), `缺清单报出:${r.stdout}`);
+  writeFileSync(grantsFile, grantsJson);
+  execFileSync("git", ["add", "--", "config/grants.json"], { cwd: home });
 
-writeFileSync(declPath, JSON.stringify([{ resource_id: "skill:notes", note: "常用" }]));
-rmSync(join(home, "skills", "deploy.md"));
-r = runAudit();
-assert.equal(r.status, 1, "grant 指向已删资源应退出 1");
-assert.ok(r.stdout.includes("dangling grant") && r.stdout.includes("skill:deploy"), `grant 悬空应报出:${r.stdout}`);
-assert.equal(grants.allows("alice", "skill:deploy", "use"), false, "删资源后即刻拒绝调用(不静默)");
+  // 个人声明指向已删资源 → 1
+  writeFileSync(declPath, JSON.stringify([{ resource_id: "skill:vanished", note: "已删" }]));
+  execFileSync("git", ["add", "--", "workspaces/alice/resources.json"], { cwd: home });
+  r = runAudit();
+  assert.equal(r.status, 1, "个人声明指向已删资源应退出 1");
+  assert.ok(r.stdout.includes("dangling declaration") && r.stdout.includes("skill:vanished"), `声明悬空应报出:${r.stdout}`);
 
-writeFileSync(join(home, "skills", "deploy.md"), "# deploy\n部署技能");
-r = runAudit();
-assert.equal(r.status, 0, `恢复后回到干净:${r.stdout}${r.stderr}`);
-assert.equal(grants.allows("alice", "skill:deploy", "use"), true, "恢复后调用解禁");
-console.log("⑨ 双向检测(声明 / grant 悬空拦提交;干净放行)✓");
+  // 暂存删除资源(grant 仍指向)→ 必须被拦截(issue#21 验收:index 里没了才算删)
+  writeFileSync(declPath, JSON.stringify([{ resource_id: "skill:notes", note: "常用" }]));
+  execFileSync("git", ["add", "--", "workspaces/alice/resources.json"], { cwd: home });
+  execFileSync("git", ["rm", "-q", "skills/deploy.md"], { cwd: home });
+  r = runAudit();
+  assert.equal(r.status, 1, "暂存删除资源必须被拦截");
+  assert.ok(r.stdout.includes("dangling grant") && r.stdout.includes("skill:deploy"), `grant 悬空应报出:${r.stdout}`);
+
+  // pre-commit 同体(hook → cospi audit):同一拦截经 hook 入口复现;工具未装=引导态跳过但出声(不假 clean)
+  const hookBin = join(root, "hook-bin");
+  mkdirSync(hookBin, { recursive: true });
+  const shim = join(hookBin, "cospi");
+  writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${audit}"\n`);
+  execFileSync("chmod", ["+x", shim]);
+  const hookRun = spawnSync("/bin/sh", [join(home, ".githooks", "pre-commit")], { env: { ...process.env, COSPI_HOME: home, PATH: `${hookBin}:${process.env.PATH}` }, encoding: "utf8" });
+  assert.equal(hookRun.status, 1, "pre-commit 同体:暂存删资源被 hook 拦下");
+  assert.ok(hookRun.stdout.includes("dangling grant"), `hook 报出:${hookRun.stdout}`);
+  const skipRun = spawnSync("/bin/sh", [join(home, ".githooks", "pre-commit")], { env: { ...process.env, COSPI_HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+  assert.equal(skipRun.status, 0, "工具未装:引导态跳过(不误伤未 pm install 的提交)");
+  assert.ok(skipRun.stderr.includes("SKIPPED"), `跳过必须出声,不假 clean:${skipRun.stderr}`);
+
+  // 调用面:资源删除后即刻拒绝(同步归 daemon boot,此处显式 syncCatalog 对齐)
+  grants.syncCatalog(loadResources(home).all);
+  assert.equal(grants.allows("alice", "skill:deploy", "use"), false, "删资源后即刻拒绝调用(不静默)");
+  writeFileSync(join(home, "skills", "deploy.md"), "# deploy\n部署技能");
+  execFileSync("git", ["add", "--", "skills/deploy.md"], { cwd: home });
+  r = runAudit();
+  assert.equal(r.status, 0, `恢复后回到干净:${r.stdout}${r.stderr}`);
+  grants.syncCatalog(loadResources(home).all);
+  assert.equal(grants.allows("alice", "skill:deploy", "use"), true, "恢复后调用解禁");
+  console.log("⑨ 双向检测(纯读审计:缺清单报错 / 暂存删资源拦截 / hook 同体)✓");
+}
 
 // ⑩ 面板「资源」:/panel/state 的 resources 段(未分配计数 + 悬空),懒登记随取随算
 const home2 = join(root, "panel-state");

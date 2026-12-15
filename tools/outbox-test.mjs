@@ -9,7 +9,7 @@ import { Engine } from "../packages/core/src/engine.ts";
 const state = mkdtempSync(join(tmpdir(), "cospi-outbox-"));
 const engine = new Engine(state);
 const seen = [];
-assert.ok(typeof seen[0] !== "undefined" || true);
+engine.onEvent((e) => seen.push({ type: e.type, subject: e.data.subject, ts: e.data.ts }));
 // 回调形 {ts,type,subject,data} 不变(invariant)
 let shapeOk = false;
 engine.onEvent((e) => {

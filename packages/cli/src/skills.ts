@@ -34,7 +34,7 @@ export interface SkillView {
 
 /** worker 技能面(issue#19):prompt 与内核注入共用同一 resolver 闸;路径过 canPath(override 归位再判,不旁路)。 */
 export function skillView(stateDir: string, person: string | null, resolver: ResourceResolver): SkillView {
-  const allowed = loadSkills(stateDir).filter((r) => resolver.canPath(person, relFile(stateDir, r), "use"));
+  const allowed = loadSkills(stateDir).filter((r) => resolver.canPath(person, `skills/${relFile(stateDir, r)}`, "use"));
   return {
     src: join(stateDir, "skills"),
     allow: allowed.map((r) => relFile(stateDir, r)),

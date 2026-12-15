@@ -136,6 +136,12 @@ const home = join(sandbox, "workspace");
   assert.deepEqual(checkDirtyGate(ver1, "normal"), { runnable: true, flagged: true }, "普通票打标继续");
   assert.throws(() => checkDirtyGate(ver1, "irreversible"), DirtyGateError, "不可逆 dirty 必须拒");
   assert.throws(() => checkDirtyGate(ver1, "selfdev"), DirtyGateError, "自进化 dirty 必须拒");
+  // issue#21(c) create 装审计 hook 并启用 hooksPath;工具未装(未 pm install)=引导态跳过但出声,不误伤提交
+  assert.ok(existsSync(join(home, ".githooks", "pre-commit")), "create 装 .githooks/pre-commit");
+  assert.equal(execFileSync("git", ["config", "core.hooksPath"], { cwd: home, encoding: "utf8" }).trim(), ".githooks", "create 启用 core.hooksPath(初始提交后配置,不自锁)");
+  const hookSrc = readFileSync(join(home, ".githooks", "pre-commit"), "utf8");
+  assert.ok(hookSrc.includes("cospi audit") && hookSrc.includes("SKIPPED"), "hook=cospi audit 主体 + 引导态跳过出声(审计跑起来后缺清单照样报错)");
+  assert.ok(existsSync(join(home, "config", "grants.json")) && existsSync(join(home, "config", "repos.json")), "真源文件(config/grants.json、config/repos.json)随 create 入树");
   execFileSync("git", ["add", "-A"], { cwd: home });
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "clean"], { cwd: home });
   assert.equal(assetVersion(home).dirty, false, "commit 后恢复干净");

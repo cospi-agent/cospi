@@ -16,6 +16,18 @@ export const PACKAGE_MANAGERS: PackageManager[] = ["npm", "pnpm", "yarn", "bun"]
 /** issue#21(a) create 种子放行基线(真源=config/grants.json;DB 派生索引同常量):`*`→`*` use,撤销即按 grants 收紧。 */
 export const SEED_GRANT = { subject: "*", resource_id: "*", level: "use", note: "create 默认放行基线(撤销即按 grants 收紧)" } as const;
 
+/** issue#21(c) pre-commit 审计 hook 主体:跑 cospi audit(纯读);工具未装=引导态跳过但出声,绝不假 clean。 */
+export const PRE_COMMIT_HOOK = [
+  "#!/bin/sh",
+  "# issue#21:授权/资源真源审计(纯读,随 @cospi/cli 交付)——悬空授权 / 暂存删资源 / 缺真源清单即拦提交。",
+  'root="$(dirname "$0")/.."',
+  'if [ -x "$root/node_modules/.bin/cospi" ]; then exec "$root/node_modules/.bin/cospi" audit; fi',
+  "if command -v cospi >/dev/null 2>&1; then exec cospi audit; fi",
+  'echo "grant-audit: SKIPPED — cospi audit 未安装(引导态跳过,pm install 后提交即受审计;审计跑起来后缺清单照样报错)" >&2',
+  "exit 0",
+  "",
+].join("\n");
+
 export function isPm(v: string | undefined): v is PackageManager {
   return !!v && (PACKAGE_MANAGERS as string[]).includes(v);
 }
@@ -141,17 +153,7 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
   push("config/repos.json");
   // issue#21(c) 审计 hook 随包交付:pre-commit 跑 cospi audit(纯读)——悬空授权 / 暂存删资源 / 缺真源清单即拦提交。
   mkdirSync(join(home, ".githooks"), { recursive: true });
-  writeAtomic(
-    join(home, ".githooks", "pre-commit"),
-    [
-      "#!/bin/sh",
-      "# issue#21:授权/资源真源审计(纯读,随 @cospi/cli 交付)——悬空授权 / 暂存删资源 / 缺真源清单即拦提交",
-      'root="$(dirname "$0")/.."',
-      'if [ -x "$root/node_modules/.bin/cospi" ]; then exec "$root/node_modules/.bin/cospi" audit; fi',
-      "exec cospi audit",
-      "",
-    ].join("\n"),
-  );
+  writeAtomic(join(home, ".githooks", "pre-commit"), PRE_COMMIT_HOOK);
   chmodSync(join(home, ".githooks", "pre-commit"), 0o755);
   push(".githooks/pre-commit");
   writeFileSync(

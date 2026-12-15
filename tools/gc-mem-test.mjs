@@ -39,19 +39,19 @@ ok(existsSync(join(engine.workersDir, oldWorking, "session")), "非终态绝不�
 
 // —— 内存预检
 const SB = { venvPy: "/nonexistent/python", image: "/nonexistent/save", workspace: "/nonexistent/ws", gwPort: 1 };
-const supLow = new Supervisor(engine, join(state, "agent"), 4, { sandbox: SB, memFloorMb: 2048, freeMem: () => 512 * 1048576 });
+const supLow = new Supervisor(engine, 4, { sandbox: SB, memFloorMb: 2048, freeMem: () => 512 * 1048576 });
 const spec = { assignmentId: "asg_x", ticketId: "tkt_mem", user: "g", channel: "gc", alias: "worker", prompt: "p", timeoutMs: 1000, envTier: "l1" };
 await supLow.launch(spec).then(
   () => ok(false, "低内存应 BusyError"),
   (e) => ok(e instanceof BusyError && /L1 deferred/.test(String(e.message)) && !String(e.message).includes("Launcher"), `应内存闸拦截, got ${e}`),
 );
-const supNoSb = new Supervisor(engine, join(state, "agent"), 4, { freeMem: () => 1024 * 1048576 });
+const supNoSb = new Supervisor(engine, 4, { freeMem: () => 1024 * 1048576 });
 await supNoSb.launch(spec).then(
   () => ok(false, "无沙箱配置应 BusyError"),
   (e) => ok(/none configured/.test(String(e.message)), "配置闸应先于内存闸"),
 );
 // 真实 freemem 默认注入不误伤(只看数值存在,不启动 VM)
-const supDef = new Supervisor(engine, join(state, "agent"), 4, {});
+const supDef = new Supervisor(engine, 4, {});
 ok(Number.isFinite(supDef["freeMem"]()), "默认 freeMem 应可用");
 
 engine.db.$client.close();
