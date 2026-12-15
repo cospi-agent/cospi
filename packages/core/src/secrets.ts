@@ -108,6 +108,17 @@ export function findSecretText(text: string): string[] {
   return [...hits];
 }
 
+/**
+ * 出口内容闸门的总判定(issue#46):特征规则 + 已知名单两层一起问,只回命中的类别名。
+ * 给「宁可整段抑制」的调用方用——它们不要改写后的文本(改写在途 = 补丁对不上原文),
+ * 只要一个诚实的「这段还能不能原样出去」。名单命中记作 known-value:类别名不是凭据,原值不回显。
+ */
+export function findSecretLeaks(text: string, vault?: SecretVault): string[] {
+  const hits = new Set<string>(findSecretText(text));
+  if (vault?.known(text)) hits.add("known-value");
+  return [...hits];
+}
+
 /** 特征规则命中后的替换值:不含原值,也不含可猜长度(末四位/长度一律不给)。 */
 const REDACTED = (rule: string): string => `[REDACTED:${rule}]`;
 

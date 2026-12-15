@@ -8,6 +8,7 @@
 //   ⑦(附加)drift 端点 scan/patch 导出/propose 转 MR 调 onPropose 六字段票面。全程临时仓,CI 常跑。
 //   ⑧(issue#38 缺省 prompt 不动工作树;auto 才还原)+ ⑨(issue#36 读口鉴权:chat 票面 403 / .. 与 symlink 逃逸拒)
 //   + ⑩(issue#38 漂移转 MR 闭环:真 Engine + 真托管仓副本 → 进化票 + create_mr 效果入队)。
+//   + ⑪(issue#46 补丁/事件摘要含明文凭据 = 整段抑制 + 拒绝给全文;干净补丁不受影响)。
 import assert from "node:assert";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -484,6 +485,61 @@ rmSync(sandbox, { recursive: true, force: true });
   ok(rejected.ok === false && rejected.reason.includes("不是托管仓副本"), `⑩资产树漂移诚实拒绝:${rejected.reason}`);
   engine.db.$client.close();
   console.log("⑩ 漂移转 MR 闭环(建票 + create_mr 入队)✓");
+}
+
+// ---- ⑪(issue#46)补丁/事件摘要里的凭据面:整段抑制 + 拒绝给全文 ----
+{
+  const dir = join(sandbox, "p11");
+  makeRepo(dir);
+  // 特征层:被跟踪的配置文件被改出明文密钥(.env 系列不进 fullPatch,但内联 key 一样带得出来)
+  writeFileSync(join(dir, "config", "app.json"), '{"key":"Bearer sk-aaaaaaaaaaaaaaaaaaaaaa"}\n');
+  const engine = stubEngine(dir);
+  let proposed = 0;
+  const guard = createDriftGuard(engine, {
+    onPropose: () => {
+      proposed++;
+      return { ok: true, branch: "x" };
+    },
+    mode: "auto", // 连"无人值守自动清理"也不许把带凭据的补丁归档/回推
+    intervalMs: 0,
+    archiveDir: join(dir, "runtime", "archive"),
+  });
+  const r = guard.scan();
+  const ev = engine.events.find((e) => e.type === "asset.drift" && e.data.phase === "detected");
+  ok(r.drift === true && r.action === "kept" && r.archived === false && r.restored === false, "⑪含凭据面=不归档/不还原/不提案(fail-closed 保留原状)");
+  ok(!JSON.stringify(ev.data).includes("sk-aaaaaaaaaaaaaaaaaaaaaa"), "⑪asset.drift 事件不含明文密钥(整段抑制)");
+  ok(ev.data.redacted === true && ev.data.diff.includes("已抑制") && !ev.data.diff.includes("+"), "⑪摘要只留抑制说明,不留 diff 正文");
+  ok(ev.data.files.map((f) => f.path).includes("config/app.json"), "⑪变更文件清单照给(抑制不等于漏报)");
+  const ex = guard.exportPatch();
+  ok(ex.ok === false && ex.redacted === true && !ex.reason.includes("sk-aaaaaaaaaaaaaaaaaaaaaa"), "⑪exportPatch 拒绝给全文(原因也不回显原值)");
+  ok(guard.archiveList().length === 0, "⑪带凭据的补丁不入档(归档不是漏秘钥的后门)");
+  ok(proposed === 0 && guard.propose().ok === false, "⑪带凭据的补丁不转 MR");
+  const stillDirty = git(dir, ["status", "--porcelain"]);
+  ok(stillDirty.includes("config/app.json") && readFileSync(join(dir, "config", "app.json"), "utf8").includes("Bearer"), "⑪fail-closed 只拦出口,工作树改动原样保留");
+
+  // 名单层:名单外的凭据形态只有已知名单认得——证明闸门真接上了 engine.vault
+  const dir2 = join(sandbox, "p11b");
+  makeRepo(dir2);
+  writeFileSync(join(dir2, "config", "app.json"), "NOTE-Qv7xZk3mHw9Rt2Yb4Nc6Vd8F\n");
+  const engine2 = new Engine(dir2);
+  engine2.vault.clear();
+  engine2.vault.add("Qv7xZk3mHw9Rt2Yb4Nc6Vd8F");
+  const guard2 = createDriftGuard(engine2, { onPropose: () => ({ ok: true, branch: "x" }), mode: "prompt", intervalMs: 0, archiveDir: join(dir2, "runtime", "archive") });
+  const scan2 = guard2.scan();
+  ok(scan2.snapshot.redacted === true && !scan2.snapshot.diff.includes("Qv7xZk3mHw9Rt2Yb4Nc6Vd8F"), "⑪已知名单里的凭据同样抑制(不只按形态猜)");
+  const patchR = await call(engine2, guard2, "POST", "/v1/admin/drift/patch", undefined, ADMIN);
+  ok(patchR.status === 200 && patchR.json().ok === false && !patchR.raw.includes("Qv7xZk3mHw9Rt2Yb4Nc6Vd8F"), "⑪drift/patch 端点不回显名单内凭据");
+  engine2.db.$client.close();
+
+  // 对照(非目标:归档能力不许被清空):无凭据面时补丁原样可导、可 apply
+  const dir3 = join(sandbox, "p11c");
+  makeRepo(dir3);
+  writeFileSync(join(dir3, "config", "app.json"), "CLEAN-MARKER\n");
+  const engine3 = stubEngine(dir3);
+  const guard3 = createDriftGuard(engine3, { onPropose: () => ({ ok: false, reason: "x" }), mode: "prompt", intervalMs: 0, archiveDir: join(dir3, "runtime", "archive") });
+  const ex3 = guard3.exportPatch();
+  ok(ex3.ok === true && ex3.patch.includes("+CLEAN-MARKER"), "⑪对照:干净补丁仍原样可导(闸门不伤归档)");
+  console.log("⑪ 补丁/事件摘要的凭据面整段抑制 + 拒绝全文 ✓");
 }
 
 rmSync(sandbox, { recursive: true, force: true });

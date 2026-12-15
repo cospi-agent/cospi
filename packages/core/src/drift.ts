@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ArchiveError, readArchive, writeAtomic } from "./paths.ts";
 import { resolveRuntime, type RuntimeContext } from "./runtime.ts";
-import { isSensitivePath } from "./secrets.ts"; // issue#42:敏感文件判定唯一真源,不在这里另立清单
+import { findSecretLeaks, isSensitivePath, type SecretVault } from "./secrets.ts"; // issue#42:敏感文件/凭据判定唯一真源,不在这里另立清单
 
 const MAX_GIT_OUTPUT = 256 * 1024 * 1024;
 
@@ -26,6 +26,11 @@ const MAX_GIT_OUTPUT = 256 * 1024 * 1024;
 export interface DriftEngine {
   stateDir: string;
   emit(type: string, subject: string, data?: unknown): void;
+  /**
+   * 已知凭据名单(issue#46):真 Engine 上有,结构面可省(测试桩/只认特征规则的装配方)。
+   * 只用于「把名单里的真凭据从补丁与事件摘要里拔掉」,不是任何注入口,也不回显原值。
+   */
+  vault?: SecretVault;
 }
 
 /** 转 MR 提案票面:工单号 + 标题 + 可恢复补丁 + 概要 + 风险 + 回滚口径。 */
@@ -91,6 +96,8 @@ export interface DriftSnapshot {
   /** diff 摘要(截断限长,full 补丁只走归档与 onPropose)。 */
   diff: string;
   truncated: boolean;
+  /** issue#46:diff 命中凭据面=整段抑制(事件里不留原文),清单照给。 */
+  redacted: boolean;
 }
 
 export interface DriftScanResult {
@@ -108,7 +115,7 @@ export interface DriftScanResult {
 
 export type DriftPatchResult =
   | { ok: true; ticket: string; patch: string; archived: boolean }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; /** issue#46:补丁命中凭据面=拒绝给全文(与「无漂移」区分)。 */ redacted?: true };
 
 export interface DriftGuard {
   readonly mode: DriftMode;
@@ -147,6 +154,27 @@ interface DriftCapture {
   truncated: boolean;
   /** 全量可恢复补丁(git apply 即还原:跟踪区改动 + 未被忽略的新增/删除,二进制照收)。 */
   patch: string;
+  /**
+   * issue#46 凭据面命中清单:敏感文件名 + 命中的凭据规则名(不含原值)。
+   * 非空 = 这份补丁不许原样出任何出口(事件摘要、归档、导出、转 MR 同口径整段抑制)。
+   */
+  leaks: string[];
+}
+
+/**
+ * 补丁里的凭据面(issue#46,与 #42 的归档闸门同一真源):
+ * ① 敏感文件名(isSensitivePath:被跟踪进去的 .env/私钥/原始库…);② 明文凭据特征与已知名单命中。
+ * 只回类别名/文件名,永不回显原值;无命中回空数组 = 原文逐字不变。
+ */
+function secretFaces(changes: DriftFileChange[], patch: string, vault?: SecretVault): string[] {
+  const hits = new Set<string>(changes.filter((c) => isSensitivePath(c.path)).map((c) => c.path));
+  for (const h of findSecretLeaks(patch, vault)) hits.add(h);
+  return [...hits];
+}
+
+/** 抑制说明:不含原值,只说「为什么这里没有 diff」。 */
+function suppressed(leaks: string[]): string {
+  return `[已抑制:补丁含凭据面 ${leaks.join(", ")};摘要与补丁全文均不投递]`;
 }
 
 /**
@@ -174,7 +202,7 @@ function fullPatch(dir: string): string {
 }
 
 /** 漂移取样:git 跟踪区变脏 + 未被忽略的新增(`??`);diff 摘要截断限长。 */
-function captureDrift(dir: string, maxDiffChars: number): DriftCapture {
+function captureDrift(dir: string, maxDiffChars: number, vault?: SecretVault): DriftCapture {
   const raw = git(dir, ["status", "--porcelain", "-z", "--untracked-files=all"]);
   const changes: DriftFileChange[] = [];
   const parts = raw.split("\0");
@@ -190,9 +218,11 @@ function captureDrift(dir: string, maxDiffChars: number): DriftCapture {
   }
   changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const patch = fullPatch(dir);
+  const leaks = secretFaces(changes, patch, vault);
   const truncated = patch.length > maxDiffChars;
-  const summary = truncated ? `${patch.slice(0, maxDiffChars)}\n…(diff 摘要截断:全文 ${patch.length} 字)` : patch;
-  return { changes, summary, truncated, patch };
+  // 命中凭据面 = 摘要整段抑制(不给原文,连截断片段都不给);无命中时与改动前逐字一致。
+  const summary = leaks.length ? suppressed(leaks) : truncated ? `${patch.slice(0, maxDiffChars)}\n…(diff 摘要截断:全文 ${patch.length} 字)` : patch;
+  return { changes, summary, truncated, patch, leaks };
 }
 
 // ---------- 保底 / 清理 ----------
@@ -316,14 +346,16 @@ export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): 
   };
 
   /** 取样 + 落档保底(导出/转 MR 共用一次取样;归档失败仅降级 archived=false,不清理)。 */
-  const captureTicket = (): { ok: true; ticket: string; cap: DriftCapture; archived: boolean } | { ok: false; reason: string } => {
+  const captureTicket = (): { ok: true; ticket: string; cap: DriftCapture; archived: boolean } | { ok: false; reason: string; redacted?: true } => {
     let cap: DriftCapture;
     try {
-      cap = captureDrift(dir, maxDiffChars);
+      cap = captureDrift(dir, maxDiffChars, engine.vault);
     } catch (e) {
       return { ok: false, reason: `取样失败:${String((e as Error)?.message ?? e).slice(0, 120)}` };
     }
     if (cap.changes.length === 0) return { ok: false, reason: "工程目录 clean,无漂移" };
+    // issue#46:补丁里带明文凭据 = 拒绝给全文(归档一旦可导,等于把密钥二次扩散)。
+    if (cap.leaks.length) return { ok: false, reason: `补丁含凭据面(${cap.leaks.slice(0, 3).join(", ")}),拒绝导出全文`, redacted: true };
     const ticket = `drift-${Date.now()}`;
     let archived = true;
     try {
@@ -341,7 +373,7 @@ export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): 
     scan(): DriftScanResult {
       let cap: DriftCapture;
       try {
-        cap = captureDrift(dir, maxDiffChars);
+        cap = captureDrift(dir, maxDiffChars, engine.vault);
       } catch (e) {
         return {
           drift: false, mode, snapshot: null, action: "skipped", archived: false, restored: false, branch: null, proposal: null,
@@ -354,7 +386,14 @@ export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): 
 
       const ts = Date.now();
       const ticket = `drift-${ts}`;
-      const snapshot: DriftSnapshot = { ticket, ts: new Date(ts).toISOString(), files: cap.changes, diff: cap.summary, truncated: cap.truncated };
+      const snapshot: DriftSnapshot = {
+        ticket,
+        ts: new Date(ts).toISOString(),
+        files: cap.changes,
+        diff: cap.summary,
+        truncated: cap.truncated,
+        redacted: cap.leaks.length > 0,
+      };
       // ① 巡检:asset.drift 域事件(变更文件清单 + diff 摘要,摘要截断限长)
       emit("detected", {
         ticket,
@@ -362,13 +401,24 @@ export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): 
         files_truncated: cap.changes.length > EVENT_FILES_CAP,
         diff: cap.summary,
         truncated: cap.truncated,
+        // issue#46:命中凭据面时 diff 已是抑制说明(原文不进事件表/SSE)
+        ...(cap.leaks.length ? { redacted: true, leaks: cap.leaks } : {}),
       });
 
       if (mode === "local") {
         return { drift: true, mode, snapshot, action: "kept", archived: false, restored: false, branch: null, proposal: null, notice: "本地开发态:只提示,不归档不还原不提议" };
       }
 
-      // ② 保底(patch 归档校验 或 切隔离分支);失败一律 fail-closed 不清理
+      // ② 凭据面闸门(issue#46):命中 = 不归档、不清理、不提案。
+      //    归档/提案都要交补丁全文,而改写过的补丁 git apply 不回来——宁可让改动原样留在工作树里
+      //    (面板看得见、人可判断),也不让明文密钥换个地方住,或把唯一的改动副本抹掉。
+      if (cap.leaks.length) {
+        const notice = `补丁含凭据面(${cap.leaks.slice(0, 3).join(", ")}),fail-closed 保留原状:不归档、不还原、不提案`;
+        emit("kept", { ticket, notice, archived: false, restored: false, redacted: true });
+        return { drift: true, mode, snapshot, action: "kept", archived: false, restored: false, branch: null, proposal: null, notice };
+      }
+
+      // ③ 保底(patch 归档校验 或 切隔离分支);失败一律 fail-closed 不清理
       let branch: string | null = null;
       let archived = false;
       try {
@@ -384,7 +434,7 @@ export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): 
         return { drift: true, mode, snapshot, action: "kept", archived: false, restored: false, branch: null, proposal: null, notice };
       }
 
-      // ③ 清理:issue#38 起只有 auto(显式开启的无人值守托管)才动工作树。
+      // ④ 清理:issue#38 起只有 auto(显式开启的无人值守托管)才动工作树。
       //    prompt 是缺省模式,工作树里可能是开发者刚写到一半的插件/配置,硬 reset 等于删劳动成果——
       //    因此 prompt 只归档保底,改动原样留着,由人决定「转 MR」还是「确认清理(discard)」。
       const cleaned = mode === "auto" && preserve !== "branch";
@@ -398,7 +448,7 @@ export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): 
         }
       }
 
-      // ④ 转 MR:prompt 只出提案(不动工作树);auto 已清理,不再打扰人。onPropose 由装配方注入,
+      // ⑤ 转 MR:prompt 只出提案(不动工作树);auto 已清理,不再打扰人。onPropose 由装配方注入,
       //    它才知道「漂移处到底是资产树还是某个托管仓」——所以第二参把 dir 交回去,由装配方裁决。
       const proposal: DriftProposeResult | null = mode === "prompt" ? opts.onPropose(buildProposal(ticket, cap, { branch, archived }), { dir }) : null;
       const notice = proposal
