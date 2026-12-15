@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-15T03:40:00.000Z",
+  "topLevel": ["hooks", "skills", "workflows", "config", "workspaces", "plugins"],
+  "runtime": "runtime"
+}

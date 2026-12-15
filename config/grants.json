@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "grants": [
+    {
+      "subject": "*",
+      "resource_id": "*",
+      "level": "use",
+      "note": "cospi 本仓默认放行基线(撤销即按 grants 收紧;真源=本文件,审计纯读交叉核对)"
+    }
+  ],
+  "groups": []
+}
