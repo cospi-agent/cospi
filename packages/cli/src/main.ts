@@ -420,6 +420,9 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       return t ? { user: t.user, ticket: t.id } : undefined;
     },
     hardLimitOf: (user) => Object.values(principals()).find((d) => d.user === user)?.hard_cny,
+    // issue#41:已知凭据不进上游。任务照常读得到 .env(工具面照常可用),
+    // 但密钥本身不该顺着请求体出网——命中即拒发,错误串不含原文。
+    vault: engine.vault,
     auth: makeAuthGate(process.env.COSPI_TOKEN, principals, {
       config: () => loadOauth(stateDir),
       identityOf: (sub, auto) => engine.oauthPerson(sub, auto),

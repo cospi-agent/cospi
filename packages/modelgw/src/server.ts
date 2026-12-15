@@ -1,5 +1,5 @@
 import http from "node:http";
-import type { LedgerRecord } from "@cospi/core";
+import type { LedgerRecord, SecretVault } from "@cospi/core";
 import type { GwConfig } from "./config.ts";
 import { chatRoute } from "./chat.ts";
 
@@ -23,6 +23,8 @@ export interface GwDeps {
   admin?: (req: http.IncomingMessage, res: http.ServerResponse, url: URL) => boolean | Promise<boolean>;
   /** Optional static-Bearer gate covering every route except /admin/health (model endpoints included — an open gateway invites token burn). */
   auth?: AuthGate;
+  /** issue#41:已知凭据名单;给=发往上游前扫载荷,命中即拒发。 */
+  vault?: SecretVault;
 }
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8MiB(issue#9 P3):超限即断,防同机野进程用大 body 撑爆内存

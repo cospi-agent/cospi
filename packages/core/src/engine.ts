@@ -184,6 +184,8 @@ export class Engine {
    * 任何出口都不得从这里读回原值,审计也只记规则名与次数。
    */
   readonly vault = new SecretVault();
+  /** 名单里已有过的值(含已轮换掉的旧值):重算名单时不撤,轮换 ≠ 失效。 */
+  private lastEnvValues = new Set<string>();
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(stateDir: string, opts: { readOnly?: boolean; bus?: EventBus } = {}) {
@@ -332,19 +334,27 @@ export class Engine {
   private toolHistoryReady = false;
 
   /**
-   * 重算已知凭据名单:库内 env_kv 全量 + 宿主环境里明显是凭据的键(轮换前的旧值也在名单里,
-   * 活跃会话窗口里它们仍然解得开)。名单只用于输出面把明文拔掉,不是任何注入口。
+   * 重算已知凭据名单:库内 env_kv 全量 + 宿主环境里明显是凭据的键。
+   * 轮换掉的老值留在名单里——活跃会话窗口里它们仍然解得开,迟到的输出还可能带出来。
+   * 名单只用于输出面把明文拔掉,不是任何注入口;规模到顶即止(见 SecretVault#full)。
    */
   private refreshVault(): void {
-    this.vault.clear();
+    const seen = new Set<string>();
+    const keep = (value: string | undefined): void => {
+      if (value === undefined || seen.has(value)) return;
+      seen.add(value);
+      this.vault.add(value);
+    };
+    for (const v of this.lastEnvValues) keep(v); // 老值不撤名单:轮换 ≠ 失效
+    this.lastEnvValues = seen;
     try {
-      for (const r of this.db.select({ value: schema.envKv.value }).from(schema.envKv).all()) this.vault.add(r.value);
+      for (const r of this.db.select({ value: schema.envKv.value }).from(schema.envKv).all()) keep(r.value);
     } catch {
       /* 表还没建(首次启动/只读探针):名单留空,特征规则仍然生效 */
     }
     for (const [name, v] of Object.entries(process.env)) {
       if (v === undefined) continue;
-      if (/^(COSPI_|MASTRAP_|PI_)/.test(name) || /_(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)$/.test(name)) this.vault.add(v);
+      if (/^(COSPI_|MASTRAP_|PI_)/.test(name) || /_(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)$/.test(name)) keep(v);
     }
   }
 

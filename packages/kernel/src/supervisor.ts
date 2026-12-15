@@ -14,10 +14,8 @@ function piCliPath(): string {
   return fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent/rpc-entry"));
 }
 
-function processEnvTyped(): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
+function processEnvTyped(): Record<string, string | undefined> {
+  return Object.fromEntries(Object.entries(process.env));
 }
 
 /** Newest pi session jsonl in the dir, i.e. the session a crashed worker left behind. */
@@ -163,7 +161,7 @@ export class Supervisor {
         provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...pickWorkerEnv(processEnvTyped()), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) },
+        env: { ...pickWorkerEnv(processEnvTyped()), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) } as Record<string, string>,
       });
     } else {
       // issue#19/P0-5:每票 per-launch agent dir(物化最小技能/MCP 视图,计划段工具面只读)——
@@ -175,7 +173,7 @@ export class Supervisor {
         provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...pickWorkerEnv(processEnvTyped()), PI_CODING_AGENT_DIR: agentDir, COSPI_ATTR: attribution },
+        env: { ...pickWorkerEnv(processEnvTyped()), PI_CODING_AGENT_DIR: agentDir, COSPI_ATTR: attribution } as Record<string, string>,
       });
     }
     this.running.set(spec.assignmentId, client);
@@ -277,10 +275,22 @@ export class Supervisor {
   }
 }
 
-/** worker 环境白名单(issue#9 P3):全量继承会把宿主凭据(GITHUB_TOKEN 等)漏进执行体;PI_* 保留给 pi 自身配置。 */
+/** worker 环境白名单(issue#9 P3):其余一概不继承;PI_* 保留给 pi 自身配置。 */
 const WORKER_ENV_ALLOW = new Set(["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "SHELL", "TERM", "USER", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"]);
-function pickWorkerEnv(src: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(src)) if (WORKER_ENV_ALLOW.has(k) || k.startsWith("PI_")) out[k] = v;
+
+/**
+ * 执行体环境最小供给(issue#9 P3 / issue#41):只给路径/locale/代理这类跑起来必需的东西,
+ * 其余一律按掉——daemon 会把 env_kv 键值注入 process.env,全量继承等于把它们
+ * 原样交给每个 worker 子进程(以及它 spawn 的任何命令)。
+ *
+ * 口径要认清:pi 的 RpcClient 内部 spawn 走 `{ ...process.env, ...opts.env }`,
+ * 所以"只写白名单键"什么都没删——不在白名单的键必须显式给 undefined 才是真删除
+ * (Node 组装子进程环境时跳过 undefined 值)。
+ */
+export function pickWorkerEnv(src: Record<string, string | undefined>): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(src)) {
+    out[k] = WORKER_ENV_ALLOW.has(k) || k.startsWith("PI_") ? v : undefined;
+  }
   return out;
 }

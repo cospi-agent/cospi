@@ -179,8 +179,22 @@ export class SecretVault {
     this.forms.clear();
   }
 
+  /**
+   * 已知值的编码派生形式(私有名单,不给任何出口读回原值)。
+   * 只用于「订阅/审计里把明文再扫一遍」这类只问有无的场合。
+   */
+  formsOf(value: string): string[] {
+    return secretForms(value);
+  }
+
+  /** 名单规模上限:超过就不再收录(每多一个片段,出口脱敏就多扫一遍全文)。 */
+  get full(): boolean {
+    return this.forms.size >= 512;
+  }
+
   /** 登记一个已知凭据值(含其编码派生形式);短于 6 位不参与——必然误伤。 */
   add(value: string | null | undefined): this {
+    if (this.full) return this;
     if (typeof value === "string" && value.length >= 6) for (const f of secretForms(value)) this.forms.add(f);
     return this;
   }
@@ -203,11 +217,6 @@ export class SecretVault {
     return redactSecrets(text, this.forms);
   }
 
-  /** 名单过大时跳过「已知值」层:每多一个片段,出口脱敏就多扫一遍全文(长报告会被拖死)。 */
-  get dense(): boolean {
-    return this.forms.size > 256;
-  }
-
   /** 只问「有没有命中」,不改写:给「宁可整段抑制」的调用方当开关用。 */
   leaks(text: string): boolean {
     const r = this.redact(text);
@@ -224,11 +233,6 @@ export class SecretVault {
     for (const f of this.forms) if (text.includes(f)) return true;
     return false;
   }
-}
-
-/** 已知凭据 + 特征规则的单次脱敏入口(不给任何调用方读回原值的口)。 */
-export function redactWith(vault: SecretVault, text: string): RedactResult {
-  return vault.redact(text);
 }
 
 /**
