@@ -33,6 +33,10 @@ for (const pkg of packages) {
 
   // 清单改写:exports/bin 指向 dist;workspace:* → 实版本;只留运行所需。
   manifest.exports = { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } };
+  // provenance 校验要求 repository.url 与发布仓匹配(E422 教训):暂存清单统一钉正。
+  manifest.repository = { type: "git", url: "git+https://github.com/cospi-agent/cospi.git" };
+  manifest.bugs = { url: "https://github.com/cospi-agent/cospi/issues" };
+  manifest.homepage = manifest.homepage ?? "https://cospi-agent.github.io/cospi/";
   if (manifest.bin) {
     manifest.bin = Object.fromEntries(Object.entries(manifest.bin).map(([k, v]) => [k, "./dist/" + String(v).split("/").pop().replace(/\.ts$/, ".js")]));
     for (const b of Object.values(manifest.bin)) {
