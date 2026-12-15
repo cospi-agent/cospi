@@ -95,6 +95,8 @@ jobs:
         run: node tools/hooks-test.mjs
       - name: env kv (设/查/删/残影)
         run: node tools/env-test.mjs
+      - name: backup pack (密钥面不入包 + runtime 持久面入包 + 篡改拒落位)
+        run: node tools/backup-test.mjs
       - name: assets (归档/清扫/引用完整性)
         run: node tools/assets-test.mjs
       - name: skill wiring (技能清单注入与过滤)
@@ -156,7 +158,8 @@ jobs:
           echo SMOKE-OK
 
   install-acceptance:
-    # 发布包安装态验收(issue#28):暂存产物 → 干净前缀安装 → create → start → submit → restart → backup/restore
+    # 发布包安装态验收(issue#28/#37):暂存产物 → 干净前缀安装 → create → start → submit → restart → backup/restore;
+    # 另按新工程生成的 config/mcp.json 真起一次 MCP 门面(initialize + tools/list)。
     runs-on: ubuntu-latest
     needs: typecheck
     steps:
@@ -186,7 +189,20 @@ jobs:
           cospi ls | grep -q install-acceptance
           cospi service restart --gw-port 3590
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3590/admin/health >/dev/null && break; sleep 1; done
-          cospi backup /tmp/backup.tgz
+          cospi ls | grep -q install-acceptance   # 重启后账本仍可查(单写者活着时读得通)
+          # 备份=停机快照(单写者不变量:运行期不取快照,防撕裂)。backup/restore 在 daemon 活着时一律 fail-closed 拒绝,
+          # 所以先 stop 并等它真退出(轮询 status,不看退出码),再打包;restore 同样只能在停机态做。
           cospi stop
+          for i in $(seq 1 40); do cospi service status | grep -q '^stopped' && break; sleep 1; done
+          cospi service status | grep -q '^stopped' || { echo "daemon 没有在 40s 内退出"; cospi service logs -n 40; exit 1; }
+          cospi backup /tmp/backup.tgz
           COSPI_HOME=/tmp/demo2 cospi restore /tmp/backup.tgz --force
           COSPI_HOME=/tmp/demo2 cospi ls | grep -q install-acceptance
+      - name: mcp facade from the installed package (issue #37)
+        run: |
+          set -e
+          # 安装态验收:按新工程生成的 config/mcp.json 声明的入口真起一次 MCP 门面(initialize + tools/list 四工具)。
+          # 模板若还写 src/main.ts(发布包只交付 dist/),这里就会红——这正是 issue#37 要的守卫。
+          cd /tmp/demo
+          npm i --install-links /tmp/cospi-publish/cospi-mcp
+          node "$GITHUB_WORKSPACE/tools/mcp-install-test.mjs" /tmp/demo

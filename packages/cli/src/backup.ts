@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { resolveRuntime, writeAtomic, type RuntimeContext } from "@cospi/core";
+import { resolveRuntime, writeAtomic, isSensitiveFileName, findSecretText, TEMPLATE_CONFIG_NAMES, type RuntimeContext } from "@cospi/core";
 
 export interface BackupManifest {
   version: 1;
@@ -92,21 +92,74 @@ export function createBackup(home: string, out: string): BackupManifest {
   const rt: RuntimeContext = resolveRuntime(home);
   const stage = mkdtempSync(join(tmpdir(), "cospi-backup-"));
   const scrubbed: string[] = [];
-  const excluded = ["node_modules/", "daemon.secret", "*.secret", "daemon.pid", "daemon.log", "write.lock", "cospi.db*", "runtime/tmp/", "runtime/cache/", "runtime/worktrees/"];
+  const excluded = [
+    "node_modules/",
+    "daemon.secret",
+    "*.secret",
+    "daemon.pid",
+    "daemon.log",
+    "write.lock",
+    "cospi.db*",
+    "runtime/tmp/",
+    "runtime/cache/",
+    "runtime/worktrees/",
+    "runtime/sessions/", // 会话树与日志=一次性残件(且可能含真凭据),不进包
+    "runtime/logs/",
+    ".env*", // issue#42:.env 全家桶不进包;模板类只在含真凭据特征时拒
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    "*.pem",
+    "*.key",
+  ];
   try {
-    const skip = (src: string): boolean => {
+    // 密钥面按文件名收口到 secrets.ts 唯一真源(.env 全家桶/私钥/原始库…)。模板三件按名放行,
+    // 但内容真含凭据特征照样不入包——被排除的 .env* 会进 restore 的重新供给清单(见下)。
+    const secretSkip = (src: string): boolean => {
       const name = basename(src);
-      if (src === rt.runtime) return true; // runtime 住 home 内:只进 runtime 成员,不双收
+      if (isSensitiveFileName(name)) return true;
+      if (!TEMPLATE_CONFIG_NAMES.includes(name)) return false;
+      try {
+        return findSecretText(readFileSync(src, "utf8")).length > 0;
+      } catch {
+        return false; // 目录或读不到:交给下面的 isFile 判定
+      }
+    };
+    // 一次性/常驻缓存面(核心 DURABILITY 口径:丢了可重建,不进包):tmp、cache、worktrees 与
+    // 会话、日志残件。会话树与日志里可能带真凭据,一旦跟着备份外流就是密钥第二次扩散,所以只按
+    // 名单排除这几处,不许把整棵 runtime 树一起放过(那样克隆仓副本与 wiki 索引会静默丢失)。
+    const scratch = (name: string): boolean => ["node_modules", "tmp", "cache", "worktrees", "sessions", "logs"].includes(name);
+    // ① home 树:runtime 子树整棵跳过(它作为 runtime/ 成员单收,不双收)。
+    const homeSkip = (src: string): boolean => {
+      const name = basename(src);
+      if (src === rt.runtime) return true;
       if (rt.runtime.startsWith(home + sep) && src.startsWith(rt.runtime + sep)) return true;
-      if (name === "node_modules" || name === "tmp" || name === "cache" || name === "worktrees") return true;
-      if (name === "daemon.secret" || name === "daemon.pid" || name === "daemon.log" || name === "write.lock") return true;
-      if (name.endsWith(".secret") || name === "cospi.db" || name === "cospi.db-wal" || name === "cospi.db-shm") return true;
-      return false;
+      if (scratch(name)) return true;
+      if (name === "daemon.pid" || name === "daemon.log" || name === "write.lock") return true;
+      return secretSkip(src);
+    };
+    // ② runtime 树:持久面(wiki 索引、克隆仓副本)必须带走,只跳一次性/缓存区。
+    const runtimeSkip = (src: string): boolean => {
+      const name = basename(src);
+      if (src === rt.runtime) return false; // 根目录本身不许排除,否则整棵 runtime 树都进不了包
+      if (scratch(name)) return true;
+      if (name === "daemon.pid" || name === "daemon.log" || name === "write.lock") return true;
+      return secretSkip(src);
     };
     mkdirSync(join(stage, "home"), { recursive: true });
-    cpSync(home, join(stage, "home"), { recursive: true, force: true, filter: (src) => !skip(src) });
+    cpSync(home, join(stage, "home"), { recursive: true, force: true, filter: (src) => !homeSkip(src) });
     mkdirSync(join(stage, "runtime"), { recursive: true });
-    if (existsSync(rt.runtime)) cpSync(rt.runtime, join(stage, "runtime"), { recursive: true, force: true, filter: (src) => !skip(src) });
+    if (existsSync(rt.runtime)) cpSync(rt.runtime, join(stage, "runtime"), { recursive: true, force: true, filter: (src) => !runtimeSkip(src) });
+    // 被排除的 .env* 要在 restore 报告里点名:备份里没有它们,恢复后必须回原工程重新供给,
+    // 否则用户面对的是「配置引用解不开」而不是「这里少一个文件」(issue#42)。
+    for (const root of [home, rt.runtime]) {
+      if (!existsSync(root)) continue;
+      for (const name of readdirSync(root)) {
+        if (/^\.env(\..+)?$/.test(name) && !TEMPLATE_CONFIG_NAMES.includes(name)) {
+          scrubbed.push(`${relative(home, root) || "."}/${name}(env 文件不进包,恢复后需重新供给)`);
+        }
+      }
+    }
 
     // SQLite 快照(VACUUM INTO=一致快照)+ 凭据擦除:env_kv 值、worker/认领票面不进包。
     const liveDb = join(home, "cospi.db");
@@ -147,10 +200,14 @@ export function createBackup(home: string, out: string): BackupManifest {
     const files: { path: string; sha256: string; size: number }[] = [];
     walkFiles(join(stage, "home"), "home", files);
     walkFiles(join(stage, "runtime"), "runtime", files);
+    // 新建工程可能一个托管仓都没有:repos 目录缺席不是错误,只是没有分支头要验。
     const git: BackupManifest["git"] = [];
-    const repoDirs = readdirSync(join(stage, "runtime", "repos"), { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => join(stage, "runtime", "repos", e.name));
+    const reposStage = join(stage, "runtime", "repos");
+    const repoDirs = existsSync(reposStage)
+      ? readdirSync(reposStage, { withFileTypes: true })
+          .filter((e) => e.isDirectory())
+          .map((e) => join(reposStage, e.name))
+      : [];
     for (const dir of [join(stage, "home"), ...repoDirs]) {
       if (!existsSync(join(dir, ".git"))) continue;
       git.push({ path: relative(stage, dir).split("\\").join("/"), branches: gitBranches(dir) });

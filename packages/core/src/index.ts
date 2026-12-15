@@ -9,7 +9,7 @@ export { resolveEvidence, redactPii, type ResolveResult, type EvidenceRefLike } 
 export { replayCompare, replayStats, candidateDue, checkPatchPaths, decaySkills, capSkills, DENY_PATHS, type ReplayOutcome, type ReplayCompareResult } from "./selfdev.ts";
 export { proposeEvolution } from "./evolve.ts";
 export { OtlpExporter, type OtlpConfig } from "./otlp.ts";
-export { resolveSecrets, hasInlineSecrets } from "./secrets.ts";
+export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, TEMPLATE_CONFIG_NAMES } from "./secrets.ts";
 
 // ---- 数据面契约(ORM 对接):schema=表真相源;表达式助手同口再出,消费方只依赖 @cospi/core ----
 export * as schema from "./schema.ts";
@@ -36,5 +36,5 @@ export type { Violation, PathGuardOptions, RuntimeLayout, FinalizeResult, Finali
 export { PERMISSIONS, DEFAULT_PLUGIN_PERMISSIONS, validatePermissions, type Permission } from "./perms.ts";
 
 // ---- issue#34 运行期零变更守卫 + 被忽略文件面板 ----
-export { createDriftGuard, enumerateIgnored, classifyIgnored, isSensitivePath, resolveIgnoredPath, IGNORED_CATEGORIES } from "./drift.ts";
+export { createDriftGuard, enumerateIgnored, classifyIgnored, resolveIgnoredPath, IGNORED_CATEGORIES } from "./drift.ts";
 export type { DriftEngine, DriftGuard, DriftGuardOptions, DriftMode, DriftPreserve, DriftArchive, DriftFileChange, DriftSnapshot, DriftScanResult, DriftPatchResult, DriftPropose, DriftProposeInput, DriftProposeResult, IgnoredFile, IgnoredCategory, IgnoredCategoryTotal, IgnoredListing, IgnoredOptions } from "./drift.ts";
