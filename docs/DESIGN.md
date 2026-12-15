@@ -437,7 +437,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 - **哲学**（同 DSH）:系统能力=可组合积木,cron/git/派单都是内核原语,插件自己拼装——`plugins/wiki-gen.ts` 没有任何"wiki-gen 内核",它就是 `api.every` + `git clone` + `api.submit` 的 60 行组合。
 - **装载**:`<stateDir>/plugins.json` 注册表 → daemon 启动逐个 `import()`(运行时选择路径,静态导入不可能),default export `setup(api,config)`。加载失败只 log,不拖垮 daemon。
-- **窄接口**:`PluginApi = { submit, every, channel, onStop, log, stateDir }`。插件拿不到引擎内部句柄——所有副作用都必须过 Engine 正门(台账/stage/审计天然全覆盖),这是"数字员工也要打卡"的强制点;`channel` 把渠道插件接到 ChannelManager 总线(结构类型 PluginChannelBus,ext 包不依赖 channel 包),`onStop` 注册 daemon 退出钩子(逆序执行)。
+- **窄接口**:`PluginApi = { submit, every, channel, onStop, log, redact, stateDir }`。插件拿不到引擎内部句柄——所有副作用都必须过 Engine 正门(台账/stage/审计天然全覆盖),这是"数字员工也要打卡"的强制点;`channel` 把渠道插件接到 ChannelManager 总线(结构类型 PluginChannelBus,ext 包不依赖 channel 包),`onStop` 注册 daemon 退出钩子(逆序执行)。
 - **崩溃安全 cron**:`plugin_cron(name PK, next_ts)` 每次触发后写下次时刻;重启读回,未到期不触发(不重复),逾期补跑一次。timer 超 24.8d 分链重挂。job 抛错记录后照常排下次,不热循环。
 - **归属**:插件派单默认 `user=cron, channel=cron:<插件名>`——cron 消耗/任务在 panel 与 IM 渠道同一套归属体系里,无需特判。
 

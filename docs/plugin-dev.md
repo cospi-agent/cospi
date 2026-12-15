@@ -44,6 +44,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 | `knowledge.upsert/remove/cursor/setCursor/resolvePerson` | `knowledge` | 外部知识写入同一索引（source+acl 两维） |
 | `api.deps` | — | `requires` 依赖插件的 `provides()` 导出 |
 | `onStop(fn)` / `log(msg)` / `api.stateDir` | — | 无闸：停机钩子、日志、state 目录路径 |
+| `redact(text)` | — | 无闸：出口脱敏，返回 `{text, hits}`。走引擎那份已知凭据名单（env_kv + 工程 `.env`）+ 特征规则；**只改写文本，读不回原值** |
 
 **铁律**：`permissions` 是白名单，未声明即抛 `permission "x" not declared`——先声明再用。
 

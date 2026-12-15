@@ -3,21 +3,27 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { PluginApi } from "@cospi/plugin";
-import { findSecretText, isSensitivePath, redactSecrets } from "@cospi/core";
+import { isSensitivePath } from "@cospi/core";
 
-/** 出口脱敏:归档仓会被推到远端,明文密钥一旦入档=把密钥第二次发出去。只认文本,不认结构。 */
-const scrub = (text: string): string => redactSecrets(text).text;
-const scrubJson = (value: unknown): string => scrub(JSON.stringify(value));
+/**
+ * 出口脱敏:归档仓会被推到远端,明文密钥一旦入档=把密钥第二次发出去。只认文本,不认结构。
+ * 名单要带上(issue#44):只过特征正则拦不住"不像密钥的短口令"——工程 .env 里那种
+ * 十六位以下、形态随意的口令恰恰是正则盲区。api.redact 用的是引擎那份已知凭据名单
+ * (env_kv + 工程 .env),插件读不到名单本身,只能问"这段里有没有"。
+ */
+const scrub = (api: PluginApi, text: string): string => api.redact(text).text;
+const scrubJson = (api: PluginApi, value: unknown): string => scrub(api, JSON.stringify(value));
 
 /**
  * 会话树单份文件 → 归档形态。两种形状分开处理,因为「一律按文本改写」会把二进制打成乱码:
  * - 合法 UTF-8:整串脱敏后落盘,比对拿脱敏后的字节比(脱敏会改长度,比尺寸只会每轮重抄一遍);
- * - 非 UTF-8(二进制):扫描干净就原样带走,扫出凭据特征则整份不带出(宁可少归档,不做二次扩散)。
+ * - 非 UTF-8(二进制):扫不出凭据就原样带走,扫得出则整份不带出(宁可少归档,不做二次扩散)。
+ * 两档都用 api.redact 探一遍:二进制那份过去只按特征猜,已知凭据写在里面照样能整份带走。
  */
-function scrubFile(buf: Buffer): Buffer | null {
+function scrubFile(api: PluginApi, buf: Buffer): Buffer | null {
   const text = buf.toString("utf8");
-  if (Buffer.from(text, "utf8").equals(buf)) return Buffer.from(scrub(text), "utf8");
-  return findSecretText(text).length > 0 ? null : buf;
+  if (Buffer.from(text, "utf8").equals(buf)) return Buffer.from(scrub(api, text), "utf8");
+  return Object.keys(api.redact(text).hits).length > 0 ? null : buf;
 }
 
 interface ArchiveConfig {
@@ -89,7 +95,7 @@ export default function setup(api: PluginApi, config: ArchiveConfig): void {
         for (const t of tickets) {
           const row = db.prepare("SELECT * FROM ticket WHERE id=?").get(t.id);
           const stage_history = db.prepare("SELECT stage, ts, note FROM stage_history WHERE ticket_id=? ORDER BY id").all(t.id);
-          writeFileSync(join(dir, "tickets", `${t.id}.json`), scrubJson({ ...(row as object), stage_history }) + "\n");
+          writeFileSync(join(dir, "tickets", `${t.id}.json`), scrubJson(api, { ...(row as object), stage_history }) + "\n");
         }
         touched += tickets.length;
       }
@@ -110,7 +116,7 @@ export default function setup(api: PluginApi, config: ArchiveConfig): void {
               merged.set(`${o.session_id}/${o.seq}`, line);
             }
           }
-          for (const m of list) merged.set(`${m.session_id}/${m.seq}`, scrubJson(m));
+          for (const m of list) merged.set(`${m.session_id}/${m.seq}`, scrubJson(api, m));
           writeFileSync(file, [...merged.values()].join("\n") + "\n");
         }
         touched += msgs.length;
@@ -119,7 +125,7 @@ export default function setup(api: PluginApi, config: ArchiveConfig): void {
         .prepare("SELECT rowid AS rid, ts, type, subject, data FROM domain_events WHERE rowid > ? ORDER BY rowid")
         .all(cursor.event_rowid) as { rid: number; ts: string; type: string; subject: string; data: string }[];
       if (events.length > 0) {
-        appendByDay(join(dir, "events"), [events.map((e) => ({ ts: e.ts, type: e.type, subject: e.subject, data: JSON.parse(scrub(e.data)) }))]);
+        appendByDay(join(dir, "events"), [events.map((e) => ({ ts: e.ts, type: e.type, subject: e.subject, data: JSON.parse(scrub(api, e.data)) }))]);
         touched += events.length;
       }
       const usage = db
@@ -142,7 +148,7 @@ export default function setup(api: PluginApi, config: ArchiveConfig): void {
             // 会话树里可能带真凭据:敏感文件名一律不带出,其余过统一脱敏/扫描后才落盘。
             if (isSensitivePath(name)) continue;
             const raw = readFileSync(s);
-            const safe = scrubFile(raw);
+            const safe = scrubFile(api, raw);
             if (safe === null) {
               api.log(`skip ${name}: 会话残件含明文凭据特征,不导出(归档留在原地)`);
               continue;

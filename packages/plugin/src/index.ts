@@ -2,9 +2,10 @@ import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard } from "@cospi/core";
+import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export type { ChannelCard } from "@cospi/core"; // 卡片载荷型(单一真源 core):渠道插件 sendCard 直接可用
+export { listPiExtensions, piExtensionsFor, type PiExtensionEntry, type PiExtensionRef } from "./piExtension.ts";
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, type MarketSource, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
 
@@ -195,6 +196,13 @@ export interface PluginApi {
   /** Daemon-shutdown hook; hooks run in reverse order of registration. */
   onStop(fn: () => void | Promise<void>): void;
   log(msg: string): void;
+  /**
+   * 出口脱敏(无闸,与 log/stateDir 同列):已知凭据名单 + 特征规则兜底。
+   * 只给"改写后的文本 + 命中计数",拿不到名单本身——能读回原值的口一个都不开
+   * (issue#41 不变量)。不设权限闸的理由:它是**减少**信息的外出口,不是对外行动的能力;
+   * 要声明才能用,等于让没声明 cron 的老配置在升级后每轮抛错。
+   */
+  redact(text: string): RedactResult;
   stateDir: string;
 }
 
@@ -382,6 +390,11 @@ export class PluginHost {
     this.stopHooks.length = 0;
   }
 
+  /** 出口脱敏走引擎同一份名单(不给插件读回原值的口,issue#41)。 */
+  private redact(text: string): RedactResult {
+    return this.engine.vault.redact(text);
+  }
+
   private makeApi(name: string, entry: PluginEntry): PluginApi {
     const host = this;
     const granted = new Set(validatePermissions(entry.permissions ?? DEFAULT_PERMISSIONS) as string[]); // 未知能力 → 装载失败
@@ -528,6 +541,9 @@ export class PluginHost {
       },
       log(msg) {
         console.log(`[ext:${name}] ${msg}`);
+      },
+      redact(text) {
+        return host.redact(text); // 无闸:脱敏只会少给信息,不会多出能力
       },
       stateDir: host.stateDir,
     };

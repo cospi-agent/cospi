@@ -12,7 +12,7 @@ import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, piExtensionsFor, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
 import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, scaffoldRepo, SEED_GRANT } from "./scaffold.ts";
 import { adminRouter } from "./routes.ts";
@@ -330,6 +330,8 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       repo: ticket.repo ?? undefined,
       skills: skillView(stateDir, person, resolver),
       mcpServers: mcpServersFor(person),
+      // issue#43:执行期 pi 扩展按清单+alias 过滤后逐票物化(默认空清单=一个都不装)
+      piExtensions: piExtensionsFor(stateDir, ticket.model_alias),
       planPhase: ticket.dryrun === "plan" || ticket.dryrun === "awaiting",
     });
   });

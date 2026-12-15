@@ -46,6 +46,7 @@ const denied = [
   "packages/core/src/evolve.ts",
   "packages/core/src/drift.ts",
   "packages/core/src/runtime.ts",
+  "packages/core/src/secrets.ts",
   "packages/modelgw/src/auth.ts",
   "packages/modelgw/src/oauth.ts",
   "packages/cli/src/routes.ts",

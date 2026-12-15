@@ -6,7 +6,7 @@ import { RepoFs, ticketBranch } from "@cospi/repofs";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { BusyError, PathGuard, resolveRuntime, type Engine } from "@cospi/core";
-import { writeAgentDir } from "./agentdir.ts";
+import { writeAgentDir, type PiExtensionRef } from "./agentdir.ts";
 import { sandboxLauncherPath, sandboxSpec, type SandboxConfig } from "./sandbox.ts";
 
 function piCliPath(): string {
@@ -49,6 +49,8 @@ export interface WorkerSpec {
   planPhase?: boolean;
   /** issue#19:resolver 过滤后的每票最小 MCP 配置(mcpServers 映射);缺省=不注入。 */
   mcpServers?: Record<string, unknown>;
+  /** issue#43:这一票要装载的 pi 执行期扩展(清单已按 alias 过滤);缺省=一个都不装。 */
+  piExtensions?: PiExtensionRef[];
 }
 
 /**
@@ -88,6 +90,7 @@ export class Supervisor {
       skillsAllow: spec.skills?.allow,
       readOnlyTools: spec.planPhase === true,
       mcpServers: spec.mcpServers,
+      piExtensions: spec.piExtensions,
     });
     return dir;
   }
@@ -154,6 +157,7 @@ export class Supervisor {
         skillsAllow: spec.skills?.allow,
         mcpServers: spec.mcpServers,
         readOnlyTools: spec.planPhase === true, // 计划段同宿主:写/执行工具物理不给
+        piExtensions: spec.piExtensions, // issue#43:VM 内同样只装清单放行的扩展
       });
       client = new RpcClient({
         cliPath: sandboxLauncherPath(),

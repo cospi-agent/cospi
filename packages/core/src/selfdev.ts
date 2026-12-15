@@ -64,7 +64,7 @@ export function candidateDue(count: number, everyN: number): boolean {
  * 但仍走隔离分支 + 人工合并 + 单条 revert(§47.5/§47.6)。
  */
 export const DENY_PATHS: RegExp[] = [
-  /^packages\/core\/src\/(engine|db|selfdev|principal|otlp|grants|perms|schema|paths|subscription|events|catalog|workview|evolve|drift|runtime)\.ts$/, // 安全决策同列不可自改(issue#29/#40:进化/漂移/runtime 契约)
+  /^packages\/core\/src\/(engine|db|selfdev|principal|otlp|grants|perms|schema|paths|subscription|events|catalog|workview|evolve|drift|runtime|secrets)\.ts$/, // 安全决策同列不可自改(issue#29/#40:进化/漂移/runtime 契约)
   /^packages\/modelgw\/src\/(auth|oauth)\.ts$/,
   /^packages\/cli\/src\/(routes|audit|lock)\.ts$/, // HTTP 写口、审计与单写者锁不接受自进化改写(issue#40)
   /^plugins\/archive\.ts$/,

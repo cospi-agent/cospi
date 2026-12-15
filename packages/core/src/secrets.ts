@@ -91,7 +91,7 @@ const SECRET_TEXT_RES: { name: string; re: RegExp }[] = [
   { name: "bearer", re: /\bBearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}/gi },
   { name: "quoted-secret", re: /[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY)[A-Z0-9_]*[ \t]*[:=][ \t]*["'][^"'\s]{6,}["']/g },
   // 带口令的连接串(postgres://user:pass@host、mysql://…):整串就是凭据,不要求口令本身像密钥。
-  { name: "conn-string", re: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|mssql|sqlserver):\/\/[^\s/'"]*:[^\s/'"]@[^\s"']+/gi },
+  { name: "conn-string", re: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|mssql|sqlserver):\/\/[^\s/'"]*:[^\s/'"]+@[^\s"']+/gi },
   // 键名带凭据词 + 值带引号(≥8 位):"token: value" 与 password = computeHash(x) 这类散文/代码形状
   // 不算凭据——宁可少拦,也不要让文档和代码片段把审计与备份闸门永久弄红。
   { name: "secret-name", re: /\b[A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)[A-Za-z0-9_]*\s*[:=]\s*["'][^"'\s]{8,}["']/g },

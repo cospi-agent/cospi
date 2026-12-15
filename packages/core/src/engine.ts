@@ -9,7 +9,8 @@ import { EventBus, isEventSource, type EventSource, type SysEvent } from "./even
 import { WikiIndex } from "./wiki.ts";
 import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
-import { SecretVault } from "./secrets.ts";
+import { SecretVault, TEMPLATE_CONFIG_NAMES } from "./secrets.ts";
+import { resolveRuntime } from "./runtime.ts";
 
 export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended";
 
@@ -356,6 +357,46 @@ export class Engine {
       if (v === undefined) continue;
       if (/^(COSPI_|MASTRAP_|PI_)/.test(name) || /_(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)$/.test(name)) keep(v);
     }
+    // 只写在工程 .env 里、没录进 env_kv 的凭据同样要入名单——否则上行闸门看不见它。
+    for (const file of this.envFileCandidates()) {
+      try {
+        this.vault.addEnvText(readFileSync(file, "utf8"));
+      } catch {
+        /* 读不动=不进名单(不改写、不删除原文件:.env 是依赖要加载的配置) */
+      }
+    }
+  }
+
+  /**
+   * 工程内可能被加载的 .env 面(issue#41):工程根 + 托管仓克隆副本。
+   * 只按名单收文件、纯文本解析,不执行 shell、不扫用户家目录;模板三件(.env.example 等)跳过——
+   * 那是给人抄的样例,里面的串不是真凭据,进去只会把名单灌满噪音。
+   */
+  private envFileCandidates(): string[] {
+    const roots = [this.stateDir, ...this.repoDirs()];
+    const out: string[] = [];
+    for (const root of roots) {
+      let names: string[];
+      try {
+        names = readdirSync(root).filter((n) => /^\.env(\..+)?$/.test(n) && !TEMPLATE_CONFIG_NAMES.includes(n));
+      } catch {
+        continue;
+      }
+      for (const n of names) out.push(join(root, n));
+      if (out.length >= 64) break; // 名单规模闸:每多一个文件就多一轮全文扫描
+    }
+    return out;
+  }
+
+  /** 托管仓的克隆副本所在目录(runtime/repos/*):这些目录里的 .env 与工程根同源。 */
+  private repoDirs(): string[] {
+    try {
+      const repos = join(resolveRuntime(this.stateDir).runtime, "repos");
+      if (!existsSync(repos)) return [];
+      return readdirSync(repos, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(repos, d.name));
+    } catch {
+      return [];
+    }
   }
 
   /** 出口脱敏:没命中=原文逐字不变;命中才改写并发审计事件(只记规则名与次数,不回显原值)。 */
@@ -599,7 +640,7 @@ export class Engine {
         .values({ kind: "deliver_report", payload: JSON.stringify({ ticketId: a.ticket_id, assignmentId }), status: "pending", next_ts: now() })
         .run();
     } else {
-      this.setStage(a.ticket_id, "failed", data.error ?? "assignment failed");
+      this.setStage(a.ticket_id, "failed", error ?? "assignment failed"); // issue#41:未净化的报错会进 stage_history.note 与 stage.changed
     }
   }
 

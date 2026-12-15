@@ -5,11 +5,11 @@
 //  ③ 任务回包落库前净化:面板派遣行 / ticket.report / IM 回推都从库读,漏一处=三处一起漏。
 //  ④ 执行体环境最小供给:白名单外的键要真的从子进程环境里消失(RpcClient 会并 process.env)。
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, SecretVault, payloadLeaks, redactSecrets } from "../packages/core/src/index.ts";
+import { Engine, SecretVault, findSecretText, payloadLeaks, redactSecrets } from "../packages/core/src/index.ts";
 import { createGwServer } from "../packages/modelgw/src/index.ts";
 import { pickWorkerEnv } from "../packages/kernel/src/supervisor.ts";
 
@@ -135,12 +135,51 @@ const probe = spawnSync(process.execPath, ["-e", "console.log(JSON.stringify(pro
 });
 ok(probe.stdout.trim() === "null", "子进程环境里没有该键(spread 后仍被删掉)");
 
+
+// ---- ⑤ ②③ 之外的两处漏口(issue#44):连接串正则缺量词 + 工程 .env 没入名单 ----
+// 缺了量词的 conn-string 等于没写:真实连接串的口令不可能只有 1 个字符。
+const CONNS = [
+  ["postgres://admin:SuperSecretPass123@db.internal:5432/prod", "SuperSecretPass123"],
+  ["mysql://root:aB3dEf6gH9qZ@10.0.0.4:3306/billing", "aB3dEf6gH9qZ"],
+  ["mongodb+srv://svc:MyMongoPass1x@cluster0.abc123.mongodb.net/admin", "MyMongoPass1x"],
+  ["redis://:R3disPassw0rd@cache.internal:6379/0", "R3disPassw0rd"],
+];
+for (const [cs, pwd] of CONNS) {
+  ok(findSecretText(cs).includes("conn-string"), `连接串含口令 = 命中规则(${cs.slice(0, 9)}…)`);
+  ok(!redactSecrets(cs).text.includes(pwd), `口令不落盘(${cs.slice(0, 9)}…)`);
+}
+const NO_PWD = "postgres://db.internal:5432/prod";
+ok(redactSecrets(NO_PWD).text === NO_PWD, "无口令的连接串原样通过(没有凭据可拦)");
+
+// 只写在工程 .env 里、没录进 env_kv 的凭据:原先上行闸门完全看不见它。
+const state2 = mkdtempSync(join(tmpdir(), "cospi-env-"));
+const FROM_ENV = "whsec_9c1f4e2a7b3d805f6e1a2b"; // 18 位小写+数字:形态类正则一条都不认
+const FROM_REPO = "repo-scoped-secret-A1";
+mkdirSync(join(state2, "runtime", "repos", "demo"), { recursive: true });
+writeFileSync(join(state2, ".env"), `STRIPE_WEBHOOK=${FROM_ENV}\n`);
+writeFileSync(join(state2, "runtime", "repos", "demo", ".env.local"), `GATEWAY_TOKEN=${FROM_REPO}\n`);
+writeFileSync(join(state2, ".env.example"), `DEMO_ONLY=n0tARealSecret123\n`); // 模板里的串不是真凭据
+const engine2 = new Engine(state2);
+ok(engine2.vault.known(FROM_ENV), "工程根的 .env 入名单(低熵短口令同样拦得住)");
+ok(engine2.vault.known(FROM_REPO), "托管仓副本里的 .env.* 入名单");
+ok(!engine2.vault.known("n0tARealSecret123"), "模板文件(.env.example)不入名单(否则名单灌满噪音)");
+ok(payloadLeaks(engine2.vault, { note: `数据库口令已轮换为 ${FROM_ENV}` }), "含 .env 凭据的上行载荷被认出");
+ok(engine2.vault.redact(`轮换为 ${FROM_ENV}`).text !== `轮换为 ${FROM_ENV}`, "出口改写后不含 .env 明文");
+
+// 失败分支的报错串(③ 那次失败派遣):未净化就会落进 stage_history.note 与 stage.changed 事件(§49 出口面)
+const notes = engine.db.$client.prepare("SELECT note FROM stage_history WHERE ticket_id=?").all(t2.ticketId).map((r) => r.note ?? "");
+const changed = engine.db.$client.prepare("SELECT data FROM domain_events WHERE type='stage.changed'").all().map((r) => r.data);
+ok(notes.every((n) => !n.includes(LIVE)), "stage_history.note 不含凭据原文");
+ok(changed.every((d) => !d.includes(LIVE)), "stage.changed 事件载荷不含凭据原文");
+
 engine.db.$client.close();
+engine2.db.$client.close();
 up.close();
 gwServer.close();
 rmSync(state, { recursive: true, force: true });
+rmSync(state2, { recursive: true, force: true });
 if (fails) {
   console.error(`secret-redaction-test: ${fails} 项失败`);
   process.exit(1);
 }
-console.log("secret-redaction-test: 名单 / 上行 / 落库 / 环境四道面零明文 ✓");
+console.log("secret-redaction-test: 名单 / 上行 / 落库 / 环境 四道面 + .env 采集 零明文 ✓");

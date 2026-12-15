@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /** P0-5 计划段工具面(pi defaultTools 平名单=替换选择集;write/edit/bash/powershell 物理不给)。 */
@@ -13,6 +13,17 @@ export interface AgentDirOpts {
   readOnlyTools?: boolean;
   /** issue#19:每票物化的最小 MCP 配置(经 ResourceResolver use 闸过滤后的 mcpServers 映射);缺省=不注入。 */
   mcpServers?: Record<string, unknown>;
+  /**
+   * 要在这一票上装载的 pi 扩展(名字 + 源文件绝对路径)。落位方式与技能视图一致:
+   * 逐文件复制进 agent 目录,不软链、不指全局清单——没进这一票清单的就不会被这一票装载(issue#43)。
+   */
+  piExtensions?: PiExtensionRef[];
+}
+
+/** 一个 pi 扩展的引用:名字用于落位与自检,文件是源(仓库或状态目录里的 .ts)。 */
+export interface PiExtensionRef {
+  name: string;
+  file: string;
 }
 
 /**
@@ -23,6 +34,7 @@ export interface AgentDirOpts {
  */
 export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, aliases: string[], apiKey: string, opts: AgentDirOpts = {}): void {
   mkdirSync(dir, { recursive: true });
+  materializeExtensionsView(dir, opts);
   const models = {
     $schema: "https://pi.dev/schemas/models.schema.json",
     providers: {
@@ -69,6 +81,41 @@ function walkRel(dir: string, prefix = ""): string[] {
     else if (e.isFile() || e.isSymbolicLink()) out.push(rel);
   }
   return out;
+}
+
+/**
+ * pi 执行期扩展的物化(issue#43):把清单放行的扩展逐份复制进 <dir>/extensions/。
+ *
+ * 落位方式只有这一条成立,原因要写清,否则下一个人会以为 settings.json 里那份名单在把关:
+ *  - pi 会自行扫 <agentDir>/extensions/ 并装载其中的 *.ts(discoverAndLoadExtensions 的
+ *    第 2 步,与 configuredPaths 无关)。把文件放进这个目录 = 它会被装载,不需要另写一份名单。
+ *  - settings.json 的 extensions 键只吃 `!`/`-`(排除)与 `+`(强制 inclusion)前缀;
+ *    裸路径既不放开也不关闭——实测写与不写都是同一个装载集。所以这里**不写**这个键:
+ *    一份"看起来像白名单"的惰性字段,比没有它更危险(有人往里加 `!name` 就会静默关掉守卫)。
+ *  - 复制而不是软链:技能视图用软链是因为那只是只读文本;扩展是**会被编译并执行的代码**,
+ *    链出去等于把源目录当隐式依赖——源被改动会静默影响之后每一票。
+ *  - 目录每次重写:续跑/换机重来时不能拿旧清单去装载。
+ * 名字不合法或源文件读不出的整条跳过:清单是人的声明不是事实,笔误不该废掉一票。
+ *
+ * 默认关 = 没有清单就没有这个目录,因此"默认不装"是真的默认不装(不是扫全量再过滤)。
+ */
+function materializeExtensionsView(dir: string, opts: AgentDirOpts): void {
+  const refs = opts.piExtensions ?? [];
+  const extDir = join(dir, "extensions");
+  try {
+    rmSync(extDir, { recursive: true, force: true });
+  } catch {
+    /* 无旧副本 */
+  }
+  if (refs.length === 0) return;
+  mkdirSync(extDir, { recursive: true });
+
+  for (const ref of refs) {
+    const clean = ref.name.split(String.fromCharCode(92)).join("/");
+    if (!clean || clean.split("/").includes("..") || clean.startsWith("/")) continue; // 名字只当落位用,不接受路径
+    if (!existsSync(ref.file)) continue;
+    writeFileSync(join(extDir, clean + ".ts"), readFileSync(ref.file));
+  }
 }
 
 /**
