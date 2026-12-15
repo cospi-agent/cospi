@@ -43,12 +43,12 @@ jobs:
           for dir in /tmp/cospi-publish/*/; do
             name=$(node -p "require('$dir/package.json').name")
             ver=$(node -p "require('$dir/package.json').version")
-            if [ "$(npm view "$name@$ver" version 2>/dev/null)" = "$ver" ]; then
+            if [ "$(npm view "$name@$ver" version --registry https://registry.npmjs.org 2>/dev/null)" = "$ver" ]; then
               echo "$name@$ver 已在 npm,跳过"
               continue
             fi
             echo "publish $name@$ver (staged dist)"
-            npm publish "$dir" --provenance --access public
+            npm publish "$dir" --provenance --access public --registry https://registry.npmjs.org
           done
       - name: deprecate old names
         continue-on-error: true
