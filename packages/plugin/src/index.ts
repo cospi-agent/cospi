@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource } from "@cospi/core";
+import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, schema, eq, EventBus, Scheduler, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, marketUrl, setMarketUrl, type PluginEntry, type PluginSource, type MarketplaceIndex, type MarketplacePlugin, type InstallResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
@@ -147,7 +147,7 @@ export interface PluginApi {
   /** permission "effect"。注册效果处理器(与内核 launch_worker 同一队列/退避)。 */
   onEffect(kind: string, handler: (payload: Record<string, unknown>) => void | Promise<void>): void;
   /** permission "events"。订阅共享事件总线(与 hooks 订阅同一条,只差权限闸;域事件落库后同步回调),type 形如 `stage.changed`(域)或 `family:action`;出站联动(如 stage.changed→回写)入口。 */
-  onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void): void;
+  onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void | Promise<void>): void;
   /**
    * permission "trigger". 外部事件入过滤队列(规则→廉价模型→Router),不直接烧大模型:
    * 观察者型插件(仓库变更/群聊监控/CI 回调)的标准入口。key 去重:同 key 在 pending
@@ -156,8 +156,12 @@ export interface PluginApi {
    */
   trigger(input: { kind: string; text: string; source?: EventSource; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean };
   /**
-   * permission "cron". Run `job` every `seconds`. Next-fire time persists in plugin_cron,
-   * so a daemon restart never double-fires within one period; overdue jobs run once at boot.
+   * permission "cron". Run `job` every `seconds`. Job id is stable — `<plugin>#every-<seconds>-<n>`
+   * with n = declaration order within this plugin — so reordering plugins never renames a job.
+   * Next-fire time persists in plugin_cron and every occurrence is journaled (fired → done/failed):
+   * a daemon restart never double-fires within one period and a kill mid-run leaves the occurrence
+   * recoverable as fired-but-not-done. Overdue jobs run once at boot (misfire catch-up once);
+   * overlap default = skip (a still-running job is never re-entered).
    */
   every(seconds: number, job: () => Promise<void>): void;
   /**
@@ -215,7 +219,7 @@ export class PluginHost {
   private readonly services = new Map<string, unknown>();
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
   private readonly cronNames = new Set<string>(); // api.every 注册进共享 Scheduler 的调度名(stop 逐个摘除)
-  private seq = 0;
+  private readonly journal: OccurrenceJournal | undefined; // api.every 的 occurrence 流水(CLI 落 trigger_queue)
 
   private constructor(opts: {
     stateDir: string;
@@ -226,6 +230,7 @@ export class PluginHost {
     channels?: PluginChannelBus;
     execs?: ExecRegistry;
     http?: PluginHttpRegistry;
+    journal?: OccurrenceJournal;
   }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
@@ -235,6 +240,7 @@ export class PluginHost {
     this.channels = opts.channels;
     this.execs = opts.execs;
     this.http = opts.http;
+    this.journal = opts.journal;
     this.db = opts.engine.db;
     this.db.$client.exec(`CREATE TABLE IF NOT EXISTS plugin_cron(name TEXT PRIMARY KEY, next_ts TEXT NOT NULL)`); // ⚠ 不可移植点
   }
@@ -248,6 +254,7 @@ export class PluginHost {
     channels?: PluginChannelBus;
     execs?: ExecRegistry;
     http?: PluginHttpRegistry;
+    journal?: OccurrenceJournal;
   }): PluginHost | undefined {
     const file = join(opts.stateDir, "plugins.json");
     if (!existsSync(file)) return undefined;
@@ -265,17 +272,19 @@ export class PluginHost {
 
   /**
    * Topological load. ensure() walks each entry's `requires` first; any failure (missing
-   * dep, cycle, import/permission throw) fails only that subtree — dependents then fail
-   * as "missing dependency" and the remaining entries still load.
+   * dep, cycle, import/permission throw, load timeout) fails that subtree explicitly —
+   * a FAILED dependency makes every dependent fail too (dependents never reach setup with
+   * undefined services); the remaining entries still load.
    */
-  async start(): Promise<void> {
+  async start(opts: { timeoutMs?: number } = {}): Promise<void> {
     const byName = new Map<string, PluginEntry>();
     for (const entry of this.entries) byName.set(entry.name ?? entry.module, entry);
-    const status = new Map<string, "loading" | "ok" | "fail">();
+    const status = new Map<string, "loading" | "ok" | Error>(); // fail 状态即失败原因(重访重抛,依赖链可追)
 
     const ensure = async (name: string): Promise<void> => {
       const st = status.get(name);
-      if (st === "ok" || st === "fail") return;
+      if (st === "ok") return;
+      if (st instanceof Error) throw st; // 失败重访=重抛原失败原因给依赖方,绝不当成功放行
       if (st === "loading") throw new Error(`dependency cycle at "${name}"`);
       const entry = byName.get(name);
       if (!entry) throw new Error(`unknown extension "${name}"`);
@@ -283,12 +292,36 @@ export class PluginHost {
       try {
         for (const dep of entry.requires ?? []) {
           if (!byName.has(dep)) throw new Error(`missing dependency "${dep}"`);
-          await ensure(dep);
+          try {
+            await ensure(dep);
+          } catch (e) {
+            // 依赖失败/成环/超时:依赖子树整体显式失败,绝不带病装载。
+            throw new Error(`dependency "${dep}" failed to load: ${String((e as Error)?.message ?? e)}`);
+          }
         }
-        await this.loadOne(name, entry);
+        const load = this.loadOne(name, entry);
+        if (opts.timeoutMs) {
+          // 装载预算:import/setup/provides 全程;超时=该插件失败并连坐依赖方(挂起的装载其迟到拒绝已被接住)。
+          const gate = Promise.withResolvers<void>();
+          const t = setTimeout(() => gate.reject(new Error(`ext ${name}: load timed out after ${opts.timeoutMs}ms`)), opts.timeoutMs);
+          // 计时器不 unref:进程只剩这桩装载时也必须等到预算到点把挂死 setup 判负
+          load.then(
+            () => {
+              clearTimeout(t);
+              gate.resolve();
+            },
+            (e) => {
+              clearTimeout(t);
+              gate.reject(e);
+            },
+          );
+          await gate.promise;
+        } else {
+          await load;
+        }
         status.set(name, "ok");
       } catch (e) {
-        status.set(name, "fail");
+        status.set(name, e as Error);
         throw e;
       }
     };
@@ -347,6 +380,7 @@ export class PluginHost {
     const deny = (perm: string): never => {
       throw new Error(`permission "${perm}" not declared`);
     };
+    let everySeq = 0; // 每插件独立声明序号:job id 与其他插件的装载顺序无关
     return {
       submit(input) {
         if (!granted.has("submit")) deny("submit");
@@ -385,9 +419,10 @@ export class PluginHost {
       onEvent(fn) {
         if (!granted.has("events")) deny("events");
         // ONE event bus:与 hooks 订阅同一条(只差权限闸);适配与 engine.onEvent 完全一致({ts,type,subject,data})。
+        // fn 的返回值交回总线:异步订阅者的 rejection 由总线接住(隔离+计数),不成 unhandledRejection。
         host.bus.subscribe((e) => {
           const { subject: _subject, ts: _ts, ...data } = e.context;
-          fn({
+          return fn({
             ts: typeof e.context.ts === "string" ? e.context.ts : e.timestamp.toISOString(),
             type: e.type === "cospi" ? e.action : `${e.type}:${e.action}`,
             subject: e.sessionKey,
@@ -430,8 +465,10 @@ export class PluginHost {
       },
       every(seconds, job) {
         if (!granted.has("cron")) deny("cron");
-        const jobName = `${name}#${host.seq++}`;
-        // 持久化 next_ts 决定首触发(plugin_cron):无记录=开机即触发一次,有记录且在未来=只 arm 不触发;落库在 fire 之后(persist)。
+        // 稳定 schedule_id = 插件名 + 每插件声明序号(改插件顺序不变身份);occurrence id 挂其下可对账。
+        const jobName = `${name}#every-${seconds}-${everySeq++}`;
+        // 持久化 next_ts 决定首触发(plugin_cron):无记录=开机即触发一次,有记录且在未来=只 arm 不触发;
+        // persist 在 run 落定后回写(成功/失败都写,节奏按声明时刻);occurrence 流水走 journal(可恢复)。
         const stored = host.db.select({ next_ts: schema.extCron.next_ts }).from(schema.extCron).where(eq(schema.extCron.name, jobName)).get();
         const nextTs = stored?.next_ts ?? new Date(Date.now() - 1).toISOString();
         if (!stored) host.db.insert(schema.extCron).values({ name: jobName, next_ts: nextTs }).run();
@@ -440,6 +477,7 @@ export class PluginHost {
           name: jobName,
           everyMs: seconds * 1000,
           nextTs,
+          journal: host.journal,
           persist: (iso) => {
             host.db.update(schema.extCron).set({ next_ts: iso }).where(eq(schema.extCron.name, jobName)).run();
           },
@@ -448,6 +486,7 @@ export class PluginHost {
               await job();
             } catch (e) {
               console.error(`ext ${jobName}: job failed:`, e);
+              throw e; // 抛回调度器:该 occurrence 记 "failed"(失败可审计;不吞成成功)
             }
           },
         });

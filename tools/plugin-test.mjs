@@ -166,7 +166,7 @@ ok(badErr.includes("不是合法 URL"), "非法商店地址=拒绝写入");
   });
   await new Promise((r) => srv2.listen(0, "127.0.0.1", r));
   const r5 = await installPlugin({ stateDir: state, spec: "@cospi/scoped-demo", from: `http://127.0.0.1:${srv2.address().port}/marketplace.json` });
-  ok(r5[0].entry.name === "@cospi/scoped-demo" && existsSync(join(state, "plugins", "scoped-demo.ts")) && r5[0].entry.module.endsWith(join("plugins", "scoped-demo.ts")), "scoped 名安装:登记带 @cospi/ 前缀,文件名去 scope");
+  ok(r5[0].entry.name === "@cospi/scoped-demo" && existsSync(join(state, "plugins", "@cospi", "scoped-demo.ts")) && r5[0].entry.module.endsWith(join("plugins", "@cospi", "scoped-demo.ts")), "scoped 名安装:登记带 @cospi/ 前缀,文件走 scope 保留路径(同名不同 scope 互不撞)");
   srv2.close();
   srv2.closeAllConnections();
 }

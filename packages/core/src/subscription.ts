@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { validatePermissions, type Permission } from "./perms.ts";
-import { Scheduler, parseEvery, cronMatches, type EventBus, type SysEvent } from "./events.ts";
+import { Scheduler, parseEvery, cronMatches, type EventBus, type SysEvent, type ScheduleStore } from "./events.ts";
 
 const execAsync = promisify(exec);
 
@@ -97,19 +97,21 @@ export class Subscriptions {
   private readonly engine: SubEngine | undefined;
   private readonly bus: EventBus | undefined;
   private readonly sharedScheduler: Scheduler | undefined;
+  private readonly store: ScheduleStore | undefined;
   private activeScheduler: Scheduler | undefined;
   private scheduled = new Set<string>();
   private busOff: (() => void) | undefined;
   private watchers: FSWatcher[] = [];
   private rescanTimer: NodeJS.Timeout | undefined;
 
-  constructor(opts: { dirs: string[]; config?: SubConfig; log?: (msg: string) => void; engine?: SubEngine; bus?: EventBus; scheduler?: Scheduler }) {
+  constructor(opts: { dirs: string[]; config?: SubConfig; log?: (msg: string) => void; engine?: SubEngine; bus?: EventBus; scheduler?: Scheduler; store?: ScheduleStore }) {
     this.dirs = opts.dirs;
     this.config = opts.config ?? {};
     this.log = opts.log ?? ((m) => console.error(m));
     this.engine = opts.engine;
     this.bus = opts.bus;
     this.sharedScheduler = opts.scheduler;
+    this.store = opts.store; // 调度持久面(nextTs/persist/occurrence 流水):HOOK.md schedule 与 api.every 同契约
     this.attachBus();
   }
 
@@ -117,7 +119,8 @@ export class Subscriptions {
   private attachBus(): void {
     if (!this.bus || this.busOff) return;
     this.busOff = this.bus.subscribe((e) => {
-      void this.dispatch(e);
+      // 派发恒吞错:dispatch 内部已逐订阅隔离,这里兜底防任何漏网 rejection 成 unhandledRejection。
+      void this.dispatch(e).catch((err) => this.log(`sub: 派发异常:${String((err as Error)?.message ?? err)}`));
     });
   }
 
@@ -335,6 +338,7 @@ export class Subscriptions {
       if (!this.entries.some((e) => e.name === name && e.schedule)) sched.remove(name);
     }
     this.scheduled.clear();
+    const store = this.store;
     for (const e of this.entries) {
       if (!e.schedule) continue;
       const everyMs = parseEvery(e.schedule);
@@ -342,8 +346,14 @@ export class Subscriptions {
         name: e.name,
         everyMs,
         cron: everyMs ? undefined : e.schedule,
+        // 崩溃安全与 api.every 同走持久面:nextTs 重启武装,persist 落定回写,occurrence 流水可恢复。
+        nextTs: store?.nextTs(e.name),
+        journal: store,
+        persist: store ? (iso, occId) => store.persist(e.name, iso, occId) : undefined,
         run: () => {
-          void this.dispatch({ type: "cron", action: e.name, source: "cron", sessionKey: `cron:${e.name}`, context: { schedule: e.schedule }, timestamp: new Date(), messages: [] });
+          void this
+            .dispatch({ type: "cron", action: e.name, source: "cron", sessionKey: `cron:${e.name}`, context: { schedule: e.schedule }, timestamp: new Date(), messages: [] })
+            .catch((err) => this.log(`sub: ${e.name} 派发异常:${String((err as Error)?.message ?? err)}`));
         },
       });
       this.scheduled.add(e.name);

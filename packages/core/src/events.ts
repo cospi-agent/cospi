@@ -22,29 +22,84 @@ export interface SysEvent {
   messages: string[];
 }
 
-/** 事件总线:订阅回执退订函数;单订阅者异常隔离(记日志,绝不外溢到发布方)。 */
-export class EventBus {
-  private readonly subs = new Set<(e: SysEvent) => void>();
+/** 订阅者签名:同步 void 或异步 Promise(总线接住其拒绝)。 */
+export type Subscriber = (e: SysEvent) => void | Promise<void>;
 
-  subscribe(fn: (e: SysEvent) => void): () => void {
+/** 订阅者失败统计:被隔离异常的留痕(计数 + 最近错误)。 */
+export interface BusStats {
+  failures: number;
+  lastError?: string;
+}
+
+/** 事件总线:订阅回执退订函数;单订阅者异常隔离(同步抛错/异步 reject 一律吞录计数,绝不外溢到发布方)。 */
+export class EventBus {
+  private readonly subs = new Set<Subscriber>();
+  private failures = 0;
+  private lastError: string | undefined;
+
+  subscribe(fn: Subscriber): () => void {
     this.subs.add(fn);
     return () => {
       this.subs.delete(fn);
     };
   }
 
-  emit(e: SysEvent): void {
+  /**
+   * 发布一条事件:逐订阅者独立投递(单订阅者故障不牵连他人),返回 Promise 等全部订阅者落定。
+   * 订阅者返回的 Promise 拒绝与同步抛错同样被接住(计数+记日志,绝不成为 unhandledRejection);恒 resolve 不 reject。
+   */
+  emit(e: SysEvent): Promise<void> {
+    const pending: Promise<void>[] = [];
     for (const fn of this.subs) {
       try {
-        fn(e);
+        const r = fn(e);
+        if (r && typeof (r as Promise<void>).then === "function") {
+          pending.push((r as Promise<void>).catch((err) => this.noteFailure(err)));
+        }
       } catch (err) {
-        console.error(`event bus: 订阅者异常(已隔离):${String((err as Error)?.message ?? err)}`);
+        this.noteFailure(err);
       }
     }
+    return pending.length ? Promise.all(pending).then(() => undefined) : Promise.resolve();
+  }
+
+  /** 失败统计:被隔离的订阅者异常(同步/异步)计数与最近错误。 */
+  stats(): BusStats {
+    return { failures: this.failures, lastError: this.lastError };
+  }
+
+  private noteFailure(err: unknown): void {
+    const msg = String((err as Error)?.message ?? err);
+    this.failures += 1;
+    this.lastError = msg;
+    console.error(`event bus: 订阅者异常(已隔离):${msg}`);
   }
 }
 
+/** occurrence 生命周期:点火前 "fired",run 落定 "done"(成功)/"failed"(失败)。 */
+export type OccurrenceState = "fired" | "done" | "failed";
+
+/** occurrence 流水钩子:kill 在点火与落定之间 → 流水恒只见 "fired"(fired-but-not-done,可恢复)。 */
+export interface OccurrenceJournal {
+  onOccurrence(id: string, state: OccurrenceState): void;
+}
+
+/** 重叠策略:skip=上一次未落定则丢弃本次槽位(缺省,不重入);queue=排队,落定后串行补跑。 */
+export type OverlapPolicy = "skip" | "queue";
+
+/**
+ * 调度持久面(HOOK.md schedule 与插件 api.every 共用同一契约):nextTs 回写 + occurrence 流水。
+ * CLI 接线把它落到统一事件队列(trigger_queue,审计同路);测试可落内存/journal 文件。
+ */
+export interface ScheduleStore extends OccurrenceJournal {
+  /** 重启武装:持久的下次触发时刻(ISO);无记录=undefined(按声明武装)。 */
+  nextTs(name: string): string | undefined;
+  /** run 落定后回写:下次触发时刻(按声明节奏算)+ occurrence 溯源。 */
+  persist(name: string, nextIso: string, occurrenceId: string): void;
+}
+
 export interface Schedule {
+  /** 稳定 schedule_id(同名重登记=覆盖,身份不变):occurrence id 的前缀。 */
   name: string;
   /** `@every` 档的间隔毫秒(parseEvery 出参)。 */
   everyMs?: number;
@@ -52,17 +107,30 @@ export interface Schedule {
   cron?: string;
   /** 下次触发时刻(ISO);配合 persist 实现崩溃安全:在未来则武装等待,不提前触发。 */
   nextTs?: string;
-  /** 崩溃安全:触发后回写下次触发时刻(ISO),重启按它武装。 */
-  persist?: (iso: string) => void;
+  /** 重叠策略(缺省 skip):run 未落定再到期时丢弃槽位(skip)或排队补跑(queue)。 */
+  overlap?: OverlapPolicy;
+  /** occurrence 流水(崩溃安全:点火即 "fired",落定才 "done"/"failed")。 */
+  journal?: OccurrenceJournal;
+  /** 崩溃安全:run 落定后(成功/失败都)回写下次触发时刻与 occurrence id。 */
+  persist?: (nextIso: string, occurrenceId: string) => void;
   run: () => void | Promise<void>;
 }
 
 interface SchedState {
   s: Schedule;
-  /** @every 档的下次触发时刻(ms);cron 档兼作 nextTs 武装门。 */
+  /** @every 档的 cadence 网格下一槽(ms);cron 档兼作 nextTs 武装门。 */
   nextFire: number;
   /** cron 档 fire-once 的分钟去重键。 */
   minute: string;
+  /** run 在飞(上一次未落定)。 */
+  running: boolean;
+  /** overlap:"queue" 的待跑槽(skip 档恒空)。 */
+  pending: { slot: number; nextIso: string }[];
+}
+
+/** cadence 网格:槽点 + n×interval 中 now 之后的第一格(节奏按声明时刻推进,不按完成时刻)。 */
+function gridAfter(slot: number, everyMs: number, now: number): number {
+  return slot + (Math.floor((now - slot) / everyMs) + 1) * everyMs;
 }
 
 /** 统一调度器:无论多少条声明,只持有这一个 setInterval(5s tick)。 */
@@ -70,14 +138,21 @@ export class Scheduler {
   private readonly schedules = new Map<string, SchedState>();
   private timer: NodeJS.Timeout | undefined;
 
-  /** 按 name 登记(同名重登记 = 覆盖)。 */
+  /**
+   * 按 name 登记(同名重登记 = 覆盖 run/persist 等声明;节奏未变则保留武装槽与在飞状态,热重载不打断计时)。
+   * name 即稳定 schedule_id;occurrence id = `<name>#<槽点 ISO>`(同一槽点可对账,不重复计次)。
+   */
   add(s: Schedule): void {
+    const prev = this.schedules.get(s.name);
     const armed = s.nextTs ? Date.parse(s.nextTs) : NaN;
+    const sameCadence = prev !== undefined && prev.s.everyMs === s.everyMs && prev.s.cron === s.cron;
     this.schedules.set(s.name, {
       s,
-      // 有 nextTs 即按它武装(未来=等待,过去=补触发);无则从登记起按 everyMs 武装。
-      nextFire: Number.isFinite(armed) ? armed : Date.now() + (s.everyMs ?? 0),
-      minute: "",
+      // 同节奏重登记沿用原武装槽;否则有 nextTs 即按它武装(未来=等待,过去=补触发),无则从登记起按 everyMs 武装。
+      nextFire: sameCadence ? prev.nextFire : Number.isFinite(armed) ? armed : Date.now() + (s.everyMs ?? 0),
+      minute: sameCadence ? prev.minute : "",
+      running: sameCadence ? prev.running : false,
+      pending: sameCadence ? prev.pending : [],
     });
   }
 
@@ -85,7 +160,12 @@ export class Scheduler {
     this.schedules.delete(name);
   }
 
-  /** 内部 tick:@every 走 everyMs 间隔(fire-once 去重),cron 按分钟匹配去重;nextTs 未到不触发。 */
+  /**
+   * 内部 tick:@every 走 cadence 网格(fire-once 去重),cron 按分钟匹配去重;nextTs 未到不触发。
+   * 重叠策略:skip(缺省)=run 在飞时丢弃到点槽位(不产生 occurrence,不重入);queue=排队,落定后串行补跑。
+   * misfire 策略(补一次):积压槽不逐格追赶——一次触发后网格直接跃到 now 之后的第一格;
+   * cron 档错过的分钟不补(boot 分钟自身命中才触发)。
+   */
   tick(): void {
     const now = Date.now();
     const d = new Date(now);
@@ -94,33 +174,62 @@ export class Scheduler {
       const { s } = st;
       if (now < st.nextFire) continue;
       if (s.everyMs) {
-        const next = now + s.everyMs;
-        this.fire(s);
-        st.nextFire = next;
-        s.persist?.(new Date(next).toISOString());
+        const slot = st.nextFire;
+        st.nextFire = gridAfter(slot, s.everyMs, now);
+        this.due(st, slot, new Date(st.nextFire).toISOString());
       } else if (s.cron) {
         if (st.minute === minuteKey) continue;
         if (!cronMatches(s.cron, d)) continue;
         st.minute = minuteKey;
-        this.fire(s);
-        if (s.persist) {
-          const nx = nextCronTime(s.cron, d);
-          if (nx) s.persist(nx.toISOString());
-        }
+        const slot = now;
+        const nx = nextCronTime(s.cron, d);
+        this.due(st, slot, (nx ?? d).toISOString());
       }
     }
   }
 
-  /** 任务异常不得拖垮 tick(吞掉,与派发面"异常吞录继续"同义)。 */
-  private fire(s: Schedule): void {
+  /** 到点处置:run 在飞时按 overlap 策略丢弃/排队;否则点火。 */
+  private due(st: SchedState, slot: number, nextIso: string): void {
+    if (st.running) {
+      if ((st.s.overlap ?? "skip") === "queue") st.pending.push({ slot, nextIso });
+      return;
+    }
+    this.fire(st, slot, nextIso);
+  }
+
+  /**
+   * 点火一次 occurrence:先记 "fired",run 落定才记 "done"/"failed" 并 persist(nextIso, occurrenceId)——
+   * persist 不抢跑;nextIso 按声明节奏的槽点算(非完成时刻)。任务异常不拖垮 tick(吞掉,记 "failed")。
+   */
+  private fire(st: SchedState, slot: number, nextIso: string): void {
+    const s = st.s;
+    const occId = `${s.name}#${new Date(slot).toISOString()}`;
+    st.running = true;
+    this.safe(() => s.journal?.onOccurrence(occId, "fired"));
     void (async () => {
+      let state: OccurrenceState = "done";
       try {
         await s.run();
       } catch {
-        /* 调度任务自身故障:不影响其他声明 */
+        state = "failed"; // 调度任务自身故障:不影响其他声明
       }
+      st.running = false;
+      this.safe(() => s.journal?.onOccurrence(occId, state));
+      this.safe(() => s.persist?.(nextIso, occId));
+      const nxt = st.pending.shift();
+      if (nxt) this.fire(st, nxt.slot, nxt.nextIso);
     })();
   }
+
+  /** journal/persist 是外围持久面:它自身故障不得拖垮调度循环(吞录)。 */
+  private safe(fn: () => void): void {
+    try {
+      fn();
+    } catch (e) {
+      console.error(`scheduler: 持久面异常(已隔离):${String((e as Error)?.message ?? e)}`);
+    }
+  }
+
   /** 起动:全调度器共用这一只 interval;重复 start 不叠加。 */
   start(): void {
     if (this.timer) return;

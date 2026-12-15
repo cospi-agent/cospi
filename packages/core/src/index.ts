@@ -19,7 +19,7 @@ export type { AssetStore, AssetMeta, AssetPutInput, SweepPolicy } from "./assets
 export { WorkspaceStore } from "./workspace.ts";
 export type { VfsKind, CurateKind, VfsNodeRow, WorkspaceHit, PendingRow } from "./workspace.ts";
 export { EventBus, Scheduler, parseEvery, cronMatches, isEventSource } from "./events.ts";
-export type { SysEvent, EventSource, Schedule } from "./events.ts";
+export type { SysEvent, EventSource, Schedule, OccurrenceState, OccurrenceJournal, OverlapPolicy, ScheduleStore, Subscriber, BusStats } from "./events.ts";
 export { Subscriptions } from "./subscription.ts";
 export type { SubHandler, SubCtx, SubEngine, SubConfig, Subscription } from "./subscription.ts";
 export { loadResources, resourceId, fileVersion } from "./catalog.ts";
