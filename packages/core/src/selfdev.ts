@@ -64,7 +64,7 @@ export function candidateDue(count: number, everyN: number): boolean {
  * 但仍走隔离分支 + 人工合并 + 单条 revert(§47.5/§47.6)。
  */
 export const DENY_PATHS: RegExp[] = [
-  /^packages\/core\/src\/(engine|db|selfdev|principal|otlp)\.ts$/, // otlp=台账/审计出库面,同类不可自改
+  /^packages\/core\/src\/(engine|db|selfdev|principal|otlp|grants|perms|schema|paths|subscription|events|catalog|workview)\.ts$/, // 安全决策同列不可自改(issue#29:新增 grants/perms/schema/paths/subscription,连同事件面/资源身份/视图)
   /^packages\/modelgw\/src\/(auth|oauth)\.ts$/,
   /^plugins\/archive\.ts$/,
   /^\.github\/workflows\//,
@@ -72,7 +72,17 @@ export const DENY_PATHS: RegExp[] = [
 ];
 
 export function checkPatchPaths(paths: string[]): { ok: boolean; violations: string[] } {
-  const violations = paths.filter((p) => DENY_PATHS.some((re) => re.test(p.replace(/\\/g, "/"))));
+  // 先做词法规范化(去 ./、解 ../、统一斜杠):正则只认规范形,规范化不能成为绕过面(issue#29)。
+  const norm = (p: string): string => {
+    const out: string[] = [];
+    for (const s of p.replace(/\\/g, "/").split("/")) {
+      if (s === "" || s === ".") continue;
+      if (s === "..") out.pop();
+      else out.push(s);
+    }
+    return out.join("/");
+  };
+  const violations = paths.filter((p) => DENY_PATHS.some((re) => re.test(norm(p))));
   return { ok: violations.length === 0, violations };
 }
 

@@ -35,6 +35,14 @@ const denied = [
   "packages/core/src/db.ts",
   "packages/core/src/selfdev.ts",
   "packages/core/src/principal.ts",
+  "packages/core/src/grants.ts",
+  "packages/core/src/perms.ts",
+  "packages/core/src/schema.ts",
+  "packages/core/src/paths.ts",
+  "packages/core/src/subscription.ts",
+  "packages/core/src/events.ts",
+  "packages/core/src/catalog.ts",
+  "packages/core/src/workview.ts",
   "packages/modelgw/src/auth.ts",
   "packages/modelgw/src/oauth.ts",
   "plugins/archive.ts",
@@ -42,6 +50,7 @@ const denied = [
   "tools/selfdev-test.mjs",
 ];
 for (const p of denied) ok(checkPatchPaths([p]).ok === false, `硬拦 ${p}`);
+ok(checkPatchPaths(["./packages/core/src/grants.ts", "packages/core/../core/src/perms.ts"]).ok === false, "路径规范化不能绕过(issue#29)");
 ok(checkPatchPaths(["plugins/foo.ts", "docs/DESIGN.md", "packages/core/src/wiki.ts", "tools/knowledge-test.mjs"]).ok === true, "普通路径放行(plugins/docs/tools)");
 const mix = checkPatchPaths(["plugins/foo.ts", "packages/core/src/db.ts", "README.md"]);
 ok(!mix.ok && mix.violations.join() === "packages/core/src/db.ts", "混合 patch 只列违规路径(精确不扩大)");
