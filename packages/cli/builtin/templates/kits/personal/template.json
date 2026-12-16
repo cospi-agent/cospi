@@ -3,10 +3,10 @@
   "name": "personal",
   "description": "个人数字员工:webapp 渠道 + archive 本地 git 脱敏归档 + 自我进化插件 + 本地交互增强",
   "plugins": [
-    { "name": "webapp", "permissions": ["channel", "http"] },
-    { "name": "archive", "permissions": ["cron"], "config": { "interval_s": 900, "sessions": true } }
+    { "name": "webapp", "permissions": ["channel", "http"] }
   ],
   "marketPlugins": [
+    { "name": "archive", "default": true, "permissions": ["cron"], "config": { "interval_s": 900, "sessions": true }, "note": "本地 git 脱敏归档(自主仓迁出,#63)" },
     { "name": "self-review", "default": true, "permissions": ["cron", "submit"], "config": { "interval_s": 86400, "alias": "worker" }, "note": "定期复盘" },
     { "name": "skill-distill", "default": true, "permissions": ["events", "cron", "submit"], "note": "Skill 自动提炼" },
     { "name": "local-notes-sync", "default": false, "permissions": ["cron", "knowledge"], "note": "本地笔记入 wiki" },

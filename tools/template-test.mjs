@@ -53,8 +53,8 @@ for (const kit of ["plain", "personal", "team"]) {
   const wildcard = grants.grants.some((g) => g.subject === "*" && g.resource_id === "*");
   ok(!wildcard && grants.groups?.length >= 1 && grants.grants.some((g) => g.subject.startsWith("group:")), "team grants.json 收紧(无 *→* 全放行,按组隔离)");
   const plugins = readJson(join(dir, "plugins.json"));
-  const gmr = plugins.find((p) => p.name === "github-mr");
-  ok(!!gmr && gmr.module === "@cospi/github-mr" && gmr.config?.token === "env:GITHUB_TOKEN", "team github-mr 配置(内置插件条目 + env: 令牌)");
+  const gmr = plugins.find((p) => p.name === "git-mr");
+  ok(!!gmr && gmr.module === "@cospi/git-mr" && gmr.config?.token === "env:GITHUB_TOKEN", "team git-mr 配置(市场声明条目 + env: 令牌;#63 迁出后仍预置配置)");
   ok(readFileSync(join(dir, ".env.example"), "utf8").includes("OIDC_CLIENT_SECRET"), "team .env.example 含 OIDC_CLIENT_SECRET");
   ok(readFileSync(join(dir, "principals.json"), "utf8").includes("hard_cny"), "team principals.json:日预算硬软顶票面");
   ok(existsSync(join(dir, "config", "repos.json")) && readJson(join(dir, "config", "repos.json")).repos["example-repo"], "team config/repos.json:托管仓示例");
@@ -72,7 +72,7 @@ for (const kit of ["plain", "personal", "team"]) {
   const tg = plugins.find((p) => p.name === "telegram");
   const qq = plugins.find((p) => p.name === "qqbot");
   ok(!!tg && tg.source?.kind === "marketplace" && tg.enabled === false, "--channels 写入渠道条目(无内置 .ts 的按市场条目预登记待装)");
-  ok(!!qq && qq.enabled === true && qq.permissions.includes("channel"), "--channels 内置渠道直接启用(qqbot)");
+  ok(!!qq && qq.enabled === false && qq.source?.kind === "marketplace" && qq.permissions.includes("channel"), "--channels 渠道已迁 marketplace → 预置待装声明(qqbot,#63)");
   const exts = readJson(join(dir, "pi-extensions.json"));
   ok(exts.some((e) => e.name === "auto-compact" && e.enabled === true && e.file === "pi-extensions/auto-compact.ts"), "worker 模式扩展写进 pi-extensions.json(随 Supervisor 注入 worker)");
   ok(!exts.some((e) => e.name === "cc-extensions"), "interactive(TUI)扩展绝不写进 headless pi-extensions.json");
@@ -172,12 +172,10 @@ expectReject("hook", mkTpl("hook", { version: 1, name: "bad", overlay: ["skills"
 // ---- ⑥ 权限一致性(issue#53/#54):内置插件离线期望表(不依赖外网);marketplace 在线交叉核对软跳过 ----
 {
   // 内置插件最小必需权限=plugins/*.ts 实际调用面(every→cron,knowledge.*→knowledge,onEvent→events,http/effect/submit 同名)。
+  // issue#63 主仓插件面收缩后,内置只剩 console/webapp(cfworker 不进 kits);其余已在 marketplace(由在线软交叉核对覆盖)。
   const BUILTIN_REQUIRED = {
-    archive: ["cron"],
+    console: ["channel"],
     webapp: ["channel", "http"],
-    "knowledge-sync": ["cron", "knowledge"],
-    "github-sync": ["effect", "events", "http", "submit"],
-    "github-mr": ["effect"],
   };
   const bad = [];
   for (const kit of ["personal", "team"]) {

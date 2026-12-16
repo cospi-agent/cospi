@@ -27,7 +27,7 @@ cospi 基于 **pi** 执行内核、**Mastra + Vercel AI SDK** 前台 Router、�
 ## 系统架构
 
 ```
-渠道（webapp / feishu / qqbot / console / 市场渠道插件 / 企业自有 Webhook）
+渠道（内置 webapp / console；feishu / qqbot / 市场渠道插件 / 企业自有 Webhook 经 `cospi plugin install` 安装）
   │  薄适配器：只做验签、身份翻译与投递（ingest / send / sendCard）
   ▼
 ChannelManager ──► Router（Mastra Agent + Vercel AI SDK，经 ModelGW，purpose=router）
@@ -136,7 +136,7 @@ cospi usage
 | `packages/mcp` | 瘦面 stdio MCP 门面（`submit_task` / `task_status` / `wiki_search` / `usage_query`） |
 | `packages/repofs` | 托管仓 worktree 并发隔离（`cospi/<ticket>`）与分支集成原语 |
 | `packages/webview` | 自包含 `/panel` 控制面板与 SSE 事件流 |
-| `plugins/` | 随包内置参照插件（`webapp` / `archive` / `feishu` / `qqbot` / `github-sync` / `github-mr` / `knowledge-sync` / `cfworker` / `console`） |
+| `plugins/` | 与内核同生命周期的内置插件（`webapp` / `console` / `cfworker`）；其余（archive / feishu / qqbot / github-sync / git-mr / knowledge-sync 等）迁至 [marketplace](https://github.com/cospi-agent/marketplace)，`cospi plugin install <名>` 按需安装 |
 | `cf/runner` | Cloudflare Dynamic Worker L2 轻量算力 runner |
 
 ---

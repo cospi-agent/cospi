@@ -46,14 +46,16 @@ export default function setup(api: PluginApi, config: unknown): void {
 | `onStop(fn)` / `log(msg)` / `api.stateDir` | — | 无闸：停机钩子、日志、state 目录路径 |
 | `redact(text)` | — | 无闸：出口脱敏，返回 `{text, hits}`。走引擎那份已知凭据名单（env_kv + 工程 `.env`）+ 特征规则；**只改写文本，读不回原值** |
 
+**最小样例看随包的 `plugins/console.ts`**（一个渠道插件的完整面，几十行）；其余能力样例在 [marketplace](https://github.com/cospi-agent/marketplace) 按需 `cospi plugin install <名>` 后看源码（#63 起主仓只保留 console/webapp 与内核同生命周期）。
+
 **铁律**：`permissions` 是白名单，未声明即抛 `permission "x" not declared`——先声明再用。
 
 ## 2. 五个典型模式（照内置插件抄）
 
 1. **渠道**（照 `plugins/webapp.ts`/`qqbot.ts`）：`api.channel` 注册 `send` + 无状态身份翻译（`resolveSender`/`resolveTarget`），可选 `api.http` 挂 webhook。
 2. **观察源**（照 trigger 面）：外部事件 → `api.trigger` 进过滤队列（规则→廉价模型→Router，不直接烧大模型）；`key` 做"同一进展点只报一次"。
-3. **出站集成**（照 `plugins/github-sync.ts`）：`api.onEvent` 监听 `stage.changed` → `api.effect` 幂等入队 → `api.onEffect` 发 HTTP；失败自动退避重试、不重复生效。
-4. **资源同步**（照 `plugins/knowledge-sync.ts`/`magpie-plugin.ts`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
+3. **出站集成**（照 marketplace 的 `github-sync`，`cospi plugin install github-sync` 后看源码）：`api.onEvent` 监听 `stage.changed` → `api.effect` 幂等入队 → `api.onEffect` 发 HTTP；失败自动退避重试、不重复生效。
+4. **资源同步**（照 marketplace 的 `knowledge-sync` / `magpie-plugin`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
 5. **算力**（照 `plugins/cfworker.ts`）：`api.exec` 注册 `{name, health, run}`，Router 直接消费 `remote_exec`（便宜计算不派 worker）。
 
 ## 3. 完整最小示例：日报提醒插件

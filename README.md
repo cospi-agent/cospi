@@ -27,7 +27,7 @@ Built on the **pi** worker runtime, a **Mastra + Vercel AI SDK** front-desk Rout
 ## Architecture
 
 ```
-Channels (webapp / feishu / qqbot / console / marketplace channels / custom webhook)
+Channels (webapp / console built-in; feishu / qqbot / marketplace channels / custom webhook via `cospi plugin install`)
   │  thin adapters: signature verification, identity translation, delivery
   ▼
 ChannelManager ──► Router (Mastra Agent + Vercel AI SDK via ModelGW, purpose=router)
@@ -136,7 +136,7 @@ cospi usage
 | `packages/mcp` | Slim stdio MCP facade (`submit_task` / `task_status` / `wiki_search` / `usage_query`) |
 | `packages/repofs` | Managed repo worktree isolation (`cospi/<ticket>`) and branch integration primitives |
 | `packages/webview` | Self-contained `/panel` control UI and SSE event stream |
-| `plugins/` | Built-in reference plugins (`webapp`, `archive`, `feishu`, `qqbot`, `github-sync`, `github-mr`, `knowledge-sync`, `cfworker`, `console`) |
+| `plugins/` | Built-in plugins kept with the kernel (`webapp`, `console`, `cfworker`); everything else (archive / feishu / qqbot / github-sync / git-mr / knowledge-sync, …) ships via the [marketplace](https://github.com/cospi-agent/marketplace) — `cospi plugin install <name>` |
 | `cf/runner` | Cloudflare Dynamic Worker L2 lightweight runner |
 
 ---

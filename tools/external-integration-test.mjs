@@ -53,11 +53,11 @@ const b64u = (buf) => Buffer.from(buf).toString("base64url");
   mkdirSync(s2, { recursive: true });
   mkdirSync(p2, { recursive: true });
   writeFileSync(join(s2, "plugins.json"), JSON.stringify([
-    { module: join(p2, "github-sync.ts"), name: "github-sync", enabled: true, permissions: ["effect", "events", "http", "submit"], config: { bot_login: "bot", token: "t", webhook_secret: "s3cr3t", dispatch_label: "cospi" } },
-    { module: join(p2, "github-sync-open.ts"), name: "github-sync-open", enabled: true, permissions: ["effect", "events", "http", "submit"], config: { bot_login: "bot", token: "t" } },
+    { module: join(p2, "github-sync.ts"), name: "github-sync", enabled: true, permissions: ["http"], config: { webhook_secret: "s3cr3t" } },
+    { module: join(p2, "github-sync-open.ts"), name: "github-sync-open", enabled: true, permissions: ["http"], config: {} },
   ]));
-  // 只测验签面:同一插件源,两个条目(webhook_secret 有/无)。
-  const gsrc = readFileSync(join(repo, "plugins", "github-sync.ts"), "utf8");
+  // 只测验签面:同一桩插件,两个条目(webhook_secret 有/无)——github-sync 已迁 marketplace(#63),主仓走 tools/ 专用桩。
+  const gsrc = readFileSync(join(repo, "tools", "fixtures", "webhook-hmac-stub.ts"), "utf8");
   writeFileSync(join(p2, "github-sync.ts"), gsrc);
   writeFileSync(join(p2, "github-sync-open.ts"), gsrc);
   const httpReg = new PluginHttpRegistry();

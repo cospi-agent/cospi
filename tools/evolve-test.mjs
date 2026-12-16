@@ -11,7 +11,7 @@ import { Engine } from "../packages/core/src/engine.ts";
 import { PathGuard } from "../packages/core/src/paths.ts";
 import { proposeEvolution } from "../packages/core/src/evolve.ts";
 import { ChannelManager } from "../packages/channel/src/index.ts";
-import githubMr from "../plugins/github-mr.ts";
+import githubMr from "./fixtures/github-mr-stub.ts"; // issue#63:git-mr 已迁 marketplace,核心测试走 tools/ 专用桩
 
 const { RepoFs } = await import(new URL("../packages/repofs/src/index.ts", import.meta.url).href);
 

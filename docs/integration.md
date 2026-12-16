@@ -43,7 +43,7 @@ cospi doctor
 
 ## 3. 知识源（飞书/Notion，MCP 复用）
 
-**接**：`plugins.json` 启用 `knowledge-sync`，配置 source：`{"name":"feishu","command":"npx","args":["-y","<你的 MCP server>","--stdio"],"tool":"sync"}`（详见 [docs/extensions.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/extensions.example.json)）。delta 契约：server 的 `sync` 工具返回 `{docs:[{id,title,body,updated_at,public|persons|readers}], deleted?, next_cursor?}`。
+**接**：`cospi plugin install knowledge-sync`（#63 起该插件在 marketplace 按需安装）后配置 source：`{"name":"feishu","command":"npx","args":["-y","<你的 MCP server>","--stdio"],"tool":"sync"}`（详见 [docs/extensions.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/extensions.example.json)）。delta 契约：server 的 `sync` 工具返回 `{docs:[{id,title,body,updated_at,public|persons|readers}], deleted?, next_cursor?}`。
 
 **验**：`cospi start` 后等一轮同步（或重启 daemon 立即追平），`cospi wiki "关键词" --source feishu`。
 
@@ -53,7 +53,7 @@ cospi doctor
 
 ## 4. GitHub issue 双向同步
 
-**接**：启用 `github-sync` 插件，填 `token/bot_login/webhook_secret`；GitHub 仓库 Settings→Webhooks 指 `https://<你的 host>/v1/plugin/github-sync/webhook`，事件选 Issues。
+**接**：`cospi plugin install github-sync`（#63 起 marketplace 按需安装）后填 `token/bot_login/webhook_secret`；GitHub 仓库 Settings→Webhooks 指 `https://<你的 host>/v1/plugin/github-sync/webhook`，事件选 Issues。
 
 **验**：开一个带 `cospi` label 的 issue → 面板应出现新工单（`origin=github:owner/repo#N`）；工单 stage 变化 → issue 出现 `cospi:stage:<stage>` 评论；关 issue → 未开工的票收口。
 
