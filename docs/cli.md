@@ -8,7 +8,9 @@
 | --- | --- |
 | `cospi start` | 启动 daemon（网关+面板+worker 调度+插件装载）。幂等：已有实例时拒绝重复启动 |
 | `cospi stop` | 停止 daemon（清 pid） |
-| `cospi doctor` | **接入/升级后自检**：schema、daemon、gateway、principals、oauth、审批模板、插件、台账/工单/wiki 统计逐行报告 |
+| `cospi doctor` | **接入/升级后自检**：schema、daemon、gateway、principals、oauth、审批模板、插件、依赖四层一致（`@cospi/*` + lockfile + node_modules）、台账/工单/wiki 统计逐行报告；锁步/lockfile 不符即报错 |
+| `cospi upgrade [target] [--dry-run\|--yes\|--no-restart\|--no-backup\|--skip-plugins\|--json]` | **一键升级（发布态）**：多包锁步 → 停服快照 → 受管文件重放 → 零模型试跑验活；失败自动回滚（命令仍非零退出）。target 缺省 `latest`，给旧版本号=降级回滚。详见 [数据迁移与更新](/upgrade) |
+| `cospi upgrade status` | 只读体检：各 `@cospi/*` 声明/实装/最新版、锁步、依赖树与 lockfile 一致性、受管文件漂移、迁移账 |
 | `cospi backup [file]` | 打包 state 目录（默认 `cospi-backup-<日期>.tar.gz`）。daemon 运行中拒绝（防撕裂快照） |
 | `cospi restore <file> [--force]` | 从备份还原到 state 目录；已有数据需 `--force`。daemon 运行中拒绝 |
 

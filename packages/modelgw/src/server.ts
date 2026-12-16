@@ -25,6 +25,8 @@ export interface GwDeps {
   auth?: AuthGate;
   /** issue#41:已知凭据名单;给=发往上游前扫载荷,命中即拒发。 */
   vault?: SecretVault;
+  /** issue#72:进程身份——/admin/health 回报的运行版本(升级试跑验活的版本身份探针,零数据)。 */
+  version?: string;
 }
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8MiB(issue#9 P3):超限即断,防同机野进程用大 body 撑爆内存
@@ -75,7 +77,7 @@ export function createGwServer(deps: GwDeps): http.Server {
       (req.method === "GET" && (isPanelShell(url.pathname) || url.pathname === "/favicon.ico"));
     if (!exempt && deps.auth?.handle(req, res, url)) return;
     if (req.method === "GET" && url.pathname === "/admin/health") {
-      json(res, 200, { ok: true, aliases: Object.keys(deps.config.aliases) });
+      json(res, 200, { ok: true, aliases: Object.keys(deps.config.aliases), ...(deps.version ? { version: deps.version } : {}) });
       return;
     }
     if (req.method === "POST" && url.pathname === "/admin/reload") {

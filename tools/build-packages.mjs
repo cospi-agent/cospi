@@ -31,7 +31,8 @@ for (const pkg of packages) {
   mkdirSync(join(dest, "dist"), { recursive: true });
   cpSync(compiled, join(dest, "dist"), { recursive: true });
 
-  // 清单改写:exports/bin 指向 dist;workspace:* → 实版本;只留运行所需。
+  // 清单改写:exports/bin 指向 dist;workspace:* → 精确实版本(issue#73:发出去的包绝不带范围符);
+  // 只留运行所需。
   manifest.exports = { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } };
   // provenance 校验要求 repository.url 与发布仓匹配(E422 教训):暂存清单统一钉正。
   manifest.repository = { type: "git", url: "git+https://github.com/cospi-agent/cospi.git" };
@@ -47,15 +48,26 @@ for (const pkg of packages) {
       }
     }
   }
+  // issue#73:workspace:* → 精确实版本(旧写法 ^<版本> 会让旧版 CLI 拉到新版 core);发布面一律不带范围符。
   const fixDeps = (deps) =>
-    Object.fromEntries(Object.entries(deps ?? {}).map(([k, v]) => [k, String(v).startsWith("workspace:") ? `^${versions[k] ?? "*"}` : v]));
+    Object.fromEntries(Object.entries(deps ?? {}).map(([k, v]) => [k, String(v).startsWith("workspace:") ? (versions[k] ?? (() => { throw new Error(`build-packages: ${manifest.name} 依赖未知 workspace 包 ${k}`); })()) : v]));
   manifest.dependencies = fixDeps(manifest.dependencies);
+  manifest.peerDependencies = fixDeps(manifest.peerDependencies);
+  manifest.optionalDependencies = fixDeps(manifest.optionalDependencies);
+  // issue#73 验收:发布包 dependencies/optionalDependencies/peerDependencies 出现范围声明即拒绝发布。
+  for (const sec of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+    for (const [k, v] of Object.entries(manifest[sec] ?? {})) {
+      if (/^[\^~*]|latest/.test(String(v)) || String(v).trim() === "") throw new Error(`build-packages: ${manifest.name} ${sec}.${k} = "${v}" 是范围声明(issue#73 发布面必须精确版本)`);
+    }
+  }
   delete manifest.devDependencies;
   delete manifest.scripts;
   if (pkg === "cli") {
-    // 内置插件 + README 随包(cospi init 从 builtin/ 拷贝);Starter Kit 模板随包(issue#55 验收:发包含 templates/)
+    // 内置插件 + README 随包(cospi init 从 builtin/ 拷贝);Starter Kit 模板随包(issue#55 验收:发包含 templates/);
+    // migrations/(issue#72 版本迁移钩子)随包——升级重放以新装 CLI 的钩子为准。
     cpSync(join(src, "builtin"), join(dest, "builtin"), { recursive: true });
     if (existsSync(join(src, "templates"))) cpSync(join(src, "templates"), join(dest, "templates"), { recursive: true });
+    if (existsSync(join(src, "migrations"))) cpSync(join(src, "migrations"), join(dest, "migrations"), { recursive: true });
   }
   if (pkg === "webview") {
     // 静态面板(Vite 产物 web/)随包
@@ -73,7 +85,7 @@ for (const pkg of packages) {
   if (existsSync(join(repoRoot, "LICENSE"))) cpSync(join(repoRoot, "LICENSE"), join(dest, "LICENSE"));
   // files 白名单按暂存目录实际存在取并集(在全部拷贝之后算):源清单常只写 ["src","builtin"] 之类——
   // 拷进暂存的 templates/(cli)与 web/(webview)若不进 files,npm pack 直接不带(release-smoke 实测抓到)。
-  manifest.files = ["dist", ...["builtin", "templates", "web", "README.md", "LICENSE"].filter((f) => existsSync(join(dest, f)))];
+  manifest.files = ["dist", ...["builtin", "templates", "migrations", "web", "README.md", "LICENSE"].filter((f) => existsSync(join(dest, f)))];
   writeFileSync(join(dest, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
   console.log(`build-packages: ${manifest.name}@${manifest.version} → ${dest}`);
 }

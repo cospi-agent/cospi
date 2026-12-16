@@ -6,10 +6,10 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.115",
-    "@ai-sdk/openai-compatible": "^3.0.100",
+    "@ai-sdk/anthropic": "4.0.115",
+    "@ai-sdk/openai-compatible": "3.0.100",
     "@cospi/core": "workspace:*",
-    "ai": "^7.1.1"
+    "ai": "7.1.1"
   },
   "license": "MIT"
 }

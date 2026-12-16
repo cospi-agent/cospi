@@ -14,7 +14,8 @@ import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
 import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, type ExecProvider } from "@cospi/plugin";
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
-import { askPm, detectPm, isPm, scaffoldRepo } from "./scaffold.ts";
+import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo } from "./scaffold.ts";
+import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
 import { cmdAcp } from "./acp.ts";
 import { cmdTui } from "./tui.ts";
 import { askComma, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
@@ -24,6 +25,7 @@ import { setPluginReloader, adminRouter } from "./routes.ts";
 import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
 import { skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
+import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
@@ -34,9 +36,7 @@ const gwPath = join(stateDir, "gw.json");
 const pidPath = join(stateDir, "daemon.pid");
 
 function readGwPort(): number {
-  if (!existsSync(gwPath)) return 3470;
-  const raw = JSON.parse(readFileSync(gwPath, "utf8")) as { port?: unknown };
-  return typeof raw.port === "number" ? raw.port : 3470;
+  return readGwPortAt(stateDir);
 }
 
 function gwFilePort(): number | null {
@@ -442,6 +442,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   };
   const server = createGwServer({
     config,
+    version: cliVersion(), // issue#72:/admin/health 回报运行版本——升级试跑的版本身份探针(零模型)
     reload: () => {
       config = ensureGwConfig(gwPath);
       return config;
@@ -1310,17 +1311,8 @@ function cmdService(args: string[], flags: Record<string, string>): void {
 }
 
 function daemonAlive(): number | null {
-  // 存活 daemon 的 pid;null=没在跑。doctor/backup/restore 共用。
-  try {
-    const pid = Number(readFileSync(pidPath, "utf8").trim());
-    if (!Number.isFinite(pid) || pid <= 0) return null;
-    process.kill(pid, 0);
-    return pid;
-  } catch (e) {
-    // issue:Windows 下跨会话/跨用户进程存在即 EPERM——存活判定须认 EPERM,否则误判未启动(重复拉起/状态永不见 pid)。
-    if (typeof e === "object" && e !== null && "code" in e && e.code === "EPERM") return Number(readFileSync(pidPath, "utf8").trim());
-    return null;
-  }
+  // 存活 daemon 的 pid;null=没在跑。doctor/backup/restore 共用(EPERM 语义见 upgrade.readDaemonPid)。
+  return readDaemonPid(stateDir);
 }
 
 /**
@@ -1518,6 +1510,13 @@ function cmdDoctor(): void {
       row("tickets", "schema 未迁移完整(daemon 首启自动补;doctor 只读不动库)");
     }
     row("skills", existsSync(join(stateDir, "skills")) ? "skills/ ✓" : "none");
+    // issue#73:依赖四层一致(声明 / lockfile / node_modules)+ 第三方树 invalid|extraneous;不一致=fail-closed。
+    {
+      const deps = checkDeps(stateDir);
+      row("deps", `${deps.pm} · lockfile ${deps.lockfile ?? "缺 ✗"} · @cospi/* ${deps.rows.filter((r) => r.name.startsWith("@cospi/")).map((r) => `${r.name.replace("@cospi/", "")}=${r.installed ?? "-"}`).join(" ") || "none"}`);
+      for (const i of deps.issues) console.log(`      ${i.level === "error" ? "✗" : "⚠"} ${i.text}`);
+      if (deps.issues.some((i) => i.level === "error")) process.exitCode = 1; // fail-closed:锁步/lockfile/invalid|extraneous 树问题都报错(issue#73)
+    }
     // issue#60:MCP 首选 magpie(Library→MCP)——已配 mcp.json 但缺引导项时给提示(不报错)。
     {
       const mcpPath = join(stateDir, "config", "mcp.json");
@@ -1769,6 +1768,95 @@ function cmdAudit(): void {
   console.log(`grant-audit: clean (${r.resources} resources, ${r.grants} grants)`);
 }
 
+/** issue#72:升级确认闸(TTY 才问;--yes/--dry-run/非交互由 UpgradeOpts 直跑)。 */
+async function askUpgradeConfirm(): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await new Promise<string>((r) => rl.question("继续升级? [y/N] ", r));
+    return /^(y|yes)$/i.test(answer.trim());
+  } finally {
+    rl.close();
+  }
+}
+
+/** issue#72 升级重放面(内部契约:cospi upgrade 以**新装 CLI** 调用):受管文件落盘 + 版本迁移,单行 JSON。 */
+async function cmdManagedReplay(): Promise<void> {
+  const cliRoot = join(import.meta.dirname, "..");
+  const managed = applyManagedFiles(stateDir);
+  const migrations = await runMigrations(cliRoot, stateDir, cliVersion());
+  console.log(JSON.stringify({ ...managed, migrations, cliVersion: cliVersion() }));
+}
+
+/** issue#72:cospi upgrade [target] 六步流水线;`upgrade status` 只读体检;--json 机器可读(版本前后/回滚/耗时/告警)。 */
+async function cmdUpgrade(args: string[], flags: Record<string, string>): Promise<void> {
+  const asJson = flags.json !== undefined;
+  if (args[0] === "status") {
+    const st = upgradeStatus(stateDir);
+    if (asJson) {
+      console.log(JSON.stringify(st));
+    } else {
+      console.log(`cospi upgrade status — root: ${st.home}(${st.pm}${st.deps.lockfile ? `, ${st.deps.lockfile}` : ", 无 lockfile ✗"})`);
+      for (const p of st.packages) console.log(`  ${p.name.padEnd(28)} 声明 ${p.spec.padEnd(12)} 实装 ${(p.installed ?? "-").padEnd(10)} 最新 ${p.latest ?? "unknown"}`);
+      console.log(`  锁步: ${st.lockstep ? "一致 ✓" : "不齐 ✗(cospi upgrade 对齐)"}`);
+      if (st.managed.update.length) console.log(`  受管文件待更新: ${st.managed.update.join(", ")}`);
+      if (st.managed.kept.length) console.log(`  受管文件(用户改写,升级保留): ${st.managed.kept.join(", ")}`);
+      if (st.migrations.applied.length) console.log(`  已应用迁移: ${st.migrations.applied.join(", ")}`);
+      for (const w of st.warnings) console.log(`  ⚠ ${w}`);
+    }
+    if (!st.lockstep || st.deps.issues.some((i) => i.level === "error")) process.exitCode = 1;
+    return;
+  }
+  const tui = process.stdin.isTTY === true && process.stdout.isTTY === true;
+  const report = await runUpgrade({
+    home: stateDir,
+    ...(args[0] ? { target: args[0] } : {}),
+    dryRun: flags["dry-run"] !== undefined,
+    yes: flags.yes !== undefined,
+    restart: flags["no-restart"] === undefined,
+    backup: flags["no-backup"] === undefined,
+    skipPlugins: flags["skip-plugins"] !== undefined,
+    ...(flags.yes === undefined && flags["dry-run"] === undefined && tui ? { confirm: askUpgradeConfirm } : {}),
+  });
+  if (asJson) {
+    console.log(JSON.stringify(report));
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+  printUpgradeReport(report);
+  if (!report.ok) process.exitCode = 1;
+}
+
+/** 人读报告:计划 → 各步结果 → 回滚摘要。 */
+function printUpgradeReport(r: UpgradeReport): void {
+  console.log(`cospi upgrade — ${r.home}(${r.pm})`);
+  if (r.packages.length === 0) {
+    console.error(`upgrade 失败:${r.error ?? "预检未过"}`);
+    return;
+  }
+  for (const p of r.packages) console.log(`  ${p.name.padEnd(28)} ${p.from} → ${p.to}`);
+  if (r.managed.update.length) console.log(`  受管文件换新: ${r.managed.update.join(", ")}`);
+  if (r.managed.kept.length) console.log(`  受管文件保留(用户改写): ${r.managed.kept.join(", ")}`);
+  if (r.dryRun) {
+    console.log("  --dry-run:仅计划,未写入、未启停 daemon");
+    return;
+  }
+  if (r.backup) console.log(`  升级前快照: ${r.backup}`);
+  for (const p of r.probes) console.log(`  ${p.ok ? "✓" : "✗"} ${p.name}: ${p.detail}`);
+  if (r.migrations.applied.length) console.log(`  迁移: ${r.migrations.applied.join(", ")}${r.migrations.irreversible ? "(含不可逆)" : ""}`);
+  for (const w of r.warnings) console.log(`  ⚠ ${w}`);
+  if (r.ok) {
+    console.log(`升级完成 → ${r.to}(${(r.durationMs / 1000).toFixed(1)}s;daemon ${r.daemon.restarted ? "已重启并验活" : "未运行"})`);
+    return;
+  }
+  if (r.rolledBack) {
+    console.error(`upgrade 失败:${r.error}`);
+    console.error(`已自动回滚到 ${r.from}(${r.rollbackProbes.map((p) => `${p.name}:${p.ok ? "ok" : "✗"}`).join(" ")})——命令仍以非零退出码返回`);
+    return;
+  }
+  console.error(`upgrade 失败:${r.error}`);
+  console.error(`回滚未完成${r.backup ? `:cospi restore ${r.backup} --force` : "(无快照:重装旧版 + cospi restore 最近备份)"}`);
+}
+
 // 裸 cospi = 交互默认命令(TTY 进 TUI;非 TTY 保持用法输出,管道语义不变)。
 switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
   case "create":
@@ -1853,6 +1941,12 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
   case "doctor":
     cmdDoctor();
     break;
+  case "upgrade":
+    await cmdUpgrade(positional, flags);
+    break;
+  case "managed-replay":
+    await cmdManagedReplay();
+    break;
   case "audit":
     cmdAudit();
     break;
@@ -1869,7 +1963,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdSkill(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 

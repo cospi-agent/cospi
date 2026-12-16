@@ -31,7 +31,9 @@ const RESTORE_ENV = "env:COSPI_RESTORE_SECRET";
  * 明文会话输出,因此既不进包,也不许被绕道塞回来(见 restoreBackup 的清单外成员判定)。
  * excluded(备份清单上的排除面)与打包跳过判定、恢复校验都吃这一份,免得两处各写一份漏项。
  */
-const SCRATCH_NAMES = ["node_modules", "tmp", "cache", "worktrees", "sessions", "logs", "workers", "session"];
+// upgrade-backups/(issue#72 升级快照区)同属可重建归档:进包会让下一次备份把上一次备份打包进去(无谓膨胀),
+// restore 也拒清单外成员——快照本身由 `cospi restore <path>` 单独消费。
+const SCRATCH_NAMES = ["node_modules", "tmp", "cache", "worktrees", "sessions", "logs", "workers", "session", "upgrade-backups"];
 
 const sha256 = (data: Buffer | string): string => createHash("sha256").update(data).digest("hex");
 

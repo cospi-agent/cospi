@@ -240,5 +240,29 @@ const home = join(sandbox, "workspace");
   console.log("⑧ issue#32 stage-builtin 产物含全部模板 + 受管清单 ✓");
 }
 
+// ⑨ issue#73:create 生成工程精确锁版——依赖无范围符、overrides 钉 @cospi/* 传递闭包、.npmrc save-exact、
+//    install 先于 git 初始提交(假 pm 零网络:只产出 lockfile,验证次序)。
+{
+  const shim = join(sandbox, "shim");
+  mkdirSync(shim, { recursive: true });
+  writeFileSync(join(shim, "npm"), '#!/bin/sh\ncat > package-lock.json <<\'EOF\'\n{"name":"shim-lock","lockfileVersion":3,"packages":{"":{"name":"shim-lock"}}}\nEOF\n', { mode: 0o755 });
+  const lockHome = join(sandbox, "lockws");
+  execFileSync(process.execPath, [cli, "create", lockHome, "--pm", "npm", "--install"], {
+    env: { ...process.env, COSPI_HOME: "", PATH: `${shim}:${process.env.PATH}` },
+    stdio: "pipe",
+  });
+  const pkg = JSON.parse(readFileSync(join(lockHome, "package.json"), "utf8"));
+  const all = { ...pkg.dependencies, ...pkg.devDependencies };
+  for (const [n, v] of Object.entries(all)) assert.ok(!/^[\^~*]|latest/.test(String(v)), `生成工程依赖精确版本:${n}=${v}`);
+  assert.equal(pkg.overrides["@cospi/core"], all["@cospi/core"], "overrides 与声明同值(传递 @cospi/* 锁死同版)");
+  assert.ok(pkg.overrides["@cospi/cli"] && pkg.overrides["@cospi/mcp"], "overrides 覆盖 @cospi/* 闭包");
+  assert.ok(readFileSync(join(lockHome, ".npmrc"), "utf8").includes("save-exact=true"), ".npmrc 写 save-exact=true");
+  assert.ok(existsSync(join(lockHome, "package-lock.json")), "install 产出 lockfile");
+  const tracked = execFileSync("git", ["-C", lockHome, "ls-tree", "-r", "--name-only", "HEAD"], { encoding: "utf8" });
+  assert.ok(tracked.includes("package-lock.json"), "lockfile 在 git 初始 commit 中(issue#73)");
+  assert.ok(!tracked.includes(".npmrc"), ".npmrc 不入库(可能带 registry 凭据)");
+  console.log("⑨ issue#73 生成工程精确锁版(无范围/overrides/save-exact/lockfile 入初始 commit)✓");
+}
+
 rmSync(sandbox, { recursive: true, force: true });
 console.log("create-test: OK");

@@ -82,15 +82,24 @@ export interface ManagedResult {
   kept: string[];
 }
 
-/**
- * 受管内置文件落盘(create 落盘与升级重放同一入口):现内容 hash = 在案基线才可覆盖(升级换新版),
- * 否则视为用户改写一律保留;写入后基线记入 config/managed.json(基线=我们写入的内容 hash,同 M16 语义)。
- */
-export function applyManagedFiles(home: string): ManagedResult {
-  const recordPath = join(home, MANAGED_RECORD);
+/** 受管文件单件处置:write=落盘换新(基线内或缺失)、keep=用户改写保留、current=已是模板内容。 */
+export type ManagedAction = "write" | "keep" | "current";
+export interface ManagedPlanItem {
+  rel: string;
+  action: ManagedAction;
+}
+
+interface Classified extends ManagedPlanItem {
+  src: string;
+  content: Buffer;
+  hash: string;
+}
+
+/** 在案基线账(config/managed.json 的 files 面);账缺失/损坏=无可信基线(保守按用户稿处理)。 */
+function readManagedRecord(home: string): Record<string, string> {
   const record: Record<string, string> = {};
   try {
-    const raw: unknown = JSON.parse(readFileSync(recordPath, "utf8"));
+    const raw: unknown = JSON.parse(readFileSync(join(home, MANAGED_RECORD), "utf8"));
     if (raw && typeof raw === "object" && "files" in raw) {
       const files: unknown = raw.files;
       if (files && typeof files === "object") for (const [k, v] of Object.entries(files)) if (typeof v === "string") record[k] = v;
@@ -98,27 +107,50 @@ export function applyManagedFiles(home: string): ManagedResult {
   } catch {
     /* 无基线/账损坏:按无可信基线保守处理——现存文件视为用户稿,不覆盖 */
   }
-  const written: string[] = [];
-  const kept: string[] = [];
-  let changed = false;
-  for (const { rel, src } of builtinManagedFiles()) {
+  return record;
+}
+
+/** 逐件判定(hash 保护语义单一真源):计划预览与落盘都吃它,绝不见「预览说覆盖、落盘却保留」。 */
+function classifyManaged(home: string, record: Record<string, string>): Classified[] {
+  return builtinManagedFiles().map(({ rel, src }) => {
     const content = readFileSync(src);
-    const h = sha256(content);
+    const hash = sha256(content);
     const dest = join(home, rel);
     if (existsSync(dest)) {
       const cur = sha256(readFileSync(dest));
-      if (cur !== record[rel]) {
-        kept.push(rel); // 用户改写(含无基线):保用户稿
-        continue;
-      }
-      if (cur === h) continue; // 已是模板内容,无需重写
+      if (cur !== record[rel]) return { rel, src, content, hash, action: "keep" as const }; // 用户改写(含无基线):保用户稿
+      if (cur === hash) return { rel, src, content, hash, action: "current" as const }; // 已是模板内容,无需重写
     }
-    writeAtomic(dest, content);
-    record[rel] = h;
+    return { rel, src, content, hash, action: "write" as const };
+  });
+}
+
+/** 受管文件计划预览(零写入):升级前告诉用户「哪些换新 / 哪些因用户改写保留」。 */
+export function planManagedFiles(home: string): ManagedPlanItem[] {
+  return classifyManaged(home, readManagedRecord(home)).map(({ rel, action }) => ({ rel, action }));
+}
+
+/**
+ * 受管内置文件落盘(create 落盘与升级重放同一入口):现内容 hash = 在案基线才可覆盖(升级换新版),
+ * 否则视为用户改写一律保留;写入后基线记入 config/managed.json(基线=我们写入的内容 hash,同 M16 语义)。
+ */
+export function applyManagedFiles(home: string): ManagedResult {
+  const record = readManagedRecord(home);
+  const written: string[] = [];
+  const kept: string[] = [];
+  let changed = false;
+  for (const it of classifyManaged(home, record)) {
+    if (it.action === "keep") {
+      kept.push(it.rel);
+      continue;
+    }
+    if (it.action === "current") continue;
+    writeAtomic(join(home, it.rel), it.content);
+    record[it.rel] = it.hash;
     changed = true;
-    written.push(rel);
+    written.push(it.rel);
   }
-  if (changed) writeAtomic(recordPath, JSON.stringify({ version: 1, files: record }, null, 2) + "\n");
+  if (changed) writeAtomic(join(home, MANAGED_RECORD), JSON.stringify({ version: 1, files: record }, null, 2) + "\n");
   return { written, kept };
 }
 
@@ -131,6 +163,32 @@ export function detectPm(): PackageManager {
   const ua = process.env.npm_config_user_agent ?? "";
   for (const pm of PACKAGE_MANAGERS) if (ua.startsWith(pm + "/")) return pm;
   return "npm";
+}
+
+/** lockfile → 包管理器(装了什么锁就用什么装/升级)。 */
+export const PM_LOCKFILES: [string, PackageManager][] = [
+  ["pnpm-lock.yaml", "pnpm"],
+  ["package-lock.json", "npm"],
+  ["yarn.lock", "yarn"],
+  ["bun.lock", "bun"],
+  ["bun.lockb", "bun"],
+];
+
+export function detectPmByLock(dir: string): PackageManager | null {
+  for (const [file, pm] of PM_LOCKFILES) if (existsSync(join(dir, file))) return pm;
+  return null;
+}
+
+/** issue#73:@cospi/cli 自身的 @cospi/* 依赖(锁步闭包的传递面)——生成工程 overrides 一并钉死。 */
+export function cliCospiDeps(): string[] {
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"));
+    if (!manifest || typeof manifest !== "object" || !("dependencies" in manifest)) return [];
+    const deps: unknown = manifest.dependencies;
+    return deps && typeof deps === "object" ? Object.keys(deps).filter((n) => n.startsWith("@cospi/")) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** 交互式问包管理器(仅 TTY);非 TTY 返回 undefined,调用方按 detectPm+不安装处理。 */
@@ -165,14 +223,14 @@ export interface ScaffoldResult {
 }
 
 
-/** issue#28:生成工程 tsconfig 用 types:["node"],devDeps 必须显式带 typescript/@types/node 才能过 typecheck。 */
-function toolchainRange(name: string, fallback: string): string {
+/** issue#28:devDeps 必须显式带 typescript/@types/node 才能过 typecheck;issue#73:写精确版本(宿主解析优先)。 */
+function toolchainVersion(name: string, fallback: string): string {
   try {
     const req = createRequire(import.meta.url);
     const raw: unknown = JSON.parse(readFileSync(req.resolve(`${name}/package.json`), "utf8"));
-    if (raw && typeof raw === "object" && "version" in raw && typeof raw.version === "string") return `^${raw.version}`;
+    if (raw && typeof raw === "object" && "version" in raw && typeof raw.version === "string") return raw.version;
   } catch {
-    /* 发布包里解析不到宿主工具链 → 落到最低可用范围(同 `^` 风格) */
+    /* 发布包里解析不到宿主工具链 → 落到已测过的精确版本(issue#73 不留范围符) */
   }
   return fallback;
 }
@@ -188,6 +246,7 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
 
   // ① 工程面:package.json(装 @cospi/core)+ tsconfig;scripts 全走 @cospi/cli。
   const pkgName = basename(home).toLowerCase().replace(/[^a-z0-9._-]/g, "-") || "cospi-workspace";
+  const cospiVersion = opts.cliVersion ?? opts.coreVersion;
   const pkg: Record<string, unknown> = {
     name: pkgName,
     version: "0.0.0",
@@ -200,16 +259,23 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
       submit: "cospi submit",
       typecheck: "tsc -p tsconfig.json",
     },
-    dependencies: { "@cospi/core": `^${opts.coreVersion}` },
+    dependencies: { "@cospi/core": opts.coreVersion },
     devDependencies: {
-      "@cospi/cli": `^${opts.cliVersion ?? opts.coreVersion}`,
+      "@cospi/cli": cospiVersion,
       // issue#32:config/mcp.json 指向 node_modules/@cospi/mcp(相对工程根解析),须随工程安装才能起 MCP 门面。
-      "@cospi/mcp": `^${opts.cliVersion ?? opts.coreVersion}`,
+      "@cospi/mcp": cospiVersion,
       // issue#28:tsconfig types:["node"] 需要这两个显式在场,生成工程 pm install 后即可 typecheck。
-      typescript: toolchainRange("typescript", "^7.0.0"),
-      "@types/node": toolchainRange("@types/node", "^26.0.0"),
+      // issue#73:@cospi/* 与工具链一律精确版本(不留 ^/~),同一次建仓装出同一棵依赖树。
+      typescript: toolchainVersion("typescript", "7.0.2"),
+      "@types/node": toolchainVersion("@types/node", "26.6.11"),
     },
   };
+  // issue#73:overrides(yarn=resolutions)把整棵 @cospi/* 锁步闭包(声明面 + cli 传递面)钉到同一精确版本。
+  const pinNames = new Set([...cliCospiDeps(), ...(Object.keys(pkg.dependencies as Record<string, string>)), ...Object.keys(pkg.devDependencies as Record<string, string>)].filter((n) => n.startsWith("@cospi/")));
+  pkg[opts.pm === "yarn" ? "resolutions" : "overrides"] = Object.fromEntries([...pinNames].map((n) => [n, cospiVersion]));
+  // issue#73:save-exact=true —— 用户后续 `npm i <pkg>` 也不引入范围符(yarn 忽略此文件,无害)。
+  writeAtomic(join(home, ".npmrc"), "save-exact=true\n");
+  push(".npmrc");
   // issue#50:interactive pi 扩展推荐项(记在 package.json,不进 pi-extensions.json——TUI 扩展绝不注入无头 worker)。
   if (opts.recommendations?.piExtensions.length) {
     pkg.cospiRecommendations = {
@@ -302,7 +368,21 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
     push(f.rel);
   }
 
-  // ⑥ git 化:assets root 即 git 仓;写后 commit = 配置版本 CAS 起点。
+  // ⑥ issue#73:安装先于 git 初始提交——lockfile 与精确版本声明一起进初始 commit,
+  //    整棵传递依赖树从此可复现(.gitignore 不忽略 lockfile,勿删;升级只走 cospi upgrade)。
+  const lockName = PM_LOCKFILES.find(([, p]) => p === opts.pm)?.[0] ?? "package-lock.json";
+  let installed = false;
+  if (opts.install) {
+    try {
+      execFileSync(opts.pm, ["install"], { cwd: home, stdio: "inherit" });
+      installed = true;
+      push(lockName);
+    } catch {
+      /* 装不上不毁建仓:下面给手动指引;lockfile 缺失由 cospi doctor 报 */
+    }
+  }
+
+  // ⑦ git 化:assets root 即 git 仓;写后 commit = 配置版本 CAS 起点。
   try {
     execFileSync("git", ["init", "-q"], { cwd: home });
     execFileSync("git", ["add", "-A"], { cwd: home });
@@ -318,15 +398,10 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
   }
 
   const next: string[] = [];
-  if (opts.install) {
-    try {
-      execFileSync(opts.pm, ["install"], { cwd: home, stdio: "inherit" });
-      next.push("@cospi/core 已安装");
-    } catch {
-      next.push(`依赖安装未完成——进仓库后手动:${opts.pm} install`);
-    }
+  if (installed) {
+    next.push(`@cospi/* 已装并锁版(${lockName} 已入初始提交)`);
   } else {
-    next.push(`进仓库安装依赖:${opts.pm} install(装 @cospi/core;@cospi/cli 提供 cospi 命令)`);
+    next.push(`进仓库安装依赖:${opts.pm} install(装 @cospi/* 并生成 ${lockName}——请连 lockfile 一起提交,勿删)`);
   }
   next.push("启动:cospi start(或 cospi service start 后台)→ cospi doctor 自检");
   return { created, next };
