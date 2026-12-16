@@ -47,11 +47,36 @@ export interface ExecRunResult {
   error?: string;
 }
 
-/** worker-type capability: cheap isolated compute behind a plugin (CF runner, container pool, …). */
+/** issue#64:Runner 能力档——ephemeral=一次性轻量执行;deployed=固化函数部署/按名调用/下线。 */
+export type RunnerCapability = "ephemeral" | "deployed";
+
+/** issue#64:固化函数部署负载(来源 functions/<name>/ 的 function.json + 入口源码;零厂商语义)。 */
+export interface FunctionSpec {
+  name: string;
+  version: string;
+  entry: string;
+  runtime: string;
+  description?: string;
+  inputSchema?: unknown;
+  allowHosts?: string[];
+  timeoutMs: number;
+  maxArtifactBytes: number;
+  /** 入口源码(运行器侧制品由 Runner 自行封箱;宿主只传源码与清单语义)。 */
+  code: string;
+}
+
+/**
+ * 平台中立 Runner 协议(issue#64 升级自 ExecProvider):轻量代码沙箱与固化函数层。
+ * capabilities 缺省 ["ephemeral"];deploy/invoke/remove 仅 deployed 档需要。宿主零厂商名。
+ */
 export interface ExecProvider {
   name: string;
+  capabilities?: RunnerCapability[];
   health(): Promise<{ ok: boolean; detail?: string }>;
   run(input: ExecRunInput): Promise<ExecRunResult>;
+  deploy?(fn: FunctionSpec): Promise<{ id: string; version: string; endpoint?: string }>;
+  invoke?(name: string, args: unknown, opts?: { timeoutMs?: number }): Promise<ExecRunResult>;
+  remove?(name: string): Promise<void>;
 }
 
 /**
@@ -73,6 +98,11 @@ export class ExecRegistry {
 
   list(): { name: string }[] {
     return [...this.providers.keys()].map((n) => ({ name: n }));
+  }
+
+  /** issue#64:全部已注册 Runner(fn/runner CLI 与 Router 共用)。 */
+  all(): ExecProvider[] {
+    return [...this.providers.values()];
   }
 }
 

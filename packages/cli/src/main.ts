@@ -5,14 +5,14 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, type ExecProvider } from "@cospi/plugin";
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, scaffoldRepo } from "./scaffold.ts";
 import { askComma, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
@@ -865,70 +865,75 @@ async function daemonWrite(path: string, body: unknown): Promise<{ ok: boolean; 
   }
 }
 
-async function cmdCf(args: string[], flags: Record<string, string>): Promise<void> {
-  const base = (flags.url ?? process.env.COSPI_CF_URL ?? "").replace(/\/+$/, "");
-  const token = flags.token ?? process.env.COSPI_CF_TOKEN ?? "";
-  if (!base) {
-    console.error("用法: cospi cf health|submit <code|--file f.js> [--args '<json>']|status <id>|get <id> <制品> --url https://runner.example --token t");
-    process.exitCode = 1;
-    return;
+// issue#64:fn/runner 中立 CLI——Runner 注册面走本地 PluginHost(与 daemon 同装载面,零厂商名);
+// 执行闸复用 core 的 runFunction/deployFunction/removeFunction(授权→安全→能力→记账一条链)。
+async function withRunners<T>(fn: (ctx: { engine: Engine; runners: ExecProvider[]; resolver: ResourceResolver }) => Promise<T>): Promise<T> {
+  const execs = new ExecRegistry();
+  const engine = new Engine(stateDir);
+  const host = PluginHost.fromConfig({ stateDir, engine, execs, bus: engine.bus, scheduler: new Scheduler(), node: { id: "cli", role: "primary" } });
+  if (!host) throw new Error("plugins.json 缺失或为空(Runner 由插件注册)");
+  await host.start();
+  try {
+    const resolver = new ResourceResolver(new Grants(openDb(join(stateDir, "cospi.db"))));
+    return await fn({ engine, runners: execs.all(), resolver });
+  } finally {
+    await host.stop();
+    engine.db.$client.close();
   }
-  const call = async (path: string, init?: RequestInit): Promise<Response> =>
-    fetch(base + path, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(init?.headers ?? {}) } });
-  const sub = args[0] ?? "health";
-  if (sub === "health") {
-    const r = await call("/health");
-    console.log((await r.text()).trim());
-    if (!r.ok) process.exitCode = 1;
-    return;
-  }
-  if (sub === "submit") {
-    const code = flags.file ? readFileSync(flags.file, "utf8") : args.slice(1).join(" ");
-    if (!code.trim()) {
-      console.error("submit 需要 code(位置参数或 --file)");
-      process.exitCode = 1;
-      return;
-    }
-    const body: Record<string, unknown> = { code };
-    if (flags.args) body.args = JSON.parse(flags.args);
-    const r = await call("/tasks", { method: "POST", body: JSON.stringify(body) });
-    const t = (await r.json()) as { id?: string; status?: string; result?: unknown; logs?: string[]; error?: string };
-    console.log(`task ${t.id ?? "?"} → ${t.status ?? "?"}`);
-    if (t.logs?.length) console.log(t.logs.join("\n"));
-    if (t.status === "done") console.log("result:", JSON.stringify(t.result));
-    else console.error("error:", t.error);
-    if (t.status !== "done") process.exitCode = 1;
-    return;
-  }
-  if (sub === "status" && args[1]) {
-    const r = await call(`/tasks/${encodeURIComponent(args[1])}`);
-    const t = (await r.json()) as Record<string, unknown>;
-    if (!r.ok) {
-      console.error(String(t.error ?? r.status));
-      process.exitCode = 1;
-      return;
-    }
-    console.log(`task ${String(t.id)}  ${String(t.status)}  ${String(t.duration_ms)}ms  code=${String(t.code_len)}B`);
-    if (t.error) console.error("error:", String(t.error));
-    if (t.logs) console.log("logs:", String(t.logs));
-    if (t.result) console.log("result:", String(t.result));
-    if (Array.isArray(t.artifacts) && t.artifacts.length) console.log("artifacts:", (t.artifacts as string[]).join(", "));
-    return;
-  }
-  if (sub === "get" && args[1] && args[2]) {
-    const r = await call(`/tasks/${encodeURIComponent(args[1])}/artifacts/${encodeURIComponent(args[2])}`);
-    if (!r.ok) {
-      console.error("制品拉取失败:", (await r.text()).slice(0, 120));
-      process.exitCode = 1;
-      return;
-    }
-    console.log(await r.text());
-    return;
-  }
-  console.error("cf 子命令:health|submit|status|get");
-  process.exitCode = 1;
 }
 
+async function cmdRunner(args: string[]): Promise<void> {
+  const sub = args[0] ?? "list";
+  await withRunners(async ({ runners }) => {
+    if (sub === "list") {
+      for (const r of runners) console.log(`${r.name}\tcapabilities=${(r.capabilities ?? ["ephemeral"]).join(",")}`);
+      return;
+    }
+    if (sub === "health") {
+      for (const r of runners) {
+        const h = await r.health().catch((e) => ({ ok: false, detail: String((e as Error).message ?? e) }));
+        console.log(`${r.name}\t${h.ok ? "ok" : "DOWN"}\t${h.detail ?? ""}`);
+      }
+      return;
+    }
+    console.error("用法: cospi runner health|list");
+    process.exitCode = 1;
+  });
+}
+
+async function cmdFn(args: string[], flags: Record<string, string>): Promise<void> {
+  const sub = args[0] ?? "list";
+  const name = args[1] ?? "";
+  if (sub === "list") {
+    for (const a of listFunctions(stateDir)) {
+      console.log(`${a.name}\t${a.manifest.version}\trunner=${a.manifest.runner ?? "默认"}\t${a.issues.length ? `⚠ ${a.issues.join(";")}` : "ok"}`);
+    }
+    return;
+  }
+  const argsJson = flags.args ? (JSON.parse(flags.args) as unknown) : undefined;
+  await withRunners(async ({ engine, runners, resolver }) => {
+    if (sub === "run" || sub === "invoke") {
+      const r = await runFunction(engine, runners, { name, ...(argsJson !== undefined ? { args: argsJson } : {}), person: flags.person ?? null, resolver, source: flags.person ?? "cli", ...(sub === "invoke" ? { invoke: true } : {}), ...(flags.timeout ? { timeoutMs: Number(flags.timeout) } : {}) });
+      console.log(r.ok ? (r.output ?? "ok") : `FAIL ${r.error}`);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
+    if (sub === "deploy") {
+      const r = await deployFunction(engine, runners, { name, ...(flags.runner ? { runner: flags.runner } : {}), source: "cli" });
+      console.log(r.ok ? `deployed ${r.id}@${r.version}${r.endpoint ? ` → ${r.endpoint}` : ""}` : `FAIL ${r.error}`);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
+    if (sub === "remove") {
+      const r = await removeFunction(engine, runners, { name, ...(flags.runner ? { runner: flags.runner } : {}) });
+      console.log(r.ok ? `removed ${name}` : `FAIL ${r.error}`);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
+    console.error("用法: cospi fn list|run <名> [--args '<json>'] [--person x]|deploy <名> [--runner r]|invoke <名> [--args '<json>']|remove <名> [--runner r]");
+    process.exitCode = 1;
+  });
+}
 function cmdLs(stage?: string): void {
   const engine = new Engine(stateDir, { readOnly: true });
   for (const t of engine.listTickets(stage)) {
@@ -1789,8 +1794,11 @@ switch (cmd) {
   case "integrate":
     cmdIntegrate(positional, flags);
     break;
-  case "cf":
-    await cmdCf(positional, flags);
+  case "fn":
+    await cmdFn(positional, flags);
+    break;
+  case "runner":
+    await cmdRunner(positional);
     break;
   case "identity":
     await cmdIdentity(positional);
@@ -1832,7 +1840,7 @@ switch (cmd) {
     await cmdSkill(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|cf health|status|get|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 

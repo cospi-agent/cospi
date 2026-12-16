@@ -136,8 +136,8 @@ cospi usage
 | `packages/mcp` | 瘦面 stdio MCP 门面（`submit_task` / `task_status` / `wiki_search` / `usage_query`） |
 | `packages/repofs` | 托管仓 worktree 并发隔离（`cospi/<ticket>`）与分支集成原语 |
 | `packages/webview` | 自包含 `/panel` 控制面板与 SSE 事件流 |
-| `plugins/` | 与内核同生命周期的内置插件（`webapp` / `console` / `cfworker`）；其余（archive / feishu / qqbot / github-sync / git-mr / knowledge-sync 等）迁至 [marketplace](https://github.com/cospi-agent/marketplace)，`cospi plugin install <名>` 按需安装 |
-| `cf/runner` | Cloudflare Dynamic Worker L2 轻量算力 runner |
+| `plugins/` | 与内核同生命周期的内置插件（`webapp` / `console`）；其余（archive / feishu / qqbot / github-sync / git-mr / knowledge-sync / 算力后端等）迁至 [marketplace](https://github.com/cospi-agent/marketplace)，`cospi plugin install <名>` 按需安装 |
+| `functions/` + Runner 协议 | L2 轻量沙箱与固化函数（`cospi fn`/`cospi runner`，平台中立，#64）；厂商后端为 marketplace 插件 |
 
 ---
 

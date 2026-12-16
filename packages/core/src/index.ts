@@ -12,6 +12,7 @@ export { OtlpExporter, type OtlpConfig } from "./otlp.ts";
 export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, payloadLeaks, SecretVault, TEMPLATE_CONFIG_NAMES, type RedactResult } from "./secrets.ts";
 // issue#52 受控 sync 插件面数据原语(导出脱敏/幂等导入;网络协议归 marketplace 插件)
 export { SyncStore, type SyncRecord, type SyncCursor, type SyncDelta, type SyncImportResult } from "./sync.ts";
+export { loadFunction, listFunctions, fnResources, recordFnRun, runFunction, deployFunction, removeFunction, type FunctionManifest, type FunctionAsset, type FnRunResult, type RunnerLike, type FnAuthorizer } from "./functions.ts";
 
 // ---- 数据面契约(ORM 对接):schema=表真相源;表达式助手同口再出,消费方只依赖 @cospi/core ----
 export * as schema from "./schema.ts";

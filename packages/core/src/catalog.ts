@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
+import { fnResources, listFunctions } from "./functions.ts";
 
 /** 扫描面产出 skill/workflow/mcp;插件/清单面可登记其他类型(如 pi_ext),id 合成仍为 `<type>:<id>`。 */
 export type ResourceType = "skill" | "workflow" | "mcp" | (string & {});
@@ -67,7 +68,7 @@ export function resourceId(r: Pick<Resource, "type" | "id">): string {
 }
 
 /** 唯一扫描口:skills(递归 *.md)、workflows(带 WORKFLOW.md|workflow.json 的目录)、mcp(config/mcp.json)。 */
-export function loadResources(assetsRoot: string): { skills: Resource[]; workflows: Resource[]; mcp: Resource[]; all: Resource[] } {
+export function loadResources(assetsRoot: string): { skills: Resource[]; workflows: Resource[]; mcp: Resource[]; fns: Resource[]; all: Resource[] } {
   // skills:资产树 skills/ 下每个 *.md;id = 相对路径去扩展名。
   const skillsDir = join(assetsRoot, "skills");
   const skills: Resource[] = walkMd(skillsDir).map((p) => {
@@ -129,5 +130,8 @@ export function loadResources(assetsRoot: string): { skills: Resource[]; workflo
     }
   }
 
-  return { skills, workflows, mcp, all: [...skills, ...workflows, ...mcp] };
+  // issue#64:固化函数一等资源(fn:<name>;违规函数 issues 非空不登记=不可授权不可调用)。
+  const fns = fnResources(listFunctions(assetsRoot));
+
+  return { skills, workflows, mcp, fns, all: [...skills, ...workflows, ...mcp, ...fns] };
 }

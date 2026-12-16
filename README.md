@@ -136,8 +136,8 @@ cospi usage
 | `packages/mcp` | Slim stdio MCP facade (`submit_task` / `task_status` / `wiki_search` / `usage_query`) |
 | `packages/repofs` | Managed repo worktree isolation (`cospi/<ticket>`) and branch integration primitives |
 | `packages/webview` | Self-contained `/panel` control UI and SSE event stream |
-| `plugins/` | Built-in plugins kept with the kernel (`webapp`, `console`, `cfworker`); everything else (archive / feishu / qqbot / github-sync / git-mr / knowledge-sync, …) ships via the [marketplace](https://github.com/cospi-agent/marketplace) — `cospi plugin install <name>` |
-| `cf/runner` | Cloudflare Dynamic Worker L2 lightweight runner |
+| `plugins/` | Built-in plugins kept with the kernel (`webapp`, `console`); everything else (archive / feishu / qqbot / github-sync / git-mr / knowledge-sync / compute runners, …) ships via the [marketplace](https://github.com/cospi-agent/marketplace) — `cospi plugin install <name>` |
+| `functions/` + Runner protocol | L2 lightweight sandbox & pinned functions (`cospi fn`/`cospi runner`, vendor-neutral, #64); vendor backends are marketplace plugins |
 
 ---
 

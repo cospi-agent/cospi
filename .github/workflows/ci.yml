@@ -79,6 +79,8 @@ jobs:
         run: node tools/multi-node-primitives-test.mjs
       - name: event unsubscribe (issue #62: onEvent 退订幂等 / stop() 统一清理 / onEffect kind 注销)
         run: node tools/event-unsubscribe-test.mjs
+      - name: runner + functions (issue #64: Runner 协议两档能力 / fn:<name> 资源闸 / 生命周期 / 安全硬闸)
+        run: node tools/runner-fn-test.mjs
       # issue#58:外部集成可自动化切片(假 OIDC/HMAC webhook/OTLP 本地接收端)——可选集成测试,不阻塞默认 CI(真外部服务联调见 docs/integration-log.md)。
       - name: external integration slices (issue #58: fake OIDC issuer / webhook HMAC / OTLP sink, optional)
         continue-on-error: true
@@ -105,8 +107,6 @@ jobs:
         run: node tools/exec-test.mjs
       - name: external executor live demo (daemon + demo agent over HTTP)
         run: node tools/exec-live-test.mjs
-      - name: cf runner e2e (wrangler dev + CLI, local D1/R2)
-        run: node tools/cf-runner-test.mjs
       - name: concept chain acceptance (cron 单路径 / 单一总线 / 单一加载器)
         run: node tools/concept-test.mjs
       - name: resource grants (catalog/grant/组/懒建、lower-upper 视图、双向检测)

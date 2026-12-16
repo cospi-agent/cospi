@@ -67,7 +67,7 @@
   <text x="54" y="382" class="t">ModelGW —— OpenAI 兼容网关（同 server 承载全部 HTTP 面）</text>
   <text x="54" y="402" class="s">· alias→provider，class 模型分类 · COSPI_TOKEN 一闸盖住所有路由（模型端点同闸）</text>
   <text x="54" y="420" class="s">· principals.json 具名票=已验证归因 + scope + hard 预算预检 429　· purpose 标注：router / worker / filter…</text>
-  <text x="54" y="436" class="s">· 不经网关的调用 = 计量盲区（须收口）　packages/modelgw + cf/runner</text>
+  <text x="54" y="436" class="s">· 不经网关的调用 = 计量盲区（须收口）　packages/modelgw + functions/Runner（#64）</text>
   <rect x="736" y="360" width="340" height="84" class="gw"/>
   <text x="750" y="382" class="t">ledger 台账（自建，不依赖 magpie）</text>
   <text x="750" y="402" class="s">token·成本·耗时 按 user×channel×purpose×class×transport</text>
@@ -86,7 +86,7 @@
   <rect x="338" y="522" width="130" height="36" class="box"/><text x="350" y="544" class="s">webapp 渠道</text>
   <rect x="480" y="522" width="130" height="36" class="box"/><text x="492" y="544" class="s">生成插件位（可选，待补）</text>
   <rect x="622" y="522" width="130" height="36" class="box"/><text x="634" y="544" class="s">archive（agent-git）</text>
-  <rect x="764" y="522" width="130" height="36" class="box"/><text x="776" y="544" class="s">cfworker（L2 provider）</text>
+  <rect x="764" y="522" width="130" height="36" class="box"/><text x="776" y="544" class="s">fn/Runner（L2 provider）</text>
   <rect x="906" y="522" width="150" height="36" class="box"/><text x="918" y="544" class="s">console · 自定义…</text> 
 
   <!-- 自动化资产 -->
@@ -114,7 +114,7 @@
 | QQ / 飞书插件 | marketplace `plugins/qqbot.ts`、`plugins/feishu.ts`（#63 迁出，`cospi plugin install` 安装） | marketplace 仓 test 面 |
 | Router（折叠/eval/盘点） | `packages/router` | `router-fold-test.mjs`、`router-eval-test.mjs` |
 | Engine 状态机/恢复/GC | `packages/core`、`packages/kernel` | 核心环测试、`gc-mem-test.mjs` |
-| L0/L1/L2 三档算力 | `packages/kernel`（qemu+9p）、`cf/runner`、`plugins/cfworker.ts` | `cf-runner-test.mjs`、L1 压测（DESIGN §25） |
+| L0/L1/L2 三档算力 | `packages/kernel`（qemu+9p）、functions/ + Runner 协议（#64 平台中立，后端插件在 marketplace） | `runner-fn-test.mjs`、L1 压测（DESIGN §25） |
 | ModelGW + ledger | `packages/modelgw` | `auth-test.mjs` + 核心环断言 |
 | Extension Host v2 | `packages/plugin` | `plugin-v2-test.mjs`（含权限闸/依赖环/异步 exec） |
 | agent-git 归档 | marketplace `plugins/archive.ts`（#63 迁出） | marketplace 仓 test 面 |

@@ -60,7 +60,7 @@
 ]
 ```
 
-- 内置插件（随包）：`webapp`（面板渠道）、`console`（最小渠道样例）、`cfworker`（远程算力，另行再议）。#63 起 `archive`/`feishu`/`qqbot`/`github-sync`/`git-mr`/`knowledge-sync` 等迁至 marketplace，经 `cospi plugin install <名>` 按需安装后配置；`@cospi/magpie-plugin`（资源分发）独立发包。
+- 内置插件（随包）：`webapp`（面板渠道）、`console`（最小渠道样例）。#63 起 `archive`/`feishu`/`qqbot`/`github-sync`/`git-mr`/`knowledge-sync` 等迁至 marketplace，经 `cospi plugin install <名>` 按需安装后配置；#64 起算力 Runner 后端（原 `cfworker`）同样以 marketplace 插件落地（`cospi fn`/`cospi runner` 为中立入口）；`@cospi/magpie-plugin`（资源分发）独立发包。
 - 生效：启动时装载（`enabled=false` 即卸）；装载失败只影响该插件。完整样例 `docs/extensions.example.json`；**自己写插件见 [插件开发指南](./plugin-dev)**。
 
 ## market.json —— 插件商店地址（可选）

@@ -56,7 +56,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 2. **观察源**（照 trigger 面）：外部事件 → `api.trigger` 进过滤队列（规则→廉价模型→Router，不直接烧大模型）；`key` 做"同一进展点只报一次"。
 3. **出站集成**（照 marketplace 的 `github-sync`，`cospi plugin install github-sync` 后看源码）：`api.onEvent` 监听 `stage.changed` → `api.effect` 幂等入队 → `api.onEffect` 发 HTTP；失败自动退避重试、不重复生效。
 4. **资源同步**（照 marketplace 的 `knowledge-sync` / `magpie-plugin`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
-5. **算力**（照 `plugins/cfworker.ts`）：`api.exec` 注册 `{name, health, run}`，Router 直接消费 `remote_exec`（便宜计算不派 worker）。
+5. **算力**（Runner 协议，#64）：`api.exec` 注册 `{name, capabilities, health, run, deploy?, invoke?, remove?}`，Router 直接消费 `remote_exec`（便宜计算不派 worker）；`deployed` 档承载 `cospi fn deploy/invoke` 固化函数。厂商后端（OpenCompute/CF/内网 FaaS）作为 marketplace 插件落地。
 
 ## 3. 完整最小示例：日报提醒插件
 
