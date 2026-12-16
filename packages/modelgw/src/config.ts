@@ -28,21 +28,21 @@ const DEFAULTS: GwConfig = {
   aliases: {
     worker: {
       base: "http://127.0.0.1:3425/v1",
-      key: "cospi-m1",
+      key: "",
       model: "auto/deepseek-flash",
       class: "m",
       transport: "gateway",
     },
     local: {
       base: "http://127.0.0.1:8081/v1",
-      key: "local",
+      key: "",
       model: "local",
       class: "s",
       transport: "local",
     },
     router: {
       base: "http://127.0.0.1:3425/v1",
-      key: "cospi-m1",
+      key: "",
       model: "auto/deepseek-flash",
       class: "m",
       transport: "gateway",
@@ -54,7 +54,7 @@ function isAliasConfig(v: unknown): v is AliasConfig {
   if (!v || typeof v !== "object") return false;
   const o = v as Record<string, unknown>;
   if (o.provider !== undefined && o.provider !== "openai-compatible" && o.provider !== "anthropic") return false;
-  return typeof o.base === "string" && typeof o.key === "string" && typeof o.model === "string"
+  return typeof o.base === "string" && (o.key === undefined || typeof o.key === "string") && typeof o.model === "string"
     && (o.class === "s" || o.class === "m" || o.class === "l" || o.class === "xl")
     && (o.transport === "gateway" || o.transport === "local" || o.transport === "direct");
 }
@@ -69,7 +69,8 @@ function parseGwConfig(text: string): GwConfig {
   const aliases: Record<string, AliasConfig> = {};
   for (const [k, v] of Object.entries(o.aliases as Record<string, unknown>)) {
     if (!isAliasConfig(v)) throw new Error(`gw.json: bad alias ${k}`);
-    aliases[k] = v;
+    // issue:密钥不落盘——key 可缺省(空),真实凭据走 env: 引用/env_kv(cospi env set)。
+    aliases[k] = { ...v, key: typeof v.key === "string" ? v.key : "" };
   }
   const rawGrants: unknown = o.grants;
   let grants: GwConfig["grants"] = undefined;

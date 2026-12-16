@@ -1145,8 +1145,15 @@ function cmdStop(): void {
     process.exitCode = 1;
     return;
   }
-  process.kill(Number(readFileSync(pidPath, "utf8")), "SIGTERM");
-  console.log("stop signalled");
+  try {
+    process.kill(Number(readFileSync(pidPath, "utf8")), "SIGTERM"); // Windows 下进程即被终止(等效),ESRCH 由 catch 收口
+    console.log("stop signalled");
+  } catch (e) {
+    const gone = typeof e === "object" && e !== null && "code" in e && e.code === "ESRCH";
+    console.error(gone ? "daemon 已不在(清理 pid 文件)" : "stop 失败(权限或跨会话,详见 daemon.log;Windows 可用任务管理器结束该 pid)");
+    if (gone) rmSync(pidPath, { force: true });
+    process.exitCode = 1;
+  }
 }
 
 const [, , cmd, ...rest] = process.argv;
@@ -1177,6 +1184,7 @@ function cmdService(args: string[], flags: Record<string, string>): void {
     const fd = openSync(logPath, "a");
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "start", ...(flags["gw-port"] ? ["--gw-port", flags["gw-port"]] : [])], {
       detached: true,
+      windowsHide: true, // issue:Windows 服务化——不弹控制台窗口
       stdio: ["ignore", fd, fd],
       env: process.env,
     });
@@ -1204,7 +1212,7 @@ function cmdService(args: string[], flags: Record<string, string>): void {
       spawnDaemon();
       waitReady();
       const pid = daemonAlive();
-      console.log(pid ? `cospi daemon 已后台启动 · pid ${pid} · port ${readGwPort()} · 日志 ${logPath}` : `cospi daemon 启动中(尚未见 pid),稍后 \`cospi service status\` 复核;日志 ${logPath}`);
+      if (pid) { console.log(`cospi daemon 已后台启动 · pid ${pid} · port ${readGwPort()} · 日志 ${logPath}`); } else { const tail = existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").slice(-5).join("\n") : "(无日志)"; console.log(`cospi daemon 启动中(尚未见 pid),稍后 \`cospi service status\` 复核;日志 ${logPath}\n--- daemon.log 尾部 ---\n${tail}`); }
       break;
     }
     case "stop":
@@ -1307,7 +1315,9 @@ function daemonAlive(): number | null {
     if (!Number.isFinite(pid) || pid <= 0) return null;
     process.kill(pid, 0);
     return pid;
-  } catch {
+  } catch (e) {
+    // issue:Windows 下跨会话/跨用户进程存在即 EPERM——存活判定须认 EPERM,否则误判未启动(重复拉起/状态永不见 pid)。
+    if (typeof e === "object" && e !== null && "code" in e && e.code === "EPERM") return Number(readFileSync(pidPath, "utf8").trim());
     return null;
   }
 }
