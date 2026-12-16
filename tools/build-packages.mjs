@@ -53,8 +53,9 @@ for (const pkg of packages) {
   delete manifest.devDependencies;
   delete manifest.scripts;
   if (pkg === "cli") {
-    // 内置插件 + README 随包(cospi init 从 builtin/ 拷贝)
+    // 内置插件 + README 随包(cospi init 从 builtin/ 拷贝);Starter Kit 模板随包(issue#55 验收:发包含 templates/)
     cpSync(join(src, "builtin"), join(dest, "builtin"), { recursive: true });
+    if (existsSync(join(src, "templates"))) cpSync(join(src, "templates"), join(dest, "templates"), { recursive: true });
   }
   if (pkg === "webview") {
     // 静态面板(Vite 产物 web/)随包
@@ -68,7 +69,7 @@ for (const pkg of packages) {
     manifest.files = ["dist", "README.md", "LICENSE"];
     cpSync(join(src, "LICENSE"), join(dest, "LICENSE"));
   }
-  manifest.files = ["dist", ...(manifest.files ?? []).filter((f) => f === "builtin" || f === "web" || f === "README.md" || f === "LICENSE")];
+  manifest.files = ["dist", ...(manifest.files ?? []).filter((f) => f === "builtin" || f === "templates" || f === "web" || f === "README.md" || f === "LICENSE")];
   if (existsSync(join(src, "README.md"))) cpSync(join(src, "README.md"), join(dest, "README.md"));
   if (existsSync(join(repoRoot, "LICENSE"))) cpSync(join(repoRoot, "LICENSE"), join(dest, "LICENSE"));
   writeFileSync(join(dest, "package.json"), JSON.stringify(manifest, null, 2) + "\n");

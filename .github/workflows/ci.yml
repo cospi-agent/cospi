@@ -77,6 +77,10 @@ jobs:
         run: node tools/pi-extension-plugin-test.mjs
       - name: multi-node primitives (issue #52: only_on gate / hop loop guard / sync permission / idempotent import)
         run: node tools/multi-node-primitives-test.mjs
+      # issue#58:外部集成可自动化切片(假 OIDC/HMAC webhook/OTLP 本地接收端)——可选集成测试,不阻塞默认 CI(真外部服务联调见 docs/integration-log.md)。
+      - name: external integration slices (issue #58: fake OIDC issuer / webhook HMAC / OTLP sink, optional)
+        continue-on-error: true
+        run: node tools/external-integration-test.mjs
       - name: builtin plugin parity (issue #48: plugins/*.ts <-> packages/cli/builtin/*.ts byte parity)
         run: node tools/stage-builtin.mjs --check
       - name: OTLP export (traces/metrics/logs, cursor semantics, fail-retry)

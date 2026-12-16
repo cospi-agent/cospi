@@ -449,6 +449,8 @@ export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = 
   for (const p of contract.plugins ?? []) entries.push(pluginEntry(p));
   const builtin = builtinPluginNames();
   for (const ch of channels) {
+    // 渠道与 plugins 声明重名(如 personal 的 webapp)→ 以 plugins 那条为准,不重复登记。
+    if (entries.some((e) => e.name === ch)) continue;
     const perms = chanPerms.get(ch) ?? ["channel"];
     entries.push(builtin.has(ch) ? pluginEntry({ name: ch, permissions: perms }) : { ...pluginEntry({ name: ch, permissions: perms }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
   }

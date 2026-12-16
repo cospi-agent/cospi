@@ -13,6 +13,7 @@
     { "name": "node-sync", "default": false, "permissions": ["cron", "sync", "submit", "events", "knowledge"], "note": "多机 Git 分支同步与离线事实合回(issue#52 原语)" }
   ],
   "channelChoices": [
+    { "name": "webapp", "permissions": ["channel", "http"] },
     { "name": "telegram", "permissions": ["channel", "http"] },
     { "name": "discord", "permissions": ["channel", "http"] },
     { "name": "qqbot", "permissions": ["channel"] },

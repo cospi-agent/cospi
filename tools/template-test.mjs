@@ -7,7 +7,8 @@
 //  ⑥ 权限一致性(issue#53):模板 marketPlugins/渠道权限 ⊇ marketplace.json 真实声明;
 //  ⑦ subdir 越界(issue#53):`..`/绝对路径 subdir 被拒,不逃出克隆目录;
 //  ⑧ registry 超时(issue#53):索引拉取带超时,给清晰错误不挂死。
-import { spawnSync } from "node:child_process";
+//  ⑨ 官方模板仓短名解析(issue#57):本地静态索引 + 本地裸仓(#ref+子目录)离线端到端。
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -264,6 +265,43 @@ expectReject("hook", mkTpl("hook", { version: 1, name: "bad", overlay: ["skills"
   const out = (r.stderr || "") + (r.stdout || "");
   ok(r.status !== 0 && out.includes("拉取失败") && out.includes("超时"), `registry 索引超时给清晰错误(${out.trim().split("\n").pop()})`);
   ok(Date.now() - t0 < 8000, "超时快速返回不挂死(500ms 闸)");
+}
+
+// ---- ⑨ 官方模板仓短名解析:索引 → 裸仓克隆 → 叠加,全程离线(issue#57) ----
+{
+  const work = join(sandbox, "regwork");
+  mkdirSync(join(work, "kit", "skills"), { recursive: true });
+  writeFileSync(join(work, "kit", "template.json"), JSON.stringify({ version: 1, name: "ops-lite", overlay: ["skills"] }));
+  writeFileSync(join(work, "kit", "skills", "ops-skill.md"), "# ops-lite\n");
+  const git2 = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8" });
+  git2(work, "init", "-q");
+  git2(work, "add", "-A");
+  git2(work, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "kit");
+  git2(work, "tag", "v1");
+  const bare = join(sandbox, "reg.git");
+  git2(sandbox, "clone", "-q", "--bare", work, bare);
+  const idxSrv = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ templates: { "ops-lite": { repo: `file://${bare}`, ref: "v1", subdir: "kit" } } }));
+  });
+  await new Promise((r) => idxSrv.listen(0, "127.0.0.1", r));
+  const dir = join(sandbox, "kit-registry");
+  // 必须异步 spawn:同进程的静态索引服务要能在 CLI 拉取时应答(spawnSync 会阻塞事件循环)。
+  const run = (args, env) =>
+    new Promise((res) => {
+      const p = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      p.stdout.on("data", (c) => (out += c));
+      p.stderr.on("data", (c) => (out += c));
+      p.on("exit", (code) => res({ status: code, out }));
+    });
+  const r = await run([cli, "create", dir, "--no-install", "--template", "ops-lite"], {
+    ...process.env, COSPI_HOME: "", COSPI_TEMPLATES_URL: `http://127.0.0.1:${idxSrv.address().port}/templates.json`, COSPI_TEMPLATES_TIMEOUT_MS: "5000",
+  });
+  idxSrv.close();
+  ok(r.status === 0 && readFileSync(join(dir, "skills", "ops-skill.md"), "utf8") === "# ops-lite\n", `官方短名 → 索引 → 裸仓(#v1/kit)拉取叠加(${r.out.trim().slice(0, 80)})`);
+  const a = await run([cli, "audit"], { ...process.env, COSPI_HOME: dir });
+  ok(a.status === 0, `短名生成产物通过 cospi audit(${a.out.trim().split("\n").pop()})`);
 }
 
 rmSync(sandbox, { recursive: true, force: true });
