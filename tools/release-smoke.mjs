@@ -191,12 +191,12 @@ async function main() {
   const plugSrc = `export default function setup(api) { api.log("release-smoke plugin"); }\n`;
   const plugSha = (await import("node:crypto")).createHash("sha256").update(Buffer.from(plugSrc)).digest("hex");
   const mktSrv = createServer((req, res) => {
-    res.writeHead(200, { "content-type": "application/json" });
     if (req.url.endsWith(".ts")) {
       res.writeHead(200, { "content-type": "text/plain" });
       res.end(plugSrc);
       return;
     }
+    res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ name: "smoke-market", plugins: [{ name: "self-review", version: "1.0.0", permissions: ["cron"], file: "self-review.ts", sha256: plugSha }] }));
   });
   await new Promise((r) => mktSrv.listen(0, "127.0.0.1", r));
