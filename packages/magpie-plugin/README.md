@@ -1,59 +1,76 @@
+<p align="center"><img src="https://raw.githubusercontent.com/cospi-agent/cospi/main/docs/public/logo.svg" alt="cospi cat pi logo" width="96" height="96"></p>
+
 # @cospi/magpie-plugin
 
-cospi 插件：**magpie 资源分发**——magpie 把资源 bundle（providers / skills / MCP 配置）放进 drop 目录，本插件按 version 变更施加到 cospi。职责分界：magpie 管「有哪些资源」，cospi 管「谁能用」。
+**English** | [简体中文](https://github.com/cospi-agent/cospi/blob/main/packages/magpie-plugin/README.zh-CN.md)
 
-独立发包：`npm i @cospi/magpie-plugin`（零运行时依赖，TypeScript 直跑，Node ≥ 23.6）。
+Local resource-bundle distribution for cospi. A trusted external process prepares a drop directory; this plugin applies providers, skills, and MCP configuration when the bundle version changes. It runs inside the cospi daemon and is separate from the four-tool `@cospi/mcp` facade.
 
-## 安装与注册
+## Install and register
+
+Run in the generated **cospi workspace root**, not globally and not in a separate source checkout:
 
 ```bash
-npm i @cospi/magpie-plugin   # 或 pnpm add @cospi/magpie-plugin
+npm install @cospi/magpie-plugin
 ```
 
-`<stateDir>/plugins.json` 加一条：
+With pnpm use `pnpm add @cospi/magpie-plugin`. Published packages expose compiled JavaScript through their package exports; do not reference repository `src` files or assume Node strips TypeScript inside node_modules. Requires Node.js ≥ 23.6.
+
+Append the entry below to the existing array in the workspace's `plugins.json`. Installation alone does not enable a plugin:
 
 ```json
-{
-  "module": "@cospi/magpie-plugin",
-  "name": "magpie-plugin",
-  "enabled": true,
-  "permissions": ["cron"],
-  "config": {
-    "drop_dir": "/path/to/magpie/inbox",
-    "interval_s": 300,
-    "tier": "personal"
+[
+  {
+    "module": "@cospi/magpie-plugin",
+    "name": "magpie-plugin",
+    "enabled": true,
+    "permissions": ["cron"],
+    "config": {
+      "drop_dir": "C:/Users/you/magpie/inbox",
+      "interval_s": 300,
+      "tier": "personal"
+    }
   }
-}
+]
 ```
 
-重启 daemon 即生效（启动即追平一次）。
+Replace the drop directory with a real absolute path. Windows JSON accepts `/`; escape backslashes as `\\` if used. On macOS / Linux use an appropriate absolute path such as `/home/you/magpie/inbox`. Keep other entries in `plugins.json`.
 
-## Bundle 契约
+```bash
+npx @cospi/cli plugin list
+npx @cospi/cli service restart
+npx @cospi/cli service logs -n 100
+```
 
-`drop_dir/bundle.json`：
+Use `service start` on the first launch. The plugin applies once during setup and then polls. Look for the plugin-loaded message and `applied <version>` in daemon logs. A `no-bundle` status means no readable, versioned bundle was found; a registration listing alone does not prove successful loading.
+
+## Bundle contract
+
+Prepare `<drop_dir>/bundle.json` and its referenced files:
 
 ```json
 {
-  "version": "2026-12-14.1",
-  "providers": { "personal": { "...": "个人档 provider 配置" }, "enterprise": { "...": "企业档" } },
+  "version": "2026-12-16.1",
+  "providers": { "personal": {}, "enterprise": {} },
   "skills": [{ "name": "greet", "file": "files/greet.md" }],
-  "mcp": { "mcpServers": { "some-server": { "command": "..." } } }
+  "mcp": { "mcpServers": {} }
 }
 ```
 
-- **providers**：按 `tier` 整档写入（personal=magpie 出口 / enterprise=公司网关，只差配置零代码分支）。
-- **skills**：复制进 skills 目录（断硬链，cospi 独占写；源 hash 未变不覆盖，保住自进化改写；version 未变=整体 no-op）。
-- **mcp**：servers 逐个合并（本地私有 server 保留，同名以 bundle 为准）。
+This is a shape example, not a working provider configuration. Supply the referenced `files/greet.md`; omit unneeded resource sections. Change the bundle version when resources change; an unchanged version is an overall no-op.
 
-## 配置
-
-| 键 | 默认 | 说明 |
+| Resource | Default destination | Update behavior |
 | --- | --- | --- |
-| `drop_dir` | 必填 | bundle 目录 |
-| `interval_s` | 300 | 检查间隔 |
-| `tier` | `personal` | providers 取哪一档 |
-| `providers_path` / `skills_dir` / `mcp_path` | state 内默认位置 | 覆盖落盘位置 |
+| Providers | `<stateDir>/magpie/providers.json` | Replace the selected `tier`; preserve the old file if the tier is absent |
+| Skills | `<stateDir>/skills/<name>/SKILL.md` | Copy files, never hard-link; preserve local edits if upstream content hash is unchanged |
+| MCP | `<stateDir>/magpie/mcp.json` | Merge server entries; bundle wins for matching names |
+
+Application state is recorded in `<stateDir>/magpie/applied.json`. `providers_path`, `skills_dir`, and `mcp_path` override destinations; `interval_s` defaults to `300` and `tier` to `personal`.
+
+These are file snapshots, not automatic ModelGW / MCP runtime activation. The plugin does not rewrite `gw.json` or the scaffolded `config/mcp.json`, launch servers, discover magpie settings, or call magpie APIs. It is trusted in-process code, not a sandbox or a replacement for the skill store's validation. Use trusted local bundles and keep plaintext secrets out of them.
+
+[Full English guide](https://cospi-agent.github.io/cospi/en/magpie) · [中文指南](https://cospi-agent.github.io/cospi/magpie)
 
 ## License
 
-MIT — 见 cospi 仓库 LICENSE。
+MIT. See [LICENSE](https://github.com/cospi-agent/cospi/blob/main/LICENSE).
