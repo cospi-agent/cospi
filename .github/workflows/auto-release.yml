@@ -16,7 +16,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    if: ${{ !contains(github.event.head_commit.message, 'release:') && !contains(github.event.head_commit.message, '[skip-release]') }}
+    if: ${{ !startsWith(github.event.head_commit.message, 'release: v') && !contains(github.event.head_commit.message, '[skip-release]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -59,6 +59,6 @@ jobs:
           git -c user.name=cospi-bot -c user.email=release@cospi.dev add -A
           git -c user.name=cospi-bot -c user.email=release@cospi.dev commit -m "release: $TAG · npm $VER(自动发布) [skip-release]"
           git tag "$TAG"
-          git push --atomic origin main --follow-tags
+          git push --atomic origin main "refs/tags/$TAG"
           # GITHUB_TOKEN 的 push 不触发 on:push 工作流:显式 dispatch publish(以 tag 为 ref)。
           gh workflow run publish.yml --ref "$TAG"
