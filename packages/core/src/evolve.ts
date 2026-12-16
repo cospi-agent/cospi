@@ -21,6 +21,20 @@ import { checkPatchPaths } from "./selfdev.ts";
 import { findSecretText, isSensitivePath } from "./secrets.ts";
 import { PathGuard, assetVersion, checkDirtyGate } from "./paths.ts";
 
+/**
+ * issue#61:把隔离分支推到托管仓 origin(非强推;token 走 env:/credential helper,绝不进命令行/日志)。
+ * 失败只记语义不清分支:create_mr 消费端会在重试时补推(崩溃续跑语义不变)。
+ */
+function pushBranch(repoDir: string, branch: string): { pushed: boolean; head_exists: boolean; error?: string } {
+  const r = spawnSync("git", ["-C", repoDir, "push", "origin", branch], {
+    encoding: "utf8",
+    timeout: 60_000,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (r.status === 0) return { pushed: true, head_exists: true };
+  return { pushed: false, head_exists: false, error: String(r.stderr || r.stdout || "push failed").trim().slice(0, 200) };
+}
+
 /** git 调用统一带固定身份(与 repofs 同口径,不依赖宿主 global config)。 */
 function git(dir: string, ...args: string[]): string {
   return execFileSync(
@@ -301,10 +315,13 @@ export function proposeEvolution(engine: Engine, opts: { ticket: string; title: 
       reviewLines,
     ].join("\n");
 
-    // outbox 幂等出站:once_key 防重复建单,崩溃重放/重试复用原行。
+    // issue#61:硬闸全过后先推送隔离分支到 origin(四道闸的产物必须真出站,否则消费端必撞缺 head 422)。
+    const pushState = pushBranch(repoDir, branch);
+    // outbox 幂等出站:once_key 防重复建单,崩溃重放/重试复用原行;push_state 供消费端判 head/补推。
     engine.addEffect("create_mr", {
       ticketId, title: opts.title, branch, repo: repoName, base,
       description, request, user: t.user, channel: t.channel, ts: new Date().toISOString(),
+      push_state: pushState,
     }, onceKey);
     return { ok: true, branch };
   } catch (e) {

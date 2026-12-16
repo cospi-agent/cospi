@@ -477,6 +477,11 @@ rmSync(sandbox, { recursive: true, force: true });
   ok(t?.exec_hint === "external", "⑩进化票 exec_hint=external(不给本地 worker 自派自审)");
   const mr = engine.db.$client.prepare("SELECT kind, payload FROM effects WHERE kind='create_mr'").all();
   ok(mr.length === 1 && String(mr[0].payload).includes("drift-edit.txt"), "⑩create_mr 效果入队(闭环不再空转)");
+  // issue#61 验收①:硬闸全过后隔离分支真推到 origin(create_mr 请求的 head 分支在远端存在)。
+  const remoteHeads = execFileSync("git", ["ls-remote", join(sandbox, "o10.git"), "refs/heads/cospi/evolve/*"], { encoding: "utf8" }).trim();
+  ok(remoteHeads.includes("cospi/evolve/"), `⑩隔离分支已推送 origin(${remoteHeads.split("\n")[0]?.slice(0, 60)})`);
+  const pushState = JSON.parse(String(mr[0].payload)).push_state;
+  ok(pushState?.pushed === true && pushState?.head_exists === true, "⑩create_mr 载荷带 push_state/head_exists 语义");
 
   // 资产树(非托管仓副本)的漂移:诚实拒绝,不编一个 proposeEvolution 认不出的假票号
   writeFileSync(join(home, "notes.md"), "ASSET-DRIFT\n");

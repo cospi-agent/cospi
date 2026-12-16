@@ -215,9 +215,13 @@ export class Engine {
     this.on("mr_created", (p) => {
       const ticketId = String(p.ticketId ?? "");
       const url = typeof p.url === "string" ? p.url : "";
+      // issue#61 纯 Git 模式回执:无托管平台单时带分支名+变更摘要,照样补报告经原渠道回推。
+      const branch = typeof p.branch === "string" ? p.branch : "";
+      const summary = typeof p.summary === "string" ? p.summary : "";
       const t = this.getTicket(ticketId);
-      if (!t || !url) return;
-      const report = t.report && t.report.includes(url) ? t.report : `${t.report ? `${t.report}\n` : ""}变更单: ${url}`;
+      if (!t || (!url && !branch)) return;
+      const line = url ? `变更单: ${url}` : `变更分支: ${branch}(纯 Git,无托管单)${summary ? `\n${summary}` : ""}`;
+      const report = t.report && t.report.includes(line) ? t.report : `${t.report ? `${t.report}\n` : ""}${line}`;
       this.db.update(schema.ticket).set({ report, updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
       this.addEffect("deliver_report", { ticketId, assignmentId: "mr_link" }, `deliver:mr:${ticketId}`);
     });
