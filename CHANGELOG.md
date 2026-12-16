@@ -2,6 +2,15 @@
 
 本文件按 [语义化版本](https://semver.org/lang/zh-CN/) 记录；细节与动机见各条目引用的 issue。
 
+## [0.4.0] - 2026-12-16
+
+### Added
+- **`cospi tui`**:全屏终端界面(工单/用量/聊天三视图;Tab 切换、↑↓ 滚动、i 聊天、q 退出),裸 `cospi` 默认进入(TTY),非 TTY 保持用法输出;零新依赖,数据全走 daemon 治理面。
+
+### Fixed
+- CI 工作流解析(tui 步骤 name 冒号未引号)与 install-acceptance 依赖解析(全本地暂存,不再与 tag 发布赛跑 registry)。
+- runner-mock 超时判定改单调时钟(CI 时序抖动)。
+
 ## [0.3.0] - 2026-12-16
 
 发布候选验收线（#48–#67 全量收口）：
