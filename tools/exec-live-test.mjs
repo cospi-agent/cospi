@@ -31,6 +31,8 @@ async function freePort() {
 }
 
 const home = mkdtempSync(join(tmpdir(), "exec-live-"));
+// issue#52/#53 语义:daemon 启动=已创建仓库的形态(cospi.json;缺 manifest 报错即预期 fail-closed)——活体夹具建最小 manifest。
+writeFileSync(join(home, "cospi.json"), JSON.stringify({ version: 1, createdAt: new Date().toISOString(), topLevel: [], runtime: "runtime" }, null, 2) + "\n");
 const port = await freePort();
 const BASE = `http://127.0.0.1:${port}`;
 const gw = JSON.parse(readFileSync(join(ROOT, "docs", "gw.example.json"), "utf8"));

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { ChannelManager } from "../packages/channel/src/index.ts";
 import { buildState } from "../packages/webview/src/state.ts";
+import { buildManifest } from "../packages/cli/src/manifest.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 let fails = 0;
@@ -68,6 +69,8 @@ ok(admS.tickets.length > bobS.tickets.length && admS.detail !== undefined, "admi
 // ---- 4) 活体:真 daemon 上 chat 票对 wiki/审计/事件流全负向 ----
 const gw = JSON.parse(readFileSync(join(ROOT, "docs", "gw.example.json"), "utf8"));
 const home = mkdtempSync(join(tmpdir(), "acl-live-"));
+// issue#52/#53 语义:daemon 启动=已创建仓库的形态(cospi.json;缺 manifest 报错即预期 fail-closed)——活体夹具建最小 manifest。
+writeFileSync(join(home, "cospi.json"), JSON.stringify(buildManifest("runtime"), null, 2) + "\n");
 mkdirSync(join(home, "wiki", "demo"), { recursive: true });
 writeFileSync(join(home, "wiki", "demo", "pub.md"), "# pub\nzeta public page body\n");
 writeFileSync(join(home, "wiki", "demo", "priv.md"), "# priv\nzeta private page body\n");

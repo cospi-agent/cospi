@@ -4,8 +4,8 @@
   "description": "团队与企业级协作:OIDC 骨架 + Agent 遥测骨架 + 分组权限/日预算 + 研发进化流",
   "plugins": [
     { "name": "archive", "permissions": ["cron"], "config": { "interval_s": 900, "sessions": true } },
-    { "name": "knowledge-sync", "permissions": ["cron"] },
-    { "name": "github-sync", "permissions": ["effect", "http", "submit"], "config": { "token": "env:GITHUB_TOKEN", "dispatch_label": "cospi", "user": "github" } },
+    { "name": "knowledge-sync", "permissions": ["cron", "knowledge"], "config": { "interval_s": 3600, "sources": [{ "name": "example", "command": "echo", "args": ["占位知识源:请替换为真实命令"] }] } },
+    { "name": "github-sync", "permissions": ["effect", "events", "http", "submit"], "config": { "bot_login": "your-github-bot-login", "token": "env:GITHUB_TOKEN", "dispatch_label": "cospi", "user": "github" } },
     { "name": "github-mr", "permissions": ["effect"], "config": { "repo": "your-org/your-repo", "base": "main", "token": "env:GITHUB_TOKEN" } }
   ],
   "marketPlugins": [

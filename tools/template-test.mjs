@@ -57,6 +57,9 @@ for (const kit of ["plain", "personal", "team"]) {
   ok(readFileSync(join(dir, ".env.example"), "utf8").includes("OIDC_CLIENT_SECRET"), "team .env.example 含 OIDC_CLIENT_SECRET");
   ok(readFileSync(join(dir, "principals.json"), "utf8").includes("hard_cny"), "team principals.json:日预算硬软顶票面");
   ok(existsSync(join(dir, "config", "repos.json")) && readJson(join(dir, "config", "repos.json")).repos["example-repo"], "team config/repos.json:托管仓示例");
+  const gs = plugins.find((p) => p.name === "github-sync");
+  ok(!!gs?.config?.bot_login, "team github-sync 配置含 bot_login 占位(装载不再撞 bot_login required)");
+  ok((plugins.find((p) => p.name === "knowledge-sync")?.config?.sources ?? []).length > 0, "team knowledge-sync 配置含 sources 占位(装载不再撞 sources required)");
 }
 
 // ---- ③ --channels 与 piExtensions worker/interactive 分流 ----
@@ -165,30 +168,58 @@ expectReject("dotdot", mkTpl("dotdot", { version: 1, name: "bad", overlay: ["../
 expectReject("symlink", mkTpl("symlink", { version: 1, name: "bad", overlay: ["skills"] }, {}, { rel: "skills/evil.md", to: join(sandbox, "outside.md") }), "符号链接");
 expectReject("hook", mkTpl("hook", { version: 1, name: "bad", overlay: ["skills"] }, { ".githooks/pre-commit": "#!/bin/sh\nexit 0\n" }), "githooks/pre-commit");
 
-// ---- ⑥ 权限一致性:模板声明 ⊇ marketplace.json(issue#53,启用即撞 permission not declared 的根治) ----
+// ---- ⑥ 权限一致性(issue#53/#54):内置插件离线期望表(不依赖外网);marketplace 在线交叉核对软跳过 ----
 {
+  // 内置插件最小必需权限=plugins/*.ts 实际调用面(every→cron,knowledge.*→knowledge,onEvent→events,http/effect/submit 同名)。
+  const BUILTIN_REQUIRED = {
+    archive: ["cron"],
+    webapp: ["channel", "http"],
+    "knowledge-sync": ["cron", "knowledge"],
+    "github-sync": ["effect", "events", "http", "submit"],
+    "github-mr": ["effect"],
+  };
+  const bad = [];
+  for (const kit of ["personal", "team"]) {
+    const c = readJson(join("packages/cli/templates/kits", kit, "template.json"));
+    for (const p of c.plugins ?? []) {
+      const need = BUILTIN_REQUIRED[p.name];
+      if (!need) {
+        bad.push(`${kit}/${p.name}:内置期望表缺项(新内置插件要先入表)`);
+        continue;
+      }
+      const have = new Set(p.permissions ?? []);
+      const miss = need.filter((x) => !have.has(x));
+      if (miss.length) bad.push(`${kit}/${p.name}:缺 ${miss.join(",")}`);
+    }
+  }
+  ok(bad.length === 0, `内置插件权限 ⊇ 源码必需(离线)${bad.length ? ":" + bad.join(";") : ""}`);
+
+  // 外网 marketplace 交叉核对(增强面):拉不到=软跳过只提示,在线波动不弄红 CI。
+  // COSPI_MARKETPLACE_URL 可覆写(离线演练:指到不可达地址即走软跳过分支)。
+  const marketUrl = process.env.COSPI_MARKETPLACE_URL ?? "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json";
   let mkt = null;
   try {
-    const res = await fetch("https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json", { signal: AbortSignal.timeout(10000) });
+    const res = await fetch(marketUrl, { signal: AbortSignal.timeout(10000) });
     if (res.ok) mkt = (await res.json()).plugins ?? [];
   } catch {
     mkt = null;
   }
-  ok(Array.isArray(mkt), "拉取 marketplace.json(权限交叉核对前提,需网络)");
-  if (mkt) {
+  if (!mkt) {
+    console.log("提示:marketplace.json 拉取失败/超时,在线权限交叉核对软跳过(内置离线断言已覆盖)");
+  } else {
     const byName = new Map(mkt.map((p) => [p.name, p.permissions ?? []]));
-    const bad = [];
+    const drift = [];
     for (const kit of ["personal", "team"]) {
       const c = readJson(join("packages/cli/templates/kits", kit, "template.json"));
       for (const p of c.marketPlugins ?? []) {
         const want = byName.get(p.name);
         if (!want) {
-          bad.push(`${kit}/${p.name}:marketplace 无此条目`);
+          drift.push(`${kit}/${p.name}:marketplace 无此条目`);
           continue;
         }
         const have = new Set(p.permissions ?? []);
         const miss = want.filter((x) => !have.has(x));
-        if (miss.length) bad.push(`${kit}/${p.name}:缺 ${miss.join(",")}`);
+        if (miss.length) drift.push(`${kit}/${p.name}:缺 ${miss.join(",")}`);
       }
       for (const ch of c.channelChoices ?? []) {
         const name = typeof ch === "string" ? ch : ch.name;
@@ -196,10 +227,10 @@ expectReject("hook", mkTpl("hook", { version: 1, name: "bad", overlay: ["skills"
         if (!want) continue; // 内置渠道(qqbot/feishu)不在 marketplace,按插件源码声明
         const have = new Set(typeof ch === "string" ? ["channel"] : ch.permissions ?? ["channel"]);
         const miss = want.filter((x) => !have.has(x));
-        if (miss.length) bad.push(`${kit}/渠道${name}:缺 ${miss.join(",")}`);
+        if (miss.length) drift.push(`${kit}/渠道${name}:缺 ${miss.join(",")}`);
       }
     }
-    ok(bad.length === 0, `模板权限 ⊇ marketplace 声明${bad.length ? ":" + bad.join(";") : ""}`);
+    ok(drift.length === 0, `模板权限 ⊇ marketplace 声明(在线核对)${drift.length ? ":" + drift.join(";") : ""}`);
     ok(byName.has("node-sync") && byName.has("agent-mesh-hub") && byName.has("agent-mesh-node"), "多机插件(node-sync/agent-mesh)已在 marketplace 落地");
   }
 }
