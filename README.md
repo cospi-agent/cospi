@@ -1,3 +1,5 @@
+<p align="center"><img src="./docs/public/logo.svg" alt="cospi cat pi logo" width="128" height="128"></p>
+
 # cospi
 
 [![ci](https://github.com/cospi-agent/cospi/actions/workflows/ci.yml/badge.svg)](https://github.com/cospi-agent/cospi/actions/workflows/ci.yml)
@@ -9,174 +11,155 @@ A **Git-and-local-file-first** Super-Agent foundation for individuals and teams.
 Built on the **pi** worker runtime, a **Mastra + Vercel AI SDK** front-desk Router, an in-house **ModelGW** (unified routing, auth, budgets, and token metering), and a single-writer transactional **Engine** (SQLite + Drizzle), cospi follows the DeepSeek Harness dual-layer architecture (Router / Worker + event-driven triggers + durable `effects` + watchdog) to make agents auditable, cost-controlled, credential-safe, and versioned in Git.
 
 - **Docs**: [cospi-agent.github.io/cospi](https://cospi-agent.github.io/cospi/)
-- **Design Constitution**: [docs/DESIGN.md](docs/DESIGN.md) · **Architecture**: [docs/architecture.md](docs/architecture.md) · **Plugin Guide**: [docs/plugin-dev.md](docs/plugin-dev.md)
+- **Design Constitution**: [docs/DESIGN.md](docs/DESIGN.md) · **Architecture**: [docs/en/architecture.md](docs/en/architecture.md) · **Plugin Guide (ZH)**: [docs/plugin-dev.md](docs/plugin-dev.md)
 - **Official Plugin Marketplace**: [cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)
-
----
+- **magpie Resource Plugin**: [English guide](docs/en/magpie.md) · [中文指南](docs/magpie.md)
 
 ## Why cospi
 
 - **Git & local files as the single source of truth**: Skills, workflows, configs, resource grants, and plugins live in your own Git repository. `cospi create` scaffolds a standard repo with a `pre-commit` audit hook and full backup/restore support.
 - **Thin channel adapters, centralized execution**: All model replies come from the Router / Worker runtime; channel plugins only verify signatures, translate identities, and deliver messages (`ingest` / `send` / `sendCard`) without hiding business logic or calling LLMs directly.
-- **Usable credentials, zero leakage**: `.env`, MCP servers, and skills run normally while sensitive files are blocked by a single source of truth from Git, MRs, and backups. Ticket outputs, failed runs, drift patches, archives, and plugins (`api.redact`) are redacted end-to-end.
-- **Built-in metering, auth, and governance**: Every model call flows through ModelGW with five-dimensional ledger tracking (`user × channel × purpose × class × transport`), named principals, OAuth2/OIDC, daily hard/soft budgets, `ResourceResolver` permission gates, and 4-tier destructive action approvals.
-- **Two clean extension layers**: Daemon-side plugins run in `PluginHost` under an explicit `permissions` whitelist; worker-side pi runtime extensions are materialized per ticket into `.agentdir/extensions/` after `ResourceResolver` (`pi_ext:<name>`) checks, supporting `readOnlySafe` plan-phase narrowing and `required` fail-closed preflight.
-
----
+- **Usable credentials, end-to-end redaction**: Sensitive files are excluded from Git, MRs, and backups; outputs, failure paths, drift patches, archives, and plugins (`api.redact`) pass through credential-redaction controls. These controls do not sandbox trusted in-process plugins.
+- **Built-in metering, auth, and governance**: Model traffic flows through ModelGW with five-dimensional ledger tracking (`user × channel × purpose × class × transport`), named principals, OAuth2/OIDC, daily budgets, resource permission gates, and four-tier destructive-action approvals.
+- **Two extension layers**: Daemon plugins use `PluginHost` with explicit permissions. Worker-side pi extensions are materialized per ticket after `ResourceResolver` (`pi_ext:<name>`) checks, including `readOnlySafe` narrowing and `required` fail-closed preflight.
 
 ## Architecture
 
-```
-Channels (webapp / console built-in; feishu / qqbot / marketplace channels / custom webhook via `cospi plugin install`)
-  │  thin adapters: signature verification, identity translation, delivery
-  ▼
-ChannelManager ──► Router (Mastra Agent + Vercel AI SDK via ModelGW, purpose=router)
-                     · deterministic history folding + dispatch-only tools
-                     · submit_task / task_status / wiki_search / remote_exec
-                        │
-                        ▼
-                   Engine (SQLite + Drizzle single-writer state machine)
-                     · ticket: open → queued → working → ready/failed → ended
-                     · durable effects queue · 2-stage trigger filter · watchdog
-                     · ResourceResolver per-ticket use gate (skills / mcp / pi_ext)
-                        │
-                        ▼
-                   Supervisor ──► Tiered Executors
-                     · L0 local worktree (isolated cwd / .agentdir / minimal env)
-                     · L1 quicksand hardware VM (pi-in-VM / 9p mount / deny_all net)
-                     · L2 Cloudflare Dynamic Worker (Code Mode sandbox)
-                     · External / Human pull executors (poll / claim / heartbeat / report)
-                        │
-                        ▼
-                   ModelGW (:3470 OpenAI-compatible gateway — single metering & auth gate)
-                     · multi-provider routing (OpenAI-compatible / Anthropic / local models)
-                     · named principals / OAuth2-OIDC / daily budgets / OTLP telemetry
-                     · usage_ledger + domain_events + agent-git archive + /panel UI
+```mermaid
+flowchart TB
+  Channels["Thin channels: webapp / console / marketplace / local ACP"] --> Router["Router: conversation and dispatch"]
+  Router --> Engine["Engine: tickets, grants, durable effects, triggers"]
+  Engine --> Supervisor["Supervisor and executors"]
+  Supervisor --> Local["L0: local worktree"]
+  Supervisor --> VM["L1: hardware-isolated VM"]
+  Supervisor --> External["External / human executors"]
+  Router --> Runner["L2: vendor-neutral Runner and pinned functions"]
+  Router -. model calls .-> GW["ModelGW: auth, routing, budgets, usage"]
+  Local -. model calls .-> GW
+  VM -. model calls .-> GW
+  GW --> Ledger["usage_ledger / domain_events / panel"]
 ```
 
----
+See the [architecture page](docs/en/architecture.md) for component mappings and the [design constitution](docs/DESIGN.md) for invariants. L2 backends are marketplace plugins, not a vendor-specific kernel feature.
 
 ## Quick Start
 
-Requires **Node.js ≥ 23.6** (native `node:sqlite` and direct TypeScript execution, no build step).
+Requires **Node.js ≥ 23.6, npm, and Git**. Published packages run compiled JavaScript; source development uses TypeScript directly. No global CLI installation is required.
 
-### 1. Create a digital-employee repository
+### 1. Create a workspace
 
 ```bash
-npx @cospi/cli create my-agent
+npx @cospi/cli@latest create my-agent --pm npm --no-install
 cd my-agent
-pnpm install
+npm install
 ```
 
-### 2. Configure models & secrets
+Run subsequent commands from the generated workspace root. A normal install includes its local `@cospi/cli` and `@cospi/mcp` devDependencies; do not use `--omit=dev` for this flow. `npx @cospi/cli` then uses the installed CLI. Do not use `npx cospi`: that is not the package name. With pnpm, choose `--pm pnpm`, install with `pnpm install`, then use `pnpm exec cospi`. A bare `cospi` command is available after explicit global installation (`npm install -g @cospi/cli`) or within package scripts.
 
-Store secrets with `cospi env set` and reference them as `"env:VAR"` in `gw.json` or plugin configs (never commit plaintext keys):
+### 2. Configure models and secrets
+
+Replace the placeholder with your credential, then configure aliases, endpoints, and `"env:OPENAI_API_KEY"` in `gw.json`. Never commit plaintext secrets.
 
 ```bash
-cospi env set OPENAI_API_KEY sk-xxxx
+npx @cospi/cli env set OPENAI_API_KEY YOUR_API_KEY
 ```
 
-### 3. Start daemon & run diagnostics
+### 3. Start the daemon and run diagnostics
 
 ```bash
-cospi service start        # background daemon (use `cospi start` for foreground)
-cospi doctor               # verify gateway, plugins, pi extensions, and grant truth
+npx @cospi/cli service start
+npx @cospi/cli doctor
 ```
 
-Open the control panel at `http://127.0.0.1:3470/panel`.
+Use `npx @cospi/cli start` for foreground logs. Open `http://127.0.0.1:3470/panel` after diagnostics pass.
 
-### 4. Chat & dispatch tasks
+### 4. Chat and dispatch tasks
 
 ```bash
-cospi chat "Map out the module dependencies in this repo" --session s1
-cospi submit "Add edge-case tests for the LRU cache" --user me --channel cli --alias worker
-cospi submit "Run untrusted script" --user me --channel cli --sandbox     # L1 quicksand VM
-cospi ls
-cospi show <ticket_id>
-cospi usage
+npx @cospi/cli chat "Map out the module dependencies in this repo" --session s1
+npx @cospi/cli submit "Add edge-case tests for the LRU cache" --user me --channel cli --alias worker
+
+# Requires the L1 sandbox backend and its platform prerequisites
+npx @cospi/cli submit "Inspect an untrusted script" --user me --channel cli --sandbox
+
+npx @cospi/cli ls
+# Replace tkt_example with the returned ticket ID
+npx @cospi/cli show tkt_example
+npx @cospi/cli usage
 ```
 
----
+See the [full quick start](docs/en/quickstart.md) for starter kits, skills, plugins, and the TUI.
 
 ## Capabilities
 
 **Execution & Sandboxing**
-- Single-writer transactional state machine, slot concurrency, crash-safe exactly-once effect replay, timeouts, and terminal GC.
-- L0 local worktree / L1 [microsoft/quicksand](https://github.com/microsoft/quicksand) hardware VM / L2 Cloudflare Dynamic Worker / pull-based external & human executors.
-- 4-tier destructiveness (`readonly` / `artifact` / `reversible` / `irreversible`): read-only tool surface during plan phase, approval gates, and reviewer-swap enforcement.
+- Single-writer transactional state machine, slot concurrency, crash recovery with durable effects, timeouts, and terminal GC.
+- L0 local worktree / L1 [microsoft/quicksand](https://github.com/microsoft/quicksand) hardware VM / vendor-neutral L2 Runner and pinned functions / pull-based external and human executors.
+- Four-tier destructiveness (`readonly` / `artifact` / `reversible` / `irreversible`): read-only plan tool surface, approval gates, and reviewer-swap enforcement.
 
 **Security, Governance & Observability**
-- **Credential single source of truth**: `.env*`, keys, and certs are blocked from Git, MRs, and backups (`workers/` and `session/` are excluded from backups, and restore rejects undeclared scratch members).
-- **End-to-end redaction**: Known-secret vault (`env_kv` + project `.env`) plus pattern scanners redact worker outputs, failure paths, drift patches, Git archives, and plugins (`api.redact`).
-- **Identity & access control**: `principals.json` tokens, OAuth2/OIDC resource server, `identity ↔ person` claim codes, versioned `config/grants.json`, and `pre-commit` audit hooks.
-- **Metering & telemetry**: 5D usage ledger (`user × channel × purpose × class × transport`), daily `reconcile`, OTLP exporter, and real-time `/panel` SSE dashboard.
+- **Credential controls**: `.env*`, keys, and certs are excluded from Git, MRs, and backups; `workers/` and `session/` are excluded from backups, and restore rejects undeclared scratch members.
+- **Redaction**: Known-secret vault (`env_kv` + project `.env`) plus pattern scanners cover worker outputs, failure paths, drift patches, archives, and plugins (`api.redact`).
+- **Identity & access**: Named principals, OAuth2/OIDC, `identity ↔ person` claim codes, versioned `config/grants.json`, and audit hooks.
+- **Metering & telemetry**: Five-dimensional usage ledger, daily `reconcile`, OTLP export, and the `/panel` SSE dashboard.
 
-**Plugin System & pi Runtime Extensions**
-- **Daemon plugins (`PluginHost`)**: Fail-closed `permissions` whitelist, `requires` topological loading, persistent `cron`, idempotent `effect`, custom HTTP/SSE routes, and built-in [cospi-agent/marketplace](https://github.com/cospi-agent/marketplace) support with `sha256` verification.
-- **pi runtime extensions**: Supports both manual `pi-extensions.json` and plugin-declared extensions (`permissions: ["pi_extension"]` + `api.piExtension`), gated per ticket by `ResourceResolver` (`pi_ext:<name>`), `readOnlySafe` plan-phase narrowing, `0600` non-secret config injection (`COSPI_PI_EXT_CONFIG`), and `required` fail-closed preflight.
+**Plugins & pi Runtime Extensions**
+- **Daemon plugins**: Permission gates, `requires` dependency ordering, persistent cron, idempotent effects, custom HTTP/SSE routes, and a multi-source [marketplace](https://github.com/cospi-agent/marketplace) with `sha256` verification.
+- **pi runtime extensions**: Manual `pi-extensions.json` and plugin-declared `api.piExtension`, authorized per ticket, with plan-phase narrowing, `0600` non-secret config injection (`COSPI_PI_EXT_CONFIG`), and required-extension preflight.
+- **magpie**: The optional [resource-distribution plugin](docs/en/magpie.md) imports local bundles. It is separate from calling the cospi MCP facade from a client, and writing snapshots is not automatic runtime activation.
 
 **Knowledge & Self-Evolution**
-- Local `wiki` (FTS5 search + zero-token Router inventory injection) and ACL-aware external knowledge sync.
-- Personal workspace (`memory` + `knowledge`) with `curate` → `review` approval flow.
-- Managed repository worktrees (`repofs`) with Git stack / GitButler integration and guarded self-evolution.
-
----
+- Local wiki with FTS5 search, Router inventory injection, and ACL-aware external synchronization.
+- Personal memory and knowledge with `curate` → `review` approval.
+- Managed repository worktrees (`repofs`), Git stack / GitButler integration, and guarded self-evolution.
 
 ## Repository Structure
 
 | Package / Directory | Responsibility |
 | --- | --- |
-| `packages/core` | Engine state machine, SQLite + Drizzle tables, grants, redaction, drift guard, wiki, OTLP, self-evolution |
-| `packages/modelgw` | OpenAI-compatible gateway, Vercel AI SDK provider registry, auth/OIDC, budgets, usage ledger |
-| `packages/kernel` | pi worker supervisor, per-ticket `.agentdir` materialization, L1 quicksand VM, minimal env isolation |
-| `packages/router` | Front-desk Router (Mastra Agent), history folding, dispatch tools, 2-stage trigger triage |
-| `packages/plugin` | `PluginHost`, permission gates, multi-source marketplace manager, pi runtime extension pipeline |
-| `packages/channel` | Channel bus (`ingest`, `send`/`sendCard`, group output isolation, deduplicated `im_notify`) |
-| `packages/cli` | `cospi` CLI, `create` scaffolder, `doctor`, `backup`/`restore`, `service` daemon manager |
-| `packages/mcp` | Slim stdio MCP facade (`submit_task` / `task_status` / `wiki_search` / `usage_query`) |
-| `packages/repofs` | Managed repo worktree isolation (`cospi/<ticket>`) and branch integration primitives |
-| `packages/webview` | Self-contained `/panel` control UI and SSE event stream |
-| `plugins/` | Built-in plugins kept with the kernel (`webapp`, `console`); everything else (archive / feishu / qqbot / github-sync / git-mr / knowledge-sync / compute runners, …) ships via the [marketplace](https://github.com/cospi-agent/marketplace) — `cospi plugin install <name>` |
-| `functions/` + Runner protocol | L2 lightweight sandbox & pinned functions (`cospi fn`/`cospi runner`, vendor-neutral, #64); vendor backends are marketplace plugins |
+| `packages/core` | Engine, SQLite + Drizzle tables, grants, redaction, drift guard, wiki, OTLP, self-evolution |
+| `packages/modelgw` | Model routing, auth/OIDC, budgets, usage ledger |
+| `packages/kernel` | pi worker supervision, per-ticket agent directories, L1 VM, minimal environment |
+| `packages/router` | Front desk, history folding, dispatch, trigger triage |
+| `packages/plugin` | PluginHost, permission gates, marketplace manager, pi extension pipeline |
+| `packages/channel` | Channel bus, delivery isolation, deduplicated notifications |
+| `packages/cli` | CLI, scaffolder, diagnostics, backup/restore, service management |
+| `packages/mcp` | Slim four-tool stdio facade |
+| `packages/magpie-plugin` | Optional local-bundle resource distribution |
+| `packages/repofs` | Worktree isolation and branch integration |
+| `packages/webview` | Panel UI and SSE events |
+| `plugins/` | Built-in webapp and console; other integrations ship via the marketplace |
+| `functions/` + Runner protocol | L2 lightweight execution and pinned functions; backends are marketplace plugins |
 
----
+## Ecosystem and Design Tracks
 
-## Roadmap
-
-Active design tracks (join the discussion in Issues):
-
-- **Starter Kits & Template System** ([#50](https://github.com/cospi-agent/cospi/issues/50)): Built-in `plain`, `personal`, and `team` (with OIDC, OTLP telemetry, and scoped grants) starter kits, official template repo short names, arbitrary Git repo overlays, selectable channels, and pi extension distribution.
-- **Multi-Node Sync & Hub-Node Collaboration** ([#52](https://github.com/cospi-agent/cospi/issues/52)): Personal multi-device offline sync (Git for declarations + per-node append-only JSONL for facts, never syncing SQLite) and NAT-friendly async hub-node collaboration via `node-sync` & `agent-mesh` marketplace plugins.
-- **Marketplace Ecosystem** ([cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)): Personal self-review & skill distillation, team approval & ops alerts, and OpenClaw-style thin channel adapters (Telegram, Discord, Slack, WeCom, custom enterprise bridge).
-
----
+- **Starter Kits & Templates** ([#50](https://github.com/cospi-agent/cospi/issues/50)): plain, personal, and team kits, template overlays, selectable channels, skills, and pi extensions. See current docs and issue status for implementation details.
+- **Multi-Node & Hub-Node** ([#52](https://github.com/cospi-agent/cospi/issues/52)): Git for declarations, per-node append-only JSONL for facts, no SQLite synchronization, and async collaboration through marketplace plugins.
+- **Marketplace Ecosystem**: [Plugins](https://github.com/cospi-agent/marketplace) and [skills](https://github.com/cospi-agent/skills), including personal review, team approvals, operations alerts, and thin messaging adapters.
 
 ## Deployment Prompt for Coding Agents
 
-Paste the block below to any shell-capable coding agent to bootstrap cospi:
-
 ```text
-Deploy cospi (Node.js >= 23.6, zero-build TypeScript):
+Deploy cospi using published npm packages (Node.js >= 23.6, npm, Git):
 
-1. npx @cospi/cli create my-agent && cd my-agent
-2. pnpm install
-3. Configure models & secrets:
-   - Store secrets with `cospi env set <KEY_NAME> <value>` (never write plaintext keys in config files)
-   - Edit `gw.json` with your model aliases and `"env:<KEY_NAME>"` references
-4. cospi service start && cospi doctor
-5. Verify end-to-end:
-   - cospi submit "Summarize the workspace structure" --user me --channel cli
-   - cospi ls && cospi show <ticket_id> && cospi usage
-6. Confirm http://127.0.0.1:3470/panel is reachable and `cospi doctor` reports no errors.
+1. npx @cospi/cli@latest create my-agent --pm npm --no-install
+2. cd my-agent and run npm install (include devDependencies).
+3. From this workspace root, use npx @cospi/cli for every CLI command.
+4. Store credentials with npx @cospi/cli env set KEY_NAME VALUE;
+   reference them as env:KEY_NAME in gw.json. Never commit plaintext keys.
+5. Run npx @cospi/cli service start, then npx @cospi/cli doctor.
+6. Submit a task with npx @cospi/cli submit "Summarize this workspace" --user me --channel cli.
+7. Inspect npx @cospi/cli ls, npx @cospi/cli show TICKET_ID, and npx @cospi/cli usage.
+8. Verify the panel at http://127.0.0.1:3470/panel.
 
-Optional:
-- Install marketplace plugins: `cospi plugin market && cospi plugin inspect <name> && cospi plugin install <name>`
-- Auto-start on boot: `cospi service install` (macOS LaunchAgent / Linux systemd user)
-- Backup & migrate: `cospi backup` / `cospi restore`
+Do not replace the scoped package name with npx cospi.
+Install optional marketplace plugins only after inspecting their permissions.
 ```
 
----
+## Brand
+
+The minimal line cat forms π: a horizontal body and two legs connect the cat mascot to the pi runtime. [Black/gold icon](docs/public/logo.svg), [light-background monochrome](docs/public/logo-light.svg), and [dark-background gold](docs/public/logo-dark.svg) use the same vector paths.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
