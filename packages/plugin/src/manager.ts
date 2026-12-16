@@ -50,7 +50,15 @@ export interface PluginEntry {
   source?: PluginSource;
 }
 
-export interface MarketplacePlugin {
+/** issue#75:宿主能力声明随元数据透传(市场条目 → 安装登记 → 装载闸 hostGateReason 同名字段)。 */
+export interface HostDecl {
+  requires_host?: string[];
+  min_core?: string;
+  /** channel 派生字段(展示/过滤用;⇔ requires_host 含 long-connection,不入词表)。 */
+  transport?: "webhook" | "long-connection";
+}
+
+export interface MarketplacePlugin extends HostDecl {
   name: string;
   version?: string;
   description?: string;
@@ -295,7 +303,15 @@ function upsertEntry(stateDir: string, entry: PluginEntry): void {
   writeEntries(stateDir, entries);
 }
 
-function installFile(stateDir: string, name: string, srcPath: string, content: Buffer, permissions: string[], source: PluginSource, piExts?: PiExtensionMeta[]): PluginEntry {
+/** issue#75:本地文件里的宿主能力声明(requires_host/min_core)随安装登记——与 inspectPlugin 同一口径。 */
+function parseHostDecl(text: string): HostDecl {
+  const raw = /requires_host\s*:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? "";
+  const host = raw.split(",").map((s) => s.trim().replace(/['"]/g, "")).filter(Boolean);
+  const min = /min_core\s*:\s*["']([^"']+)["']/.exec(text)?.[1];
+  return { ...(host.length ? { requires_host: host } : {}), ...(min ? { min_core: min } : {}) };
+}
+
+function installFile(stateDir: string, name: string, srcPath: string, content: Buffer, permissions: string[], source: PluginSource, piExts?: PiExtensionMeta[], decl: HostDecl = {}): PluginEntry {
   if (!NAME_RE.test(name)) throw new Error(`非法插件名: ${name}`);
   if (!permissions.length) console.warn(`cospi: 插件 ${name} permissions 为空=全部能力默认拒绝(防呆);需要 api.trigger/api.wiki 等请手编 .cospi/plugins.json 该条目(issue#9 P3)`);
   const dir = join(stateDir, "plugins");
@@ -318,6 +334,8 @@ function installFile(stateDir: string, name: string, srcPath: string, content: B
     enabled: true,
     permissions: [...permissions],
     ...(piExts && piExts.length > 0 ? { pi_extensions: piExts } : {}),
+    ...(decl.requires_host?.length ? { requires_host: decl.requires_host } : {}),
+    ...(decl.min_core ? { min_core: decl.min_core } : {}),
     source: { ...source, ref: source.ref || srcPath },
   };
   upsertEntry(stateDir, entry);
@@ -432,7 +450,7 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
   if (existsSync(spec)) {
     if (!statSync(spec).isDirectory()) {
       const name = basename(spec).replace(/\.ts$/, "");
-      const entry = installFile(stateDir, name, spec, readFileSync(spec), [], { kind: "local", ref: spec });
+      const entry = installFile(stateDir, name, spec, readFileSync(spec), [], { kind: "local", ref: spec }, undefined, parseHostDecl(readFileSync(spec, "utf8")));
       out.push({ entry, path: join(stateDir, "plugins", fileOf(name)), warnings });
       return out;
     }
@@ -440,7 +458,7 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     if (!files.length) throw new Error(`目录里没有 .ts 插件: ${spec}`);
     for (const f of files) {
       const name = f.replace(/\.ts$/, "");
-      const entry = installFile(stateDir, name, join(spec, f), readFileSync(join(spec, f)), [], { kind: "local", ref: join(spec, f) });
+      const entry = installFile(stateDir, name, join(spec, f), readFileSync(join(spec, f)), [], { kind: "local", ref: join(spec, f) }, undefined, parseHostDecl(readFileSync(join(spec, f), "utf8")));
       out.push({ entry, path: join(stateDir, "plugins", fileOf(name)), warnings });
     }
     return out;
@@ -489,7 +507,7 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     kind: "marketplace",
     ref: market,
     version: hit.version,
-  }, piMeta);
+  }, piMeta, { requires_host: hit.requires_host, min_core: hit.min_core });
   const extDir = pluginExtDir(stateDir, hit.name);
   rmSync(extDir, { recursive: true, force: true }); // 升级清理:旧版本落位(含已移除扩展)整体作废
   if (pending.length > 0) {
@@ -505,7 +523,7 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
 }
 
 /** 只看不装:市场条目或本地文件的元信息(权限/版本/来源 + 会注入的 pi 扩展,issue#49)。 */
-export interface InspectResult {
+export interface InspectResult extends HostDecl {
   name: string;
   version?: string;
   description?: string;
@@ -527,6 +545,7 @@ export async function inspectPlugin(opts: { spec: string; from?: string; stateDi
       permissions: perms.split(",").map((s) => s.trim().replace(/['"]/g, "")).filter(Boolean),
       source: `local: ${spec}`,
       pi_extensions: declared,
+      ...parseHostDecl(text),
     };
   }
   if (!from && PATH_SPEC_RE.test(spec)) throw new Error(`本地路径不存在:${spec}`);
@@ -538,5 +557,8 @@ export async function inspectPlugin(opts: { spec: string; from?: string; stateDi
     permissions: hit.permissions ?? [],
     source: `marketplace: ${market}`,
     pi_extensions: (hit.pi_extensions ?? []).map((m) => ({ name: m.name, file: m.file, ...(m.sha256 ? { sha256: m.sha256 } : {}) })),
+    ...(hit.requires_host?.length ? { requires_host: hit.requires_host } : {}),
+    ...(hit.min_core ? { min_core: hit.min_core } : {}),
+    ...(hit.transport ? { transport: hit.transport } : {}),
   };
 }

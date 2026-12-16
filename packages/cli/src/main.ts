@@ -1755,9 +1755,11 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       } catch {
         /* 无清单 */
       }
-      const gate = declared ? hostGateReason(declared, detectHostCapabilities(), detectCoreVersion()) : null;
-      console.log(`  requires_host ${declared?.requires_host?.join(",") ?? "-"}   min_core ${declared?.min_core ?? "-"}`);
-      console.log(`  host gate     ${declared ? (gate ? `✗ 装载将跳过:${gate}` : "✓ 放行") : "(未安装:本地无声明可查;市场声明见 manifest)"}`);
+      // 声明优先取本地登记(已安装);未安装时取市场/文件元数据(inspectPlugin 同一口径)。
+      const decl = { module: spec, name: m.name, requires_host: declared?.requires_host ?? m.requires_host, min_core: declared?.min_core ?? m.min_core };
+      const gate = hostGateReason(decl, detectHostCapabilities(), detectCoreVersion());
+      console.log(`  requires_host ${decl.requires_host?.join(",") ?? "-"}   min_core ${decl.min_core ?? "-"}   transport ${m.transport ?? "-"}`);
+      console.log(`  host gate     ${gate ? `✗ 装载将跳过:${gate}` : "✓ 放行"}`);
       // issue#49:安装前展示该插件会注入哪些 pi 扩展(落位 stateDir/pi-extensions/<插件段>/,随启用/卸载联动)。
       if (m.pi_extensions.length) {
         console.log(`  pi-ext      ${m.pi_extensions.length} 个(安装时落位 pi-extensions/,需 permissions 含 pi_extension):`);
