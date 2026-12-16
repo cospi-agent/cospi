@@ -17,7 +17,7 @@ ok(/concurrency:[\s\S]*group: release/.test(auto), "auto-release.yml 有 concurr
 // ② diff 基准限定 v* tag + 自触发防护 + 原子推送(#71-4/5/7)
 ok(auto.includes("--match 'v[0-9]*'"), "auto-release diff 基准限定 v[0-9]* tag");
 ok(auto.includes("[skip-release]") && auto.includes("!contains(github.event.head_commit.message, '[skip-release]')"), "bump 提交带 [skip-release] 且工作流判读");
-ok(auto.includes("git push --atomic origin main --follow-tags"), "main 与 tag 原子推送");
+ok(auto.includes('git push --atomic origin main "refs/tags/$TAG"'), "main 与 tag 原子推送(显式 ref,轻量 tag 不漏)");
 
 // ③ 发布顺序单一真源(#70):两处循环同引用,core 首/终末 cli
 const m = order.match(/PUBLISH_ORDER = (\[[^\]]*\])/);
@@ -33,6 +33,7 @@ ok(pub.includes("publish integrity check") && pub.includes("npm view"), "publish
 ok(pub.includes("已在 npm,跳过") && pub.includes("workflow_dispatch"), "幂等跳过 + 手动重跑入口");
 
 // ⑤ bump 覆盖面(#71-8):roundtrip 后全 manifest 一致且依赖区间为 ^<版本>
+const ver0 = JSON.parse(readFileSync("package.json", "utf8")).version;
 execFileSync(process.execPath, ["tools/bump-version.mjs", "--bump"], { stdio: "pipe" });
 const ver = JSON.parse(readFileSync("package.json", "utf8")).version;
 let allSame = true;
@@ -45,8 +46,8 @@ for (const f of ["package.json", ...execFileSync("bash", ["-c", "ls packages/*/p
 }
 ok(allSame, `bump --bump 后全部 manifest 版本一致(${ver})`);
 ok(ranges, "公开依赖区间恰为 ^<版本>");
-execFileSync(process.execPath, ["tools/bump-version.mjs", "--set", "0.4.1"], { stdio: "pipe" });
-ok(JSON.parse(readFileSync("package.json", "utf8")).version === "0.4.1", "--set 复位");
+execFileSync(process.execPath, ["tools/bump-version.mjs", "--set", ver0], { stdio: "pipe" });
+ok(JSON.parse(readFileSync("package.json", "utf8")).version === ver0, `--set 复位(${ver0})`);
 
 console.log(fails ? `release-pipeline-test: ${fails} 处失败` : "release-pipeline-test: OK");
 if (fails) process.exit(1);

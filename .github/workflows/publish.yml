@@ -71,7 +71,7 @@ jobs:
           ORDER=$(node --input-type=module -e 'const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs"); console.log(PUBLISH_ORDER.join(" "))')
           echo "publish order: $ORDER"
           for name in $ORDER; do
-            dir="/tmp/cospi-publish/cospi-$name" do
+            dir="/tmp/cospi-publish/cospi-$name"
             name=$(node -p "require('$dir/package.json').name")
             ver=$(node -p "require('$dir/package.json').version")
             if [ "$(npm view "$name@$ver" version --registry https://registry.npmjs.org 2>/dev/null)" = "$ver" ]; then
