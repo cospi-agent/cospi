@@ -1,32 +1,26 @@
 #!/usr/bin/env node
-// 版本号单一真源更新(日期制 YYYY.MM.DD[.N];issue:发布策略)。
-// 用法: node tools/bump-version.mjs --date        自动取今天(同日多次=+.N)
-//       node tools/bump-version.mjs --set 2026.12.17   显式指定
-import { readFileSync, writeFileSync } from "node:fs";
-import { globSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+// 包版本单一真源(标准数字 semver 锁步)。发布语义:npm=数字版;GitHub Release/tag=日期名。
+// 用法: node tools/bump-version.mjs --bump          patch+1(自动发布用)
+//       node tools/bump-version.mjs --set 0.5.0     显式指定
+import { readFileSync, writeFileSync, globSync } from "node:fs";
 
 const args = process.argv.slice(2);
-const today = new Date().toISOString().slice(0, 10).replaceAll("-", ".");
+const cur = JSON.parse(readFileSync("package.json", "utf8")).version;
 let version;
-if (args.includes("--date")) {
-  version = today;
-  let n = 1;
-  while (execFileSync("git", ["tag", "-l", `v${version}`], { encoding: "utf8" }).trim()) {
-    n += 1;
-    version = `${today}.${n}`;
-  }
+if (args.includes("--bump")) {
+  const [a, b, c] = String(cur).split(".").map((x) => Number(x) || 0);
+  version = `${a}.${b}.${c + 1}`;
 } else if (args.includes("--set")) {
   version = args[args.indexOf("--set") + 1];
 }
-if (!version || !/^\d{4}\.\d{2}\.\d{2}(\.\d+)?$/.test(version) && !/^\d+(\.\d+)*$/.test(version)) {
-  console.error("用法: bump-version.mjs --date | --set YYYY.MM.DD[.N]");
+if (!version || !/^\d+(\.\d+)*$/.test(version)) {
+  console.error("用法: bump-version.mjs --bump | --set <数字版本>");
   process.exit(2);
 }
 const files = ["package.json", ...globSync("packages/*/package.json")];
 let n = 0;
 for (const f of files) {
-  let s = readFileSync(f, "utf8");
+  const s = readFileSync(f, "utf8");
   const t = s
     .replace(/("version"\s*:\s*")[^"]+(")/, `$1${version}$2`)
     .replace(/(@cospi\/[a-z-]+":\s*")\^[^"]+(")/g, `$1^${version}$2`);
@@ -35,4 +29,4 @@ for (const f of files) {
     n += 1;
   }
 }
-console.log(`版本 -> ${version}(${n} 个 manifest 已更新)`);
+console.log(`包版本 -> ${version}(${n} 个 manifest 已更新)`);

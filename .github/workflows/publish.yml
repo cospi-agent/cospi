@@ -83,7 +83,10 @@ jobs:
           else
             PRE=""
             case "$GITHUB_REF_NAME" in *-*) PRE="--prerelease" ;; esac
-            gh release create "$GITHUB_REF_NAME" --title "cospi $GITHUB_REF_NAME" --generate-notes $PRE
+            VER=$(node -p "require('./package.json').version")
+            # 变更日志:CHANGELOG.md 中该包版本段落(自动发布时已含 issues 清单)
+            awk -v ver="$VER" 'index($0, "## [" ver "]") == 1 {f=1; next} /^## / {f=0} f' CHANGELOG.md > /tmp/release-notes.md
+            gh release create "$GITHUB_REF_NAME" --title "cospi $GITHUB_REF_NAME · npm $VER" --notes-file /tmp/release-notes.md $PRE
           fi
       # 外部装机面:全部 npm pack tarball 附到 Release(无 NPM_TOKEN 也能装机测试)。
       - name: attach packed tarballs to Release

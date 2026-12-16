@@ -186,8 +186,10 @@ const head = git(repo, "rev-parse", "HEAD").trim().slice(0, 12);
   assert.equal(root.private, true, "根包不发布(private)");
   const tag = process.env.GITHUB_REF_NAME ?? "";
   if (tag.startsWith("v")) {
-    assert.equal(tag, `v${version}`, `v* tag 须与包版本一致(tag=${tag},包=${version})`);
-    console.log(`⑥ 发布面:tag ${tag} 与包版本 ${version} 一致 ✓`);
+    // 发布语义:npm=数字 semver(锁步);GitHub Release/tag=日期名 vYYYY.MM.DD[.N]。二者各自合法即可。
+    const dateTag = /^v\d{4}\.\d{2}\.\d{2}(\.\d+)?$/.test(tag);
+    assert.ok(tag === `v${version}` || dateTag, `v* tag 须为 v<包版本> 或 v<日期>(tag=${tag},包=${version})`);
+    console.log(`⑥ 发布面:tag ${tag}(包版本 ${version}) ✓`);
   } else {
     console.log(`⑥ 发布面:版本单一真源 ${version}(非 tag 运行,tag 核对留待发布流水线)✓`);
   }

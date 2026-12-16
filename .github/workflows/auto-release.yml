@@ -1,6 +1,6 @@
 name: auto-release
-# 发布策略(日期制 + diff 驱动):packages/ 有变化即自动 bump 日期版号并打 tag,
-# 由 publish.yml 继续(npm + GitHub Release)。release 提交自身不二次触发。
+# 发布语义:npm 包版本=标准数字 semver(锁步 patch+1);GitHub Release/tag=日期名 vYYYY.MM.DD[.N]。
+# packages/** 有 diff 即自动 bump+打 tag(日期),CHANGELOG 自动追加(关联已关 issues);release 提交不二次触发。
 on:
   push:
     branches: [main]
@@ -29,13 +29,30 @@ jobs:
             echo "packages/ 无变化(自 $LAST),跳过自动发布"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "last_tag=$LAST" >> "$GITHUB_OUTPUT"
           fi
-      - name: 日期版号 bump + 打 tag
+      - name: 数字版 bump + 日期 tag + 变更日志(含已关 issues)
         if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node tools/bump-version.mjs --date
+          node tools/bump-version.mjs --bump
           VER=$(node -p "require('./package.json').version")
+          # 变更日志:上个 tag 以来关闭的 issues
+          SINCE=$(git log -1 --format=%cs ${LAST:-HEAD~1} 2>/dev/null || echo "2026-01-01")
+          ISSUES=$(gh issue list --state closed --limit 50 --json number,title,closedAt --jq "[.[] | select(.closedAt >= \"${SINCE}\")] | map(\"- #\" + (.number|tostring) + \" \" + (.title|gsub(\"\\n\";\" \"))) | join(\"\n\")")
+          {
+            echo ""
+            echo "## [$VER] - $(date +%F)"
+            echo ""
+            echo "### 变更(issues)"
+            echo "${ISSUES:- 无关联 issue}"
+          } >> CHANGELOG.md
+          # 日期 tag(同日多次追加 .N)
+          TAG="v$(date +%Y.%m.%d)"
+          N=1
+          while git rev-parse "$TAG" >/dev/null 2>&1; do N=$((N+1)); TAG="v$(date +%Y.%m.%d).$N"; done
           git -c user.name=cospi-bot -c user.email=release@cospi.dev add -A
-          git -c user.name=cospi-bot -c user.email=release@cospi.dev commit -m "release: v$VER(自动发布·日期制)"
-          git tag "v$VER"
+          git -c user.name=cospi-bot -c user.email=release@cospi.dev commit -m "release: $TAG · npm $VER(自动发布)"
+          git tag "$TAG"
           git push origin main --tags
