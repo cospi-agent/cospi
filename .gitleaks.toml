@@ -1,0 +1,18 @@
+# issue#56 密钥扫描基线(gitleaks,CI 阈值=检出 0 条)。
+# 豁免仅限两类:①合成测试夹具里的虚构凭据样本(专测脱敏/校验行为,均非真实凭据);②本地构建缓存。
+# 其余任何检出即 fail。真实凭据一律不入库(见 SECURITY.md)。
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "合成测试夹具的虚构凭据样本(脱敏/校验行为测试;非真实凭据)"
+paths = [
+  '''tools/secrets-test\.mjs''',
+  '''tools/secret-redaction-test\.mjs''',
+  '''tools/env-test\.mjs''',
+  '''tools/template-test\.mjs''',
+]
+
+[[allowlists]]
+description = "本地构建缓存(wrangler HTTP 缓存,非源码)"
+paths = ['''\.wrangler/''']

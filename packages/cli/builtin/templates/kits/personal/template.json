@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "personal",
+  "description": "个人数字员工:webapp 渠道 + archive 本地 git 脱敏归档 + 自我进化插件 + 本地交互增强",
+  "plugins": [
+    { "name": "webapp", "permissions": ["channel", "http"] },
+    { "name": "archive", "permissions": ["cron"], "config": { "interval_s": 900, "sessions": true } }
+  ],
+  "marketPlugins": [
+    { "name": "self-review", "default": true, "permissions": ["cron", "submit"], "config": { "interval_s": 86400, "alias": "worker" }, "note": "定期复盘" },
+    { "name": "skill-distill", "default": true, "permissions": ["events", "cron", "submit"], "note": "Skill 自动提炼" },
+    { "name": "local-notes-sync", "default": false, "permissions": ["cron", "knowledge"], "note": "本地笔记入 wiki" },
+    { "name": "node-sync", "default": false, "permissions": ["cron", "sync", "submit", "events", "knowledge"], "note": "多机 Git 分支同步与离线事实合回(issue#52 原语)" }
+  ],
+  "channelChoices": [
+    { "name": "telegram", "permissions": ["channel", "http"] },
+    { "name": "discord", "permissions": ["channel", "http"] },
+    { "name": "qqbot", "permissions": ["channel"] },
+    { "name": "feishu", "permissions": ["channel"] }
+  ],
+  "piExtensions": [
+    { "name": "cc-extensions", "source": "npm:minuque/pi-cc-extensions", "mode": "interactive", "default": true, "note": "TUI 体验与会话引用,仅本地交互,不注入 headless RPC worker" },
+    { "name": "auto-compact", "source": "npm:Chasen-Liao/pi-auto-compact", "mode": "worker", "aliases": ["worker"], "default": false, "note": "worker 侧上下文自动压缩" },
+    { "name": "web-access", "source": "npm:pi-web-access", "mode": "worker", "default": false, "note": "worker 侧网页访问" }
+  ],
+  "configTemplates": [".env.example"],
+  "envVars": [
+    { "name": "WEB_TOKEN", "required": false, "note": "webapp 渠道访问令牌(gw 面引用)" }
+  ],
+  "overlay": []
+}

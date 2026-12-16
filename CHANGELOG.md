@@ -1,0 +1,27 @@
+# Changelog
+
+本文件按 [语义化版本](https://semver.org/lang/zh-CN/) 记录；细节与动机见各条目引用的 issue。
+
+## [0.2.3] - 2026-12-16
+
+首个公开发布候选（发布基本盘与多机底座收口）。
+
+### Added
+
+- **Starter Kits 与模板系统**（#50/#53/#54）：`cospi create --template/--channels/--market-plugins/--pi-ext`；内置 `plain`/`personal`/`team` 三套；`template.json` 契约 + 四道安全硬闸（敏感文件/明文密钥/越权穿越/初始提交一致性）；worker 与 interactive pi 扩展分流。
+- **执行期 pi 扩展（per-ticket pi-extensions）**（#42/#43/#48/#49/#51）：手工清单 + 插件声明合并、逐票 `use` 闸、`planPhase` 只读收窄、`required` fail-closed（`assignment.pi_ext_failed`）、配置注入（`cospi-ext-config.json` 0600 + `COSPI_PI_EXT_CONFIG`）、预检子进程环境隔离。
+- **多机同步与主从协同原语**（#52/#53）：`cospi.json` `node_id`/`role` + `plugins.json` `only_on` 门（防脑裂）；`hop_count`/`origin_node` 防环（`COSPI_MAX_HOPS`，超限 `ticket.hop_limit_exceeded`）；`sync` 权限 + `api.sync.exportDelta`（vault 脱敏，含 chat 面）/`importRecords`（幂等入 `sync_record`）；`docs/multi-node.md`。
+- **权限面**：`PERMISSIONS` 新增 `pi_extension`、`sync`（均不进默认插件权限组）。
+- **发布基本盘**（#56）：SECURITY.md / CONTRIBUTING.md / 本 CHANGELOG / Issue 与 PR 模板；CI 密钥扫描（gitleaks）与 `pnpm audit --prod` 自检；`tools/version-test.mjs` 版本单一真源；`publish.yml` 干跑预检 + GitHub Release + 预发 `next` dist-tag。
+
+### Fixed
+
+- pi 扩展清单坏条目/名字穿越的解析收紧与告警可见（#48）；`pi_extensions` 市场安装原子化 + 升级清理（#51）。
+- 面板 `resources.piExtensions` 降权裁剪、元数据绝对路径与符号链接逃逸补盲（#51）。
+- Starter Kits 预设插件权限与必填配置（`bot_login`/`sources`）对齐插件源码，`create --template team` 默认装载不炸（#53/#54）。
+- `router_message` 建表收进 core DDL（sync 面不再依赖 Router 先初始化）（#53）。
+- 生成工程 `tsconfig.json` 默认 `types:["node"]`（生成工程开箱 `cospi typecheck` 可过，#28）；`config/mcp.json` 指向 `node_modules/@cospi/mcp`（#32/#33）。
+
+## [0.2.2] 及更早
+
+见 [issue 列表](https://github.com/cospi-agent/cospi/issues) 与 git 历史（0.2.0 曾直发 TS 源产物，运行即崩，已 npm deprecate；0.2.1 起从 dist 暂存产物发布）。

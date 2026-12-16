@@ -3,14 +3,15 @@
 // writeCas expected-SHA(冲突不落盘、并发写者同 expectedSha 恰一胜、崩溃残留锁回收)。
 import assert from "node:assert";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileVersion, loadResources } from "../packages/core/src/catalog.ts";
 import { assetVersion, checkDirtyGate, ticketAssetStamp, writeAtomic, writeCas, CasConflictError, DirtyGateError } from "../packages/core/src/paths.ts";
 
 const sandbox = mkdtempSync(join(tmpdir(), "cospi-version-"));
+const workspaceRoot = resolve(".");
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
 
 // ① fileVersion = 内容 hash:touch 不改版;同大小改正文必改版;读不出 → "unreadable" 显式标记
@@ -166,6 +167,30 @@ const head = git(repo, "rev-parse", "HEAD").trim().slice(0, 12);
   assert.ok(wins[0].out.includes(createHash("sha256").update("r".repeat(RACER_BYTES)).digest("hex")), "胜者返回新 sha");
   assert.equal(readFileSync(racer, "utf8").length, RACER_BYTES, "胜者内容落盘");
   console.log("⑤ writeCas 并发单胜(两进程同 expectedSha)✓");
+}
+
+// ⑥ issue#56 发布面:版本号单一真源——各包 package.json 版本必须一致;LICENSE 一致;v* tag 与包版本一致。
+{
+  const pkgDir = join(workspaceRoot, "packages");
+  const pkgs = readdirSync(pkgDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+  const versions = new Map();
+  for (const d of pkgs) {
+    const p = JSON.parse(readFileSync(join(pkgDir, d.name, "package.json"), "utf8"));
+    if (p.version) versions.set(p.name, p.version);
+    assert.equal(p.license, "MIT", `${p.name} license 须 MIT(与 LICENSE 一致)`);
+  }
+  const uniq = new Set(versions.values());
+  assert.equal(uniq.size, 1, `包版本必须单一真源: ${[...versions.entries()].map(([n, v]) => `${n}@${v}`).join(", ")}`);
+  const version = [...uniq][0];
+  const root = JSON.parse(readFileSync(join(workspaceRoot, "package.json"), "utf8"));
+  assert.equal(root.private, true, "根包不发布(private)");
+  const tag = process.env.GITHUB_REF_NAME ?? "";
+  if (tag.startsWith("v")) {
+    assert.equal(tag, `v${version}`, `v* tag 须与包版本一致(tag=${tag},包=${version})`);
+    console.log(`⑥ 发布面:tag ${tag} 与包版本 ${version} 一致 ✓`);
+  } else {
+    console.log(`⑥ 发布面:版本单一真源 ${version}(非 tag 运行,tag 核对留待发布流水线)✓`);
+  }
 }
 
 rmSync(sandbox, { recursive: true, force: true });

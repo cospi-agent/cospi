@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "repos": {
+    "example-repo": { "url": "https://github.com/your-org/your-repo.git", "default_branch": "main" }
+  }
+}

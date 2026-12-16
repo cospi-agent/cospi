@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "endpoint": "env:OTLP_ENDPOINT",
+  "service_name": "cospi",
+  "interval_s": 60,
+  "traces": true,
+  "metrics": true,
+  "logs": true
+}

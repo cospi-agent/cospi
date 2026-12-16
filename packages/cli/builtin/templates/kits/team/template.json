@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "name": "team",
+  "description": "团队与企业级协作:OIDC 骨架 + Agent 遥测骨架 + 分组权限/日预算 + 研发进化流",
+  "plugins": [
+    { "name": "archive", "permissions": ["cron"], "config": { "interval_s": 900, "sessions": true } },
+    { "name": "knowledge-sync", "permissions": ["cron", "knowledge"], "config": { "interval_s": 3600, "sources": [{ "name": "example", "command": "echo", "args": ["占位知识源:请替换为真实命令"] }] } },
+    { "name": "github-sync", "permissions": ["effect", "events", "http", "submit"], "config": { "bot_login": "your-github-bot-login", "token": "env:GITHUB_TOKEN", "dispatch_label": "cospi", "user": "github" } },
+    { "name": "github-mr", "permissions": ["effect"], "config": { "repo": "your-org/your-repo", "base": "main", "token": "env:GITHUB_TOKEN" } }
+  ],
+  "marketPlugins": [
+    { "name": "approval-im", "permissions": ["effect", "http", "events", "trigger"], "note": "审批消费插件" },
+    { "name": "ops-alert", "permissions": ["events", "effect"], "note": "漂移/预算/故障告警" },
+    { "name": "node-sync", "default": false, "permissions": ["cron", "sync", "submit", "events", "knowledge"], "note": "多机 Git 分支同步与公共工具分发(issue#52 原语)" },
+    { "name": "agent-mesh-hub", "default": false, "permissions": ["http", "effect", "exec", "trigger", "events", "submit"], "note": "主节点:SSE 下行指令流/任务委派/反向沟通" },
+    { "name": "agent-mesh-node", "default": false, "permissions": ["submit", "effect", "events", "cron"], "note": "子节点:任务受领/反向沟通" }
+  ],
+  "channelChoices": [
+    { "name": "feishu", "permissions": ["channel"] },
+    { "name": "wecom", "permissions": ["channel", "http"] },
+    { "name": "slack", "permissions": ["channel", "http"] },
+    { "name": "custom-channel-bridge", "permissions": ["channel", "http"] }
+  ],
+  "piExtensions": [
+    { "name": "pi-secret", "source": "npm:kslamph/pi-secret", "mode": "worker", "aliases": ["worker"], "default": false, "note": "凭据替身(团队合规脱敏参考)" },
+    { "name": "auto-compact", "source": "npm:Chasen-Liao/pi-auto-compact", "mode": "worker", "aliases": ["worker"], "default": false, "note": "长任务防爆上下文" }
+  ],
+  "configTemplates": ["oauth.json", "otlp.json", "config/grants.json", "config/repos.json", ".env.example"],
+  "envVars": [
+    { "name": "OIDC_CLIENT_SECRET", "required": true, "note": "OIDC 客户端密钥(IdP 发放)" },
+    { "name": "OTLP_ENDPOINT", "required": false, "note": "Agent 遥测 OTLP HTTP 上报地址" },
+    { "name": "GITHUB_TOKEN", "required": true, "note": "github-mr/github-sync 进化流令牌" }
+  ],
+  "overlay": ["config"]
+}

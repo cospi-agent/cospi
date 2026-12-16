@@ -1,0 +1,5 @@
+{
+  "CHANGE_ME_ALICE_TOKEN": { "user": "alice", "scope": "chat", "hard_cny": 50, "soft_cny": 20 },
+  "CHANGE_ME_BOB_TOKEN": { "user": "bob", "scope": "chat", "hard_cny": 50, "soft_cny": 20 },
+  "CHANGE_ME_CAROL_TOKEN": { "user": "carol", "scope": "panel", "hard_cny": 10, "soft_cny": 5 }
+}

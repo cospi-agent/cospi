@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: NPM_TOKEN # token 装在 Environment 里(job 必须声明才可见)
     permissions:
-      contents: read
+      contents: write # 建 GitHub Release
       id-token: write # npm provenance
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +28,11 @@ jobs:
       # 发布从暂存产物取(node 不给 node_modules 剥 TS——包必须是 dist + 改写过的清单;0.2.0 曾直发 TS 源,教训)。
       - name: build staged packages (dist + rewritten manifests)
         run: node tools/build-packages.mjs
+      # issue#56:版本单一真源 + tag/包版本一致性(v0.3.0 ↔ 0.2.3 之类不匹配直接红)。
+      - name: version single-source & tag consistency
+        run: node tools/version-test.mjs
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
       - name: require NPM_TOKEN secret
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
@@ -36,10 +41,22 @@ jobs:
           fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
+      # issue#56:预检——dry-run 全量过一遍(清单/files 面问题在这里红,不带副作用)。
+      - name: npm publish --dry-run precheck
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
+        run: |
+          for dir in /tmp/cospi-publish/*/; do
+            echo "dry-run $(node -p "require('$dir/package.json').name")@$(node -p "require('$dir/package.json').version")"
+            npm publish "$dir" --dry-run --access public --registry https://registry.npmjs.org
+          done
       - name: publish staged unless already on npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
         run: |
+          # issue#56 预发流程:版本带 -rc/-beta 等后缀 → npm dist-tag next(不覆盖 latest)。
+          TAG_ARG=""
+          case "$GITHUB_REF_NAME" in *-*) TAG_ARG="--tag next" ;; esac
           for dir in /tmp/cospi-publish/*/; do
             name=$(node -p "require('$dir/package.json').name")
             ver=$(node -p "require('$dir/package.json').version")
@@ -47,9 +64,21 @@ jobs:
               echo "$name@$ver 已在 npm,跳过"
               continue
             fi
-            echo "publish $name@$ver (staged dist)"
-            npm publish "$dir" --provenance --access public --registry https://registry.npmjs.org
+            echo "publish $name@$ver (staged dist, tag=${TAG_ARG:-latest})"
+            npm publish "$dir" --provenance --access public $TAG_ARG --registry https://registry.npmjs.org
           done
+      # issue#56:GitHub Release(标题=tag=包版本;notes 自动生成,CHANGELOG.md 为人工权威)。幂等:已存在跳过。
+      - name: create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME 已存在,跳过"
+          else
+            PRE=""
+            case "$GITHUB_REF_NAME" in *-*) PRE="--prerelease" ;; esac
+            gh release create "$GITHUB_REF_NAME" --title "cospi $GITHUB_REF_NAME" --generate-notes $PRE
+          fi
       - name: deprecate old names
         continue-on-error: true
         # npm deprecate 在 npm11 上有 null-object 崩溃(包里的 0.0.0-stage 空壳残桩),走 pnpm 自有实现
