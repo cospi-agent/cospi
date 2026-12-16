@@ -136,6 +136,45 @@ if (repoPath && existsSync(join(repoPath, "tools", "validate.mjs"))) {
 }
 idxSrv.close();
 
+
+// ---- ⑥ issue#65:安全闸与离线面收口 ----
+{
+  // 缺 sha256 的索引条目 fail-closed 拒装(零落盘)。
+  const s1 = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ name: "test skills", skills: [{ name: "nosh", version: "1.0.0", path: "skills/plain-skill", repo: `file://${bare}`, ref: "v1" }] }));
+  });
+  await new Promise((r) => s1.listen(0, "127.0.0.1", r));
+  const h6 = join(sandbox, "h6");
+  mkdirSync(join(h6, "config"), { recursive: true });
+  const r6 = await run(["skill", "install", "nosh"], { ...process.env, COSPI_SKILLS_URL: `http://127.0.0.1:${s1.address().port}/skills.json`, COSPI_HOME: h6 });
+  s1.close();
+  ok(r6.status !== 0 && r6.out.includes("sha256") && !existsSync(join(h6, "skills", "nosh")), "缺 sha256 索引条目 fail-closed 拒装");
+  // 损坏 .json:安全闸规整报错,不抛未捕获 SyntaxError。
+  put("brokenjson", "x.json", "{oops");
+  git(market, "add", "-A");
+  git(market, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "add brokenjson");
+  git(market, "push", "-q", bare, "HEAD:refs/tags/v2");
+  const eB = { name: "brokenjson", version: "1.0.0", path: "skills/brokenjson", sha256: dirHash(join(market, "skills", "brokenjson")), repo: `file://${bare}`, ref: "v2" };
+  const s2 = createServer((req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ name: "test skills", skills: [eB] })); });
+  await new Promise((r) => s2.listen(0, "127.0.0.1", r));
+  const r7 = await run(["skill", "install", "brokenjson"], { ...process.env, COSPI_SKILLS_URL: `http://127.0.0.1:${s2.address().port}/skills.json`, COSPI_HOME: h6 });
+  s2.close();
+  ok(r7.status !== 0 && r7.out.includes("JSON 损坏") && r7.out.includes("安全闸"), `损坏 JSON 规整报错(${r7.out.trim().split("\n").pop()})`);
+  // 默认源安装:lock.source 用解析后的源名,无 undefined。
+  const h7 = join(sandbox, "h7");
+  mkdirSync(join(h7, "config"), { recursive: true });
+  const s3 = createServer((req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ name: "test skills", skills: [e2] })); });
+  await new Promise((r) => s3.listen(0, "127.0.0.1", r));
+  const r8 = await run(["skill", "install", "plain-skill"], { ...process.env, COSPI_SKILLS_URL: `http://127.0.0.1:${s3.address().port}/skills.json`, COSPI_HOME: h7 });
+  s3.close();
+  ok(r8.status === 0, `默认源安装 ok(${(r8.out.split("\n").find((l) => l.startsWith("Error")) ?? r8.out.trim().split("\n").pop())?.slice(0, 160)})`);
+  const lock7 = existsSync(join(h7, "config", "skills.lock.json")) ? JSON.parse(readFileSync(join(h7, "config", "skills.lock.json"), "utf8")) : {};
+  ok(!String(lock7["plain-skill"]?.source ?? "").includes("undefined"), `默认源安装 source 干净(${lock7["plain-skill"]?.source})`);
+  // 断网/无效来源下 remove 仍可本地卸载。
+  const r9 = await run(["skill", "remove", "plain-skill"], { ...process.env, COSPI_SKILLS_URL: "http://127.0.0.1:1/x.json", COSPI_HOME: h7 });
+  ok(r9.status === 0 && !existsSync(join(h7, "skills", "plain-skill", "SKILL.md")), "无效来源下 skill remove 本地可卸载");
+}
 rmSync(sandbox, { recursive: true, force: true });
 if (fails) {
   console.error(`skill-store-test: ${fails} 项失败`);

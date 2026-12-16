@@ -88,7 +88,7 @@ MCP 接入**首选 [magpie](https://github.com/earendil-works/magpie)**（Librar
 
 ---
 
-## 6. 常用运维速查
+## 7. 常用运维速查
 
 | 场景 | 命令 / 入口 |
 | --- | --- |

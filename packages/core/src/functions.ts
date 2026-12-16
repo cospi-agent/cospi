@@ -1,7 +1,7 @@
 // issue#64:固化函数资产层(functions/<name>/,Git 为唯一真源)——清单契约、安全硬闸、
 // 资源登记(fn:<name>)与执行记账。零厂商名:Runner 后端只经结构化 RunnerLike 注入。
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import type { Engine } from "./engine.ts";
 import type { Resource } from "./catalog.ts";
 import * as schema from "./schema.ts";
@@ -91,15 +91,24 @@ export function loadFunction(dir: string): FunctionAsset | null {
   if (findSecretText(rawText).length > 0 || hasInlineSecrets(raw)) issues.push("function.json 含明文密钥(必须 env: 引用或宿主代办)");
   let code = "";
   const entryPath = entryClean ? resolve(dir, entryClean) : "";
-  if (entryClean && (!entryPath.startsWith(resolve(dir)) || !existsSync(entryPath))) {
-    issues.push(`entry 文件缺失或越出函数目录: ${entry}`);
+  // issue#65:软链即违规 + 真实路径必须留在函数目录内(逃逸面收口)。
+  const entrySymlink = entryClean && existsSync(entryPath) ? lstatSync(entryPath).isSymbolicLink() : false;
+  const entryReal = entryClean && existsSync(entryPath) ? realpathSync(entryPath) : "";
+  const rootReal = realpathSync(dir);
+  if (entryClean && (!entryPath.startsWith(resolve(dir)) || !existsSync(entryPath) || entrySymlink || !(entryReal === rootReal || entryReal.startsWith(rootReal + sep)))) {
+    issues.push(`entry 文件缺失/软链/越出函数目录: ${entry}`);
   } else if (entryClean) {
     code = readFileSync(entryPath, "utf8");
     if (findSecretText(code).length > 0) issues.push("入口代码含明文密钥(凭据永不进沙箱)");
-    if (typeof m.maxArtifactBytes === "number" && code.length > m.maxArtifactBytes) issues.push("入口代码超 maxArtifactBytes");
+    if (typeof m.maxArtifactBytes === "number" && Buffer.byteLength(code, "utf8") > m.maxArtifactBytes) issues.push("入口代码超 maxArtifactBytes(UTF-8 字节口径)");
   }
   // 目录内敏感文件名与总制品上限。
   for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (e.isSymbolicLink()) {
+      // issue#65:函数资产禁软链(指向目录外即逃逸面)。
+      issues.push(`符号链接不入函数资产(逃逸面): ${e.name}`);
+      continue;
+    }
     if (!e.isFile()) continue;
     const rel = e.parentPath === dir ? e.name : `${e.parentPath.slice(dir.length + 1)}/${e.name}`;
     if (isSensitivePath(rel)) issues.push(`敏感文件不入函数资产: ${rel}`);
@@ -157,7 +166,7 @@ function loadRunnable(stateDir: string, name: string): { asset?: FunctionAsset; 
 export async function runFunction(
   engine: Engine,
   runners: RunnerLike[],
-  opts: { name: string; args?: unknown; person?: string | null; resolver?: FnAuthorizer; source?: string; timeoutMs?: number; invoke?: boolean },
+  opts: { name: string; args?: unknown; person?: string | null; resolver?: FnAuthorizer; source?: string; timeoutMs?: number; invoke?: boolean; runner?: string },
 ): Promise<FnRunResult & { runner?: string }> {
   const source = opts.source ?? opts.person ?? "local";
   const { asset, error } = loadRunnable(engine.stateDir, opts.name);
@@ -165,7 +174,8 @@ export async function runFunction(
   if (opts.resolver && !opts.resolver.can(opts.person ?? null, `fn:${opts.name}`, "use")) {
     return { ok: false, error: `fn:${opts.name} 未授权(use 闸拒绝)` };
   }
-  const { runner, error: rErr } = pickRunner(runners, asset.manifest.runner, opts.invoke ? "deployed" : "ephemeral");
+  // issue#65:显式 opts.runner(--runner) 优先于 manifest.runner(pickRunner 对指名未注册 fail-closed)。
+  const { runner, error: rErr } = pickRunner(runners, opts.runner ?? asset.manifest.runner, opts.invoke ? "deployed" : "ephemeral");
   if (!runner) return { ok: false, error: rErr ?? "" };
   const t0 = Date.now();
   let result: FnRunResult;

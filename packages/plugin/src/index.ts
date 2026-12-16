@@ -353,6 +353,8 @@ export class PluginHost {
     http?: PluginHttpRegistry;
     journal?: OccurrenceJournal;
     node?: NodeIdentity;
+    /** issue#65:仅装载声明了指定权限的已启用插件(fn/runner CLI 避让 daemon 长连接面)。 */
+    only?: Permission[];
   }): PluginHost | undefined {
     const file = join(opts.stateDir, "plugins.json");
     if (!existsSync(file)) return undefined;
@@ -363,7 +365,7 @@ export class PluginHost {
       console.error(`plugins: bad ${file}:`, e);
       return undefined;
     }
-    const live = entries.filter((x) => x.enabled && x.module);
+    const live = entries.filter((x) => x.enabled && x.module && (!opts.only || opts.only.some((p) => (x.permissions ?? DEFAULT_PLUGIN_PERMISSIONS).includes(p))));
     if (live.length === 0) return undefined;
     return new PluginHost({ ...opts, entries: live });
   }

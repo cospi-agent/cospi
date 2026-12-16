@@ -4,7 +4,7 @@
 //  ③ deploy → invoke → remove 全生命周期 + 多 Runner 按名路由;
 //  ④ 安全硬闸:明文密钥/非法 allowHosts/entry 越界 fail-closed,违规函数不登记不执行;
 //  ⑤ 主仓无 cf/runner、cfworker、cospi cf(静态核对,#64 清理面)。
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
@@ -95,12 +95,40 @@ ok(travAsset.issues.some((i) => i.includes("entry 不合法")), "entry 越界(..
 const bhAsset = assets.find((a) => a.name === "badhosts");
 ok(bhAsset.issues.some((i) => i.includes("allowHosts")), "非法 allowHosts(带 scheme)拒载");
 host.stop();
-engine.db.$client.close();
+
 
 // ---- ⑤ 主仓清理面静态核对 ----
 ok(!existsSync(resolve("cf/runner")) && !existsSync(resolve("plugins/cfworker.ts")) && !existsSync(resolve("tools/cf-runner-test.mjs")), "主仓无 cf/runner、cfworker、cf-runner-test");
 ok(!readFileSync(resolve("packages/cli/src/main.ts"), "utf8").includes('case "cf"'), "无 cospi cf 子命令");
 
+
+// ---- ⑥ issue#65:字节闸/软链拒载/显式 runner 覆盖/exec-only 装载 ----
+{
+  fn("cjk", base({ name: "cjk", maxArtifactBytes: 8 }), "中".repeat(10));
+  const r1 = await runFunction(engine, runnerList, { name: "cjk" });
+  ok(!r1.ok && /maxArtifactBytes/.test(r1.error ?? ""), "多字节中文按 UTF-8 字节口径超限被拒");
+  fn("sym", base({ name: "sym", entry: "link.ts" }), "export default () => 1;\n");
+  rmSync(join(home, "functions", "sym", "link.ts"));
+  symlinkSync(join(home, "outside.txt"), join(home, "functions", "sym", "link.ts"));
+  const r2 = await runFunction(engine, runnerList, { name: "sym" });
+  ok(!r2.ok && /软链/.test(r2.error ?? ""), `函数 entry 软链被拒(${r2.error})`);
+  fn("routed", base({ name: "routed", runner: "mock" }), "export default () => 1;\n");
+  const r3 = await runFunction(engine, runnerList, { name: "routed", runner: "mock2" });
+  ok(r3.ok && r3.output === '"from-mock2"', "显式 runner 覆盖 manifest.runner");
+  const r4 = await runFunction(engine, runnerList, { name: "routed", runner: "ghost" });
+  ok(!r4.ok && /未注册/.test(r4.error ?? ""), "指名 runner 未注册 fail-closed");
+  // withRunners 机制(fromConfig only:["exec"]):渠道插件不得进 CLI 进程。
+  writeFileSync(join(home, "chan.ts"), `export default function setup(){ globalThis.__chanLoaded = true; }\n`);
+  writeFileSync(join(home, "plugins.json"), JSON.stringify([
+    { module: resolve("tools/fixtures/runner-mock.ts"), name: "runner-mock", enabled: true, permissions: ["exec"] },
+    { module: join(home, "chan.ts"), name: "chan", enabled: true, permissions: ["channel"] },
+  ]));
+  const hosts3 = PluginHost.fromConfig({ stateDir: home, engine, execs, bus: engine.bus, node: { id: "n3", role: "primary" }, only: ["exec"] });
+  await hosts3.start();
+  ok(globalThis.__chanLoaded !== true, "only:[exec] 过滤:渠道插件不装载(withRunners 隔离机制)");
+  await hosts3.stop();
+}
+engine.db.$client.close();
 rmSync(home, { recursive: true, force: true });
 console.log(fails ? `runner-fn-test: ${fails} 处失败` : "runner-fn-test: OK");
 if (fails) process.exit(1);

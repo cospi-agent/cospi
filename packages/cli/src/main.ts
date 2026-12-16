@@ -870,11 +870,12 @@ async function daemonWrite(path: string, body: unknown): Promise<{ ok: boolean; 
 async function withRunners<T>(fn: (ctx: { engine: Engine; runners: ExecProvider[]; resolver: ResourceResolver }) => Promise<T>): Promise<T> {
   const execs = new ExecRegistry();
   const engine = new Engine(stateDir);
-  const host = PluginHost.fromConfig({ stateDir, engine, execs, bus: engine.bus, scheduler: new Scheduler(), node: { id: "cli", role: "primary" } });
+  // issue#65:只装载声明了 exec 权限的已启用插件(渠道/HTTP/cron 类不进 CLI 进程,避免与运行中 daemon 冲突)。
+  const host = PluginHost.fromConfig({ stateDir, engine, execs, bus: engine.bus, scheduler: new Scheduler(), node: { id: "cli", role: "primary" }, only: ["exec"] });
   if (!host) throw new Error("plugins.json 缺失或为空(Runner 由插件注册)");
   await host.start();
   try {
-    const resolver = new ResourceResolver(new Grants(openDb(join(stateDir, "cospi.db"))));
+    const resolver = new ResourceResolver(new Grants(engine.db));
     return await fn({ engine, runners: execs.all(), resolver });
   } finally {
     await host.stop();
@@ -913,7 +914,7 @@ async function cmdFn(args: string[], flags: Record<string, string>): Promise<voi
   const argsJson = flags.args ? (JSON.parse(flags.args) as unknown) : undefined;
   await withRunners(async ({ engine, runners, resolver }) => {
     if (sub === "run" || sub === "invoke") {
-      const r = await runFunction(engine, runners, { name, ...(argsJson !== undefined ? { args: argsJson } : {}), person: flags.person ?? null, resolver, source: flags.person ?? "cli", ...(sub === "invoke" ? { invoke: true } : {}), ...(flags.timeout ? { timeoutMs: Number(flags.timeout) } : {}) });
+      const r = await runFunction(engine, runners, { name, ...(argsJson !== undefined ? { args: argsJson } : {}), person: flags.person ?? null, resolver, source: flags.person ?? "cli", ...(sub === "invoke" ? { invoke: true } : {}), ...(flags.timeout ? { timeoutMs: Number(flags.timeout) } : {}), ...(flags.runner ? { runner: flags.runner } : {}) });
       console.log(r.ok ? (r.output ?? "ok") : `FAIL ${r.error}`);
       if (!r.ok) process.exitCode = 1;
       return;
@@ -1888,6 +1889,11 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
     for (const [n, e] of Object.entries(lock)) console.log(`${n}  ${e.version}  source=${e.source}  files=${Object.keys(e.files).length}  installedAt=${e.installedAt}`);
     return;
   }
+  if (sub === "remove") {
+    const r = removeSkill(stateDir, name);
+    console.log(`remove → ${name}(删 ${r.removed.length} 个 managed 文件${r.kept.length ? `,保留改过的:${r.kept.join(", ")}` : ""})`);
+    return;
+  }
   const idx = await loadSkillIndex(indexUrl!);
   const entry = idx.skills.find((s) => s.name === name);
   if (!entry && sub !== "market") {
@@ -1901,7 +1907,7 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
   }
   if (sub === "inspect") {
     const files = fetchSkillFiles(entry as SkillIndexEntry, indexUrl!);
-    console.log(`skill ${entry!.name}@${entry!.version}  source=${from}  sha256=${entry!.sha256}`);
+    console.log(`skill ${entry!.name}@${entry!.version}  source=${named}  sha256=${entry!.sha256}`);
     console.log(`files: ${[...files.keys()].join(", ")}`);
     const md = files.get("SKILL.md");
     if (md) console.log(md.toString("utf8"));
@@ -1909,7 +1915,7 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
   }
   if (sub === "install" || sub === "update") {
     const files = fetchSkillFiles(entry as SkillIndexEntry, indexUrl!);
-    const r = installSkill(stateDir, entry as SkillIndexEntry, files, { source: `${from}:${indexUrl}`, update: sub === "update" });
+    const r = installSkill(stateDir, entry as SkillIndexEntry, files, { source: `${named}:${indexUrl}`, update: sub === "update" });
     if (r.conflict.length) {
       console.error(`拒绝覆盖(用户改过或非本工具管理): ${r.conflict.join(", ")}`);
       process.exitCode = 1;
@@ -1920,11 +1926,6 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
       return;
     }
     console.log(`${sub} → skills/${entry!.name}(${r.installed.length} 个文件,lock 已写;SHA ${String(dirHash(files)).slice(0, 12)}…)`);
-    return;
-  }
-  if (sub === "remove") {
-    const r = removeSkill(stateDir, name);
-    console.log(`remove → ${name}(删 ${r.removed.length} 个 managed 文件${r.kept.length ? `,保留改过的:${r.kept.join(", ")}` : ""})`);
     return;
   }
   console.error("用法: cospi skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use] [--from 源]");

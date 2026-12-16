@@ -142,10 +142,19 @@ export function skillSecurityGates(entry: SkillIndexEntry, files: Map<string, Bu
     if (isSensitivePath(rel)) problems.push(`${rel}: 敏感文件不入包`);
     const text = bytes.toString("utf8");
     if (findSecretText(text).length > 0) problems.push(`${rel}: 明文密钥特征`);
-    if (rel.endsWith(".json") && hasInlineSecrets(JSON.parse(text))) problems.push(`${rel}: 内联明文密钥字段`);
+    if (rel.endsWith(".json")) {
+    try {
+      if (hasInlineSecrets(JSON.parse(text))) problems.push(`${rel}: 内联明文密钥字段`);
+    } catch {
+      // issue#65:损坏/带注释 JSON 走统一安全闸报错,不抛未捕获 SyntaxError。
+      problems.push(`${rel}: JSON 损坏(解析失败,按安全闸拒绝)`);
+    }
+  }
   }
   const got = dirHash(files);
-  if (entry.sha256 && got !== entry.sha256) problems.push(`整目录 sha256 不匹配:期望 ${String(entry.sha256).slice(0, 12)}…,实得 ${got.slice(0, 12)}…`);
+  // issue#65:sha256 缺失即违规(fail-closed:不可验证完整性不得装)。
+  if (!entry.sha256) problems.push("索引条目缺 sha256(fail-closed 拒装:完整性不可验证)");
+  else if (got !== entry.sha256) problems.push(`整目录 sha256 不匹配:期望 ${String(entry.sha256).slice(0, 12)}…,实得 ${got.slice(0, 12)}…`);
   if (problems.length) throw new Error(`skill ${entry.name} 安全闸拒绝(${problems.length} 处,fail-closed 零写入):\n  ${problems.join("\n  ")}`);
 }
 
