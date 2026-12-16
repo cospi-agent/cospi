@@ -76,37 +76,47 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) TAG_ARG="--tag next" ;; esac
           ORDER=$(node --input-type=module -e 'const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs"); console.log(PUBLISH_ORDER.join(" "))')
           echo "publish order: $ORDER"
+          # 探针:直连版本端点 + cache-buster——npm view 会命中 npm 本地缓存里的旧 packument,发布后传播窗内越查越假。
+          probe() { curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$1/$2?cb=$RANDOM$3"; }
           for name in $ORDER; do
             dir="/tmp/cospi-publish/cospi-$name"
             name=$(node -p "require('$dir/package.json').name")
             ver=$(node -p "require('$dir/package.json').version")
-            if [ "$(npm view "$name@$ver" version --registry https://registry.npmjs.org 2>/dev/null)" = "$ver" ]; then
-              echo "$name@$ver 已在 npm,跳过"
+            if [ "$(probe "$name" "$ver" 0)" = "200" ]; then
+              echo "$name@$ver 已在 npm,跳过(恢复重跑幂等)"
               continue
             fi
             echo "publish $name@$ver (staged dist, tag=${TAG_ARG:-latest})"
             npm publish "$dir" --provenance --access public $TAG_ARG --registry https://registry.npmjs.org
+            # 就绪屏障:发完立刻等这包可见(5s × 6)——传播等待与后续包的发布/传播重叠,总时长几乎不变;
+            # 30s 内仍不可见只记录,由终检继续等(存在性兜底在终检,发布循环不误杀)。
+            for k in 1 2 3 4 5 6; do
+              if [ "$(probe "$name" "$ver" "$k")" = "200" ]; then echo "$name@$ver 已可见(第 $k 次探测)"; break; fi
+              if [ "$k" = 6 ]; then echo "$name@$ver 30s 内未见 —— 交终检继续等传播"; else sleep 5; fi
+            done
           done
       # issue#56:GitHub Release(标题=tag=包版本;notes 自动生成,CHANGELOG.md 为人工权威)。幂等:已存在跳过。
-      # issue#71-2 发布后完整性终检:逐包 npm view 校验到位,缺任一即红并打印缺失清单。
+      # issue#71-2 发布后完整性终检:存在性兜底(逐包就绪屏障在发布循环里,这里只剩慢传播的耐心)。
       - name: publish integrity check(11 包到位)
+        if: steps.tok.outputs.has_token == 'true'
         run: |
           MISSING=""
           for name in $(node --input-type=module -e 'const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs"); console.log(PUBLISH_ORDER.join(" "))'); do
             ver=$(node -p "require('/tmp/cospi-publish/cospi-$name/package.json').version")
             # CDN 传播窗:发布后版本端点可能短暂 404——直连 registry(curl 带 cache-buster,不吃 npm 本地缓存里
-            # 的旧 packument)重试 10 次 ×20s 再判缺失(终检不误报)。
+            # 的旧 packument)给 15s × 12 ≈ 3min 的传播耐心;仍不可见 = 真没发出去,红并打印缺失清单。
             seen=""
-            for k in $(seq 1 10); do
+            for k in $(seq 1 12); do
               code=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@cospi/$name/$ver?cb=$RANDOM$k")
               [ "$code" = "200" ] && { seen=1; break; }
-              sleep 20
+              [ "$k" = 12 ] || sleep 15
             done
             [ -n "$seen" ] || MISSING="$MISSING @cospi/$name@$ver"
           done
-          if [ -n "$MISSING" ]; then echo "缺失:$MISSING"; exit 1; fi
+          if [ -n "$MISSING" ]; then echo "缺失:$MISSING(发布后 3min 仍不可见,非传播延迟)"; exit 1; fi
           echo "11 包全部在 npm 到位 ✓"
       - name: publish integrity check(依赖精确锁版,issue#73)
+        if: steps.tok.outputs.has_token == 'true'
         run: |
           # 发出去的 dependencies/optionalDependencies/peerDependencies 必须精确版本——范围声明(旧 ^ 写法回潮)即拦。
           # 直取版本清单(fetch 无缓存 + cache-buster):npm 本地缓存的旧 packument 会让发布后终检误报。
