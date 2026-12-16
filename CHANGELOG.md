@@ -66,3 +66,8 @@
 - #55 [release] 发布候选端到端验收：npm pack 产物安装、三套 Starter Kit 真启动、插件安装与备份恢复全链路
 - #54 [fix] team Starter Kit 内置插件权限与必填配置补齐：knowledge-sync / github-sync 及 template-test 离线化
 - #53 [fix] 收口验收缺陷：Starter Kits 插件权限对齐、模板 subdir 越界与 fetch 超时、sync 补 router_message 与入口兜底脱敏
+
+## [0.4.2] - 2026-12-16
+
+### 变更(issues)
+ 无关联 issue
