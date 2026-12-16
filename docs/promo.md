@@ -8,7 +8,7 @@ cospi 的一页自我介绍——完整上手步骤见 [快速上手](./quicksta
 
 四个核心特点：
 
-1. **凭据可用但不泄漏**——`.env`、MCP 与 Skill 照常跑，敏感文件由单一真源拦截不进 Git/MR/备份，输出、归档、日志与补丁全链路脱敏。
+1. **凭据可用不泄漏**——`.env`、MCP 与 Skill 照常跑，敏感文件由单一真源拦截不进 Git/MR/备份，输出、归档、日志与补丁全链路脱敏。
 2. **计量与审计全自建**——谁（user）、从哪（channel）、干了什么（ticket/session 树）、花了多少（五维台账）、耗时多久（stage 时间线）逐行落库，支持 OTLP 三流导出。
 3. **安全治理落到每个动作**——破坏性四档审批、计划段物理只读工具面、`pre-commit` 权限审计钩子，不可逆动作绝不超时自动放行。
 4. **双层扩展 + 整包可迁移**——daemon 插件走 `permissions` 白名单与市场 `sha256` 校验，worker 侧 pi 扩展按票授权物化；`cospi backup` 一条命令整包换机。
@@ -23,6 +23,10 @@ cospi 的一页自我介绍——完整上手步骤见 [快速上手](./quicksta
 | 收束 | 让它敢托管真实工作 | ![收束](/promo/promo-takeaway.png) |
 
 图片源文件位于仓库 `docs/public/promo/`（1080×1440 PNG），可直接下载使用。
+
+## 与同类产品对比
+
+与 OpenClaw、Hermes Agent、编码 Agent 与流程编排平台的 11 个维度对比，见 [与同类产品对比](./comparison)。
 
 ## 社区分享文案模板
 
@@ -40,5 +44,6 @@ cospi 的一页自我介绍——完整上手步骤见 [快速上手](./quicksta
 
 - [5 分钟快速上手](./quickstart)
 - [总体架构图](./architecture)
+- [与同类产品对比](./comparison)
 - [插件与 pi 扩展开发](./plugin-dev)
 - [部署 Prompt（中文 README）](https://github.com/cospi-agent/cospi/blob/main/README.zh-CN.md#给-coding-agent-的部署-prompt)
