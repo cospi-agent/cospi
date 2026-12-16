@@ -2,6 +2,19 @@
 
 本文件按 [语义化版本](https://semver.org/lang/zh-CN/) 记录；细节与动机见各条目引用的 issue。
 
+## [0.3.0] - 2026-12-16
+
+发布候选验收线（#48–#67 全量收口）：
+
+- **pi 扩展**：声明/授权/物化/注入四层闭环（#49）、边界修复（#48/#51）、worker/interactive 分流;
+- **Starter Kits**：plain/personal/team + 官方模板仓短名 + skills.lock 联动（#50/#53/#57/#66）;
+- **多机原语**：节点身份与 only_on 门、hop 防环、sync 权限与幂等导入（#52）;
+- **算力中立化**：Runner 协议两档能力 + functions/ 资产 + `cospi fn`/`cospi runner`（#64）;
+- **渠道面**：magpie MCP 引导（#60）、ACP v1 stdio 适配器 `cospi acp`（#67）、事件退订（#62）;
+- **自进化出站**：分支推送 + 多平台变更单 github/gitlab/gitea/纯 Git（#61）;
+- **skill 商店**（#59）；插件面收缩至 console/webapp，其余迁 marketplace（#63）;
+- **发布基本盘**：治理文档/密钥扫描/依赖审计/release-smoke 全链路（#55/#56/#58）。
+
 ## [0.2.3] - 2026-12-16
 
 首个公开发布候选（发布基本盘与多机底座收口）。

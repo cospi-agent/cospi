@@ -33,11 +33,14 @@ jobs:
         run: node tools/version-test.mjs
         env:
           GITHUB_REF_NAME: ${{ github.ref_name }}
-      - name: require NPM_TOKEN secret
+      - name: check NPM_TOKEN secret (缺省只跳过 npm 步,Release 照发)
+        id: tok
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::NPM_TOKEN secret 不存在/不可见:Settings→Secrets→Actions 新建仓库密钥,名称 NPM_TOKEN,值为 npm automation token"
-            exit 1
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::NPM_TOKEN 未配置:npm 发布步骤将跳过(GitHub Release 与装机 tarball 照常产出;npm 需 Settings→Secrets→Actions 新建 NPM_TOKEN)"
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
           fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
@@ -51,6 +54,7 @@ jobs:
             npm publish "$dir" --dry-run --access public --registry https://registry.npmjs.org
           done
       - name: publish staged unless already on npm
+        if: steps.tok.outputs.has_token == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
         run: |
@@ -79,6 +83,16 @@ jobs:
             case "$GITHUB_REF_NAME" in *-*) PRE="--prerelease" ;; esac
             gh release create "$GITHUB_REF_NAME" --title "cospi $GITHUB_REF_NAME" --generate-notes $PRE
           fi
+      # 外部装机面:全部 npm pack tarball 附到 Release(无 NPM_TOKEN 也能装机测试)。
+      - name: attach packed tarballs to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/cospi-tgz
+          for dir in /tmp/cospi-publish/*/; do
+            (cd "$dir" && npm pack --pack-destination /tmp/cospi-tgz >/dev/null)
+          done
+          gh release upload "$GITHUB_REF_NAME" /tmp/cospi-tgz/*.tgz --clobber
       - name: deprecate old names
         continue-on-error: true
         # npm deprecate 在 npm11 上有 null-object 崩溃(包里的 0.0.0-stage 空壳残桩),走 pnpm 自有实现
