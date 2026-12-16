@@ -6,7 +6,7 @@
     "router": {
       "provider": "openai-compatible",
       "base": "http://127.0.0.1:3425/v1",
-      "key": "env:COSPI_GATEWAY_KEY",
+      "key": "",
       "model": "auto/deepseek-flash",
       "class": "l",
       "transport": "gateway",
@@ -15,7 +15,7 @@
     "worker": {
       "provider": "openai-compatible",
       "base": "http://127.0.0.1:3425/v1",
-      "key": "env:COSPI_GATEWAY_KEY",
+      "key": "",
       "model": "auto/deepseek-flash",
       "class": "l",
       "transport": "gateway",
@@ -25,7 +25,7 @@
     "report": {
       "provider": "openai-compatible",
       "base": "http://127.0.0.1:3425/v1",
-      "key": "env:COSPI_GATEWAY_KEY",
+      "key": "",
       "model": "auto/deepseek-flash",
       "class": "l",
       "transport": "gateway",
@@ -35,7 +35,7 @@
     "router": {
       "provider": "openai-compatible",
       "base": "http://127.0.0.1:3425/v1",
-      "key": "env:COSPI_GATEWAY_KEY",
+      "key": "",
       "model": "auto/deepseek-flash",
       "class": "m",
       "transport": "gateway",
@@ -44,7 +44,7 @@
     },
     "scout": {
       "base": "http://127.0.0.1:3425/v1",
-      "key": "env:COSPI_GATEWAY_KEY",
+      "key": "",
       "model": "auto/lfm-3-1.7b:free",
       "class": "m",
       "transport": "gateway"
