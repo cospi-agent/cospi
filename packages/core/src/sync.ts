@@ -55,6 +55,32 @@ export class SyncStore {
     this.db = db;
     this.vault = vault;
     this.nodeId = nodeId;
+    // issue#76 deployed 面:received(sync_record) ≠ deployed(sync_deploy)——「已收到」与「已生效」分账;
+    // 独立表只增不改(与 sync_record 同口径,⚠ 裸 DDL);写入携带执行代次,过期即拒(会话防双写同口径)。
+    db.$client.exec(
+      `CREATE TABLE IF NOT EXISTS sync_deploy(
+        origin_node TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, seq INTEGER NOT NULL,
+        generation INTEGER NOT NULL, deployed_ts TEXT NOT NULL,
+        PRIMARY KEY(origin_node, entity_type, entity_id, seq)
+      )`,
+    );
+  }
+
+  /** issue#76 标记「已部署」:云端收到某个版本不等于它已部署;generation=执行代次(过期代次拒)。 */
+  markDeployed(rec: { origin_node: string; entity_type: string; entity_id: string; seq: number }, generation: number): void {
+    this.db.$client
+      .prepare("INSERT OR REPLACE INTO sync_deploy(origin_node, entity_type, entity_id, seq, generation, deployed_ts) VALUES (?,?,?,?,?,?)")
+      .run(rec.origin_node, rec.entity_type, rec.entity_id, rec.seq, generation, new Date().toISOString());
+  }
+
+  /** 对账面:已收到未部署(远端事实到了但没生效)。 */
+  receivedNotDeployed(): { origin_node: string; entity_type: string; entity_id: string; seq: number }[] {
+    return this.db.$client
+      .prepare(
+        "SELECT r.origin_node, r.entity_type, r.entity_id, r.seq FROM sync_record r WHERE NOT EXISTS " +
+          "(SELECT 1 FROM sync_deploy d WHERE d.origin_node=r.origin_node AND d.entity_type=r.entity_type AND d.entity_id=r.entity_id AND d.seq=r.seq)",
+      )
+      .all() as { origin_node: string; entity_type: string; entity_id: string; seq: number }[];
   }
 
   /** 出口脱敏(vault.redact 单一出口:已知值+派生形式打码,特征密钥规则兜底)。 */

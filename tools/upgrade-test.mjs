@@ -8,6 +8,7 @@ import assert from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -240,6 +241,11 @@ ok(health2?.version === NEW, `新 daemon 版本身份 = ${NEW}(health 回报 ${h
 const doctor = () => sh(process.execPath, [cliBin, "doctor"], { cwd: home, env, timeout: 300_000 });
 ok(doctor().status === 0, `升级后 doctor 无 error(${tail(doctor().stdout + doctor().stderr)})`);
 
+// issue#76:升级流水线即 Deploy 层首个实现——激活留痕进 deploy_history(assets/components/config 三面)
+const depDb = new DatabaseSync(join(home, "cospi.db"), { readOnly: true });
+const depRows = () => depDb.prepare("SELECT * FROM deploy_history ORDER BY rowid DESC").all();
+ok(depRows()[0].status === "activated" && JSON.parse(depRows()[0].components)["@cospi/core"] === NEW, `Deploy 留痕=activated,组件面锁步(${depRows()[0].status})`);
+
 // upgrade status:锁步一致(只读体检面)
 const st = jsonOut(sh(process.execPath, [cliBin, "upgrade", "status", "--json"], { cwd: home, env, timeout: 300_000 }).stdout);
 ok(st.lockstep === true, `upgrade status 锁步一致(${st.lockstep})`);
@@ -263,6 +269,9 @@ ok(health3?.version === NEW, `旧版 daemon 恢复且身份 = ${NEW}(${health3?.
 ok(repBad.rollbackProbes.every((p) => p.ok), `回滚后验活全过(${repBad.rollbackProbes.map((p) => `${p.name}:${p.ok ? "ok" : "✗"}`).join(" ")})`);
 const backups2 = readdirSync(join(home, "runtime", "upgrade-backups"));
 ok(backups2.some((f) => f.startsWith(`pre-${NEW}`)), `坏版升级前快照同样落盘(${backups2.join(", ")})`);
+ok(depRows().some((r) => r.status === "failed" && /已 re-activate/.test(String(r.error ?? "")), "失败激活留痕写清回滚结果"));
+ok(depRows().some((r) => r.status === "activated" && r.prev), "回滚=re-activate 上一版留痕(不撤销已发副作用)");
+depDb.close();
 
 // ---------- ⑧ issue#73:doctor 对单包漂移 / lockfile 改动 / lockfile 缺失报错 ----------
 // (a) 只升单包:声明与实装错位 → 锁步不一致

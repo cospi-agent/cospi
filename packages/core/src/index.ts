@@ -37,6 +37,26 @@ export type { Resource } from "./catalog.ts";
 export { Grants, ResourceResolver, importGrantsText } from "./grants.ts";
 export type { GrantLevel, GrantRow, DanglingGrant, DefaultPolicy, ResourceInput, ResourceAction, GrantsTruth, GrantsFile, GrantsFileEntry } from "./grants.ts";
 export { resolveRuntime, DURABILITY } from "./runtime.ts";
+// issue#76 四层 Storage 缝接口族(DESIGN §13):版本/部署/会话存储 + 内容取用协议;CursorStore 在 otlp。
+export {
+  MemVersionStore,
+  SqliteDeployStore,
+  SqliteSessionStore,
+  contentDigest,
+  verifyContent,
+  entriesFromArchive,
+  type AssetEntry,
+  type AssetVersionManifest,
+  type ContentProvider,
+  type VersionStore,
+  type ActivationRecord,
+  type DeployStore,
+  type SessionStore,
+  type SessionCheckpoint,
+  type SessionEvent,
+} from "./stores.ts";
+export { Deployer, type DeployStages, type DeployInput } from "./deploy.ts";
+export { DirVersionStore, GitObjectProvider, materialize } from "./localstores.ts";
 export type { RuntimeContext, NodeIdentity } from "./runtime.ts";
 export { WorkView, lowerResourcePath } from "./workview.ts";
 export type { LowerEntry, UpperView, WorkspaceView } from "./workview.ts";

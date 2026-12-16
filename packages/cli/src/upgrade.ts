@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:f
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveRuntime, writeAtomic } from "@cospi/core";
+import { resolveRuntime, writeAtomic, SqliteDeployStore, contentDigest, openDb } from "@cospi/core";
 import { createBackup } from "./backup.ts";
 import { withWriteLock } from "./lock.ts";
 import { cliCospiDeps, detectPm, detectPmByLock, planManagedFiles, PM_LOCKFILES, MANAGED_RECORD, type ManagedPlanItem, type PackageManager } from "./scaffold.ts";
@@ -647,6 +647,16 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
     let migrationsApplied: string[] = [];
     const recBefore = readUpgradeRecord(home);
 
+    // issue#76:升级流水线即 Deploy 层首个实现(DESIGN §13)——激活留痕进 DeployStore:
+    // assets=受管文件集内容摘要、components=@cospi/* 锁步版本、config=配置指纹;装/重放=prepare/activate,
+    // 验活=激活后试跑,回滚=re-activate 上一版(留痕写清回滚结果)。内容寻址快照(managedSnap)即版本层第一手素材。
+    const deployStore = new SqliteDeployStore(openDb(join(home, "cospi.db")));
+    const deployId = `dep_${Date.now().toString(36)}`;
+    const components = Object.fromEntries(deps.map((d) => [d.name, report.to]));
+    const configPrint = (): string => contentDigest(["gw.json", "config/managed.json"].map((f) => `${f}:${existsSync(join(home, f)) ? contentDigest(readFileSync(join(home, f))) : "-"}`).join("\n"));
+    const snapDigest = (): string => contentDigest([...managedSnap.entries()].map(([rel, buf]) => `${rel}:${buf ? contentDigest(buf) : "-"}`).sort().join("\n"));
+    const preAssets = snapDigest();
+
     const mutated = withWriteLock(lockPath, () => {
       const rt = resolveRuntime(home);
       if (opts.backup !== false) {
@@ -660,6 +670,7 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
       const lp = join(home, lockName);
       lockBytes = existsSync(lp) ? readFileSync(lp) : null;
       managedSnap = snapshotManaged(home, managedRels);
+      deployStore.put({ id: deployId, assets: preAssets, components, config: configPrint(), status: "validated", ts: new Date().toISOString() });
 
       // ④ 多包锁步安装(一次改写 + 一次 install;失败即按字节整段复原)
       const next = JSON.parse(pkgBytes.toString("utf8")) as Record<string, unknown>;
@@ -670,8 +681,10 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
       } catch (e) {
         writeAtomic(pkgPath, pkgBytes);
         if (lockBytes) writeAtomic(lp, lockBytes);
+        deployStore.put({ id: deployId, assets: preAssets, components, config: configPrint(), status: "failed", ts: new Date().toISOString(), error: `prepare: ${String((e as Error)?.message ?? e).slice(0, 200)}` });
         throw e;
       }
+      deployStore.put({ id: deployId, assets: preAssets, components, config: configPrint(), status: "prepared", ts: new Date().toISOString() });
 
       // ⑤ 受管文件重放 + 迁移:以**新装 CLI** 的 builtin 为准(升级换的就是它),migrations/ 幂等执行
       const replay = runCli(home, ["managed-replay", "--json"]);
@@ -702,6 +715,7 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
       const rec = readUpgradeRecord(home);
       rec.lastVersion = report.to;
       writeUpgradeRecord(home, rec);
+      deployStore.put({ id: deployId, assets: snapDigest(), components, config: configPrint(), status: "activated", ts: new Date().toISOString() });
       report.ok = true;
       report.durationMs = Date.now() - t0;
       return report;
@@ -711,6 +725,7 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
     if (report.migrations.irreversible) {
       report.error = `试跑失败且已有不可逆迁移(${report.migrations.applied.join(", ")}):不自动回滚`;
       if (report.backup) report.warnings.push(`恢复指令:cospi restore ${report.backup} --force`);
+      deployStore.put({ id: deployId, assets: snapDigest(), components, config: configPrint(), status: "failed", ts: new Date().toISOString(), error: `试跑: ${report.error}` });
       report.durationMs = Date.now() - t0;
       return report;
     }
@@ -734,6 +749,9 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
     report.rolledBack = rolled.probes.every((p) => p.ok);
     report.error = `试跑失败(${after.probes.filter((p) => !p.ok).map((p) => `${p.name}: ${p.detail}`).join("; ")})`;
     if (!report.rolledBack) report.warnings.push(`回滚后仍未验活通过:cospi restore ${report.backup ?? "(见 runtime/upgrade-backups/)"} --force`);
+    // issue#76:回滚=re-activate 上一版(留痕写清;不撤销已发副作用,语义见 §13)。
+    deployStore.put({ id: deployId, assets: preAssets, components, config: configPrint(), status: "failed", ts: new Date().toISOString(), error: `${report.error};${report.rolledBack ? `已 re-activate 上一版 ${report.from}` : "回滚未完成,按 cospi restore 人工收口"}` });
+    deployStore.put({ id: `dep_${Date.now().toString(36)}_rb`, assets: preAssets, components: Object.fromEntries(deps.map((d) => [d.name, report.from])), config: configPrint(), status: report.rolledBack ? "activated" : "failed", prev: deployId, ts: new Date().toISOString(), ...(report.rolledBack ? {} : { error: "回滚后验活未过" }) });
     report.durationMs = Date.now() - t0;
     return report;
   } catch (e) {

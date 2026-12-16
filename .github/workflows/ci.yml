@@ -155,6 +155,8 @@ jobs:
         run: node tools/channel-remote-test.mjs
       - name: "插件静态装载(#75:StaticPluginLoader 零 fs/权限闸/命名空间/requires_host·min_core 闸)"
         run: node tools/plugin-static-test.mjs
+      - name: "四层契约(#76:零 git 四件事/部署回滚/同步对账/会话恢复 + Git 同契约)"
+        run: node tools/four-layer-test.mjs
       - name: "docker 启动面(镜像构建/首启自举/探活;可选,不阻塞默认 CI)"
         continue-on-error: true
         run: node tools/docker-test.mjs
