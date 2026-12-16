@@ -61,6 +61,18 @@ cospi doctor
 
 **排查**：401 → webhook_secret/HMAC 不匹配；不派单 → label 名（默认 `cospi`）与 `dispatch_label` 一致？；评论重复 → `once_key` 幂等键在 effects 表里查。
 
+## 4.5 本机 IDE / 外部 Agent 接入（ACP，#67）
+
+把 cospi 暴露为本机 ACP（Agent Client Protocol）节点：IDE/Agent 直接以 `cospi acp` 拉起 stdio 子进程（例如 Zed/JetBrains 的自定义 Agent 配置）：
+
+```json
+{ "command": "cospi", "args": ["acp"] }
+```
+
+- 语义上是薄 channel：协议翻译后走本机 daemon `/v1/chat`（`channel=acp`），历史/权限/脱敏/计量全走既有治理面；
+- 仅本机回环 daemon（`COSPI_URL` 非回环即拒启）；`COSPI_ACP_USER`/`COSPI_ACP_PERSON`/`COSPI_ACP_CHANNEL` 或 `--user/--person/--channel` 指定主体，未配 `person` 降权只看公开面；
+- `session/cancel` 真实取消在途工作（中断上游调用 + 通知 daemon `/v1/chat/cancel`）；出口文本脱敏；`file://` 资源不读取；`hop_count` 超限回 `refusal`。
+
 ## 5. 身份与隔离（多委托人）
 
 **接**：`principals.json` 发令牌（每人一个）；渠道侧 identity 映射走 `cospi identity issue/bind`；OAuth 走 `oauth.json`（HS256 secret 或 RS256 PEM）。

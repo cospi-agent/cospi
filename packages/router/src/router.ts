@@ -73,7 +73,7 @@ export class Router {
     return this.store.history(person, session, this.opts.historyLimit ?? 30);
   }
 
-  async chat(ctx: ChatContext, text: string): Promise<ChatReply> {
+  async chat(ctx: ChatContext, text: string, signal?: AbortSignal): Promise<ChatReply> {
     const alias = this.opts.alias ?? "router";
     const provider = createOpenAICompatible({
       name: "cospi-gw",
@@ -100,6 +100,7 @@ export class Router {
       { role: "user", content: text },
     ];
     const res = await agent.generate(messages, {
+      abortSignal: signal,
       maxSteps: this.opts.maxSteps ?? 8,
       modelSettings: { temperature: 0.2, maxOutputTokens: 1024 },
     });

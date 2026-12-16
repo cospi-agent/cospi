@@ -69,6 +69,7 @@ key=逻辑路径（S3 语义，拒绝 `../` 与绝对路径）；本地后端上
 | --- | --- |
 | `cospi submit --exec external "<任务>"` | 派给外部执行体（拉取面 `/v1/exec/*`） |
 | `cospi submit --exec human "<任务>"` | 人执行体（提交即 waiting_human，回执即交付） |
+| `cospi acp` | ACP v1 stdio 薄通道适配器(本机 IDE/Agent 接入,#67;仅本机回环) |
 | `cospi runner health\|list` / `cospi fn list\|run\|deploy\|invoke\|remove` | L2 轻量算力与固化函数（平台中立 Runner，#64；后端插件经 marketplace 安装，厂商 CLI 已移除） |
 
 ## 插件管理

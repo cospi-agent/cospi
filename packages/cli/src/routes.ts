@@ -169,7 +169,24 @@ function ticketOwnerGate(engine: Engine, req: IncomingMessage, ticketId: string)
   return { ok: false, status: 403, error: `ticket write denied: ${SENSITIVE_WRITE_PORTS["/v1/triage/reply"]?.resource}` };
 }
 
+// issue#67:会话级在途 chat 取消表(/v1/chat/cancel 命中即 abort 对应上游调用)。
+const chatAborts = new Map<string, AbortController>();
 export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }, drift?: DriftGuard): Promise<boolean> {
+  if (req.method === "POST" && url.pathname === "/v1/chat/cancel") {
+    // issue#67:取消在途 chat(会话级 abort;路由端同步中断上游调用,不只断客户端连接)。
+    let cbody: { session?: unknown } = {};
+    try {
+      cbody = JSON.parse((await readReqBody(req)).toString("utf8")) as { session?: unknown };
+    } catch {
+      /* 空体按 default 处理 */
+    }
+    const ckey = typeof cbody.session === "string" && cbody.session ? cbody.session : "default";
+    const ctrl = chatAborts.get(ckey);
+    if (ctrl) ctrl.abort();
+    engine.recordEvent({ source: "channel", kind: "chat.cancel", key: ckey, text: `chat 会话取消:${ckey}` });
+    sendJson(res, 200, { ok: true, cancelled: !!ctrl });
+    return true;
+  }
   if (req.method === "POST" && url.pathname === "/v1/chat") {
     if (!router) {
       sendJson(res, 503, { error: "router alias not configured in gw.json" });
@@ -201,14 +218,21 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
         user = pid; // 受信渠道面:IM 自报 user 由 person 顶替
       }
     }
+    const sessionKey = str(raw.session) ?? "default";
+    const ctrl = new AbortController();
+    chatAborts.set(sessionKey, ctrl);
     try {
       const r = await router.chat(
-        { session: str(raw.session) ?? "default", user, channel: str(raw.channel) ?? "chat", person },
+        { session: sessionKey, user, channel: str(raw.channel) ?? "chat", person },
         message,
+        ctrl.signal,
       );
       sendJson(res, 200, r);
     } catch (e) {
-      sendJson(res, 502, { error: e instanceof Error ? e.message : String(e) });
+      if (ctrl.signal.aborted) sendJson(res, 499, { error: "cancelled" });
+      else sendJson(res, 502, { error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      chatAborts.delete(sessionKey);
     }
     return true;
   }
