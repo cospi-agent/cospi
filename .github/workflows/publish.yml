@@ -104,6 +104,27 @@ jobs:
           done
           if [ -n "$MISSING" ]; then echo "缺失:$MISSING"; exit 1; fi
           echo "11 包全部在 npm 到位 ✓"
+      - name: publish integrity check(依赖精确锁版,issue#73)
+        run: |
+          # 发出去的 dependencies/optionalDependencies/peerDependencies 必须精确版本——范围声明(旧 ^ 写法回潮)即拦。
+          node --input-type=module -e '
+            const { execFileSync } = await import("node:child_process");
+            const { readFileSync } = await import("node:fs");
+            const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs");
+            const bad = [];
+            for (const name of PUBLISH_ORDER) {
+              const ver = JSON.parse(readFileSync(`/tmp/cospi-publish/cospi-${name}/package.json`, "utf8")).version;
+              const raw = execFileSync("npm", ["view", `@cospi/${name}@${ver}`, "dependencies", "optionalDependencies", "peerDependencies", "--json", "--registry", "https://registry.npmjs.org"], { encoding: "utf8" });
+              const doc = JSON.parse(raw || "{}");
+              for (const sec of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+                for (const [k, v] of Object.entries(doc[sec] ?? {})) {
+                  if (/^[\^~*]|latest/.test(String(v))) bad.push(`@cospi/${name}@${ver} ${sec}.${k} = ${v}`);
+                }
+              }
+            }
+            if (bad.length) { console.error(`发布包依赖带范围声明(issue#73 拒收):\n${bad.join("\n")}`); process.exit(1); }
+            console.log("11 包依赖声明全部精确版本 ✓");
+          '
       - name: create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

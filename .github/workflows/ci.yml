@@ -225,6 +225,9 @@ jobs:
           export PATH=/tmp/inst/bin:$PATH
           cospi create /tmp/demo --pm npm --no-install
           cd /tmp/demo
+          # issue#73:create 生成工程把 @cospi/* 钉进 overrides;本作业要改装本地暂存目录(file:),手改声明
+          # 与 overrides 不同值会撞 npm EOVERRIDE——按 release-smoke 同口径先移除钉子(锁版语义另有专测)。
+          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));delete p.overrides;fs.writeFileSync("package.json",JSON.stringify(p,null,2))'
           npm i --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-repofs /tmp/cospi-publish/cospi-plugin /tmp/cospi-publish/cospi-kernel /tmp/cospi-publish/cospi-modelgw /tmp/cospi-publish/cospi-channel /tmp/cospi-publish/cospi-router /tmp/cospi-publish/cospi-mcp /tmp/cospi-publish/cospi-webview /tmp/cospi-publish/cospi-magpie-plugin /tmp/cospi-publish/cospi-cli
           cospi doctor
           WEBVIEW_PANEL_PORT=3595 nohup cospi start --gw-port 3590 > daemon.log 2>&1 &
