@@ -11,6 +11,7 @@ paths = [
   '''tools/secret-redaction-test\.mjs''',
   '''tools/env-test\.mjs''',
   '''tools/template-test\.mjs''',
+  '''tools/skill-store-test\.mjs''',
 ]
 
 [[allowlists]]
