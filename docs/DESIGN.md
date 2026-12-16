@@ -142,7 +142,7 @@ flowchart TB
 - **双轨版本**：11 个 npm 包锁步数字 semver `patch+1`；GitHub Release/tag 用日期名 `vYYYY.MM.DD[.N]`；纯文档提交加 `[skip-release]`。发布循环**必须**按 `PUBLISH_ORDER` 拓扑序，并发互斥、原子推送、发布后完整性终检。
 - **文档口径**：对外命令统一写 `npx @cospi/cli <命令>`，**禁止**写不存在的 `npx cospi`；源码开发口径单独标注。
 - **全链路精确锁版**：主仓各包依赖、发布产物（`workspace:*` 改写）与 `cospi create` 生成工程（含 `@cospi/*` 与第三方依赖、`overrides`、`.npmrc save-exact`、lockfile 入库）**必须**写精确版本，CI 强制 `pnpm install --frozen-lockfile`（#73）。
-- **升级系统**：用户主路径为 `npx @cospi/cli@latest upgrade`，六步原子流水线：预检 → 计划预览（`--dry-run` 零写入）→ 停服与快照备份 → 锁步更新 → 重放受管文件（`applyManagedFiles`，用户已改文件保留并报告）→ 零模型调用健康探针 + `doctor`，失败自动回滚且仍返回非零退出码；`doctor` / `upgrade status` **必须**同时校验 `@cospi/*` 四层一致与第三方依赖树同 lockfile 一致（#72/#73）。
+- **升级系统**：用户主路径为 `npx @cospi/cli@latest upgrade`，六步原子流水线：预检 → 计划预览（`--dry-run` 零写入）→ 停服与快照备份 → 锁步更新 → 重放受管文件（`applyManagedFiles`，用户已改文件保留并报告）→ 零模型调用健康探针 + `doctor`，失败自动回滚且仍返回非零退出码；`doctor` / `upgrade status` **必须**同时校验 `@cospi/*` 四层一致与第三方依赖树同 lockfile 一致（#72/#73）。该流水线即 Deploy 层首个实现（四层契约见 §13）。
 - **不变量**：缺 `cospi.json` 直接报错，不回退兼容；受管文件受 `config/managed.json` 哈希保护；**禁止**自动合并主干。
 
 ## 12. 已知边界与后置
@@ -150,3 +150,13 @@ flowchart TB
 - 向量符号索引暂不建（ripgrep + 结构约定足够），触发条件为单查询 p95 超 500ms。
 - 跨机协同、L2 轻量沙箱厂商后端、渠道插件真实平台端到端验收（marketplace#6）为后续工作。
 - 本文只写“现状必须如此”；若需改变任何 MUST，**必须**先改本文件并走评审，再改实现。
+
+## 13. 变更、部署、同步与会话（四层职责分层）
+
+**判据**：架构判断不看“Git 能不能搬上运行时”，看**不依赖本地 Git 进程时**，版本追溯、部署回滚、同步对账、会话恢复是否仍然成立。四层是**职责分层 + Storage 缝接口族**（`VersionStore` / `DeployStore` / `CursorStore` / `SessionStore`）+ Report 留痕；**禁止**为此立新概念（不触碰概念预算）。可选的是 Git 这个实现，**不是**它承载的能力——能力不可丢。
+
+- **资产版本层（第一层）**：`AssetVersion` manifest = 内容摘要 + 父版本 + 修改者 + 修改原因 + 条目清单（path → blob digest）+ 差异摘要，内容寻址（sha256，同 digest 恒同内容）。Git commit 只是**开发域生成 manifest 的一种来源**（云端=数据库清单 + 对象存储内容快照）；版本**必须**永远可核验（dirty 工作区也能出 manifest），HEAD sha 降级为来源元数据。范围=声明面 + 执行面（config、skills、workflows、插件声明、functions 执行代码）；knowledge / memory **不入**版本层（事实面，另有 rev + content_hash 与审批流）。
+- **部署层（把版本变成运行中的系统）**：激活记录 = 资产版本 × 组件版本 × 部署配置 → 一次激活结果，状态机 `validate → prepare → activate` 并保留上一版引用。内容取用统一 `fetch(digest) → verify(hash) → materialize`，provider 可插拔（对象库 S3/R2、Git 对象库 `cat-file`、本地目录兜底）。本地激活 = 受管文件重放 + 插件重载/重启——**升级流水线（§11）收编为 Deploy 层首个实现**；云端激活 = 切绑定/生效版本，两边共享契约、不强求同一条命令。回滚 = re-activate 旧 manifest；语义明示：恢复旧版本 **不等于** 撤销已发出的消息/外部提交等副作用。
+- **同步层（只传输与对账，不裁决谁生效）**：可同步=版本对象、会话检查点、审计事件；权限、保留范围、冲突规则各异，**密钥永不同步**（红线原样保留）。`sync_record` 只记「已收到」，**必须**另记 deployed 状态面（收到 ≠ 已部署）；会话防双写 = 租约 + **执行代次**（写入携带代次号，过期即拒）；单机 assignment 租约/watchdog 回收语义不变；声明面同步改为版本对象传输，Git 分支同步退回开发域工具。
+- **会话层（独立于归档实现）**：Session 记录五件套=当时的资产版本、模型配置引用、工具与权限快照、消息及工具调用记录、恢复检查点；查看历史 / 从检查点续跑 / 从历史节点分叉三种操作**必须**分开。出站副作用靠 Effects `once_key` 幂等，**exec 不保证幂等**，恢复后人工确认（不建重型执行痕迹系统）；会话**必须**钉住开跑时版本，新部署只影响新会话，中途切换显式记录。archive 插件（agent-git）只是 SessionStore/审计导出的一种实现，DO SQLite / R2 等实现互不绑形态。
+- **Git 的定位**：开发域工具（工单分支、patch、评审合入）+ 内容 provider 之一；**不进任何运行时语义**，目标环境全程零 git 进程。Git 不删除，只是不再隐式承担全部系统职责。
