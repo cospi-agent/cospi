@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
-import { decideConflict, classifyInbound } from "../plugins/github-sync.ts";
+import { decideConflict, classifyInbound } from "./fixtures/github-sync.ts";
 
 let fails = 0;
 const ok = (c, m) => { console.log(`${c ? "ok  " : "FAIL"} ${m}`); if (!c) fails++; };
@@ -135,7 +135,7 @@ await new Promise((r) => front.listen(0, "127.0.0.1", r));
 const port2 = front.address().port;
 
 writeFileSync(join(state2, "plugins.json"), JSON.stringify([
-  { module: join(process.cwd(), "plugins/github-sync.ts"), name: "github-sync", enabled: true, permissions: ["submit", "effect", "events", "http"], config: { base: ghBase, token: "t", bot_login: "bot", webhook_secret: "s3cr3t", user: "gh-user", dispatch_label: "cospi" } },
+  { module: join(process.cwd(), "tools/fixtures/github-sync.ts"), name: "github-sync", enabled: true, permissions: ["submit", "effect", "events", "http"], config: { base: ghBase, token: "t", bot_login: "bot", webhook_secret: "s3cr3t", user: "gh-user", dispatch_label: "cospi" } },
 ]));
 const host2 = PluginHost.fromConfig({ stateDir: state2, engine: engine2, http: reg2 });
 await host2.start();

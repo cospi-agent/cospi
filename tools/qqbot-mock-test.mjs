@@ -1,4 +1,4 @@
-// QQ 机器人协议验收:回环 mock 官方网关(WS)+ OpenAPI(REST),加载 plugins/qqbot.ts 真实代码。
+// QQ 机器人协议验收:回环 mock 官方网关(WS)+ OpenAPI(REST),加载 tools/fixtures/qqbot.ts 测试快照(#63 迁出后)。
 // 验证链:token 申请 → Hello → Identify(intents/shard/token 格式)→ READY → 心跳 →
 // C2C/群@ 事件入 ingest(用户映射/去@/target 形态)→ 被动回复(msg_id+msg_seq)+ 长文切块 → onStop 收尾。
 // 无需真实 QQ 账号;ws 服务器为手写 RFC6455 最小子集(文本帧 + 客户端掩码)。
@@ -143,7 +143,7 @@ http.listen(0, "127.0.0.1", async () => {
     },
   };
 
-  const mod = await import(new URL("../plugins/qqbot.ts", import.meta.url).href);
+  const mod = await import(new URL("./fixtures/qqbot.ts", import.meta.url).href);
   await mod.default(api, {
     app_id: "APP-1",
     app_secret: "SECRET-1",

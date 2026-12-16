@@ -86,7 +86,7 @@ writeFileSync(
 
 const entries = [
   {
-    module: join(process.cwd(), "plugins/knowledge-sync.ts"),
+    module: join(process.cwd(), "tools/fixtures/knowledge-sync.ts"),
     name: "knowledge-sync",
     enabled: true,
     permissions: ["knowledge", "cron"],
