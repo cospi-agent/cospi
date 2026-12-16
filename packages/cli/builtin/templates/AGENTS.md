@@ -1,27 +1,31 @@
 # AGENTS.md —— 数字员工工程开发契约
 
-> 本文件是工程的**开发规范真源**（本地 coding agent 与 IM 自动开发 worker 共用）。改规范 = 改本文件 + 走 MR。
+> 本文件是工程的**开发规范真源**（本地 coding agent 与 IM 自动开发 worker 共用）。改规范 = 改本文件 + 走 MR。受 `config/managed.json` 哈希保护：手工改写后升级不会覆盖。
 
 ## 1. 工程结构契约
 
-- 顶层白名单（`cospi.json` manifest）：`hooks/`、`skills/`、`workflows/`、`config/`、`workspaces/`、`plugins/`。**不要在顶层新建目录**；新资源类型先归位到这六类之一。
+- 顶层白名单（`cospi.json` manifest）：`hooks/`、`skills/`、`workflows/`、`config/`、`workspaces/`、`plugins/`；`functions/`（固化函数）同为一等资源树。**不要在顶层新建未声明目录**；新资源先归位到既有目录。
 - `runtime/` 三区**不进 git**：常驻（`sessions/`、`logs/`、`cache/`、`wiki/`）、半持久 `worktrees/<ticket_id>/`、一次性 `tmp/<ticket_id>/`（0700，终态即删）。
-- 密钥不进 git：`daemon.secret`、`*.secret` 都在 `.gitignore`；配置里密钥一律写 `"env:VAR"` 引用，缺失即 fail-closed。
+- 密钥不进 git：`daemon.secret`、`*.secret`、`.env*`（模板示例除外）都在 `.gitignore`；配置里密钥一律写 `"env:VAR"` 引用，缺失即 fail-closed。
 - 写入走 `PathGuard`（逻辑相对路径；拒绝绝对路径、`..`、symlink 逃逸）；票只能写自己的 `worktrees/<ticket_id>/` 与 `tmp/<ticket_id>/`。
+- 依赖与锁文件：保留工程根目录的 lockfile（`package-lock.json` / `pnpm-lock.yaml`）入库；`@cospi/*` 与工程依赖按锁步精确版本维护，不要单独升级某一个 `@cospi/*` 包。
 
 ## 2. 概念主链（五词，别再造词）
 
-`Trigger`（trigger_msg：事件入过滤队列，source: manual|webhook|cron|domain|watchdog|channel）→ `Ticket`（唯一任务单元）→ `Assignment`（一次执行派遣：执行体带 caps，含 human）→ `Stage`（stage_history 状态推进流水）→ `Effects`（幂等出站副作用，`once_key` 去重）。
+- `Event`（trigger_msg：事件入过滤队列，source: manual|webhook|cron|domain|watchdog|channel）→ `Trigger`（两级过滤入队）→ `Ticket`（唯一任务单元）→ `Assignment`（一次执行派遣：执行体含本地/VM/L2 Runner/外部/human）→ `Stage`（`stage_history` 状态推进流水）→ `Effects`（幂等出站副作用，`once_key` 去重）；交付侧 `Report(+ledger)`（交付报告与台账）。库内落账名词以 `assignment` / `stage_history` / `effects` 表为准，别再造词。
 
-其余都是修饰词：skill=注入上下文的说明、MCP=外部 tool 来源、hook=事件订阅、plugin=装载代码的容器、channel=event source+回推、workspace=按 person 的数据目录。**资源目录三处**（资源总目录一次扫描）：`skills/`（递归 *.md）、`workflows/<name>/`（`WORKFLOW.md`|`workflow.json`）、`config/mcp.json`。**新东西先归位**：它是 event source、执行体，还是 tool？三者不沾就不加。**概念预算**：+1 必须并 1。
+其余都是修饰词：skill=注入上下文的说明、MCP=外部 tool 来源、hook=事件订阅、plugin=装载代码的容器、channel=event source+回推、workspace=按 person 的数据目录。**资源目录三处**（资源总目录一次扫描）：`skills/`（递归 `*.md`）、`workflows/<name>/`（`WORKFLOW.md`|`workflow.json`）、`config/mcp.json`。**新东西先归位**：它是 event source、执行体，还是 tool？三者不沾就不加。**概念预算**：+1 必须并 1。
 
-## 3. 插件开发规范（plugin v2）
+## 3. 插件、技能与扩展规范
 
-- 一个插件 = `plugins/<name>/`（或单文件 `plugins/<name>.ts`），默认导出 `setup(api: PluginApi, config)`。
-- `permissions` 白名单硬闸（未声明即抛）：`channel / cron / effect / events / exec / http / knowledge / submit / trigger`。
-- `requires` / `provides`：依赖拓扑装载，`api.deps` 取已装载服务；依赖失败子树显式失败。
-- 面：`api.submit` 派单、`api.every` 崩溃安全定时、`api.channel` 渠道注册、`api.http` 自有路由（`/v1/plugin/<name>/…`）、`api.trigger` 事件入过滤队列、`api.onEvent` 事件订阅（与 hook 同一根总线）、`api.effect`/`onEffect` 幂等出站、`api.log`。
-- 装载/卸载：`cospi plugin install <path|url>`、`remove`、`enable`/`disable`、`inspect`；升级保留旧版本可回滚。
+- **Daemon 插件（plugin v2）**：`plugins/<name>/`（或单文件 `plugins/<name>.ts`），默认导出 `setup(api: PluginApi, config)`。
+  - `permissions` 白名单硬闸（未声明即抛）：`channel / cron / effect / events / exec / http / knowledge / pi_extension / submit / trigger`；
+  - `requires` / `provides`：依赖拓扑装载，`api.deps` 取已装载服务；依赖失败子树显式失败；
+  - 本地开发支持相对/绝对路径直接引入；已发布包名引用走工程 `node_modules`（如 `@cospi/magpie-plugin`），绝不依赖源码仓路径；
+  - 日常管理：`npx @cospi/cli plugin market|inspect|install|enable|disable|remove|list`。
+- **Skill 商店**：`npx @cospi/cli skill market|inspect|install|update|remove|list`，落盘 `skills/` 并登记 `config/skills.lock.json`（整目录 sha256 校验，只含指示文档、不执行脚本）。
+- **MCP 与 magpie 分工**：让外部 MCP 客户端调 cospi 走 `config/mcp.json`（`@cospi/mcp` 四工具窄门）；让 cospi 接收 magpie 本地 bundle 走可选插件 `@cospi/magpie-plugin`（需显式安装并在 `plugins.json` 登记）。
+- **L2 固化函数与 ACP**：平台中立固化函数放 `functions/`（`npx @cospi/cli fn / runner`）；本地 IDE 接入走 `npx @cospi/cli acp`（仅限本机 stdio，跨机协同走 `agent-mesh` 插件）。
 
 ## 4. Hooks 与 workflow 规范
 
@@ -32,17 +36,19 @@
 
 ## 5. 安全红线（碰 = 硬拦）
 
-- **不可自改清单**（`selfdev.ts` DENY_PATHS）：engine/db/selfdev/principal/otlp、grants/perms/schema/paths/subscription/events/catalog/workview、modelgw auth/oauth、archive 插件、CI、守卫测试。改动一律人工合并。
+- **不可自改清单**（`selfdev.ts` `DENY_PATHS`）：engine/db/selfdev/principal/otlp、grants/perms/schema/paths/subscription/events/catalog/workview、modelgw auth/oauth、archive 插件、CI、守卫测试。改动一律人工合并。
 - 不写明文密钥；不给执行体发宿主管理凭据（worker 用窄作用域 token）；`dryrun=plan` 阶段工具层物理只读。
 - `packages/core` 零具体来源名（禁词 CI 扫描：feishu/qqbot/telegram/deepwiki/openclaw/webapp/hooks）；平台对接写成插件，不进核心。
 
 ## 6. 提交前必跑验收
 
+在工程根目录统一使用 `npx @cospi/cli <命令>`（pnpm 可用 `pnpm exec cospi`）：
+
 ```bash
-cospi doctor                 # 根/配置/进程/库自检
-cospi hooks doctor           # 悬空订阅体检
-cospi audit                  # grant-audit：悬空授权 / 暂存删资源 / 缺真源清单（纯读，pre-commit 同款）
-cospi plugin inspect <name>  # 插件测试：改了 plugins/、hooks/ 即装载链自检（配合 cospi doctor）
+npx @cospi/cli doctor                 # 即 cospi doctor：根/配置/进程/库/依赖自检
+npx @cospi/cli hooks doctor           # 即 cospi hooks doctor：悬空订阅体检
+npx @cospi/cli audit                  # grant-audit：悬空授权 / 暂存删资源 / 缺真源清单（纯读，pre-commit 同款）
+npx @cospi/cli plugin inspect <name>  # 插件测试（自检）：改了 plugins/、hooks/ 时必跑
 ```
 
 破坏性四档：`readonly / artifact / reversible / irreversible`——落分支=artifact；并主干/发版/改生产配置=irreversible，必须 dry-run + 人批。**绝不自动合并主干**。
