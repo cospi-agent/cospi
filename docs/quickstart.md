@@ -99,3 +99,11 @@ MCP 接入**首选 [magpie](https://github.com/earendil-works/magpie)**（Librar
 | 整包备份与换机迁移 | `cospi backup` · `cospi restore`（详情见 [数据迁移与更新](./upgrade)） |
 | 接入 MCP / 飞书 / GitHub / 多人隔离 | [接入测试指南](./integration) |
 | 了解多机同步与主从协同 | [多机同步与主从协同](./multi-node) |
+
+## 8. 终端 TUI（交互）
+
+```bash
+cospi tui          # 全屏界面:工单/用量/聊天三视图;Tab 切换、↑↓ 滚动、i 聊天、q 退出
+cospi tui --once  # 非 TTY 单帧(脚本/管道可用)
+cospi tui --send "一句话"  # 单发对话(等价 cospi chat,走 daemon 计量)
+```

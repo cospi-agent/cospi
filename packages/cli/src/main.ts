@@ -16,6 +16,7 @@ import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gate
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, scaffoldRepo } from "./scaffold.ts";
 import { cmdAcp } from "./acp.ts";
+import { cmdTui } from "./tui.ts";
 import { askComma, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
 import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
 import { createHash } from "node:crypto";
@@ -1798,6 +1799,9 @@ switch (cmd) {
     break;
   case "acp":
     await cmdAcp(flags, stateDir, gwFilePort() ?? readGwPort());
+    break;
+  case "tui":
+    await cmdTui({ base: process.env.COSPI_URL ?? `http://127.0.0.1:${gwFilePort() ?? readGwPort() ?? 3470}`, token: cliToken(), user: flags.user ?? "tui", channel: flags.channel ?? "tui", once: flags.once !== undefined, ...(flags.send !== undefined ? { send: flags.send } : {}) });
     break;
   case "fn":
     await cmdFn(positional, flags);
