@@ -16,7 +16,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    if: ${{ !startsWith(github.event.head_commit.message, 'release: v') && !contains(github.event.head_commit.message, '[skip-release]') }}
+    if: "${{ !startsWith(github.event.head_commit.message, 'release: v') && !contains(github.event.head_commit.message, '[skip-release]') }}"
     steps:
       - uses: actions/checkout@v5
         with:
