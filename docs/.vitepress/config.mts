@@ -25,6 +25,9 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
   srcExclude: ["**/*.example.json"],
+  head: [
+    ["link", { rel: "icon", type: "image/svg+xml", href: "/cospi/logo.svg" }],
+  ],
   markdown: {
     config: mermaidFence,
   },
@@ -131,7 +134,7 @@ export default defineConfig({
     },
   },
   themeConfig: {
-    logo: undefined,
+    logo: { light: "/logo-light.svg", dark: "/logo-dark.svg" },
     socialLinks: [{ icon: "github", link: "https://github.com/cospi-agent/cospi" }],
     search: { provider: "local" },
   },
