@@ -12,9 +12,12 @@ export default function setup(api: PluginApi): void {
     health: async () => ({ ok: true, detail: "mock ok" }),
     run: async (input) => {
       if (String(input.code).includes("THROW")) return { ok: false, error: "boom" };
-      const t0 = Date.now();
-      if (String(input.code).includes("SLOW")) await new Promise((r) => setTimeout(r, Math.min(input.timeoutMs ?? 50, 200)));
-      if (String(input.code).includes("SLOW") && Date.now() - t0 >= (input.timeoutMs ?? 50)) return { ok: false, error: "timeout" };
+      if (String(input.code).includes("SLOW")) {
+        // 超时判定用单调时钟(墙钟在 CI 会回拨/截断误判),-2ms 容差保确定性。
+        const t0 = performance.now();
+        await new Promise((r) => setTimeout(r, Math.min(input.timeoutMs ?? 50, 200)));
+        if (performance.now() - t0 >= (input.timeoutMs ?? 50) - 2) return { ok: false, error: "timeout" };
+      }
       return { ok: true, output: JSON.stringify({ echo: input.args ?? null }) };
     },
     deploy: async (fn) => ({ id: `mock:${fn.name}`, version: fn.version, endpoint: `mock://fn/${fn.name}` }),
