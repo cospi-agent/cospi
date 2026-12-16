@@ -40,7 +40,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 | `exec(provider)` | `exec` | 注册远程算力（Router 出现 `remote_exec` 工具） |
 | `http({method, path, handler})` | `http` | 挂 `/v1/plugin/<name>/<path>` 路由（webhook 入站面） |
 | `effect({kind, payload, once?})` / `onEffect(kind, handler)` | `effect` | 幂等出站队列（`once` 键=同一逻辑效果至多一行，失败退避重试） |
-| `onEvent(fn)` | `events` | 订阅域事件（`ticket.created`/`stage.changed`/…，落库后同步回调） |
+| `onEvent(fn)` | `events` | 订阅域事件（`ticket.created`/`stage.changed`/…，落库后同步回调）；**返回退订函数**（幂等，`PluginHost.stop()` 兜底清理，手动调用安全） |
 | `knowledge.upsert/remove/cursor/setCursor/resolvePerson` | `knowledge` | 外部知识写入同一索引（source+acl 两维） |
 | `api.deps` | — | `requires` 依赖插件的 `provides()` 导出 |
 | `onStop(fn)` / `log(msg)` / `api.stateDir` | — | 无闸：停机钩子、日志、state 目录路径 |

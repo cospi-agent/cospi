@@ -230,8 +230,9 @@ export class Engine {
   }
 
   /** 域事件订阅(§43 github-sync 出站联动用):经事件总线投递,回调形不变 {ts,type,subject,data};监听者异常不外溢(总线隔离)。 */
-  onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void): void {
-    this.bus.subscribe((e) => {
+  /** issue#62:返回退订函数(Set 删除幂等,重复调用无害)——重载/停用不再残留旧监听者。 */
+  onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void): () => void {
+    return this.bus.subscribe((e) => {
       const { subject: _subject, ts: _ts, ...data } = e.context as Record<string, unknown>;
       fn({
         ts: typeof e.context.ts === "string" ? e.context.ts : e.timestamp.toISOString(),
@@ -240,6 +241,11 @@ export class Engine {
         data,
       });
     });
+  }
+
+  /** issue#62:效果处理器注销口(停用/重载收尾用;未注册返回 false,幂等)。 */
+  off(kind: string): boolean {
+    return this.handlers.delete(kind);
   }
 
   /** issue#25 事务内只入 outbox:domain_events 行随事务落库,总线投递压到 COMMIT 之后——ROLLBACK 连缓冲一并丢,不漏回滚事件。 */

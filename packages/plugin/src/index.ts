@@ -168,7 +168,8 @@ export interface PluginApi {
   /** permission "effect"。注册效果处理器(与内核 launch_worker 同一队列/退避)。 */
   onEffect(kind: string, handler: (payload: Record<string, unknown>) => void | Promise<void>): void;
   /** permission "events"。订阅共享事件总线(与 hooks 订阅同一条,只差权限闸;域事件落库后同步回调),type 形如 `stage.changed`(域)或 `family:action`;出站联动(如 stage.changed→回写)入口。 */
-  onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void | Promise<void>): void;
+  /** 注册事件订阅;返回退订函数(issue#62:幂等,PluginHost.stop() 会统一兜底清理,手动调用也安全)。 */
+  onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void | Promise<void>): () => void;
   /**
    * permission "trigger". 外部事件入过滤队列(规则→廉价模型→Router),不直接烧大模型:
    * 观察者型插件(仓库变更/群聊监控/CI 回调)的标准入口。key 去重:同 key 在 pending
@@ -268,6 +269,19 @@ export class PluginHost {
   private readonly services = new Map<string, unknown>();
   private readonly piExtDecls: PiExtensionDeclInput[] = []; // issue#49:api.piExtension 运行期注册的 pi 扩展
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
+  /** issue#62:插件事件订阅的退订句柄登记表(stop() 兜底清理;手动退订自动摘除,重复无害)。 */
+  private readonly eventUnsubs = new Set<() => void>();
+  /** issue#62:插件注册的效果 kind 登记表(stop() 时经 engine.off 注销,重载不再撞"重复注册")。 */
+  readonly effectKinds = new Set<string>();
+
+  /** issue#62:登记事件退订句柄,返回包装后的幂等退订函数(调用即摘表 + 退订;重复调用无害)。 */
+  private trackEventUnsub(unsub: () => void): () => void {
+    this.eventUnsubs.add(unsub);
+    return () => {
+      this.eventUnsubs.delete(unsub);
+      unsub();
+    };
+  }
   private readonly cronNames = new Set<string>(); // api.every 注册进共享 Scheduler 的调度名(stop 逐个摘除)
   private readonly journal: OccurrenceJournal | undefined; // api.every 的 occurrence 流水(CLI 落 trigger_queue)
 
@@ -439,6 +453,11 @@ export class PluginHost {
       }
     }
     this.stopHooks.length = 0;
+    // issue#62:退订面收口——事件监听与效果处理器一并清,不留跨重载残影。
+    for (const k of this.effectKinds) this.engine.off(k);
+    this.effectKinds.clear();
+    for (const unsub of this.eventUnsubs) unsub();
+    this.eventUnsubs.clear();
   }
 
   /** issue#49:已注册 pi 扩展(诊断/派单共用)——来源、目标 alias、readOnlySafe、required 与解析后源路径。 */
@@ -527,13 +546,15 @@ export class PluginHost {
       },
       onEffect(kind, handler) {
         if (!granted.has("effect")) deny("effect");
-        host.engine.on(effectKind(name, kind), handler as (p: Record<string, unknown>) => void);
+        const k = effectKind(name, kind);
+        host.engine.on(k, handler as (p: Record<string, unknown>) => void);
+        host.effectKinds.add(k); // issue#62:登记 kind,PluginHost.stop() 时注销(重载不再撞"重复注册")
       },
       onEvent(fn) {
         if (!granted.has("events")) deny("events");
         // ONE event bus:与 hooks 订阅同一条(只差权限闸);适配与 engine.onEvent 完全一致({ts,type,subject,data})。
         // fn 的返回值交回总线:异步订阅者的 rejection 由总线接住(隔离+计数),不成 unhandledRejection。
-        host.bus.subscribe((e) => {
+        const unsub = host.bus.subscribe((e) => {
           const { subject: _subject, ts: _ts, ...data } = e.context;
           return fn({
             ts: typeof e.context.ts === "string" ? e.context.ts : e.timestamp.toISOString(),
@@ -542,6 +563,7 @@ export class PluginHost {
             data,
           });
         });
+        return host.trackEventUnsub(unsub); // issue#62:退订句柄入登记表;包装后幂等
       },
       get knowledge(): PluginApi["knowledge"] {
         if (!granted.has("knowledge")) deny("knowledge");
