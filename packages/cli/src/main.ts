@@ -1750,7 +1750,8 @@ function cmdAudit(): void {
   console.log(`grant-audit: clean (${r.resources} resources, ${r.grants} grants)`);
 }
 
-switch (cmd) {
+// 裸 cospi = 交互默认命令(TTY 进 TUI;非 TTY 保持用法输出,管道语义不变)。
+switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
   case "create":
   case "init": // 旧名兼容:唯一创建入口是 create(收窄),init 只是别名。
     await cmdCreate(flags, positional);

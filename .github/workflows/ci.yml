@@ -83,7 +83,7 @@ jobs:
         run: node tools/runner-fn-test.mjs
       - name: acp channel adapter (issue #67: ACP v1 stdio 薄通道 / 取消语义 / 五条安全红线)
         run: node tools/acp-test.mjs
-      - name: tui (全屏终端界面: 单帧渲染 / --send 对话 / 渲染纯函数)
+      - name: "tui(全屏终端界面·单帧渲染·--send 对话)"
         run: node tools/tui-test.mjs
       # issue#58:外部集成可自动化切片(假 OIDC/HMAC webhook/OTLP 本地接收端)——可选集成测试,不阻塞默认 CI(真外部服务联调见 docs/integration-log.md)。
       - name: external integration slices (issue #58: fake OIDC issuer / webhook HMAC / OTLP sink, optional)
@@ -214,7 +214,7 @@ jobs:
           export PATH=/tmp/inst/bin:$PATH
           cospi create /tmp/demo --pm npm --no-install
           cd /tmp/demo
-          npm i --install-links /tmp/cospi-publish/cospi-core
+          npm i --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-cli /tmp/cospi-publish/cospi-mcp
           cospi doctor
           WEBVIEW_PANEL_PORT=3595 nohup cospi start --gw-port 3590 > daemon.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3590/admin/health >/dev/null && break; sleep 1; done
