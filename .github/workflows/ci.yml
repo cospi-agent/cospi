@@ -223,7 +223,7 @@ jobs:
           export PATH=/tmp/inst/bin:$PATH
           cospi create /tmp/demo --pm npm --no-install
           cd /tmp/demo
-          npm i --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-cli /tmp/cospi-publish/cospi-mcp
+          npm i --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-repofs /tmp/cospi-publish/cospi-plugin /tmp/cospi-publish/cospi-kernel /tmp/cospi-publish/cospi-modelgw /tmp/cospi-publish/cospi-channel /tmp/cospi-publish/cospi-router /tmp/cospi-publish/cospi-mcp /tmp/cospi-publish/cospi-webview /tmp/cospi-publish/cospi-magpie-plugin /tmp/cospi-publish/cospi-cli
           cospi doctor
           WEBVIEW_PANEL_PORT=3595 nohup cospi start --gw-port 3590 > daemon.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3590/admin/health >/dev/null && break; sleep 1; done
