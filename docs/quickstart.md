@@ -1,119 +1,101 @@
 # 快速上手
 
-从零建仓到跑通第一条受审计的任务，全程约 5 分钟。环境要求：**Node.js ≥ 23.6**（原生 `node:sqlite` + TypeScript 零构建直跑）。
+从零建仓到跑通第一条受审计的任务。环境要求：**Node.js ≥ 23.6、npm 和 Git**。发布安装使用编译后的 JavaScript；从源码贡献开发时才直接运行 TypeScript。
 
----
+## 1. 创建数字员工仓库
 
-## 1. 创建数字员工仓库（1 分钟）
-
-使用脚手架一条命令生成标准仓库（自动落盘 `package.json`、`cospi.json`、标准目录树、`config/grants.json`、`.gitignore` 凭据红线、`.githooks/pre-commit` 审计钩子与初始 Git 提交）：
+不必全局安装 CLI。在终端运行：
 
 ```bash
-npx @cospi/cli create my-agent
+npx @cospi/cli@latest create my-agent --pm npm --no-install
 cd my-agent
-pnpm install
+npm install
 ```
 
-> **可选技能（Starter Kits `skillChoices`，来自 [cospi-agent/skills](https://github.com/cospi-agent/skills)）**：`--template personal` 侧重 `daily-brief` / `reading-digest` / `spec-interview` / `weekly-report` / `meeting-notes` / `project-retro`；`--template team` 侧重 `pr-description` / `bug-repro` / `dep-upgrade` / `sql-review` / `incident-triage` / `release-checklist` / `adr-writing` 等。创建时 `--skills <名,名>` 按名勾选（缺省=模板推荐，`--skills none` 一个不装），落盘 `skills/` 并写 `config/skills.lock.json`；日常用 `cospi skill market|inspect|install|update|remove|list` 管理。
+脚手架生成 `package.json`、`cospi.json`、标准目录树、`config/grants.json`、凭据 `.gitignore`、`.githooks/pre-commit` 与初始 Git 提交。生成工程已在 `devDependencies` 声明 `@cospi/cli` 和 `@cospi/mcp`，普通 `npm install` 会安装它们；不要在本流程使用 `--omit=dev`。
 
-> 如果你是从源码克隆参与开发：`git clone https://github.com/cospi-agent/cospi && pnpm install`，下文中的 `cospi` 命令对应 `node packages/cli/src/main.ts`。
+后续命令都在 **my-agent 工程根目录**运行，统一使用 `npx @cospi/cli <命令>`，由 npx 使用本地已安装的 CLI。请勿写成 `npx cospi`：npm 包名是 `@cospi/cli`，`cospi` 是它提供的可执行文件名。若使用 pnpm，创建时改成 `--pm pnpm`，依赖安装用 `pnpm install`，之后可用 `pnpm exec cospi <命令>`。只有明确全局安装 `npm install -g @cospi/cli` 后，才直接输入 `cospi <命令>`。
 
----
+> 从源码参与开发：克隆 cospi 源码仓并运行 `pnpm install`；在源码仓根目录用 `node packages/cli/src/main.ts <命令>`。源码仓与生成的数字员工工程不是同一目录，不要混用路径。
 
-## 2. 配置模型与密钥（1 分钟）
+> **可选技能（Starter Kits `skillChoices`，来自 [cospi-agent/skills](https://github.com/cospi-agent/skills)）**：`--template personal` 侧重 `daily-brief` / `reading-digest` / `spec-interview` / `weekly-report` / `meeting-notes` / `project-retro`；`--template team` 侧重 `pr-description` / `bug-repro` / `dep-upgrade` / `sql-review` / `incident-triage` / `release-checklist` / `adr-writing` 等。创建时 `--skills <名,名>` 按名勾选（缺省=模板推荐，`--skills none` 一个不装），落盘 `skills/` 并写 `config/skills.lock.json`；日常用 `npx @cospi/cli skill market|inspect|install|update|remove|list` 管理。
 
-**铁律：密钥不进配置文件、不进 Git。** 先通过 `cospi env set` 写入受控密钥，再在 `gw.json` 或插件配置里用 `"env:变量名"` 引用：
+## 2. 配置模型与密钥
+
+**密钥不进配置文件、不进 Git。** 通过受控密钥存储写入，再在 `gw.json` 或插件配置里用 `"env:变量名"` 引用。下面的值仅为占位符，请替换为自己的凭据：
 
 ```bash
-cospi env set OPENAI_API_KEY sk-xxxx
+npx @cospi/cli env set OPENAI_API_KEY YOUR_API_KEY
 ```
 
-编辑仓库根目录的 `gw.json`，填好你的模型别名、上游端点与 `"env:OPENAI_API_KEY"`（字段说明见 [配置手册](./config)）。本地 Ollama / LM Studio 可配置 `transport: "local"`，台账记 `cost = 0`。
+编辑工程根目录的 `gw.json`，填好模型别名、上游端点与 `"env:OPENAI_API_KEY"`（字段见 [配置手册](./config)）。本地 Ollama / LM Studio 可配置 `transport: "local"`，台账记 `cost = 0`。
 
----
-
-## 3. 启动守护进程并自检（1 分钟）
+## 3. 启动守护进程并自检
 
 ```bash
-cospi service start        # 后台启动 daemon（调试用 cospi start 前台运行）
-cospi doctor               # 自检网关、插件、pi 扩展、权限真源与运行环境
+npx @cospi/cli service start
+npx @cospi/cli doctor
 ```
 
-`cospi doctor` 全绿后，打开浏览器访问控制面板：`http://127.0.0.1:3470/panel`。
+前台调试可用 `npx @cospi/cli start`。自检通过后，打开控制面板：`http://127.0.0.1:3470/panel`。
 
-> **关于鉴权**：CLI 自动携带本机生成的 `daemon.secret`（权限 `0600`），面板首次登录粘贴该令牌即可。对外服务或团队共享时，可配置 `COSPI_TOKEN`、`principals.json`（具名票 + 日预算）或 `oauth.json`（OIDC）。
+> **关于鉴权**：CLI 自动携带本机生成的 `daemon.secret`，面板首次登录粘贴该令牌。对外服务或团队共享时，可配置 `COSPI_TOKEN`、`principals.json`（具名票 + 日预算）或 `oauth.json`（OIDC）。不要公开令牌或提交到仓库。
 
----
-
-## 4. 对话、派单与查看台账（1 分钟）
+## 4. 对话、派单与查看台账
 
 ```bash
-# 1. 与 Router 对话（自动判断是否直接回答或派发后台工单）
-cospi chat "梳理当前仓库的目录结构并给出优化建议" --session s1
+# 与 Router 对话，自动判断直接回答或派发后台工单
+npx @cospi/cli chat "梳理当前仓库的目录结构并给出优化建议" --session s1
 
-# 2. 直接提交后台工单
-cospi submit "给示例函数补全边界单元测试" --user me --channel cli --alias worker
+# 直接提交后台工单
+npx @cospi/cli submit "给示例函数补全边界单元测试" --user me --channel cli --alias worker
 
-# 3. 在 L1 quicksand 硬件隔离 VM 中运行不可信任务（需启用沙箱）
-cospi submit "分析并执行这份外部脚本" --user me --channel cli --sandbox
+# L1 quicksand 硬件隔离 VM 任务，需先满足沙箱后端的运行条件
+npx @cospi/cli submit "分析并执行这份外部脚本" --user me --channel cli --sandbox
 
-# 4. 查看工单列表、单票时间线与五维用量台账
-cospi ls
-cospi show <ticket_id>
-cospi usage
+# 查看工单列表、单票时间线与五维用量台账；将 tkt_example 替换为实际工单 ID
+npx @cospi/cli ls
+npx @cospi/cli show tkt_example
+npx @cospi/cli usage
 ```
 
----
-
-## 5. 安装插件与配置 pi 扩展（按需）
+## 5. 安装插件与配置 pi 扩展
 
 cospi 已内置官方插件市场 [cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)，支持安装前审查权限与配套 pi 扩展：
 
 ```bash
-cospi plugin market                    # 浏览市场目录
-cospi plugin inspect self-review       # 查看权限清单、版本与配套 pi_extensions
-cospi plugin install self-review       # 校验 sha256 后安装
-cospi plugin list                      # 查看已装插件与状态
+npx @cospi/cli plugin market
+npx @cospi/cli plugin inspect self-review
+npx @cospi/cli plugin install self-review
+npx @cospi/cli plugin list
 ```
 
-如需编写自己的插件或 pi 执行期扩展，请参阅 [插件与 pi 扩展开发指南](./plugin-dev)。
+如需编写自己的插件或 pi 执行期扩展，参阅 [插件与 pi 扩展开发指南](./plugin-dev)。
 
-## 6. 接 MCP（推荐走 magpie）
+## 6. 接 MCP 与 magpie 资源分发
 
-MCP 接入**首选 [magpie](https://github.com/earendil-works/magpie)**（Library→MCP 配置聚合），cospi **不自建 MCP 商店**。生成工程的 `config/mcp.json` 就是给 magpie 用的配置片段：
+这两条路径用途不同，不要求同时启用。
 
-1. 安装 magpie，打开 Library→MCP，粘贴 `config/mcp.json` 的 `mcpServers` 片段（或 [docs/mcp.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/mcp.example.json)）；
-2. env 填 `COSPI_TOKEN`（鉴权开启时；内容见 `daemon.secret`）与 `COSPI_MCP_USER=<你的名字>`（归属与可见面）；
-3. 验证四个窄门工具：`wiki_search` / `submit_task` / `task_status` / `usage_query`。
+**让 magpie 调用 cospi**：cospi 提供窄门四工具 stdio 门面，生成工程的 `config/mcp.json` 是客户端接入片段。将其 `mcpServers` 配置添加到 magpie 的 MCP 客户端配置中，确保工程依赖已安装、工作目录和 `@cospi/mcp` 入口正确；配置 `COSPI_TOKEN`（启用鉴权时）及 `COSPI_MCP_USER`，验证 `wiki_search` / `submit_task` / `task_status` / `usage_query`。详情见 [接入测试指南 §2](./integration)。
 
-完整步骤与排查见 [接入测试指南 §2](./integration)。`cospi doctor` 在检测到 `config/mcp.json` 但缺 magpie 引导项时会给出提示（不报错）。
-
----
-
-## Docker 启动(容器化)
-```bash
-docker compose up -d                 # 首启自举 create(默认 personal)+ 前台 daemon
-open http://127.0.0.1:3470/panel      # 面板;登录 token = 卷内 /data/daemon.secret
-docker compose exec cospi cospi doctor
-```
-- 首启空卷自动 `cospi create . --template ${COSPI_TEMPLATE:-plain} --no-install`;重启保留卷内状态。
-- 凭据一律 `env:` 引用:按需 `environment:` 注入 `GITHUB_TOKEN`/`OPENAI_API_KEY` 等,**不落盘**。
-- 验证:`node tools/docker-test.mjs`(构建→探活→doctor→干净停)。
+**让 cospi 接收 magpie 资源 bundle**：在 cospi 工程里安装 `@cospi/magpie-plugin`，在 `plugins.json` 显式登记后读取本地 drop 目录。它不是上面的 MCP 服务端，也不会仅因 `npm install` 就自动启用；当前代码要求该目录已有约定格式的 `bundle.json`，不等同于自动发现 magpie 本地配置。安装、Windows 路径及默认落盘说明见 [magpie 插件](./magpie)。cospi 不自建 MCP 商店。
 
 ## 7. 常用运维速查
 
 | 场景 | 命令 / 入口 |
 | --- | --- |
-| 查看守护进程状态与日志 | `cospi service status` · `cospi service logs -n 100` |
-| 配置开机自启 | `cospi service install`（支持 macOS LaunchAgent / Linux systemd user） |
-| 整包备份与换机迁移 | `cospi backup` · `cospi restore`（详情见 [数据迁移与更新](./upgrade)） |
-| 接入 MCP / 飞书 / GitHub / 多人隔离 | [接入测试指南](./integration) |
-| 了解多机同步与主从协同 | [多机同步与主从协同](./multi-node) |
+| 守护进程状态与日志 | `npx @cospi/cli service status` · `npx @cospi/cli service logs -n 100` |
+| 配置开机自启 | `npx @cospi/cli service install`；平台支持及限制见 CLI / service 文档 |
+| 整包备份与换机迁移 | `npx @cospi/cli backup` · `npx @cospi/cli restore`（见 [数据迁移与更新](./upgrade)） |
+| MCP / 飞书 / GitHub / 多人隔离 | [接入测试指南](./integration) |
+| 多机同步与主从协同 | [多机同步与主从协同](./multi-node) |
 
-## 8. 终端 TUI（交互）
+## 8. 终端 TUI
 
 ```bash
-cospi tui          # 全屏界面:工单/用量/聊天三视图;Tab 切换、↑↓ 滚动、i 聊天、q 退出
-cospi tui --once  # 非 TTY 单帧(脚本/管道可用)
-cospi tui --send "一句话"  # 单发对话(等价 cospi chat,走 daemon 计量)
+npx @cospi/cli tui
+npx @cospi/cli tui --once
+npx @cospi/cli tui --send "一句话"
 ```
+
+全屏界面有工单、用量、聊天三视图，Tab 切换、↑↓ 滚动、i 聊天、q 退出；`--once` 可用于非 TTY 单帧输出，`--send` 走 daemon 对话与计量。
