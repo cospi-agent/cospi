@@ -151,6 +151,10 @@ jobs:
         run: node tools/portable-core-audit.mjs
       - name: "可搬运性测试(#74:无盘 Engine 闭环 + modelgw fetch 直驱)"
         run: node tools/portable-core-test.mjs
+      - name: "渠道双形契约(#75:远端适配器签名投递/群摘要降级/占位释放重试)"
+        run: node tools/channel-remote-test.mjs
+      - name: "插件静态装载(#75:StaticPluginLoader 零 fs/权限闸/命名空间/requires_host·min_core 闸)"
+        run: node tools/plugin-static-test.mjs
       - name: "docker 启动面(镜像构建/首启自举/探活;可选,不阻塞默认 CI)"
         continue-on-error: true
         run: node tools/docker-test.mjs

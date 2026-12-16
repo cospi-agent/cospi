@@ -12,12 +12,30 @@ export interface ChannelAdapter {
   capabilities?: ("dm" | "group" | "media")[];
 }
 
+/** 远端适配器(issue#75):Webhook Worker / 独立服务——出站经签名 HTTP 投递,边缘验签与无状态身份翻译在远端;
+ *  长连接型(QQ/飞书)属可选常驻桥接器,同样经此契约对接,不拖累核心部署形态。 */
+export interface RemoteChannelAdapter {
+  readonly name: string;
+  /** 投递端点(HTTP 形)。 */
+  endpointUrl?: string;
+  /** Service Binding 形(CF Workers 装配代打;本地装配=可行动报错,不静默吞)。 */
+  serviceBinding?: string;
+  /** 端点鉴权:签名/凭据头(远端只验签,不藏业务)。 */
+  auth?: { header: string; value: string };
+  resolveTarget?(target: string): { kind: "dm" | "group"; id: string };
+  capabilities?: ("dm" | "group" | "media")[];
+}
+
+/** 出站双形(issue#75):本地(同进程函数对象)与远端(签名 HTTP)同构注册、同语义失败处理。 */
+export type ChannelEndpoint = ChannelAdapter | RemoteChannelAdapter;
+const isRemote = (e: ChannelEndpoint): e is RemoteChannelAdapter => !("send" in e);
+
 /** 卡片载荷(issue#9 P2)单一真源在 core(订阅/通知面);此处保留对外名 @cospi/channel → ChannelCard。 */
 export type { ChannelCard } from "@cospi/core";
 
 /** Kernel-facing surface PluginHost needs — ChannelManager satisfies it structurally. */
 export interface ChannelBus {
-  register(adapter: ChannelAdapter): void;
+  register(endpoint: ChannelEndpoint): void;
   unregister?(adapterName: string): void;
   ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
 }
@@ -30,7 +48,7 @@ export interface ChannelBus {
  * No adapters are built in: each transport is a self-contained extension (plugins/*.ts).
  */
 export class ChannelManager implements ChannelBus {
-  private readonly adapters = new Map<string, ChannelAdapter>();
+  private readonly adapters = new Map<string, ChannelEndpoint>();
   private readonly baseUrl: string;
   private readonly token?: string; // 内部凭据(daemon.secret):/v1/chat 闸必开,ingest 必须携带(issue#9 P0)
   private readonly db: Db;
@@ -48,8 +66,33 @@ export class ChannelManager implements ChannelBus {
     this.db.$client.exec(`CREATE TABLE IF NOT EXISTS tool_history(assignment_id TEXT NOT NULL, seq INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER, ts TEXT NOT NULL)`); // ⚠ 不可移植点
   }
 
-  register(adapter: ChannelAdapter): void {
-    this.adapters.set(adapter.name, adapter);
+  register(endpoint: ChannelEndpoint): void {
+    this.adapters.set(endpoint.name, endpoint);
+  }
+
+  /** 出站统一投递(issue#75):本地=adapter.send/sendCard;远端=签名 HTTP(Service Binding 由 Workers 装配代打)。 */
+  private async deliver(endpoint: ChannelEndpoint, target: string, payload: { text: string; card?: ChannelCard; visibility: string; redacted: boolean }): Promise<void> {
+    if (isRemote(endpoint)) {
+      await this.deliverRemote(endpoint, target, payload);
+      return;
+    }
+    if (payload.card && endpoint.sendCard) {
+      await endpoint.sendCard(target, payload.card);
+      return;
+    }
+    await endpoint.send(target, payload.text);
+  }
+
+  /** 远端投递(issue#75):POST { target, text, card?, visibility, redacted }——脱敏/群摘要在投递前已完成,远端拿不到未脱敏全文。 */
+  private async deliverRemote(rem: RemoteChannelAdapter, target: string, payload: { text: string; card?: ChannelCard; visibility: string; redacted: boolean }): Promise<void> {
+    if (!rem.endpointUrl) throw new Error(`remote channel ${rem.name}: 无 endpointUrl(serviceBinding 形态由 Workers 装配代打,本地装配不可投)`);
+    const res = await fetch(rem.endpointUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(rem.auth ? { [rem.auth.header]: rem.auth.value } : {}) },
+      body: JSON.stringify({ target, ...payload }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) throw new Error(`remote channel ${rem.name}: HTTP ${res.status}`);
   }
 
   unregister(adapterName: string): void {
@@ -74,7 +117,7 @@ export class ChannelManager implements ChannelBus {
     } catch (e) {
       reply = `(对话通道故障: ${String(e)})`;
     }
-    await adapter.send(target, reply).catch((e) => console.error(`channel ${adapterName} send:`, e));
+    await this.deliver(adapter, target, { text: reply, visibility: "owner", redacted: false }).catch((e) => console.error(`channel ${adapterName} send:`, e));
   }
 
   /**
@@ -109,18 +152,16 @@ export class ChannelManager implements ChannelBus {
       this.db.update(schema.imNotify).set({ sent_ts: new Date().toISOString() }).where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId))).run();
     };
     try {
-      if (adapter.sendCard) {
-        const card = this.cardOf(ticket);
-        if (redacted) {
-          // 群隔离(中危#10):progressLines 带 stage note(错误全文/人批问题)、toolTrace 带工具名——整卡降级单行摘要。
-          card.body = `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`;
-          card.progressLines = [];
-          card.toolTrace = [];
-        }
-        await adapter.sendCard(target, card);
-      } else {
-        await adapter.send(target, text);
+      // 卡面:本地=有 sendCard 才发卡;远端=卡随信封投递(渲染归远端)。群隔离先降级,远端拿不到未脱敏全文(issue#75)。
+      const wantCard = isRemote(adapter) || !!adapter.sendCard;
+      const card = wantCard ? this.cardOf(ticket) : undefined;
+      if (card && redacted) {
+        // 群隔离(中危#10):progressLines 带 stage note(错误全文/人批问题)、toolTrace 带工具名——整卡降级单行摘要。
+        card.body = `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`;
+        card.progressLines = [];
+        card.toolTrace = [];
       }
+      await this.deliver(adapter, target, { text, ...(card ? { card } : {}), visibility: ticket.visibility ?? "owner", redacted });
       confirm();
     } catch (e) {
       this.db.delete(schema.imNotify).where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId))).run(); // release

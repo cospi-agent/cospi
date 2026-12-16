@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync , statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isFlatName } from "@cospi/core";
@@ -32,6 +33,161 @@ import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册
 /** v1 compat: undeclared entries keep the legacy trio; anything newer (exec…) must be declared. */
 // 能力名表与校验器与 hooks 共用(perms.ts,封闭);未写 permissions 的扩展沿用 v1 组。
 const DEFAULT_PERMISSIONS: Permission[] = DEFAULT_PLUGIN_PERMISSIONS;
+
+// ---- issue#75 宿主需求声明与能力面(provides_host 由检测得出,不是手写死的配置;词表封闭仅三项) ----
+export const HOST_CAPABILITIES = ["long-connection", "local-process", "stdio"] as const;
+export type HostCapability = (typeof HOST_CAPABILITIES)[number];
+
+/** 宿主能力检测(issue#75):Node 常驻宿主=长连接/子进程/stdio 全量;非 Node 运行时返回空——
+ *  能力差异是部署形态自带(§3.3),由装配侧覆写,不做静默降级。 */
+export function detectHostCapabilities(): HostCapability[] {
+  if (typeof process !== "object" || typeof process.versions?.node !== "string") return [];
+  const out: HostCapability[] = ["long-connection", "local-process"];
+  if (process.stdin && process.stdout) out.push("stdio");
+  return out;
+}
+
+/** core 版本(min_core 闸):解析 @cospi/core 包根 package.json(源码树/安装态同法);解析不到=0.0.0(闸按不满足算并告警)。 */
+export function detectCoreVersion(): string {
+  try {
+    const req = createRequire(import.meta.url);
+    let dir = dirname(req.resolve("@cospi/core"));
+    for (let i = 0; i < 4; i++) {
+      const p = join(dir, "package.json");
+      if (existsSync(p)) {
+        const raw: unknown = JSON.parse(readFileSync(p, "utf8"));
+        if (raw && typeof raw === "object" && "version" in raw && typeof raw.version === "string") return raw.version;
+      }
+      dir = dirname(dir);
+    }
+  } catch {
+    /* 打包形态解析不到 → 0.0.0 */
+  }
+  return "0.0.0";
+}
+
+/** min_core 闸:数字三段比较(声明面用纯 x.y.z;预发布后缀不参与)。 */
+export function coreAtLeast(current: string, min: string): boolean {
+  const a = current.split(".").map((x) => Number(x) || 0);
+  const b = min.split(".").map((x) => Number(x) || 0);
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  return true;
+}
+
+/** 装载闸(issue#75):requires_host ⊄ provides_host 或 core 低于 min_core → 拒因(null=放行)。
+ *  fail-closed 于能力,宽容于进程:不满足=显式跳过+告警(跳过≠失败,daemon 不崩),绝不静默降级放行。 */
+export function hostGateReason(entry: PluginEntry, provides: readonly string[], coreVersion: string): string | null {
+  const missing = (entry.requires_host ?? []).filter((c) => !provides.includes(c));
+  if (missing.length) return `缺宿主能力 ${missing.join("/")}(${entry.requires_host?.join(",")} ⊄ provides_host=${provides.join(",") || "无"})`;
+  if (entry.min_core && !coreAtLeast(coreVersion, entry.min_core)) return `需 core>=${entry.min_core},当前 ${coreVersion}`;
+  return null;
+}
+
+// ---- issue#75 装载器分层:清单 + 模块解析(本地=磁盘;Workers=构建期静态注册表,零 fs/createRequire/watch) ----
+export type Loaded = { default?: PluginSetup; provides?: PluginProvides };
+export interface ResolvedPlugin {
+  mod: Loaded;
+  /** 模块文件(本地解析基点;静态注册表无文件)。 */
+  file?: string;
+}
+
+export interface PluginLoader {
+  /** 插件清单(启用/only 过滤在宿主侧)。 */
+  entries(): PluginEntry[];
+  /** 解析插件模块;null=显式跳过(未登记)。bustCache=开发期热重载(静态表忽略)。 */
+  resolve(entry: PluginEntry, opts?: { bustCache?: boolean }): Promise<ResolvedPlugin | null>;
+}
+
+/** 构建期静态注册表(issue#75):模块键 → 模块对象,零 fs/createRequire/watch——静态打包的 Workers 装配用。 */
+export class StaticPluginLoader implements PluginLoader {
+  private readonly manifest: PluginEntry[];
+  private readonly registry: Map<string, Loaded>;
+  constructor(manifest: PluginEntry[], registry: Record<string, Loaded>) {
+    this.manifest = manifest;
+    this.registry = new Map(Object.entries(registry));
+  }
+  entries(): PluginEntry[] {
+    return this.manifest;
+  }
+  async resolve(entry: PluginEntry): Promise<ResolvedPlugin | null> {
+    const mod = this.registry.get(entry.module) ?? this.registry.get(entry.name ?? "");
+    return mod ? { mod } : null;
+  }
+}
+
+/** 本地装载器(issue#75):磁盘 plugins.json + 三态模块解析(源码树落盘 → 项目 node_modules → fail-closed 报错)。 */
+export class LocalPluginLoader implements PluginLoader {
+  private readonly stateDir: string;
+  constructor(stateDir: string) {
+    this.stateDir = stateDir;
+  }
+
+  entries(): PluginEntry[] {
+    const file = join(this.stateDir, "plugins.json");
+    if (!existsSync(file)) return [];
+    try {
+      return JSON.parse(readFileSync(file, "utf8")) as PluginEntry[];
+    } catch (e) {
+      console.error(`plugins: bad ${file}:`, e);
+      return [];
+    }
+  }
+
+  async resolve(entry: PluginEntry, opts: { bustCache?: boolean } = {}): Promise<ResolvedPlugin | null> {
+    // Plugin loading from a runtime registry: specifier comes from plugins.json, static import impossible.
+    // 三态解析:`@cospi/<name>`=官方内置(仓库 plugins/<name>.ts,存在即用;否则按包名);
+    // 路径(.ts/./ 开头)=state 父级相对/绝对;其余=独立发包插件的包名(如 `magpie-plugin`),走 node_modules。
+    // issue:路径/包名分类——相对/绝对路径、带文件扩展名、非 scope 含 / 的都是本地路径;裸名与 @scope/name 是包名。
+    const looksPath = /^[./~]/.test(entry.module) || isAbsolute(entry.module) || /\.[cm]?[jt]s$/.test(entry.module) || (entry.module.includes("/") && !entry.module.startsWith("@"));
+    const bare = !looksPath;
+    const bust = opts.bustCache ? `?v=${Date.now()}` : "";
+    let mod: Loaded;
+    let modFile: string | undefined; // issue#49:api.piExtension 相对解析的基点(插件模块所在目录)
+    if (entry.module.startsWith("@cospi/")) {
+      const name = `${entry.module.slice("@cospi/".length).replace(/\.ts$/, "")}.ts`;
+      // issue#13 标准树:plugins/ 在资产树内(白名单);state 父级为旧布局兜底。
+      const candidates = [resolve(this.stateDir, "plugins", name), resolve(this.stateDir, "..", "plugins", name)];
+      const bundled = candidates.find((p) => existsSync(p));
+      modFile = bundled;
+      if (bundled) {
+        mod = (await import(`${pathToFileURL(bundled).href}${bust}`)) as Loaded;
+      } else {
+        // issue:三层解析(不读仓库源码):①随包 builtin/ 与 stateDir/plugins/ 落盘 → ②项目 node_modules 真包
+        // (如 @cospi/magpie-plugin 独立发包;createRequire(stateDir) 锚定) → ③fail-closed 可行动报错。
+        try {
+          mod = (await import(`${pathToFileURL(createRequire(join(this.stateDir, "package.json")).resolve(entry.module)).href}${bust}`)) as Loaded;
+        } catch {
+          throw new Error(`${entry.module} 未内置且未落盘(stateDir/plugins/)且项目 node_modules 未安装;cospi plugin install <名> 或 npm install ${entry.module}`);
+        }
+      }
+    } else if (bare) {
+      // issue:包名插件以**项目** node_modules 为锚(createRequire(stateDir));不限 .ts——有 exports/dist 的包皆可。
+      // 兜底裸 import(解析 @cospi/plugin 随附依赖树);两者都失败=未安装,报错可行动。
+      const target = entry.module.startsWith("node:")
+        ? entry.module
+        : (() => {
+            try {
+              return pathToFileURL(createRequire(join(this.stateDir, "package.json")).resolve(entry.module)).href;
+            } catch {
+              return entry.module;
+            }
+          })();
+      try {
+        mod = (await import(`${target}${bust}`)) as Loaded;
+      } catch (e) {
+        throw new Error(`包名插件 ${entry.module} 未安装(项目 node_modules 未解析到:${String(e instanceof Error ? e.message : e).slice(0, 80)});npm install <包> 后重试`);
+      }
+    } else {
+      // issue:本地路径双基点解析——repo 根布局(stateDir/…)优先,旧 .cospi 布局(stateDir/../…)兜底;
+      // 不限 .ts,.js/.mjs 皆可(仅 pi 扩展面才要求 .ts)。
+      const local = resolve(this.stateDir, entry.module);
+      const legacy = resolve(this.stateDir, "..", entry.module);
+      modFile = existsSync(local) ? local : legacy;
+      mod = (await import(`${pathToFileURL(modFile).href}${bust}`)) as Loaded;
+    }
+    return { mod, ...(modFile ? { file: modFile } : {}) };
+  }
+}
 
 export interface ExecRunInput {
   code: string;
@@ -356,6 +512,12 @@ export class PluginHost {
   private readonly engine: Engine;
   private readonly stateDir: string;
   private readonly entries: PluginEntry[];
+  /** issue#75 装载器缝(本地磁盘 / 静态注册表 / 自定义)。 */
+  private readonly loader: PluginLoader;
+  /** issue#75 能力闸跳过账(跳过≠失败;inspect/doctor 展示,绝不静默)。 */
+  private readonly skipped = new Map<string, string>();
+  private readonly providesHost: readonly string[];
+  private readonly coreVersion: string;
   private readonly channels: PluginChannelBus | undefined;
   private readonly execs: ExecRegistry | undefined;
   private readonly http: PluginHttpRegistry | undefined;
@@ -464,7 +626,14 @@ export class PluginHost {
     engine: Engine;
     bus?: EventBus;
     scheduler?: Scheduler;
-    entries: PluginEntry[];
+    /** issue#75 装载器缝:本地磁盘 / 构建期静态注册表 / 自定义;清单与模块解析都归它。 */
+    loader: PluginLoader;
+    /** issue#52:仅装载声明了指定权限的已启用插件(fn/runner CLI 避让 daemon 长连接面)。 */
+    only?: Permission[];
+    /** issue#75 宿主能力面(缺省=detectHostCapabilities();装配侧可覆写,绝不静默降级)。 */
+    providesHost?: readonly string[];
+    /** issue#75 core 版本(缺省=detectCoreVersion(),min_core 闸用)。 */
+    coreVersion?: string;
     channels?: PluginChannelBus;
     execs?: ExecRegistry;
     http?: PluginHttpRegistry;
@@ -477,7 +646,12 @@ export class PluginHost {
     this.syncStore = new SyncStore(opts.engine.db, opts.engine.vault, this.node.id);
     this.bus = opts.bus ?? opts.engine.bus; // 缺省随 engine 的总线:engine.emit 恒可达订阅方(daemon 注入共享实例)
     this.scheduler = opts.scheduler ?? new Scheduler();
-    this.entries = opts.entries;
+    this.loader = opts.loader;
+    this.providesHost = opts.providesHost ?? detectHostCapabilities();
+    this.coreVersion = opts.coreVersion ?? detectCoreVersion();
+    this.entries = opts.loader
+      .entries()
+      .filter((x) => x.enabled && x.module && (!opts.only || opts.only.some((p) => (x.permissions ?? DEFAULT_PLUGIN_PERMISSIONS).includes(p))));
     this.channels = opts.channels;
     this.execs = opts.execs;
     this.http = opts.http;
@@ -486,7 +660,7 @@ export class PluginHost {
     this.db.$client.exec(`CREATE TABLE IF NOT EXISTS plugin_cron(name TEXT PRIMARY KEY, next_ts TEXT NOT NULL)`); // ⚠ 不可移植点
   }
 
-  /** Reads <stateDir>/plugins.json; undefined when absent or nothing enabled. */
+  /** Reads <stateDir>/plugins.json (LocalPluginLoader); undefined when absent or nothing enabled. */
   static fromConfig(opts: {
     stateDir: string;
     engine: Engine;
@@ -499,19 +673,25 @@ export class PluginHost {
     node?: NodeIdentity;
     /** issue#65:仅装载声明了指定权限的已启用插件(fn/runner CLI 避让 daemon 长连接面)。 */
     only?: Permission[];
+    /** issue#75:装配侧覆写宿主能力面/core 版本(缺省=运行时检测)。 */
+    providesHost?: readonly string[];
+    coreVersion?: string;
   }): PluginHost | undefined {
-    const file = join(opts.stateDir, "plugins.json");
-    if (!existsSync(file)) return undefined;
-    let entries: PluginEntry[];
-    try {
-      entries = JSON.parse(readFileSync(file, "utf8")) as PluginEntry[];
-    } catch (e) {
-      console.error(`plugins: bad ${file}:`, e);
-      return undefined;
-    }
-    const live = entries.filter((x) => x.enabled && x.module && (!opts.only || opts.only.some((p) => (x.permissions ?? DEFAULT_PLUGIN_PERMISSIONS).includes(p))));
-    if (live.length === 0) return undefined;
-    return new PluginHost({ ...opts, entries: live });
+    return PluginHost.fromLoader(new LocalPluginLoader(opts.stateDir), opts);
+  }
+
+  /** issue#75 注入装载器:StaticPluginLoader=构建期注册表(零 node:fs,Workers 装配);自定义=远程/混合装配。 */
+  static fromLoader(
+    loader: PluginLoader,
+    opts: Omit<Parameters<typeof PluginHost.fromConfig>[0], "stateDir"> & { stateDir: string },
+  ): PluginHost | undefined {
+    const host = new PluginHost({ ...opts, loader });
+    return host.entries.length > 0 ? host : undefined;
+  }
+
+  /** issue#75 装载结果里被能力闸跳过的插件(inspect/doctor 展示:跳过≠失败,原因必须可见)。 */
+  skippedPlugins(): { name: string; reason: string }[] {
+    return [...this.skipped].map(([name, reason]) => ({ name, reason }));
   }
 
   /**
@@ -587,59 +767,17 @@ export class PluginHost {
       console.log(`ext ${name}: skipped(only_on=${entry.only_on},本节点 role=${this.node.role};issue#52 防多机脑裂)`);
       return;
     }
-    // Plugin loading from a runtime registry: specifier comes from plugins.json, static import impossible.
-    // 三态解析:`@cospi/<name>`=官方内置(仓库 plugins/<name>.ts,存在即用;否则按包名);
-    // 路径(.ts/./ 开头)=state 父级相对/绝对;其余=独立发包插件的包名(如 `magpie-plugin`),走 node_modules。
-    type Loaded = { default?: PluginSetup; provides?: PluginProvides };
-    // issue:路径/包名分类——相对/绝对路径、带文件扩展名、非 scope 含 / 的都是本地路径;裸名与 @scope/name 是包名。
-    const looksPath = /^[./~]/.test(entry.module) || isAbsolute(entry.module) || /\.[cm]?[jt]s$/.test(entry.module) || (entry.module.includes("/") && !entry.module.startsWith("@"));
-    const bare = !looksPath;
-    let mod: Loaded;
-    let modFile: string | undefined; // issue#49:api.piExtension 相对解析的基点(插件模块所在目录)
-    if (entry.module.startsWith("@cospi/")) {
-      const name = `${entry.module.slice("@cospi/".length).replace(/\.ts$/, "")}.ts`;
-      // issue#13 标准树:plugins/ 在资产树内(白名单);state 父级为旧布局兜底。
-      const candidates = [resolve(this.stateDir, "plugins", name), resolve(this.stateDir, "..", "plugins", name)];
-      const bundled = candidates.find((p) => existsSync(p));
-      modFile = bundled;
-      if (bundled) {
-        mod = (await import(pathToFileURL(bundled).href)) as Loaded;
-      } else {
-        // issue:三层解析(不读仓库源码):①随包 builtin/ 与 stateDir/plugins/ 落盘 → ②项目 node_modules 真包
-        // (如 @cospi/magpie-plugin 独立发包;createRequire(stateDir) 锚定) → ③fail-closed 可行动报错。
-        const { createRequire } = await import("node:module");
-        try {
-          mod = (await import(pathToFileURL(createRequire(join(this.stateDir, "package.json")).resolve(entry.module)).href)) as Loaded;
-        } catch {
-          throw new Error(`${entry.module} 未内置且未落盘(stateDir/plugins/)且项目 node_modules 未安装;cospi plugin install <名> 或 npm install ${entry.module}`);
-        }
-      }
-    } else if (bare) {
-      // issue:包名插件以**项目** node_modules 为锚(createRequire(stateDir));不限 .ts——有 exports/dist 的包皆可。
-      // 兜底裸 import(解析 @cospi/plugin 随附依赖树);两者都失败=未安装,报错可行动。
-      const { createRequire } = await import("node:module");
-      const target = entry.module.startsWith("node:")
-        ? entry.module
-        : (() => {
-            try {
-              return pathToFileURL(createRequire(join(this.stateDir, "package.json")).resolve(entry.module)).href;
-            } catch {
-              return entry.module;
-            }
-          })();
-      try {
-        mod = (await import(target)) as Loaded;
-      } catch (e) {
-        throw new Error(`包名插件 ${entry.module} 未安装(项目 node_modules 未解析到:${String(e instanceof Error ? e.message : e).slice(0, 80)});npm install <包> 后重试`);
-      }
-    } else {
-      // issue:本地路径双基点解析——repo 根布局(stateDir/…)优先,旧 .cospi 布局(stateDir/../…)兜底;
-      // 不限 .ts,.js/.mjs 皆可(仅 pi 扩展面才要求 .ts)。
-      const local = resolve(this.stateDir, entry.module);
-      const legacy = resolve(this.stateDir, "..", entry.module);
-      modFile = existsSync(local) ? local : legacy;
-      mod = (await import(pathToFileURL(modFile).href)) as Loaded;
+    // issue#75 宿主能力/min_core 闸:不满足=显式跳过+告警(跳过≠失败,daemon 不崩,绝不静默降级放行)。
+    const gateReason = hostGateReason(entry, this.providesHost, this.coreVersion);
+    if (gateReason) {
+      console.warn(`ext ${name}: skipped(${gateReason})`);
+      this.skipped.set(name, gateReason);
+      return;
     }
+    // issue#75 装载器缝:模块解析归 PluginLoader(本地=三态磁盘解析 LocalPluginLoader;Workers=StaticPluginLoader)。
+    const resolved = await this.loader.resolve(entry);
+    if (!resolved) throw new Error(`${entry.module} 未登记于装载器(StaticPluginLoader 缺项;或 LocalPluginLoader 解析失败)`);
+    const { mod, file: modFile } = resolved;
     if (typeof mod.default !== "function") throw new Error(`${entry.module} has no default setup export`);
     this.pluginModule.set(name, { file: modFile, mod, entry }); // issue#68:热重载句柄
     await mod.default(this.makeApi(name, entry, modFile), resolveSecrets(entry.config ?? {}));

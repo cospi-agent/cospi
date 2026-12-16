@@ -13,7 +13,7 @@ import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, type ExecProvider } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, type ExecProvider, type PluginEntry } from "@cospi/plugin";
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo } from "./scaffold.ts";
 import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
@@ -1463,14 +1463,21 @@ function cmdDoctor(): void {
     row("principals", existsSync(join(stateDir, "principals.json")) ? "principals.json ✓" : "未配置(开放模式)");
     row("oauth", existsSync(join(stateDir, "oauth.json")) ? "oauth.json ✓" : "未配置");
     row("approval", existsSync(join(stateDir, "approval-templates.json")) ? "approval-templates.json ✓" : "未配置(create_approval 会拒单)");
-    let exts: string[] = [];
+    let extEntries: PluginEntry[] = [];
     try {
-      exts = (JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8")) as { name?: string; enabled?: boolean }[])
-        .filter((e) => e.enabled).map((e) => e.name ?? "?");
+      extEntries = JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8")) as PluginEntry[];
     } catch {
       /* 无清单=无插件 */
     }
+    const exts = extEntries.filter((e) => e.enabled).map((e) => e.name ?? "?");
     row("plugins", exts.length ? exts.join(", ") : "none enabled");
+    // issue#75 宿主需求声明检查:与装载同一判定(hostGateReason),此处只诊断不装载——不满足=装载会显式跳过+告警。
+    const provides = detectHostCapabilities();
+    row("  provides_host", `${provides.join(",") || "无"}(检测得出;core ${detectCoreVersion()})`);
+    for (const e of extEntries.filter((x) => x.enabled)) {
+      const reason = hostGateReason(e, provides, detectCoreVersion());
+      if (reason) row(`  ${e.name ?? e.module}`, `✗ 装载将跳过(${reason})`);
+    }
     // issue#48/#49:pi 执行期扩展诊断——手工清单 + 插件声明合并展示(坏条目只告警,不炸体检)。
     {
       const piAll = listPiExtensions(stateDir);
@@ -1740,6 +1747,17 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       if (m.description) console.log(`  description ${m.description}`);
       console.log(`  permissions ${m.permissions.join(",") || "-"}(授予清单;装载时硬闸执法)`);
       console.log(`  source      ${m.source}`);
+      // issue#75 宿主需求声明与能力面:声明(requires_host/min_core)+ 检测结果一起展示(对齐 Chrome 装载时的权限展示)。
+      console.log(`  provides_host ${detectHostCapabilities().join(",") || "无"}(检测得出);core ${detectCoreVersion()}`);
+      let declared: PluginEntry | undefined;
+      try {
+        declared = (JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8")) as PluginEntry[]).find((e) => (e.name ?? e.module) === m.name || e.module === spec);
+      } catch {
+        /* 无清单 */
+      }
+      const gate = declared ? hostGateReason(declared, detectHostCapabilities(), detectCoreVersion()) : null;
+      console.log(`  requires_host ${declared?.requires_host?.join(",") ?? "-"}   min_core ${declared?.min_core ?? "-"}`);
+      console.log(`  host gate     ${declared ? (gate ? `✗ 装载将跳过:${gate}` : "✓ 放行") : "(未安装:本地无声明可查;市场声明见 manifest)"}`);
       // issue#49:安装前展示该插件会注入哪些 pi 扩展(落位 stateDir/pi-extensions/<插件段>/,随启用/卸载联动)。
       if (m.pi_extensions.length) {
         console.log(`  pi-ext      ${m.pi_extensions.length} 个(安装时落位 pi-extensions/,需 permissions 含 pi_extension):`);

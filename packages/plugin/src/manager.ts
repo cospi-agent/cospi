@@ -40,6 +40,10 @@ export interface PluginEntry {
   requires?: string[];
   /** issue#52 防多机脑裂:只在指定节点角色装载(primary=常驻主节点 / satellite=便携从节点);缺省=哪都装。 */
   only_on?: "primary" | "satellite";
+  /** issue#75 宿主能力需求(封闭词表 long-connection/local-process/stdio):装载前检测,不满足=显式跳过+告警。 */
+  requires_host?: string[];
+  /** issue#75 core 最小版本(对齐 Chrome minimum_chrome_version):低于=显式跳过+告警。 */
+  min_core?: string;
   /** issue#49:安装时落位到 stateDir/pi-extensions/<插件段>/ 的配套 pi 扩展(与运行期 api.piExtension 声明合并去重)。 */
   pi_extensions?: PiExtensionMeta[];
   /** 管理器附加的溯源字段(PluginHost 忽略) */
