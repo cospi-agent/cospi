@@ -48,7 +48,7 @@ for (const pkg of packages) {
     }
   }
   const fixDeps = (deps) =>
-    Object.fromEntries(Object.entries(deps ?? {}).map(([k, v]) => [k, String(v).startsWith("workspace:") ? versions[k] ?? "*" : v]));
+    Object.fromEntries(Object.entries(deps ?? {}).map(([k, v]) => [k, String(v).startsWith("workspace:") ? `^${versions[k] ?? "*"}` : v]));
   manifest.dependencies = fixDeps(manifest.dependencies);
   delete manifest.devDependencies;
   delete manifest.scripts;

@@ -52,7 +52,7 @@ const orig4 = console.error; console.error = (...a) => logs4.push(a.join(" "));
 h = hostOf([{ module: "@cospi/definitely-not-here", name: "p4", enabled: true }]);
 await h?.start();
 console.error = orig4;
-ok(logs4.some((l) => l.includes("未内置且未安装") && l.includes("plugin install")), `@cospi/* 未装给出可行动报错:${logs4[0] ?? ""}`);
+ok(logs4.some((l) => l.includes("未内置且未落盘") && l.includes("plugin install")), `@cospi/* 未装给出可行动报错:${logs4[0] ?? ""}`);
 await h?.stop();
 
 rmSync(root, { recursive: true, force: true });

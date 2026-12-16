@@ -458,18 +458,30 @@ export class PluginHost {
       const candidates = [resolve(this.stateDir, "plugins", name), resolve(this.stateDir, "..", "plugins", name)];
       const bundled = candidates.find((p) => existsSync(p));
       modFile = bundled;
-      if (bundled) {
-        mod = (await import(pathToFileURL(bundled).href)) as Loaded;
-      } else {
-        try {
-          mod = (await import(entry.module)) as Loaded;
-        } catch (e) {
-          throw new Error(`${entry.module} 未内置且未安装(${String(e instanceof Error ? e.message : e).slice(0, 80)});可执行 cospi plugin install <名> 或安装对应 npm 包`);
-        }
+      if (!bundled) {
+        // issue:发布包环境(@cospi/<name> 只当内置名):查随包 builtin/ 与 stateDir/plugins/ 落盘,
+        // 找不到即 fail-closed——绝不 fallback 去 import 包名/读仓库源码;真包名插件走裸名/@scope 形制。
+        throw new Error(`${entry.module} 未内置且未落盘(stateDir/plugins/);可执行 cospi plugin install <名> 安装,或改用裸包名/@scope 引用`);
       }
+      mod = (await import(pathToFileURL(bundled).href)) as Loaded;
     } else if (bare) {
-      // 包名(bare specifier):交给 node 解析(node_modules);不限 .ts——dist/.js/.mjs 包皆可。
-      mod = (await import(entry.module)) as Loaded;
+      // issue:包名插件以**项目** node_modules 为锚(createRequire(stateDir));不限 .ts——有 exports/dist 的包皆可。
+      // 兜底裸 import(解析 @cospi/plugin 随附依赖树);两者都失败=未安装,报错可行动。
+      const { createRequire } = await import("node:module");
+      const target = entry.module.startsWith("node:")
+        ? entry.module
+        : (() => {
+            try {
+              return pathToFileURL(createRequire(join(this.stateDir, "package.json")).resolve(entry.module)).href;
+            } catch {
+              return entry.module;
+            }
+          })();
+      try {
+        mod = (await import(target)) as Loaded;
+      } catch (e) {
+        throw new Error(`包名插件 ${entry.module} 未安装(项目 node_modules 未解析到:${String(e instanceof Error ? e.message : e).slice(0, 80)});npm install <包> 后重试`);
+      }
     } else {
       // issue:本地路径双基点解析——repo 根布局(stateDir/…)优先,旧 .cospi 布局(stateDir/../…)兜底;
       // 不限 .ts,.js/.mjs 皆可(仅 pi 扩展面才要求 .ts)。

@@ -6,6 +6,9 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch: {}
+concurrency:
+  group: publish
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -50,7 +53,9 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
         run: |
           # 依赖拓扑序发布(core 先、cli 后),杜绝「依赖未上架先发消费方」的安装窗口(ETARGET)。
-          for name in core repofs plugin kernel modelgw channel router mcp webview magpie-plugin cli; do
+          ORDER=$(node --input-type=module -e 'const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs"); console.log(PUBLISH_ORDER.join(" "))')
+          echo "publish order: $ORDER"
+          for name in $ORDER; do
             dir="/tmp/cospi-publish/cospi-$name"
             echo "dry-run $(node -p "require('$dir/package.json').name")@$(node -p "require('$dir/package.json').version")"
             npm publish "$dir" --dry-run --access public --registry https://registry.npmjs.org
@@ -63,7 +68,10 @@ jobs:
           # issue#56 预发流程:版本带 -rc/-beta 等后缀 → npm dist-tag next(不覆盖 latest)。
           TAG_ARG=""
           case "$GITHUB_REF_NAME" in *-*) TAG_ARG="--tag next" ;; esac
-          for dir in /tmp/cospi-publish/*/; do
+          ORDER=$(node --input-type=module -e 'const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs"); console.log(PUBLISH_ORDER.join(" "))')
+          echo "publish order: $ORDER"
+          for name in $ORDER; do
+            dir="/tmp/cospi-publish/cospi-$name" do
             name=$(node -p "require('$dir/package.json').name")
             ver=$(node -p "require('$dir/package.json').version")
             if [ "$(npm view "$name@$ver" version --registry https://registry.npmjs.org 2>/dev/null)" = "$ver" ]; then
@@ -74,6 +82,16 @@ jobs:
             npm publish "$dir" --provenance --access public $TAG_ARG --registry https://registry.npmjs.org
           done
       # issue#56:GitHub Release(标题=tag=包版本;notes 自动生成,CHANGELOG.md 为人工权威)。幂等:已存在跳过。
+      # issue#71-2 发布后完整性终检:逐包 npm view 校验到位,缺任一即红并打印缺失清单。
+      - name: publish integrity check(11 包到位)
+        run: |
+          MISSING=""
+          for name in $(node --input-type=module -e 'const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs"); console.log(PUBLISH_ORDER.join(" "))'); do
+            ver=$(node -p "require('/tmp/cospi-publish/cospi-$name/package.json').version")
+            npm view "@cospi/$name@$ver" version --registry https://registry.npmjs.org >/dev/null 2>&1 || MISSING="$MISSING @cospi/$name@$ver"
+          done
+          if [ -n "$MISSING" ]; then echo "缺失:$MISSING"; exit 1; fi
+          echo "11 包全部在 npm 到位 ✓"
       - name: create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,8 +112,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p /tmp/cospi-tgz
-          for dir in /tmp/cospi-publish/*/; do
-            (cd "$dir" && npm pack --pack-destination /tmp/cospi-tgz >/dev/null)
+          for d in /tmp/cospi-publish/*/; do
+            (cd "$d" && npm pack --pack-destination /tmp/cospi-tgz >/dev/null)
           done
           gh release upload "$GITHUB_REF_NAME" /tmp/cospi-tgz/*.tgz --clobber
       - name: deprecate old names

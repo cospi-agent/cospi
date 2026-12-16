@@ -10,6 +10,9 @@ on:
 permissions:
   contents: write
   actions: write # GITHUB_TOKEN 推 tag 不触发 on:push 工作流——需显式 dispatch publish
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -24,7 +27,7 @@ jobs:
       - name: 检测 packages/ diff(自上个 release tag)
         id: diff
         run: |
-          LAST=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          LAST=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo "")
           if [ -n "$LAST" ] && git diff --quiet "$LAST"..HEAD -- packages/ tools/build-packages.mjs; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "packages/ 无变化(自 $LAST),跳过自动发布"
@@ -40,7 +43,7 @@ jobs:
           node tools/bump-version.mjs --bump
           VER=$(node -p "require('./package.json').version")
           # 变更日志:上个 tag 以来关闭的 issues
-          SINCE=$(git log -1 --format=%cs ${LAST:-HEAD~1} 2>/dev/null || echo "2026-01-01")
+          SINCE=$(git log -1 --format=%cI ${LAST:-HEAD~1} 2>/dev/null || echo "2026-01-01")
           ISSUES=$(gh issue list --state closed --limit 50 --json number,title,closedAt --jq "[.[] | select(.closedAt >= \"${SINCE}\")] | map(\"- #\" + (.number|tostring) + \" \" + (.title|gsub(\"\\n\";\" \"))) | join(\"\n\")")
           {
             echo ""
@@ -54,8 +57,8 @@ jobs:
           N=1
           while git rev-parse "$TAG" >/dev/null 2>&1; do N=$((N+1)); TAG="v$(date +%Y.%m.%d).$N"; done
           git -c user.name=cospi-bot -c user.email=release@cospi.dev add -A
-          git -c user.name=cospi-bot -c user.email=release@cospi.dev commit -m "release: $TAG · npm $VER(自动发布)"
+          git -c user.name=cospi-bot -c user.email=release@cospi.dev commit -m "release: $TAG · npm $VER(自动发布) [skip-release]"
           git tag "$TAG"
-          git push origin main --tags
+          git push --atomic origin main --follow-tags
           # GITHUB_TOKEN 的 push 不触发 on:push 工作流:显式 dispatch publish(以 tag 为 ref)。
           gh workflow run publish.yml --ref "$TAG"

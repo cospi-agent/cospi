@@ -404,7 +404,7 @@ function pickSelected<T extends { name: string; default?: boolean }>(all: T[], s
 
 function pluginEntry(p: { name: string; module?: string; permissions: string[]; config?: unknown; requires?: string[] }, source?: { kind: "local" | "marketplace"; ref: string }): Record<string, unknown> {
   return {
-    module: p.module ?? `@cospi/${p.name}`,
+    module: p.module ?? `plugins/${p.name}.ts`, // issue#69:内置=真落盘相对路径(applyManagedFiles 已拷入 plugins/)。
     name: p.name,
     enabled: true,
     permissions: [...p.permissions],
@@ -464,10 +464,10 @@ export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = 
     // 渠道与 plugins 声明重名(如 personal 的 webapp)→ 以 plugins 那条为准,不重复登记。
     if (entries.some((e) => e.name === ch)) continue;
     const perms = chanPerms.get(ch) ?? ["channel"];
-    entries.push(builtin.has(ch) ? pluginEntry({ name: ch, permissions: perms }) : { ...pluginEntry({ name: ch, permissions: perms }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
+    entries.push(builtin.has(ch) ? pluginEntry({ name: ch, permissions: perms }) : { ...pluginEntry({ name: ch, module: `@cospi/${ch}`, permissions: perms }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
   }
   for (const m of market) {
-    entries.push({ ...pluginEntry({ name: m.name, permissions: m.permissions ?? ["submit"], ...(m.config !== undefined ? { config: m.config } : {}), ...(m.requires ? { requires: m.requires } : {}) }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
+    entries.push({ ...pluginEntry({ name: m.name, module: `@cospi/${m.name}`, permissions: m.permissions ?? ["submit"], ...(m.config !== undefined ? { config: m.config } : {}), ...(m.requires ? { requires: m.requires } : {}) }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
   }
   if (entries.length > 0) writes.set("plugins.json", Buffer.from(JSON.stringify(entries, null, 2) + "\n"));
 

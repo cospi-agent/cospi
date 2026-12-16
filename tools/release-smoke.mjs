@@ -157,11 +157,25 @@ async function main() {
   const inst = sh("npm", ["install", "--prefer-offline", "--no-audit", "--no-fund"], { cwd: plain, timeout: 600_000 });
   ok(inst.status === 0, `demo-plain npm install(overrides 指本地 tarball,${tail(inst.stderr)})`);
 
+  // issue#69 发布态装载面:本地 .ts 插件 + 包名(node_modules)插件,在装机产物上真装载。
+  writeFileSync(join(plain, "plugins", "local-p.ts"), "export default function() {}\n");
+  mkdirSync(join(plain, "node_modules", "pkg-p"), { recursive: true });
+  writeFileSync(join(plain, "node_modules", "pkg-p", "package.json"), JSON.stringify({ name: "pkg-p", version: "1.0.0", main: "index.js", type: "module" }));
+  writeFileSync(join(plain, "node_modules", "pkg-p", "index.js"), "export default function() {}\n");
+  const pp = existsSync(join(plain, "plugins.json")) ? JSON.parse(readFileSync(join(plain, "plugins.json"), "utf8")) : [];
+  pp.push({ module: "plugins/local-p.ts", name: "local-p", enabled: true, permissions: [] }, { module: "pkg-p", name: "pkg-p", enabled: true, permissions: [] });
+  writeFileSync(join(plain, "plugins.json"), JSON.stringify(pp, null, 2));
   const svcEnv = { ...process.env, COSPI_TOKEN: "release-smoke-token" };
   const start = sh(cospiBin, ["service", "start"], { cwd: plain, env: svcEnv, timeout: 120_000 });
   ok(start.status === 0, `cospi service start(${tail(start.stdout + start.stderr)})`);
   const gwUp = await poll("daemon gw", () => fetch(`http://127.0.0.1:${gwPort}/panel`).then((r) => r.status === 200).catch(() => false));
   ok(gwUp, "daemon 网关端口就绪");
+  let dlog = "";
+  for (let i = 0; i < 20 && !(dlog.includes("ext local-p: loaded") && dlog.includes("ext pkg-p: loaded")); i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    dlog = readFileSync(join(plain, "daemon.log"), "utf8");
+  }
+  ok(dlog.includes("ext local-p: loaded") && dlog.includes("ext pkg-p: loaded"), `发布态:本地 .ts 与包名插件均装载(不依赖仓库源码)${dlog.includes("ext local-p: loaded") ? "" : `;日志尾: ${dlog.slice(-160)}`}`);
   const doctor = sh(cospiBin, ["doctor"], { cwd: plain, env: svcEnv });
   ok(doctor.status === 0 && doctor.stdout.includes("gw.json"), `cospi doctor(${tail(doctor.stdout, 300)})`);
   const sub = sh(cospiBin, ["submit", "release-smoke: 写一句话说明文档"], { cwd: plain, env: svcEnv });
