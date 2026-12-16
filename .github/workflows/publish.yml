@@ -94,7 +94,13 @@ jobs:
           MISSING=""
           for name in $(node --input-type=module -e 'const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs"); console.log(PUBLISH_ORDER.join(" "))'); do
             ver=$(node -p "require('/tmp/cospi-publish/cospi-$name/package.json').version")
-            npm view "@cospi/$name@$ver" version --registry https://registry.npmjs.org >/dev/null 2>&1 || MISSING="$MISSING @cospi/$name@$ver"
+            # CDN 传播窗:发布后 npm view 可能短暂查不到——重试 5 次 ×20s 再判缺失(终检不误报)。
+            seen=""
+            for k in 1 2 3 4 5; do
+              npm view "@cospi/$name@$ver" version --registry https://registry.npmjs.org >/dev/null 2>&1 && { seen=1; break; }
+              sleep 20
+            done
+            [ -n "$seen" ] || MISSING="$MISSING @cospi/$name@$ver"
           done
           if [ -n "$MISSING" ]; then echo "缺失:$MISSING"; exit 1; fi
           echo "11 包全部在 npm 到位 ✓"
