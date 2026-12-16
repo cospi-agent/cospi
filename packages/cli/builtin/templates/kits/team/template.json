@@ -28,7 +28,15 @@
     { "name": "weekly-report", "note": "周报汇总" },
     { "name": "meeting-notes", "note": "会议纪要" },
     { "name": "code-review", "note": "代码评审清单" },
-    { "name": "magpie-mcp", "note": "用 magpie 接 MCP 的引导(#60)" }
+    { "name": "magpie-mcp", "note": "用 magpie 接 MCP 的引导(#60)" },
+    { "name": "pr-description", "note": "PR/MR 五段式描述(对齐 git-mr)" },
+    { "name": "bug-repro", "note": "最小复现与回归测试建议" },
+    { "name": "dep-upgrade", "note": "依赖升级风险评估与分步计划" },
+    { "name": "sql-review", "note": "迁移安全性与索引审查" },
+    { "name": "incident-triage", "note": "排障票标准流程(时间线/根因/止血)" },
+    { "name": "release-checklist", "note": "发布前检查清单" },
+    { "name": "adr-writing", "note": "架构决策记录模板" },
+    { "name": "fn-authoring", "note": "固化函数沉淀规范(#64)" }
   ],
   "configTemplates": ["oauth.json", "otlp.json", "config/grants.json", "config/repos.json", ".env.example"],
   "envVars": [

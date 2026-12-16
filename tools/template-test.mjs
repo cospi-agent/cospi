@@ -302,6 +302,33 @@ expectReject("hook", mkTpl("hook", { version: 1, name: "bad", overlay: ["skills"
   ok(a.status === 0, `短名生成产物通过 cospi audit(${a.out.trim().split("\n").pop()})`);
 }
 
+// ---- ⑩ skillChoices 名称合法且 ⊆ 已发布 skills.json(issue#66;离线软跳过) ----
+{
+  const bad = [];
+  const names = [];
+  for (const kit of ["personal", "team"]) {
+    const c = readJson(join("packages/cli/templates/kits", kit, "template.json"));
+    for (const sk of c.skillChoices ?? []) {
+      names.push(sk.name);
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(sk.name)) bad.push(`${kit}/${sk.name}`);
+    }
+  }
+  ok(bad.length === 0, `skillChoices 扁平名合法${bad.length ? ":" + bad.join(",") : ""}`);
+  let pub = null;
+  try {
+    const res = await fetch("https://raw.githubusercontent.com/cospi-agent/skills/main/skills.json", { signal: AbortSignal.timeout(8000) });
+    if (res.ok) pub = new Set(((await res.json()).skills ?? []).map((x) => x.name));
+  } catch {
+    pub = null;
+  }
+  if (pub) {
+    const unknown = names.filter((n) => !pub.has(n));
+    ok(unknown.length === 0, `skillChoices ⊆ 已发布 skills.json${unknown.length ? ":未发布=" + unknown.join(",") : ""}`);
+  } else {
+    console.log("提示:skills.json 拉取失败,发布一致性软跳过");
+  }
+}
+
 rmSync(sandbox, { recursive: true, force: true });
 if (fails) {
   console.error(`template-test: ${fails} 项失败`);

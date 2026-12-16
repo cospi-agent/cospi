@@ -14,6 +14,8 @@ cd my-agent
 pnpm install
 ```
 
+> **可选技能（Starter Kits `skillChoices`，来自 [cospi-agent/skills](https://github.com/cospi-agent/skills)）**：`--template personal` 侧重 `daily-brief` / `reading-digest` / `spec-interview` / `weekly-report` / `meeting-notes` / `project-retro`；`--template team` 侧重 `pr-description` / `bug-repro` / `dep-upgrade` / `sql-review` / `incident-triage` / `release-checklist` / `adr-writing` 等。创建时 `--skills <名,名>` 按名勾选（缺省=模板推荐，`--skills none` 一个不装），落盘 `skills/` 并写 `config/skills.lock.json`；日常用 `cospi skill market|inspect|install|update|remove|list` 管理。
+
 > 如果你是从源码克隆参与开发：`git clone https://github.com/cospi-agent/cospi && pnpm install`，下文中的 `cospi` 命令对应 `node packages/cli/src/main.ts`。
 
 ---

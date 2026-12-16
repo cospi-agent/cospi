@@ -2125,6 +2125,8 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   console.log(`  运行根:${target}(cospi start/doctor 从含 cospi.json 的树解析,子目录内亦同根)`);
   console.log(`  标准树:${MANIFEST_NAME} + 顶层[${TOP_LEVEL_WHITELIST.join(", ")}] + runtime 三区(不进 git)`);
   for (const n of next) console.log(`  · ${n}`);
+  // issue#66:可选技能面可见(交互提示与非交互输出都列出来;--skills 按名勾选)。
+  if (plan.contract.skillChoices?.length) console.log(`  · 可选技能(--skills 勾选): ${plan.contract.skillChoices.map((s) => s.name).join("/")}`);
   if (positional[0]) console.log(`  进仓库:cd ${positional[0]} && ${pm} install && cospi start`);
   else console.log(`  启动:${pm} install 后 cospi start(当前目录即仓库根)`);
 }

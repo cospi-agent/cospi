@@ -26,7 +26,11 @@
   ],
   "skillChoices": [
     { "name": "weekly-report", "note": "把本周工单与台账整理成周报" },
-    { "name": "project-retro", "note": "项目复盘(引导式)" }
+    { "name": "meeting-notes", "note": "会议纪要:决议/待办/未决三段" },
+    { "name": "project-retro", "note": "项目复盘(引导式)" },
+    { "name": "daily-brief", "note": "晨报/晚间收口(待办+近期工单)" },
+    { "name": "reading-digest", "note": "长文/播客拆解沉淀" },
+    { "name": "spec-interview", "note": "模糊需求收敛成 DESIGN 规格" }
   ],
   "configTemplates": [".env.example"],
   "envVars": [
