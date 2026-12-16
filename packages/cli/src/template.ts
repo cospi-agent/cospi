@@ -61,6 +61,9 @@ export interface TemplateMarketPlugin {
   requires?: string[];
 }
 
+/** issue#53 渠道声明:字符串=名(缺省 ["channel"]);对象带准确权限(webhook 型要 ["channel","http"],matrix/signal/imessage 仅 ["channel"])。 */
+export type TemplateChannel = string | { name: string; permissions?: string[] };
+
 export interface TemplateEnvVar {
   name: string;
   required?: boolean;
@@ -74,7 +77,7 @@ export interface TemplateContract {
   /** 随包内置插件(module 缺省 `@cospi/<名>`),create 启用进 plugins.json。 */
   plugins?: { name: string; module?: string; permissions: string[]; config?: unknown; requires?: string[] }[];
   marketPlugins?: TemplateMarketPlugin[];
-  channelChoices?: string[];
+  channelChoices?: TemplateChannel[];
   piExtensions?: TemplatePiExtension[];
   /** 声明的配置模板文件名(必须真在叠加面里,防"声明了却没生成")。 */
   configTemplates?: string[];
@@ -156,6 +159,14 @@ export async function askComma(label: string, hint: string): Promise<TemplateSel
 // ---------- 来源解析 ----------
 
 /** git 面 spec 解析:`<repo>[/subdir][#ref]`,repo 支持 https://、git@、ssh://、file://、github: 短名与本地 .git 路径。 */
+/** issue#53:subdir 越界面——`..`、绝对路径/盘符、反斜杠穿越一律拒(恶意 spec 不许逃出临时克隆目录)。 */
+function assertSafeSubdir(subdir: string): void {
+  const clean = subdir.split("\\").join("/");
+  if (!clean || clean.includes("..") || clean.startsWith("/") || /^[A-Za-z]:/.test(clean)) {
+    throw new Error(`模板 subdir 不合法(禁 ..、绝对路径与反斜杠穿越): ${subdir}`);
+  }
+}
+
 function parseGitSpec(spec: string): { repo: string; subdir?: string; ref?: string } | null {
   let body = spec;
   let ref: string | undefined;
@@ -164,20 +175,20 @@ function parseGitSpec(spec: string): { repo: string; subdir?: string; ref?: stri
     ref = body.slice(hash + 1) || undefined;
     body = body.slice(0, hash);
   }
+  const withSubdir = (repo: string, subdir?: string): { repo: string; subdir?: string; ref?: string } => {
+    if (subdir !== undefined) assertSafeSubdir(subdir);
+    return { repo, ...(subdir ? { subdir } : {}), ...(ref ? { ref } : {}) };
+  };
   if (body.startsWith("github:")) {
     const parts = body.slice("github:".length).split("/").filter(Boolean);
     if (parts.length < 2) return null;
-    return {
-      repo: `https://github.com/${parts[0]}/${parts[1]}.git`,
-      ...(parts.length > 2 ? { subdir: parts.slice(2).join("/") } : {}),
-      ...(ref ? { ref } : {}),
-    };
+    return withSubdir(`https://github.com/${parts[0]}/${parts[1]}.git`, parts.length > 2 ? parts.slice(2).join("/") : undefined);
   }
   const urlish = /^(https?:\/\/|git@|ssh:\/\/|file:\/\/)/.test(body);
   const pathish = body.includes(".git");
   if (!urlish && !pathish) return null;
   const m = /^(.*?\.git)(?:\/(.*))?$/.exec(body);
-  if (m) return { repo: m[1], ...(m[2] ? { subdir: m[2] } : {}), ...(ref ? { ref } : {}) };
+  if (m) return withSubdir(m[1], m[2] ?? undefined);
   return urlish ? { repo: body, ...(ref ? { ref } : {}) } : null;
 }
 
@@ -191,7 +202,12 @@ async function cloneGitTemplate(git: { repo: string; subdir?: string; ref?: stri
     throw new Error(`模板仓克隆失败(${git.repo}${git.ref ? "#" + git.ref : ""}):${String(e).slice(0, 120)}`);
   }
   rmSync(join(dest, ".git"), { recursive: true, force: true }); // 模板 .git 绝不带进落盘面(issue#50 验收④)
-  const root = git.subdir ? join(dest, git.subdir) : dest;
+  const root = git.subdir ? resolve(dest, git.subdir) : dest;
+  // issue#53:落点必须留在克隆目录内(subdir 已拦 ..,这里再兜一层解析后的包含检查)。
+  if (git.subdir && !(root.startsWith(dest + sep) && root !== dest)) {
+    rmSync(tmp, { recursive: true, force: true });
+    throw new Error(`模板 subdir 逃出克隆目录: ${git.subdir}`);
+  }
   if (!existsSync(root)) {
     rmSync(tmp, { recursive: true, force: true });
     throw new Error(`模板子目录不存在: ${git.subdir}`);
@@ -202,7 +218,14 @@ async function cloneGitTemplate(git: { repo: string; subdir?: string; ref?: stri
 /** 官方模板仓短名:cospi-agent/templates 根 templates.json 索引(可 COSPI_TEMPLATES_URL 覆写)。 */
 async function resolveFromRegistry(name: string): Promise<TemplateSource> {
   const index = process.env.COSPI_TEMPLATES_URL ?? "https://raw.githubusercontent.com/cospi-agent/templates/main/templates.json";
-  const res = await fetch(index);
+  // issue#53:拉取带超时(缺省 10s,COSPI_TEMPLATES_TIMEOUT_MS 可调)——网络不通给清晰错误,不挂死。
+  const timeoutMs = Number(process.env.COSPI_TEMPLATES_TIMEOUT_MS ?? 10_000);
+  let res: Response;
+  try {
+    res = await fetch(index, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    throw new Error(`官方模板仓索引拉取失败(超时/网络 ${timeoutMs}ms):${index}——${String(e).slice(0, 80)}`);
+  }
   if (!res.ok) throw new Error(`官方模板仓索引拉取失败(${res.status}):${index}`);
   const idx = (await res.json()) as { templates?: Record<string, { url?: string; repo?: string; ref?: string; subdir?: string }> };
   const hit = idx.templates?.[name];
@@ -253,6 +276,11 @@ function parseContract(text: string): TemplateContract {
   }
   for (const v of (c.envVars ?? []) as TemplateEnvVar[]) {
     if (!ENV_NAME_RE.test(v.name)) problem(`envVars.name 不合法: ${v.name}`);
+  }
+  for (const ch of (c.channelChoices ?? []) as TemplateChannel[]) {
+    const chName = typeof ch === "string" ? ch : ch.name;
+    if (!FLAT_RE.test(chName)) problem(`channelChoices.name 不合法: ${chName}`);
+    if (typeof ch !== "string" && ch.permissions !== undefined && !Array.isArray(ch.permissions)) problem(`channelChoices.permissions 须为数组: ${chName}`);
   }
   const overlay = ((c.overlay ?? []) as string[]).map((d) => d.replace(/\/+$/, ""));
   for (const d of overlay) {
@@ -399,10 +427,15 @@ function mergeEnvExample(base: string, vars: TemplateEnvVar[]): string {
  */
 export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = {}): TemplatePlan {
   const { contract } = loaded;
-  const choices = contract.channelChoices ?? [];
+  // issue#53:渠道权限按契约逐条声明(webhook 型 ["channel","http"];字符串条目缺省 ["channel"]),不写死单一值。
+  const chanPerms = new Map<string, string[]>();
+  for (const c of contract.channelChoices ?? []) {
+    if (typeof c === "string") chanPerms.set(c, ["channel"]);
+    else chanPerms.set(c.name, c.permissions ?? ["channel"]);
+  }
   const channels = opts.channels ?? [];
   for (const ch of channels) {
-    if (choices.length > 0 && !choices.includes(ch)) throw new Error(`--channels 未命中契约 channelChoices: ${ch}(可选:${choices.join(", ")})`);
+    if (chanPerms.size > 0 && !chanPerms.has(ch)) throw new Error(`--channels 未命中契约 channelChoices: ${ch}(可选:${[...chanPerms.keys()].join(", ")})`);
     if (!FLAT_RE.test(ch)) throw new Error(`渠道名不合法: ${ch}`);
   }
   const market = pickSelected(contract.marketPlugins ?? [], opts.marketPlugins, "market-plugins");
@@ -416,7 +449,8 @@ export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = 
   for (const p of contract.plugins ?? []) entries.push(pluginEntry(p));
   const builtin = builtinPluginNames();
   for (const ch of channels) {
-    entries.push(builtin.has(ch) ? pluginEntry({ name: ch, permissions: ["channel"] }) : { ...pluginEntry({ name: ch, permissions: ["channel"] }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
+    const perms = chanPerms.get(ch) ?? ["channel"];
+    entries.push(builtin.has(ch) ? pluginEntry({ name: ch, permissions: perms }) : { ...pluginEntry({ name: ch, permissions: perms }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
   }
   for (const m of market) {
     entries.push({ ...pluginEntry({ name: m.name, permissions: m.permissions ?? ["submit"], ...(m.config !== undefined ? { config: m.config } : {}), ...(m.requires ? { requires: m.requires } : {}) }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });

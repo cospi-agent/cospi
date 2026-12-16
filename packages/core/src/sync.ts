@@ -14,7 +14,7 @@ import * as schema from "./schema.ts";
 export interface SyncRecord {
   /** 来源节点 id(cospi.json node_id;导入侧幂等键的组成部分)。 */
   origin_node: string;
-  entity_type: "ticket" | "message" | "event" | "ledger";
+  entity_type: "ticket" | "message" | "event" | "ledger" | "chat";
   entity_id: string;
   /** 来源表 rowid(单调增量游标;幂等键的组成部分)。 */
   seq: number;
@@ -28,6 +28,8 @@ export interface SyncCursor {
   messages: number;
   events: number;
   ledger: number;
+  /** issue#53:Router 对话历史(router_message)高水位;旧游标缺省 0。 */
+  chats?: number;
 }
 
 export interface SyncDelta {
@@ -60,12 +62,13 @@ export class SyncStore {
     return JSON.parse(this.vault.redact(JSON.stringify(payload)).text);
   }
 
-  /** 按游标增量导出(每面 PAGE 上限,续拉靠新游标)。 */
+  /** 按游标增量导出(每面 PAGE 上限,续拉靠新游标)。issue#53:含 chat(router_message),离线对话随增量回归。 */
   exportDelta(cursor: Partial<SyncCursor> = {}): SyncDelta {
     const t0 = cursor.tickets ?? 0;
     const m0 = cursor.messages ?? 0;
     const e0 = cursor.events ?? 0;
     const l0 = cursor.ledger ?? 0;
+    const c0 = cursor.chats ?? 0;
     const records: SyncRecord[] = [];
 
     const tickets = this.db.all<Record<string, unknown>>(sql`SELECT rowid AS rid, * FROM ticket WHERE rowid > ${t0} ORDER BY rowid LIMIT ${PAGE}`);
@@ -76,6 +79,8 @@ export class SyncStore {
     for (const r of events) records.push({ origin_node: this.nodeId, entity_type: "event", entity_id: `ev:${Number(r.rid)}`, seq: Number(r.rid), payload: this.seal(r), ts: String(r.ts ?? "") });
     const ledger = this.db.all<Record<string, unknown>>(sql`SELECT rowid AS rid, * FROM usage_ledger WHERE rowid > ${l0} ORDER BY rowid LIMIT ${PAGE}`);
     for (const r of ledger) records.push({ origin_node: this.nodeId, entity_type: "ledger", entity_id: String(r.gw_request_id ?? `led:${Number(r.rid)}`), seq: Number(r.rid), payload: this.seal(r), ts: String(r.ts ?? "") });
+    const chats = this.db.all<Record<string, unknown>>(sql`SELECT rowid AS rid, * FROM router_message WHERE rowid > ${c0} ORDER BY rowid LIMIT ${PAGE}`);
+    for (const r of chats) records.push({ origin_node: this.nodeId, entity_type: "chat", entity_id: `${String(r.session_id)}:${Number(r.seq)}`, seq: Number(r.rid), payload: this.seal(r), ts: String(r.ts ?? "") });
 
     return {
       records,
@@ -84,6 +89,7 @@ export class SyncStore {
         messages: messages.length ? Number(messages[messages.length - 1].rid) : m0,
         events: events.length ? Number(events[events.length - 1].rid) : e0,
         ledger: ledger.length ? Number(ledger[ledger.length - 1].rid) : l0,
+        chats: chats.length ? Number(chats[chats.length - 1].rid) : c0,
       },
       node: this.nodeId,
     };
@@ -105,7 +111,8 @@ export class SyncStore {
         entity_type: r.entity_type,
         entity_id: r.entity_id,
         seq: r.seq,
-        payload: JSON.stringify(r.payload ?? null),
+        // issue#53:入口兜底脱敏——旧节点/外部源塞进来的未脱敏 payload 也不落明文(双保险)。
+        payload: JSON.stringify(this.seal(r.payload ?? null)),
         ts: r.ts ?? new Date().toISOString(),
       }).onConflictDoNothing().run();
       if ((res.changes ?? 0) > 0) out.imported++;

@@ -153,6 +153,16 @@ export function migrate(db: Db): void {
     payload TEXT NOT NULL, ts TEXT NOT NULL
   );
   CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_record_key ON sync_record(origin_node, entity_type, entity_id, seq);
+  -- Router 会话历史(issue#53 sync chat 面要读它):建表语句与 packages/router/src/store.ts 完全一致,
+  -- 两处都 IF NOT EXISTS——core 率先建,sync 面不必等 Router 初始化(结构真相源仍是 schema.ts)。
+  CREATE TABLE IF NOT EXISTS router_message(
+    session_id TEXT NOT NULL,
+    seq        INTEGER NOT NULL,
+    role       TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    ts         TEXT NOT NULL,
+    PRIMARY KEY(session_id, seq)
+  );
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [

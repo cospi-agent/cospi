@@ -4,7 +4,11 @@
 //  ③ --channels 与 piExtensions 写入正确,worker/interactive 分流(TUI 扩展绝不误入 headless pi-extensions.json);
 //  ④ 本地目录与本地 Git 裸仓模板(含 #ref 与子目录)成功叠加,不残留模板 .git;
 //  ⑤ 安全负向:.env / sk- 明文 / ../escape / 覆盖 .githooks/pre-commit 全部 fail-closed 拒绝,不留脏文件。
+//  ⑥ 权限一致性(issue#53):模板 marketPlugins/渠道权限 ⊇ marketplace.json 真实声明;
+//  ⑦ subdir 越界(issue#53):`..`/绝对路径 subdir 被拒,不逃出克隆目录;
+//  ⑧ registry 超时(issue#53):索引拉取带超时,给清晰错误不挂死。
 import { spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -160,6 +164,76 @@ expectReject("plaintext", mkTpl("plaintext", { version: 1, name: "bad", overlay:
 expectReject("dotdot", mkTpl("dotdot", { version: 1, name: "bad", overlay: ["../escape"] }, {}), "overlay 目录不合法");
 expectReject("symlink", mkTpl("symlink", { version: 1, name: "bad", overlay: ["skills"] }, {}, { rel: "skills/evil.md", to: join(sandbox, "outside.md") }), "符号链接");
 expectReject("hook", mkTpl("hook", { version: 1, name: "bad", overlay: ["skills"] }, { ".githooks/pre-commit": "#!/bin/sh\nexit 0\n" }), "githooks/pre-commit");
+
+// ---- ⑥ 权限一致性:模板声明 ⊇ marketplace.json(issue#53,启用即撞 permission not declared 的根治) ----
+{
+  let mkt = null;
+  try {
+    const res = await fetch("https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json", { signal: AbortSignal.timeout(10000) });
+    if (res.ok) mkt = (await res.json()).plugins ?? [];
+  } catch {
+    mkt = null;
+  }
+  ok(Array.isArray(mkt), "拉取 marketplace.json(权限交叉核对前提,需网络)");
+  if (mkt) {
+    const byName = new Map(mkt.map((p) => [p.name, p.permissions ?? []]));
+    const bad = [];
+    for (const kit of ["personal", "team"]) {
+      const c = readJson(join("packages/cli/templates/kits", kit, "template.json"));
+      for (const p of c.marketPlugins ?? []) {
+        const want = byName.get(p.name);
+        if (!want) {
+          bad.push(`${kit}/${p.name}:marketplace 无此条目`);
+          continue;
+        }
+        const have = new Set(p.permissions ?? []);
+        const miss = want.filter((x) => !have.has(x));
+        if (miss.length) bad.push(`${kit}/${p.name}:缺 ${miss.join(",")}`);
+      }
+      for (const ch of c.channelChoices ?? []) {
+        const name = typeof ch === "string" ? ch : ch.name;
+        const want = byName.get(name);
+        if (!want) continue; // 内置渠道(qqbot/feishu)不在 marketplace,按插件源码声明
+        const have = new Set(typeof ch === "string" ? ["channel"] : ch.permissions ?? ["channel"]);
+        const miss = want.filter((x) => !have.has(x));
+        if (miss.length) bad.push(`${kit}/渠道${name}:缺 ${miss.join(",")}`);
+      }
+    }
+    ok(bad.length === 0, `模板权限 ⊇ marketplace 声明${bad.length ? ":" + bad.join(";") : ""}`);
+    ok(byName.has("node-sync") && byName.has("agent-mesh-hub") && byName.has("agent-mesh-node"), "多机插件(node-sync/agent-mesh)已在 marketplace 落地");
+  }
+}
+
+// ---- ⑦ subdir 越界:不逃出克隆目录(issue#53) ----
+{
+  for (const [name, spec, needle] of [
+    ["dotdot", "github:cospi-agent/templates/../../etc", "subdir 不合法"],
+    ["abs", "https://host.example/x.git//etc/passwd", "subdir 不合法"],
+    ["win", "github:o/r/..\\..\\x", "subdir 不合法"],
+  ]) {
+    const r = create(join(sandbox, `sub-${name}`), ["--template", spec]);
+    ok(r.status !== 0 && ((r.stderr || "") + (r.stdout || "")).includes(needle), `subdir 越界被拒(${spec})`);
+    ok(!existsSync(join(sandbox, `sub-${name}`, "cospi.json")), "越界拒绝零脏文件");
+  }
+}
+
+// ---- ⑧ registry 超时:清晰错误不挂死(issue#53) ----
+{
+  const srv = createServer(() => {
+    /* 收下不回:模拟挂死的索引服务 */
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const port = srv.address().port;
+  const t0 = Date.now();
+  const r = spawnSync(process.execPath, [cli, "create", join(sandbox, "neg-reg"), "--no-install", "--template", "some-registry-kit"], {
+    encoding: "utf8",
+    env: { ...process.env, COSPI_HOME: "", COSPI_TEMPLATES_URL: `http://127.0.0.1:${port}/templates.json`, COSPI_TEMPLATES_TIMEOUT_MS: "500" },
+  });
+  srv.close();
+  const out = (r.stderr || "") + (r.stdout || "");
+  ok(r.status !== 0 && out.includes("拉取失败") && out.includes("超时"), `registry 索引超时给清晰错误(${out.trim().split("\n").pop()})`);
+  ok(Date.now() - t0 < 8000, "超时快速返回不挂死(500ms 闸)");
+}
 
 rmSync(sandbox, { recursive: true, force: true });
 if (fails) {

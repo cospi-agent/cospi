@@ -33,8 +33,8 @@
 
 - `PERMISSIONS` 封闭词表新增 `"sync"`（**不进** `DEFAULT_PLUGIN_PERMISSIONS`，必须显式声明；未声明调用即抛 `permission "sync" not declared`）。
 - `PluginApi.sync` 只给两个最小能力（数据原语收口在 `core` 的 `SyncStore`）：
-  - `exportDelta(cursor)`：按游标（各实体表 rowid 高水位）增量导出脱敏后的工单、消息、事件与台账摘要。出口脱敏单一收口 `vault.redact`——已知凭据（含派生形式）与特征密钥绝不流出。
-  - `importRecords(records)`：按 `(origin_node, entity_type, entity_id, seq)` **幂等**导入远端只读事实/知识摘要到独立 `sync_record` 表。重放计重复不重写；**永不覆盖本地主状态机**（工单/消息/事件/台账只出不进）。
+  - `exportDelta(cursor)`：按游标（各实体表 rowid 高水位）增量导出脱敏后的工单、消息、Router 对话历史（`router_message`，`entity_id = <session_id>:<seq>`）与台账摘要——离线期间 `cospi chat` 的对话随增量回归。出口脱敏单一收口 `vault.redact`——已知凭据（含派生形式）与特征密钥绝不流出。
+  - `importRecords(records)`：按 `(origin_node, entity_type, entity_id, seq)` **幂等**导入远端只读事实/知识摘要到独立 `sync_record` 表。入口对 payload 再过 `vault.redact` 兜底（旧节点/外部源塞入的未脱敏文本也不落明文）；重放计重复不重写；**永不覆盖本地主状态机**（工单/消息/事件/台账只出不进）。
 
 ## 插件分工（后置，`cospi-agent/marketplace`）
 

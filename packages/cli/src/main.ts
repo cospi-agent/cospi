@@ -1965,7 +1965,7 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   let plan: TemplatePlan;
   try {
     const loaded = loadTemplate(src.root);
-    const pickNames = (xs?: string[] | { name: string }[]): string => (xs ?? []).map((x) => (typeof x === "string" ? x : x.name)).join(",");
+    const pickNames = (xs?: readonly (string | { name: string })[]): string => (xs ?? []).map((x) => (typeof x === "string" ? x : x.name)).join(",");
     const chAns = flags.channels !== undefined ? splitList(flags.channels) : await askComma("渠道", pickNames(loaded.contract.channelChoices));
     plan = planTemplate(loaded, {
       channels: chAns === "none" ? [] : chAns ?? [],

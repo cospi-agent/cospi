@@ -124,7 +124,7 @@ export interface PluginApi {
    * (独立 sync_record 表,永不覆盖本地主状态机)。具体同步/主从协议归 marketplace 插件(node-sync/agent-mesh)。
    */
   sync: {
-    exportDelta(cursor?: { tickets?: number; messages?: number; events?: number; ledger?: number }): SyncDelta;
+    exportDelta(cursor?: { tickets?: number; messages?: number; events?: number; ledger?: number; chats?: number }): SyncDelta;
     importRecords(records: SyncRecord[]): SyncImportResult;
   };
   /** permission "submit"。issue#52:hop_count/origin_node 跨节点委派防环(超上限 fail-closed 拒建单)。 */

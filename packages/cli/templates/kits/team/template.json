@@ -5,14 +5,22 @@
   "plugins": [
     { "name": "archive", "permissions": ["cron"], "config": { "interval_s": 900, "sessions": true } },
     { "name": "knowledge-sync", "permissions": ["cron"] },
-    { "name": "github-sync", "permissions": ["channel", "submit", "cron"], "config": { "token": "env:GITHUB_TOKEN", "dispatch_label": "cospi", "user": "github" } },
-    { "name": "github-mr", "permissions": ["submit"], "config": { "repo": "your-org/your-repo", "base": "main", "token": "env:GITHUB_TOKEN" } }
+    { "name": "github-sync", "permissions": ["effect", "http", "submit"], "config": { "token": "env:GITHUB_TOKEN", "dispatch_label": "cospi", "user": "github" } },
+    { "name": "github-mr", "permissions": ["effect"], "config": { "repo": "your-org/your-repo", "base": "main", "token": "env:GITHUB_TOKEN" } }
   ],
   "marketPlugins": [
-    { "name": "approval-im", "permissions": ["channel", "submit"], "note": "审批消费插件" },
-    { "name": "ops-alert", "permissions": ["cron"], "note": "漂移/预算/故障告警" }
+    { "name": "approval-im", "permissions": ["effect", "http", "events", "trigger"], "note": "审批消费插件" },
+    { "name": "ops-alert", "permissions": ["events", "effect"], "note": "漂移/预算/故障告警" },
+    { "name": "node-sync", "default": false, "permissions": ["cron", "sync", "submit", "events", "knowledge"], "note": "多机 Git 分支同步与公共工具分发(issue#52 原语)" },
+    { "name": "agent-mesh-hub", "default": false, "permissions": ["http", "effect", "exec", "trigger", "events", "submit"], "note": "主节点:SSE 下行指令流/任务委派/反向沟通" },
+    { "name": "agent-mesh-node", "default": false, "permissions": ["submit", "effect", "events", "cron"], "note": "子节点:任务受领/反向沟通" }
   ],
-  "channelChoices": ["feishu", "wecom", "slack", "custom-channel-bridge"],
+  "channelChoices": [
+    { "name": "feishu", "permissions": ["channel"] },
+    { "name": "wecom", "permissions": ["channel", "http"] },
+    { "name": "slack", "permissions": ["channel", "http"] },
+    { "name": "custom-channel-bridge", "permissions": ["channel", "http"] }
+  ],
   "piExtensions": [
     { "name": "pi-secret", "source": "npm:kslamph/pi-secret", "mode": "worker", "aliases": ["worker"], "default": false, "note": "凭据替身(团队合规脱敏参考)" },
     { "name": "auto-compact", "source": "npm:Chasen-Liao/pi-auto-compact", "mode": "worker", "aliases": ["worker"], "default": false, "note": "长任务防爆上下文" }

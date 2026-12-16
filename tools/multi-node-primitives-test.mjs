@@ -109,6 +109,7 @@ const marks = () => readFileSync(LOG, "utf8");
   const t1 = engine.submit({ text: `deploy with ${secretValue} and ${patternSecret}`, user: "u" });
   engine.submit({ text: "second", user: "u" });
   engine.recordLedger({ gw_request_id: "gw1", ts: new Date().toISOString(), user: "u", channel: "cli", purpose: "worker", ticket: t1.ticketId, assignment: "asg1", provider: "p", model_id: "m", model_class: "c", tokens_in: 1, tokens_out: 2, transport: "rpc", status: "ok", latency_ms: 5, http_status: 200, cost: 0.01 });
+  engine.db.insert(schema.routerMessage).values({ session_id: "sess1", seq: 1, role: "user", content: `hi ${secretValue}`, ts: new Date().toISOString() }).run();
   const store = new SyncStore(engine.db, vault, "nodeA");
   const delta = store.exportDelta();
   const dumped = JSON.stringify(delta.records);
@@ -116,6 +117,10 @@ const marks = () => readFileSync(LOG, "utf8");
   ok(!dumped.includes(patternSecret), "exportDelta 不含特征密钥(github-token 形态)");
   ok(delta.records.some((r) => r.entity_type === "ticket") && delta.records.some((r) => r.entity_type === "message") && delta.records.some((r) => r.entity_type === "event") && delta.records.some((r) => r.entity_type === "ledger"), "四面(工单/消息/事件/台账)都有增量");
   ok(delta.node === "nodeA" && delta.cursor.tickets > 0, "信封带 from 与游标高水位");
+  // issue#53:chat 面(router_message)随增量回归,entity_id=<session_id>:<seq>,内容同经 seal 脱敏。
+  const chat = delta.records.find((r) => r.entity_type === "chat");
+  ok(!!chat && chat.entity_id === "sess1:1" && !JSON.stringify(chat).includes(secretValue), "exportDelta 含 chat 记录且内容脱敏");
+  ok(delta.cursor.chats === 1, "游标含 chats 高水位");
 
   const rec = { origin_node: "nodeB", entity_type: "ticket", entity_id: "t_remote_1", seq: 7, payload: { note: "remote fact" } };
   const first = store.importRecords([rec]);
@@ -125,6 +130,11 @@ const marks = () => readFileSync(LOG, "utf8");
   const rows = engine.db.select().from(schema.syncRecord).all();
   ok(rows.length === 1, "sync_record 只增一行,不重写不重复");
   ok(engine.db.select().from(schema.ticket).all().length === 2, "导入永不覆盖本地主状态机(本地票数不变)");
+  // issue#53:入口兜底脱敏——旧节点/外部源塞入的未脱敏 payload 不落明文(虚构 sk-... 形态)。
+  const leakValue = "sk-live-import-leak-abcdef123456";
+  store.importRecords([{ origin_node: "nodeC", entity_type: "chat", entity_id: "c:1", seq: 1, payload: { content: `paste ${leakValue}` } }]);
+  const storedC = engine.db.select().from(schema.syncRecord).all().find((r) => r.origin_node === "nodeC");
+  ok(!!storedC && !storedC.payload.includes(leakValue), "importRecords 入口兜底脱敏:虚构 sk-... 落库已脱敏");
 }
 
 rmSync(root, { recursive: true, force: true });
