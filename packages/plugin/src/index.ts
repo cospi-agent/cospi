@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isFlatName } from "@cospi/core";
 import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
@@ -447,7 +447,9 @@ export class PluginHost {
     // 三态解析:`@cospi/<name>`=官方内置(仓库 plugins/<name>.ts,存在即用;否则按包名);
     // 路径(.ts/./ 开头)=state 父级相对/绝对;其余=独立发包插件的包名(如 `magpie-plugin`),走 node_modules。
     type Loaded = { default?: PluginSetup; provides?: PluginProvides };
-    const bare = !entry.module.startsWith(".") && !entry.module.startsWith("/") && !entry.module.endsWith(".ts");
+    // issue:路径/包名分类——相对/绝对路径、带文件扩展名、非 scope 含 / 的都是本地路径;裸名与 @scope/name 是包名。
+    const looksPath = /^[./~]/.test(entry.module) || isAbsolute(entry.module) || /\.[cm]?[jt]s$/.test(entry.module) || (entry.module.includes("/") && !entry.module.startsWith("@"));
+    const bare = !looksPath;
     let mod: Loaded;
     let modFile: string | undefined; // issue#49:api.piExtension 相对解析的基点(插件模块所在目录)
     if (entry.module.startsWith("@cospi/")) {
@@ -456,12 +458,25 @@ export class PluginHost {
       const candidates = [resolve(this.stateDir, "plugins", name), resolve(this.stateDir, "..", "plugins", name)];
       const bundled = candidates.find((p) => existsSync(p));
       modFile = bundled;
-      mod = bundled ? ((await import(pathToFileURL(bundled).href)) as Loaded) : ((await import(entry.module)) as Loaded);
+      if (bundled) {
+        mod = (await import(pathToFileURL(bundled).href)) as Loaded;
+      } else {
+        try {
+          mod = (await import(entry.module)) as Loaded;
+        } catch (e) {
+          throw new Error(`${entry.module} 未内置且未安装(${String(e instanceof Error ? e.message : e).slice(0, 80)});可执行 cospi plugin install <名> 或安装对应 npm 包`);
+        }
+      }
+    } else if (bare) {
+      // 包名(bare specifier):交给 node 解析(node_modules);不限 .ts——dist/.js/.mjs 包皆可。
+      mod = (await import(entry.module)) as Loaded;
     } else {
-      modFile = bare ? undefined : resolve(this.stateDir, "..", entry.module);
-      mod = bare
-        ? ((await import(entry.module)) as Loaded)
-        : ((await import(pathToFileURL(resolve(this.stateDir, "..", entry.module)).href)) as Loaded);
+      // issue:本地路径双基点解析——repo 根布局(stateDir/…)优先,旧 .cospi 布局(stateDir/../…)兜底;
+      // 不限 .ts,.js/.mjs 皆可(仅 pi 扩展面才要求 .ts)。
+      const local = resolve(this.stateDir, entry.module);
+      const legacy = resolve(this.stateDir, "..", entry.module);
+      modFile = existsSync(local) ? local : legacy;
+      mod = (await import(pathToFileURL(modFile).href)) as Loaded;
     }
     if (typeof mod.default !== "function") throw new Error(`${entry.module} has no default setup export`);
     await mod.default(this.makeApi(name, entry, modFile), resolveSecrets(entry.config ?? {}));

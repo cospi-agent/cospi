@@ -1,6 +1,8 @@
 // 数据库对接层(ORM):openDb 吐 drizzle 实例(node:sqlite 驱动,同步语义)——数据面查询一律走 query builder,
 // 换底层库(如 PostgreSQL)只换驱动与本文件 DDL。不可移植点(仅此三类,调用处标 ⚠):
 //   1) PRAGMA;2) DDL(建表/索引,F5 之类虚拟表);3) 事务括号(BEGIN IMMEDIATE 等)——走 db.$client 裸通道。
+// issue:node:sqlite 是实验特性,每次进程都弹 ExperimentalWarning——仅静音该条,其余告警照常透传。
+import "./sqlite-quiet.ts";
 import { DatabaseSync } from "node:sqlite";
 import { drizzle } from "drizzle-orm/node-sqlite";
 import * as schema from "./schema.ts";
