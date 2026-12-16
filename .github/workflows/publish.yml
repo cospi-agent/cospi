@@ -57,7 +57,13 @@ jobs:
           echo "publish order: $ORDER"
           for name in $ORDER; do
             dir="/tmp/cospi-publish/cospi-$name"
-            echo "dry-run $(node -p "require('$dir/package.json').name")@$(node -p "require('$dir/package.json').version")"
+            nm=$(node -p "require('$dir/package.json').name")
+            vv=$(node -p "require('$dir/package.json').version")
+            if [ "$(npm view "$nm@$vv" version --registry https://registry.npmjs.org 2>/dev/null)" = "$vv" ]; then
+              echo "dry-run $nm@$vv 已在 npm,跳过(恢复重跑幂等)"
+              continue
+            fi
+            echo "dry-run $nm@$vv"
             npm publish "$dir" --dry-run --access public --registry https://registry.npmjs.org
           done
       - name: publish staged unless already on npm

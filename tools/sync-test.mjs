@@ -3,7 +3,7 @@
 // 纯进程内 + 本地 fake GH server;CI 常跑。
 import { createServer } from "node:http";
 import { createHmac } from "node:crypto";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
+import { symlinkSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
@@ -25,6 +25,8 @@ const readJson = (p) => {
 const root = mkdtempSync(join(tmpdir(), "magpie-"));
 const drop = join(root, "inbox");
 const state1 = join(root, "state1");
+// issue#69 发布态语义:@cospi/magpie-plugin 以项目 node_modules 解析——fixture 软链 workspace 包,不依赖仓库源码解析。
+{ const nm = join(state1, "node_modules", "@cospi"); mkdirSync(nm, { recursive: true }); symlinkSync(join(import.meta.dirname, "..", "packages", "magpie-plugin"), join(nm, "magpie-plugin"), "dir"); }
 mkdirSync(join(drop, "files"), { recursive: true });
 mkdirSync(join(state1, "magpie"), { recursive: true });
 writeFileSync(join(drop, "files", "greet.md"), "GREET v1\n");

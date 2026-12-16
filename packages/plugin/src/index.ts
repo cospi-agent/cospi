@@ -544,12 +544,18 @@ export class PluginHost {
       const candidates = [resolve(this.stateDir, "plugins", name), resolve(this.stateDir, "..", "plugins", name)];
       const bundled = candidates.find((p) => existsSync(p));
       modFile = bundled;
-      if (!bundled) {
-        // issue:发布包环境(@cospi/<name> 只当内置名):查随包 builtin/ 与 stateDir/plugins/ 落盘,
-        // 找不到即 fail-closed——绝不 fallback 去 import 包名/读仓库源码;真包名插件走裸名/@scope 形制。
-        throw new Error(`${entry.module} 未内置且未落盘(stateDir/plugins/);可执行 cospi plugin install <名> 安装,或改用裸包名/@scope 引用`);
+      if (bundled) {
+        mod = (await import(pathToFileURL(bundled).href)) as Loaded;
+      } else {
+        // issue:三层解析(不读仓库源码):①随包 builtin/ 与 stateDir/plugins/ 落盘 → ②项目 node_modules 真包
+        // (如 @cospi/magpie-plugin 独立发包;createRequire(stateDir) 锚定) → ③fail-closed 可行动报错。
+        const { createRequire } = await import("node:module");
+        try {
+          mod = (await import(pathToFileURL(createRequire(join(this.stateDir, "package.json")).resolve(entry.module)).href)) as Loaded;
+        } catch {
+          throw new Error(`${entry.module} 未内置且未落盘(stateDir/plugins/)且项目 node_modules 未安装;cospi plugin install <名> 或 npm install ${entry.module}`);
+        }
       }
-      mod = (await import(pathToFileURL(bundled).href)) as Loaded;
     } else if (bare) {
       // issue:包名插件以**项目** node_modules 为锚(createRequire(stateDir));不限 .ts——有 exports/dist 的包皆可。
       // 兜底裸 import(解析 @cospi/plugin 随附依赖树);两者都失败=未安装,报错可行动。
