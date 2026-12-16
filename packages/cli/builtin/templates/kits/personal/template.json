@@ -24,6 +24,10 @@
     { "name": "auto-compact", "source": "npm:Chasen-Liao/pi-auto-compact", "mode": "worker", "aliases": ["worker"], "default": false, "note": "worker 侧上下文自动压缩" },
     { "name": "web-access", "source": "npm:pi-web-access", "mode": "worker", "default": false, "note": "worker 侧网页访问" }
   ],
+  "skillChoices": [
+    { "name": "weekly-report", "note": "把本周工单与台账整理成周报" },
+    { "name": "project-retro", "note": "项目复盘(引导式)" }
+  ],
   "configTemplates": [".env.example"],
   "envVars": [
     { "name": "WEB_TOKEN", "required": false, "note": "webapp 渠道访问令牌(gw 面引用)" },

@@ -79,6 +79,8 @@ export interface TemplateContract {
   marketPlugins?: TemplateMarketPlugin[];
   channelChoices?: TemplateChannel[];
   piExtensions?: TemplatePiExtension[];
+  /** issue#59:推荐/预置 skill(创建时 --skills 勾选;缺省不装——skill 安装要拉市场,create 保持离线可用)。 */
+  skillChoices?: { name: string; default?: boolean; note?: string }[];
   /** 声明的配置模板文件名(必须真在叠加面里,防"声明了却没生成")。 */
   configTemplates?: string[];
   envVars?: TemplateEnvVar[];
@@ -109,6 +111,8 @@ export interface TemplateSelectOpts {
   marketPlugins?: TemplateSelection;
   /** --pi-ext:缺省=契约 default:true 勾选;none=一个不预置。 */
   piExt?: TemplateSelection;
+  /** --skills(issue#59):缺省=契约 default:true 勾选;none=一个不装。 */
+  skills?: TemplateSelection;
 }
 
 export interface TemplatePlan {
@@ -122,6 +126,8 @@ export interface TemplatePlan {
   interactiveExt: TemplatePiExtension[];
   market: TemplateMarketPlugin[];
   envVars: TemplateEnvVar[];
+  /** issue#59:选中安装的 skill 名(由 cmdCreate 走 skillstore 管线落盘+写 lock)。 */
+  skills: string[];
 }
 
 // ---------- 交互式勾选(仅 TTY;非 TTY 全走参数,确定性落盘) ----------
@@ -440,6 +446,12 @@ export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = 
   }
   const market = pickSelected(contract.marketPlugins ?? [], opts.marketPlugins, "market-plugins");
   const piExt = pickSelected(contract.piExtensions ?? [], opts.piExt, "pi-ext");
+  // issue#59:skill 选择(与市场插件同语义:缺省=契约 default:true;none=一个不装;名字须在 skillChoices 内)。
+  const skillChoices = contract.skillChoices ?? [];
+  const skills = pickSelected(skillChoices, opts.skills, "skills").map((s) => s.name);
+  if (opts.skills !== undefined && opts.skills !== "none" && skillChoices.length > 0) {
+    for (const n of opts.skills) if (!skillChoices.some((s) => s.name === n)) throw new Error(`--skills 未命中契约 skillChoices: ${n}(可选:${skillChoices.map((s) => s.name).join(", ")})`);
+  }
 
   const writes = new Map<string, Buffer>(loaded.files);
 
@@ -478,5 +490,5 @@ export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = 
   const envVars = contract.envVars ?? [];
   if (envBase || envVars.length > 0) writes.set(".env.example", Buffer.from(mergeEnvExample(envBase, envVars)));
 
-  return { contract, writes, channels, workerExt, interactiveExt, market, envVars };
+  return { contract, writes, channels, workerExt, interactiveExt, market, envVars, skills };
 }

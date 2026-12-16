@@ -115,6 +115,8 @@ jobs:
         run: node tools/create-test.mjs
       - name: starter kits + 模板叠加 (issue#50:契约/安全闸/worker-interactive 分流/git 叠加)
         run: node tools/template-test.mjs
+      - name: skill store (issue#59:整目录哈希/冲突语义/安全闸/create --skills 联动)
+        run: node tools/skill-store-test.mjs
       - name: workspace (归属分层/curate 链/双源检索/导出)
         run: node tools/workspace-test.mjs
       - name: hooks (订阅权限/cron/超时封锁/并发/悬空体检)

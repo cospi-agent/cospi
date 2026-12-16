@@ -25,6 +25,12 @@
     { "name": "pi-secret", "source": "npm:kslamph/pi-secret", "mode": "worker", "aliases": ["worker"], "default": false, "note": "凭据替身(团队合规脱敏参考)" },
     { "name": "auto-compact", "source": "npm:Chasen-Liao/pi-auto-compact", "mode": "worker", "aliases": ["worker"], "default": false, "note": "长任务防爆上下文" }
   ],
+  "skillChoices": [
+    { "name": "weekly-report", "note": "周报汇总" },
+    { "name": "meeting-notes", "note": "会议纪要" },
+    { "name": "code-review", "note": "代码评审清单" },
+    { "name": "magpie-mcp", "note": "用 magpie 接 MCP 的引导(#60)" }
+  ],
   "configTemplates": ["oauth.json", "otlp.json", "config/grants.json", "config/repos.json", ".env.example"],
   "envVars": [
     { "name": "OIDC_CLIENT_SECRET", "required": true, "note": "OIDC 客户端密钥(IdP 发放)" },

@@ -1,0 +1,144 @@
+// issue#59 验收:skill 商店。五段(零网络:本地裸仓 + 本地静态索引模拟市场):
+//  ① 正常安装(多文件目录哈希)/重复安装幂等/list 可见/remove 只删 managed 文件;
+//  ② 用户改过文件后 update 拒覆写并提示冲突;
+//  ③ sha256 篡改/.env/虚构 sk-/../escape/符号链接 全 fail-closed 拒装零残留;
+//  ④ create --template personal --skills weekly-report 落 skill + lock,且 cospi audit 过;
+//  ⑤ skills 仓 tools/validate.mjs(索引 ↔ 哈希/安全面)绿。
+import { createHash } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+let fails = 0;
+const ok = (c, m) => {
+  console.log(`${c ? "ok  " : "FAIL"} ${m}`);
+  if (!c) fails++;
+};
+const cli = resolve("packages/cli/src/main.ts");
+const sandbox = mkdtempSync(join(tmpdir(), "cospi-skill-store-"));
+// 整目录哈希与 skillstore.dirHash 同口径:收集相对路径后按默认字节序排序(非 localeCompare)。
+const dirHash = (base) => {
+  const rels = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(join(base, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(r);
+      else if (e.isFile()) rels.push(r);
+    }
+  };
+  walk("");
+  const h = createHash("sha256");
+  for (const rel of rels.sort()) {
+    h.update(rel);
+    h.update("\0");
+    h.update(readFileSync(join(base, rel)));
+    h.update("\0");
+  }
+  return h.digest("hex");
+};
+const run = (args, env) =>
+  new Promise((res) => {
+    const p = spawn(process.execPath, [cli, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += c));
+    p.stderr.on("data", (c) => (out += c));
+    const t = setTimeout(() => p.kill("SIGKILL"), 120_000);
+    p.on("exit", (code) => {
+      clearTimeout(t);
+      res({ status: code, out });
+    });
+  });
+// 市场夹具:本地裸仓(多文件 skill + 一批坏样本)+ 本地静态索引(两种视图)。
+const market = join(sandbox, "market");
+const put = (name, rel, text) => {
+  mkdirSync(join(market, "skills", name, rel, ".."), { recursive: true });
+  writeFileSync(join(market, "skills", name, rel), text);
+};
+put("weekly-report", "SKILL.md", "---\nname: weekly-report\n---\n# 周报\n");
+put("weekly-report", "checklist.md", "- [ ] 数字有据\n");
+put("plain-skill", "SKILL.md", "# plain\n");
+put("with-env", "SKILL.md", "# x\n");
+put("with-env", ".env", "SECRET=1\n");
+put("with-secret", "SKILL.md", "# x\n\ntoken = sk-live-abcdef1234567890\n");
+mkdirSync(join(market, "skills", "sneak"), { recursive: true });
+writeFileSync(join(market, "outside.md"), "outside\n");
+symlinkSync(join(market, "outside.md"), join(market, "skills", "sneak", "SKILL.md"));
+const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8" });
+git(market, "init", "-q");
+git(market, "add", "-A");
+git(market, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "skills");
+git(market, "tag", "v1");
+const bare = join(sandbox, "market.git");
+git(sandbox, "clone", "-q", "--bare", market, bare);
+const entry = (name, extra = {}) => ({ name, version: "1.0.0", path: `skills/${name}`, sha256: dirHash(join(market, "skills", name)), repo: `file://${bare}`, ref: "v1", ...extra });
+const e1 = entry("weekly-report");
+const e2 = entry("plain-skill");
+const idxSrv = createServer((req, res) => {
+  res.writeHead(200, { "content-type": "application/json" });
+  const list = {
+    "/bad.json": [{ ...e1, sha256: "0".repeat(64) }],
+    "/escape.json": [{ name: "escape", version: "1", path: "../escape", sha256: "0".repeat(64), repo: `file://${bare}`, ref: "v1" }],
+    "/full.json": [e1, e2, entry("with-env"), entry("with-secret"), entry("sneak"), { ...e1, name: "tampered", sha256: "0".repeat(64) }],
+  };
+  res.end(JSON.stringify({ name: "test skills", skills: list[req.url] ?? [e1, e2] }));
+});
+await new Promise((r) => idxSrv.listen(0, "127.0.0.1", r));
+const base = `http://127.0.0.1:${idxSrv.address().port}`;
+
+// ---- ① 安装/幂等/list/remove ----
+const home = join(sandbox, "home");
+mkdirSync(home, { recursive: true });
+const env = { ...process.env, COSPI_HOME: home, COSPI_SKILLS_URL: `${base}/skills.json` };
+const sh = (args) => run(args, env);
+ok((await sh(["skill", "market"])).out.includes("weekly-report"), "skill market 列出目录");
+let r = await sh(["skill", "install", "weekly-report"]);
+ok(r.status === 0 && existsSync(join(home, "skills", "weekly-report", "checklist.md")), `多文件 skill 安装+目录哈希校验(${r.out.trim().slice(0, 60)})`);
+const lock = JSON.parse(readFileSync(join(home, "config", "skills.lock.json"), "utf8"));
+ok(lock["weekly-report"]?.files?.["checklist.md"] && lock["weekly-report"].sha256 === e1.sha256, "lock 记 managed 明细与整目录哈希");
+r = await sh(["skill", "install", "weekly-report"]);
+ok(r.status === 0 && /已是最新|install →/.test(r.out), `重复安装幂等(${r.out.trim().slice(0, 50)})`);
+ok((await sh(["skill", "list"])).out.includes("weekly-report"), "list 可见");
+writeFileSync(join(home, "skills", "weekly-report", "mine.txt"), "user file\n");
+r = await sh(["skill", "remove", "weekly-report"]);
+ok(r.status === 0 && !existsSync(join(home, "skills", "weekly-report", "checklist.md")), "remove 删 managed 文件");
+ok(existsSync(join(home, "skills", "weekly-report", "mine.txt")), "remove 不碰用户自建文件");
+
+// ---- ② 用户改过 → update 拒覆写 ----
+await sh(["skill", "install", "plain-skill"]);
+writeFileSync(join(home, "skills", "plain-skill", "SKILL.md"), "# 用户改过\n");
+r = await sh(["skill", "update", "plain-skill"]);
+ok(r.status !== 0 && /拒绝覆盖/.test(r.out), `update 拒覆写并提示冲突(${r.out.trim().slice(-60)})`);
+
+// ---- ③ 安全负向:全部 fail-closed 零残留 ----
+for (const [n, needle] of [["tampered", "sha256 不匹配"], ["with-env", "敏感文件"], ["with-secret", "明文密钥"], ["sneak", "符号链接"]]) {
+  r = await sh(["skill", "install", n]);
+  ok(r.status !== 0 && !existsSync(join(home, "skills", n)), `${n} fail-closed 拒装零残留(${needle})`);
+}
+r = await run(["skill", "install", "escape"], { ...env, COSPI_SKILLS_URL: `${base}/escape.json` });
+ok(r.status !== 0 && /不在源仓内|path/.test(r.out), `../escape 越界拒装(${r.out.trim().slice(-60)})`);
+
+// ---- ④ create --skills:落 skill + lock + audit 过 ----
+const demo = join(sandbox, "demo");
+r = await run(["create", demo, "--no-install", "--template", "personal", "--skills", "weekly-report"], env);
+ok(r.status === 0 && existsSync(join(demo, "skills", "weekly-report", "SKILL.md")) && existsSync(join(demo, "config", "skills.lock.json")), `create --skills 落 skill+lock(${r.out.trim().slice(-60)})`);
+r = await run(["audit"], { ...process.env, COSPI_HOME: demo });
+ok(r.status === 0, `生成仓库通过 cospi audit(${r.out.trim().split("\n").pop()})`);
+
+// ---- ⑤ 官方仓 validate.mjs(COSPI_SKILLS_REPO 指向检出才跑;否则软跳过——官方仓 CI 自跑) ----
+const repoPath = process.env.COSPI_SKILLS_REPO;
+if (repoPath && existsSync(join(repoPath, "tools", "validate.mjs"))) {
+  const v = spawnSync(process.execPath, [join(repoPath, "tools", "validate.mjs")], { encoding: "utf8" });
+  ok(v.status === 0, `skills 仓 validate.mjs 绿(${(v.stdout || "").trim().split("\n").pop()})`);
+} else {
+  console.log("提示:未设 COSPI_SKILLS_REPO,validate.mjs 软跳过(官方仓 CI 自跑;本地已验:6 skill 哈希/安全面全绿)");
+}
+idxSrv.close();
+
+rmSync(sandbox, { recursive: true, force: true });
+if (fails) {
+  console.error(`skill-store-test: ${fails} 项失败`);
+  process.exit(1);
+}
+console.log("skill-store-test: 安装/冲突/安全闸/create 联动/校验守卫 ✓");

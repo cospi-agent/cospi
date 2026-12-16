@@ -15,7 +15,8 @@ const ok = (c, m) => {
   console.log(`${c ? "ok  " : "FAIL"} ${m}`);
   if (!c) fails++;
 };
-const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", timeout: 240_000, ...opts });
+// stdin=ignore:子进程读 stdin 必须拿 EOF——管道口挂着不给数据会把 chat 之类挂到超时(空输出)。
+const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", timeout: 240_000, stdio: ["ignore", "pipe", "pipe"], ...opts });
 const tail = (s, n = 220) => String(s ?? "").trim().replace(/\s+/g, " ").slice(-n);
 
 async function freePort() {
@@ -27,9 +28,9 @@ async function freePort() {
 }
 
 /** 异步跑 CLI:同进程静态服务(daemon 市场拉取目标)必须能在子进程执行期间应答——spawnSync 会堵死事件循环。 */
-const run = (cmd, args, opts = {}) =>
+  const run = (cmd, args, opts = {}) =>
   new Promise((res) => {
-    const p = spawn(cmd, args, { ...opts, stdio: ["ignore", "pipe", "pipe"] });
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], ...opts });
     let out = "";
     p.stdout.on("data", (c) => (out += c));
     p.stderr.on("data", (c) => (out += c));
@@ -114,7 +115,9 @@ async function main() {
 
   const box = join(smoke, "box");
   mkdirSync(box, { recursive: true });
-  writeFileSync(join(box, "package.json"), JSON.stringify({ name: "smoke-box", private: true, type: "module" }));
+  // 依赖漂移实验钉:AI SDK 家族钉到 pnpm-lock 测过的版本(新 minor 解析疑似让 Router reply 变空,见 release 记录)。
+  const aiPin = { ai: "7.1.1", "@mastra/core": "1.87.0", "@ai-sdk/openai-compatible": "3.0.100" };
+  writeFileSync(join(box, "package.json"), JSON.stringify({ name: "smoke-box", private: true, type: "module", overrides: aiPin }));
   const install = sh("npm", ["install", "--prefer-offline", "--no-audit", "--no-fund", ...tarballs], { cwd: box, timeout: 600_000 });
   ok(install.status === 0, `沙箱安装 tarball 产物(${tail(install.stderr)})`);
   const cospiBin = join(box, "node_modules", ".bin", "cospi");
@@ -138,7 +141,7 @@ async function main() {
     if (pkg.dependencies?.[n]) pkg.dependencies[n] = `file:${t}`;
     if (pkg.devDependencies?.[n]) pkg.devDependencies[n] = `file:${t}`;
   }
-  const ov = {};
+  const ov = { ...aiPin };
   for (const d of readdirSync(staged)) {
     const name = JSON.parse(readFileSync(join(staged, d, "package.json"), "utf8")).name;
     const t = tgzFor(name);
@@ -172,14 +175,23 @@ async function main() {
   ok(/(router|worker|gw)/.test(usage.stdout ?? ""), `cospi usage 出台账行(${tail(usage.stdout, 200)})`);
 
   // ---- ⑤ Router 真实对话:cospi chat 一轮(假网关) ----
-  const chat = sh(cospiBin, ["chat", "release-smoke 请用一句话回答:1+1=?"], { cwd: plain, env: svcEnv, timeout: 180_000 });
-  ok(chat.status === 0 && /release-smoke-ok/.test(chat.stdout ?? ""), `cospi chat 一轮(${tail(chat.stdout + chat.stderr)})`);
-  const chat2 = sh(cospiBin, ["chat", "我的工单现在什么状态?"], { cwd: plain, env: svcEnv, timeout: 180_000 });
-  ok(chat2.status === 0, `cospi chat 查询状态一轮(${tail(chat2.stdout + chat2.stderr)})`);
+  // 必须异步跑:chat 走 daemon→网关→同进程假上游,spawnSync 会堵死事件循环让上游哑掉(Router 回空 reply)。
+  const chat = await run(cospiBin, ["chat", "release-smoke 请用一句话回答:1+1=?"], { cwd: plain, env: svcEnv, timeout: 180_000 });
+  ok(chat.status === 0 && /release-smoke-ok/.test(chat.stdout ?? ""), `cospi chat 一轮(${tail(chat.stdout)})`);
+  const chat2 = await run(cospiBin, ["chat", "我的工单现在什么状态?"], { cwd: plain, env: svcEnv, timeout: 180_000 });
+  ok(chat2.status === 0, `cospi chat 查询状态一轮(${tail(chat2.stdout)})`);
   // ---- ③ 面板:登录面 + SSE/任务/用量 ----
   const auth = { authorization: "Bearer release-smoke-token" };
-  const panel = await fetch(`http://127.0.0.1:${gwPort}/panel`, { headers: auth }).catch(() => null);
-  ok(!!panel && panel.status === 200 && (panel.headers.get("content-type") ?? "").includes("html"), `GET /panel 200(${panel?.status})`);
+  let panel = null;
+  let panelErr = "";
+  for (let i = 0; i < 10 && !(panel && panel.status === 200); i++) {
+    panel = await fetch(`http://127.0.0.1:${gwPort}/panel`, { headers: auth }).catch((e) => {
+      panelErr = String(e).slice(0, 80);
+      return null;
+    });
+    if (!panel || panel.status !== 200) await new Promise((r) => setTimeout(r, 1000));
+  }
+  ok(!!panel && panel.status === 200 && (panel.headers.get("content-type") ?? "").includes("html"), `GET /panel 200(${panel?.status ?? panelErr})`);
   const sse = await fetch(`http://127.0.0.1:${gwPort}/panel/events`, { headers: { ...auth, accept: "text/event-stream" } }).catch(() => null);
   ok(!!sse && sse.status === 200, `SSE /panel/events(${sse?.status})`);
   const apiTickets = await fetch(`http://127.0.0.1:${gwPort}/v1/admin/tickets`, { headers: auth }).catch(() => null);
@@ -246,11 +258,11 @@ async function main() {
   const teamAudit = sh(cospiBin, ["audit"], { cwd: team, env: teamEnv });
   ok(teamAudit.status === 0, `team cospi audit(${tail(teamAudit.stdout, 160)})`);
 
-  // ---- ⑦ 备份/还原:backup → 新目录 restore → 关键文件比对 ----
+  // ---- ⑦ 备份/还原:先停 daemon(backup 拒绝带 daemon 整包),backup → 新目录 restore → 关键文件比对 ----
+  sh(cospiBin, ["stop"], { cwd: plain, env: svcEnv, timeout: 60_000 });
   const bak = join(smoke, "smoke-backup.tar.gz");
   const backup = sh(cospiBin, ["backup", bak], { cwd: plain, env: svcEnv, timeout: 120_000 });
   ok(backup.status === 0 && existsSync(bak), `cospi backup(${tail(backup.stdout + backup.stderr)})`);
-  sh(cospiBin, ["stop"], { cwd: plain, env: svcEnv, timeout: 60_000 });
   const restored = join(smoke, "restored");
   mkdirSync(restored, { recursive: true });
   const restore = sh(cospiBin, ["restore", bak, "--force"], { cwd: restored, env: { ...process.env, COSPI_HOME: restored }, timeout: 120_000 });
@@ -264,7 +276,7 @@ async function main() {
   };
   // 凭据面被刻意擦除(backup 无明文凭据):cospi.json/grants.json 逐字节一致;gw.json 结构一致但 key 被换成 env: 占位。
   const gwOrig = JSON.parse(readFileSync(join(plain, "gw.json"), "utf8"));
-  const gwBack = JSON.parse(readFileSync(join(restored, "gw.json"), "utf8"));
+  const gwBack = existsSync(join(restored, "gw.json")) ? JSON.parse(readFileSync(join(restored, "gw.json"), "utf8")) : {};
   const gwShapeOk = gwBack.port === gwOrig.port && JSON.stringify(Object.keys(gwBack.aliases ?? {}).sort()) === JSON.stringify(Object.keys(gwOrig.aliases ?? {}).sort())
     && Object.values(gwBack.aliases ?? {}).every((a) => String(a.key ?? "").startsWith("env:"));
   ok(cmp("cospi.json") && cmp("config/grants.json") && gwShapeOk, "还原后结构一致,凭据面已擦除(gw key → env: 占位)");

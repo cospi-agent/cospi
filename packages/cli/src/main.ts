@@ -16,6 +16,8 @@ import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gate
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, scaffoldRepo } from "./scaffold.ts";
 import { askComma, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
+import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
+import { createHash } from "node:crypto";
 import { adminRouter } from "./routes.ts";
 import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
 import { skillView, skillsInventory } from "./skills.ts";
@@ -1826,9 +1828,99 @@ switch (cmd) {
   case "plugin":
     await cmdPlugin(positional, flags);
     break;
+  case "skill":
+    await cmdSkill(positional, flags);
+    break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|market [--all]|source [add|remove|use]|cf health|status|get|identity list>");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|cf health|status|get|identity list");
     process.exitCode = cmd ? 1 : 0;
+}
+
+/** issue#59:skill 商店(一个 Git 仓=一个市场;只落盘由 Agent 按 SKILL.md 使用,绝不执行脚本)。 */
+async function cmdSkill(args: string[], flags: Record<string, string>): Promise<void> {
+  const sub = args[0] ?? "";
+  const name = args[1] ?? "";
+  const sources = readSkillSources(stateDir);
+  // 来源解析:--from 显式 > COSPI_SKILLS_URL(本地镜像/测试) > 默认源 > 直接 URL。
+  const from = flags.from;
+  const named = from ?? (typeof sources._default === "string" ? sources._default : "official");
+  const indexUrl = from
+    ? (sources[from] ?? (/^https?:\/\//.test(from) ? from : undefined))
+    : (process.env.COSPI_SKILLS_URL ?? sources[named] ?? (/^https?:\/\//.test(named) ? named : undefined));
+  const needIndex = ["market", "inspect", "install", "update"].includes(sub);
+  if (needIndex && !indexUrl) {
+    console.error(`未知名来源: ${from}(可选:${Object.keys(sources).filter((k) => k !== "_default").join(", ")})`);
+    process.exitCode = 1;
+    return;
+  }
+  if (sub === "source") {
+    const op = args[1] ?? "";
+    if (op === "add") {
+      const [, , nm, url] = args;
+      if (!nm || !url) throw new Error("用法: cospi skill source add <名> <skills.json URL>");
+      sources[nm] = url;
+      writeSkillSources(stateDir, sources);
+      console.log(`source + ${nm} → ${url}`);
+    } else if (op === "remove") {
+      delete sources[args[2]];
+      writeSkillSources(stateDir, sources);
+      console.log(`source - ${args[2]}`);
+    } else if (op === "use") {
+      if (!sources[args[2]]) throw new Error(`未知名来源: ${args[2]}`);
+      sources._default = args[2];
+      writeSkillSources(stateDir, sources);
+      console.log(`default source = ${args[2]}`);
+    } else {
+      for (const [n, u] of Object.entries(sources)) console.log(`${n}\t${u}`);
+    }
+    return;
+  }
+  if (sub === "list") {
+    const lock = readSkillLock(stateDir);
+    for (const [n, e] of Object.entries(lock)) console.log(`${n}  ${e.version}  source=${e.source}  files=${Object.keys(e.files).length}  installedAt=${e.installedAt}`);
+    return;
+  }
+  const idx = await loadSkillIndex(indexUrl!);
+  const entry = idx.skills.find((s) => s.name === name);
+  if (!entry && sub !== "market") {
+    console.error(`skill 未命中: ${name}(可选:${idx.skills.map((s) => s.name).join(", ")})`);
+    process.exitCode = 1;
+    return;
+  }
+  if (sub === "market") {
+    for (const s of idx.skills) console.log(`${s.name}  ${s.version}  ${s.description ?? ""}`);
+    return;
+  }
+  if (sub === "inspect") {
+    const files = fetchSkillFiles(entry as SkillIndexEntry, indexUrl!);
+    console.log(`skill ${entry!.name}@${entry!.version}  source=${from}  sha256=${entry!.sha256}`);
+    console.log(`files: ${[...files.keys()].join(", ")}`);
+    const md = files.get("SKILL.md");
+    if (md) console.log(md.toString("utf8"));
+    return;
+  }
+  if (sub === "install" || sub === "update") {
+    const files = fetchSkillFiles(entry as SkillIndexEntry, indexUrl!);
+    const r = installSkill(stateDir, entry as SkillIndexEntry, files, { source: `${from}:${indexUrl}`, update: sub === "update" });
+    if (r.conflict.length) {
+      console.error(`拒绝覆盖(用户改过或非本工具管理): ${r.conflict.join(", ")}`);
+      process.exitCode = 1;
+      return;
+    }
+    if (r.installed.length === 0) {
+      console.log(`${entry!.name} 已是最新(${entry!.version})`);
+      return;
+    }
+    console.log(`${sub} → skills/${entry!.name}(${r.installed.length} 个文件,lock 已写;SHA ${String(dirHash(files)).slice(0, 12)}…)`);
+    return;
+  }
+  if (sub === "remove") {
+    const r = removeSkill(stateDir, name);
+    console.log(`remove → ${name}(删 ${r.removed.length} 个 managed 文件${r.kept.length ? `,保留改过的:${r.kept.join(", ")}` : ""})`);
+    return;
+  }
+  console.error("用法: cospi skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use] [--from 源]");
+  process.exitCode = 1;
 }
 
 function cmdAssets(args: string[], flags: Record<string, string>): void {
@@ -1982,16 +2074,38 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
       channels: chAns === "none" ? [] : chAns ?? [],
       marketPlugins: flags["market-plugins"] !== undefined ? parseSel(flags["market-plugins"]) : await askComma("推荐市场插件", pickNames(loaded.contract.marketPlugins)),
       piExt: flags["pi-ext"] !== undefined ? parseSel(flags["pi-ext"]) : await askComma("pi 扩展", pickNames(loaded.contract.piExtensions)),
+      skills: flags.skills !== undefined ? parseSel(flags.skills) : await askComma("skill(拉市场安装)", pickNames(loaded.contract.skillChoices)),
     });
   } finally {
     src.cleanup?.();
+  }
+  // issue#59:选中 skill 走 skillstore 同一管线(拉源 → 四道闸 → 整目录哈希 → managed 落盘+lock)。
+  // 先验后写(fail-closed 零写入),并入 overlay 一起进 git 初始提交(初始提交一致性)。
+  const skillOverlay = new Map<string, Buffer>();
+  if (plan.skills.length > 0) {
+    const skillsUrl = process.env.COSPI_SKILLS_URL ?? DEFAULT_SKILLS_URL;
+    const idx = await loadSkillIndex(skillsUrl);
+    const lock: Record<string, unknown> = {};
+    for (const n of plan.skills) {
+      const e = idx.skills.find((s) => s.name === n);
+      if (!e) throw new Error(`--skills 未命中市场:${n}(可选:${idx.skills.map((s) => s.name).join(", ")})`);
+      const files = fetchSkillFiles(e, skillsUrl);
+      skillSecurityGates(e, files);
+      const hashes: Record<string, string> = {};
+      for (const [rel, bytes] of files) {
+        skillOverlay.set(`skills/${n}/${rel}`, bytes);
+        hashes[rel] = createHash("sha256").update(bytes).digest("hex");
+      }
+      lock[n] = { name: n, version: e.version, source: `create:${skillsUrl}`, sha256: e.sha256 || dirHash(files), installedAt: new Date().toISOString(), files: hashes };
+    }
+    skillOverlay.set("config/skills.lock.json", Buffer.from(JSON.stringify(lock, null, 2) + "\n"));
   }
   const { next } = scaffoldRepo(target, {
     pm,
     install,
     coreVersion,
     cliVersion,
-    overlay: [...plan.writes].map(([rel, content]) => ({ rel, content })),
+    overlay: [...plan.writes, ...skillOverlay].map(([rel, content]) => ({ rel, content })),
     recommendations: { piExtensions: plan.interactiveExt.map((x) => ({ name: x.name, source: x.source, ...(x.note ? { note: x.note } : {}) })) },
   });
   // 真源即种子:config/grants.json(含模板收紧的组隔离基线)全量对齐 DB 派生索引——不再另写常量。
