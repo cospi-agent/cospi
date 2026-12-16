@@ -1,0 +1,303 @@
+{
+  "repo_notes": [
+    {
+      "content": ""
+    }
+  ],
+  "pages": [
+    {
+      "title": "Overview",
+      "purpose": "What cospi is: Git-native local-first super-agent platform; topology (Router front desk, Engine state machine, ModelGW, PluginHost, pi workers); the Event→Trigger→Ticket→Executor→Report chain. Links to child pages.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Getting Started & Quickstart",
+      "purpose": "Install, `cospi create`, `cospi service start`, doctor, panel URL, repo layout produced by scaffolding.",
+      "parent": "Overview",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Repository Layout & Monorepo Packages",
+      "purpose": "Map of packages/ (core, cli, kernel, router, modelgw, plugin, channel, repofs, webview, mcp, magpie-plugin), plugins/, tools/, cf/, l3/, docs/.",
+      "parent": "Overview",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Configuration Reference",
+      "purpose": "stateDir/COSPI_HOME, gw.json, principals.json, oauth.json, plugins.json, executors.json, otlp.json, market.json, approval-templates.json, cospi.json, config/*.json.",
+      "parent": "Overview",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Core Engine (@cospi/core)",
+      "purpose": "Overview of the single-writer transactional Engine and supporting core modules; links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Ticket Lifecycle & State Machine",
+      "purpose": "Stages open→queued→working→waiting_*→ready/failed→ended, submit(), setStage, tick loop, leases, watchdogs, human turns.",
+      "parent": "Core Engine (@cospi/core)",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Database Schema & Persistence",
+      "purpose": "openDb/migrate, SQLite WAL, Drizzle schema tables, FTS5 wiki tables, vfs_node, resource grants.",
+      "parent": "Core Engine (@cospi/core)",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Events, Effects & Subscriptions",
+      "purpose": "Transactional outbox (domain_events), EventBus, idempotent effects queue, subscriptions and hooks health.",
+      "parent": "Core Engine (@cospi/core)",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Usage Ledger, Budgets & Telemetry",
+      "purpose": "Five-dimensional accounting, two books (settled vs reported_external), reconciliation, OTLP export.",
+      "parent": "Core Engine (@cospi/core)",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Knowledge, Wiki & Workspace Memory",
+      "purpose": "Wiki index/search/ACL, catalog, workview, curation pending/review flows, knowledge-sync plugin.",
+      "parent": "Core Engine (@cospi/core)",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Execution Layer",
+      "purpose": "Overview of how work is actually executed: supervisor, pi workers, sandbox tiers, external pull executors, repo worktrees.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Kernel: Supervisor & Agent Directory",
+      "purpose": "Slot limits, memory floors, worker spawn, pickWorkerEnv, .agentdir materialization, env tiers.",
+      "parent": "Execution Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Sandbox Tiers (L0/L1/L2)",
+      "purpose": "Local worktree L0, Quicksand microVM L1 (sandbox-launcher/driver), Cloudflare Dynamic Workers L2.",
+      "parent": "Execution Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "External Pull Executors & ExecRegistry",
+      "purpose": "poll/claim/heartbeat/report protocol, executors.json, exec health, staleness, remote_exec tool.",
+      "parent": "Execution Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Repository Filesystem (repofs) & Integration",
+      "purpose": "Git worktrees, virtual branches/stacks, integrate command, github-mr flows.",
+      "parent": "Execution Layer",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Router & Model Gateway",
+      "purpose": "Overview of the front-desk Router agent and the ModelGW proxy; links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Router Agent, Tools & Conversation Folding",
+      "purpose": "router.ts, tools.ts, store.ts, message folding to reduce tokens, router eval tests.",
+      "parent": "Router & Model Gateway",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Triage Pipeline",
+      "purpose": "Two-stage filtering of events into trigger_queue: deterministic rules then cheap model filter; watchdog.",
+      "parent": "Router & Model Gateway",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "ModelGW: Providers, Routing & Metering",
+      "purpose": "OpenAI/Anthropic-compatible endpoints, provider tiers, streaming usage parsing, budgets.",
+      "parent": "Router & Model Gateway",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Authentication, Principals & Grants",
+      "purpose": "principals.json tokens/scopes, OAuth/JWT resource server, ResourceResolver grants, grant audit.",
+      "parent": "Router & Model Gateway",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Extensions: Plugins, Channels & Skills",
+      "purpose": "Overview of the extension architecture — everything above the kernel is a plugin.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "PluginHost & PluginApi",
+      "purpose": "Load pipeline, topological requires, permissions gating, effect namespacing, lifecycle hooks.",
+      "parent": "Extensions: Plugins, Channels & Skills",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Plugin Manager & Marketplace",
+      "purpose": "install/remove/inspect/enable, multi-source market.json, SHA-256 verification, CLI plugin commands.",
+      "parent": "Extensions: Plugins, Channels & Skills",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Built-in Plugins & Channel Adapters",
+      "purpose": "packages/cli/builtin and plugins/: console, feishu, qqbot, webapp, cfworker, archive, github-sync, knowledge-sync; channel bus contract.",
+      "parent": "Extensions: Plugins, Channels & Skills",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "pi Extensions & Skills",
+      "purpose": "pi_ext manifests, collectPiExtensions, gatePiExtensionLaunch preflight, skill store/wiring, skill templates.",
+      "parent": "Extensions: Plugins, Channels & Skills",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "MCP Facade & Magpie Plugin",
+      "purpose": "packages/mcp main.ts facade, mcp.json config, install test; magpie-plugin example package.",
+      "parent": "Extensions: Plugins, Channels & Skills",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "CLI & Daemon",
+      "purpose": "Overview of the cospi CLI entrypoint and daemon lifecycle; links to children.",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Command Reference",
+      "purpose": "All subcommands: create, start/stop, service, chat, submit, trigger, triage, ls/show, usage, wiki, repo, integrate, identity, env, assets, plugin, skill, doctor, audit, reconcile.",
+      "parent": "CLI & Daemon",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Daemon Startup, Locking & HTTP Routes",
+      "purpose": "WriteLock single-writer guard, gateway bootstrap, route wiring in cli/src/routes.ts, paths resolution.",
+      "parent": "CLI & Daemon",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    },
+    {
+      "title": "Scaffolding, Templates & Starter Kits",
+      "purpose": "cospi create, template contract, kits (plain/personal/team), overlay rules and four security gates, AGENTS.md templates.",
+      "parent": "CLI & Daemon",
+      "page_notes": [
+        {
+          "content": ""
+        }
+      ]
+    }
+  ]
+}
