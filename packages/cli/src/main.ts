@@ -928,15 +928,7 @@ async function cmdFn(args: string[], flags: Record<string, string>): Promise<voi
       if (!r.ok) process.exitCode = 1;
       return;
     }
-    if (sub === "reload") {
-    const name = args[1] ?? "";
-    if (!name) { console.error("用法: cospi plugin reload <名>"); process.exitCode = 1; return; }
-    const via = await daemonWrite("/v1/plugin/reload", { name });
-    if (via && via.ok) console.log(`reload → ${name}(${via.body.ok ? "已重载" : "失败,旧实例已恢复"})`);
-    else { console.error("reload 失败(需 daemon 运行)"); process.exitCode = 1; }
-    return;
-  }
-  if (sub === "remove") {
+    if (sub === "remove") {
       const r = await removeFunction(engine, runners, { name, ...(flags.runner ? { runner: flags.runner } : {}) });
       console.log(r.ok ? `removed ${name}` : `FAIL ${r.error}`);
       if (!r.ok) process.exitCode = 1;
@@ -1715,7 +1707,15 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       });
       return;
     }
-    if (sub === "remove") {
+    if (sub === "reload") {
+    const name = args[1] ?? "";
+    if (!name) { console.error("用法: cospi plugin reload <名>"); process.exitCode = 1; return; }
+    const via = await daemonWrite("/v1/plugin/reload", { name });
+    if (via && via.ok) console.log(`reload → ${name}(${via.body.ok ? "已重载" : "失败,旧实例已恢复"})`);
+    else { console.error("reload 失败(需 daemon 运行)"); process.exitCode = 1; }
+    return;
+  }
+  if (sub === "remove") {
       const name = args[1] ?? "";
       await pluginWrite({ op: "remove", name }, async () => {
         const r = removePlugin(stateDir, name);
@@ -1869,7 +1869,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdSkill(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 
