@@ -40,18 +40,26 @@ type Provider = "github" | "gitlab" | "gitea" | "none";
 
 /** remote/API base → provider 形态(不认识的内网域名=纯 Git,绝不劫持到 api.github.com)。 */
 function detectFromUrl(url: string): { provider: Provider; origin: string } {
-  const origin = url.replace(/^git@([^:]+):/, "https://$1/").replace(/\.git$/, "").replace(/\/$/, "");
-  if (/api\.github\.com|github\.com/.test(origin)) return { provider: "github", origin: origin.replace(/\/api\/v3$/, "") };
-  if (/\/api\/v4/.test(origin)) return { provider: "gitlab", origin: origin.replace(/\/api\/v4$/, "") };
-  if (/\/api\/v1/.test(origin)) return { provider: "gitea", origin: origin.replace(/\/api\/v1$/, "") };
-  if (/gitlab/.test(origin)) return { provider: "gitlab", origin };
-  if (/gitea|forgejo/.test(origin)) return { provider: "gitea", origin };
+  const raw = url.replace(/^git@([^:]+):/, "https://$1/").replace(/\.git$/, "").replace(/\/$/, "");
+  // API base 取 host 级(自建 GitLab/Gitea 的 API 在 <host>/api/…,不在仓路径下)。
+  let origin = raw;
+  try {
+    const parsed = new URL(raw);
+    origin = `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    /* 裸路径/相对串按原样(测试注入面) */
+  }
+  if (/api\.github\.com|github\.com/.test(raw)) return { provider: "github", origin };
+  if (/\/api\/v4/.test(raw)) return { provider: "gitlab", origin };
+  if (/\/api\/v1/.test(raw)) return { provider: "gitea", origin };
+  if (/gitlab/.test(raw)) return { provider: "gitlab", origin };
+  if (/gitea|forgejo/.test(raw)) return { provider: "gitea", origin };
   return { provider: "none", origin };
 }
 
 function apiBaseFor(provider: Provider, origin: string, explicit?: string): string | null {
   if (explicit) return explicit.replace(/\/$/, "");
-  if (provider === "github") return origin.includes("github.com") ? "https://api.github.com" : `${origin}/api/v3`;
+  if (provider === "github") return !origin || origin.includes("github.com") ? "https://api.github.com" : `${origin}/api/v3`;
   if (provider === "gitlab") return `${origin}/api/v4`;
   if (provider === "gitea") return `${origin}/api/v1`;
   return null;
