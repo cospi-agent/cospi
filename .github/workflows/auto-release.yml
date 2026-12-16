@@ -9,6 +9,7 @@ on:
       - "tools/build-packages.mjs"
 permissions:
   contents: write
+  actions: write # GITHUB_TOKEN 推 tag 不触发 on:push 工作流——需显式 dispatch publish
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -56,3 +57,5 @@ jobs:
           git -c user.name=cospi-bot -c user.email=release@cospi.dev commit -m "release: $TAG · npm $VER(自动发布)"
           git tag "$TAG"
           git push origin main --tags
+          # GITHUB_TOKEN 的 push 不触发 on:push 工作流:显式 dispatch publish(以 tag 为 ref)。
+          gh workflow run publish.yml --ref "$TAG"
