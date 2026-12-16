@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { findSecretText, hasInlineSecrets, isSensitivePath, isTemplateConfigPath } from "@cospi/core";
+import { detectCoreVersion, detectHostCapabilities, hostGateReason } from "@cospi/plugin";
 import { TOP_LEVEL_WHITELIST } from "./manifest.ts";
 import { builtinPluginNames, templateRoot } from "./scaffold.ts";
 
@@ -52,7 +53,15 @@ export interface TemplatePiExtension {
   note?: string;
 }
 
-export interface TemplateMarketPlugin {
+/** issue#75 宿主能力声明(与 marketplace manifest 同名同词表;装载闸 hostGateReason 直读)。 */
+export interface TemplateHostDecl {
+  requires_host?: string[];
+  min_core?: string;
+  /** channel 派生字段(展示/过滤;⇔ requires_host 含 long-connection,不入词表)。 */
+  transport?: "webhook" | "long-connection";
+}
+
+export interface TemplateMarketPlugin extends TemplateHostDecl {
   name: string;
   default?: boolean;
   note?: string;
@@ -62,7 +71,7 @@ export interface TemplateMarketPlugin {
 }
 
 /** issue#53 渠道声明:字符串=名(缺省 ["channel"]);对象带准确权限(webhook 型要 ["channel","http"],matrix/signal/imessage 仅 ["channel"])。 */
-export type TemplateChannel = string | { name: string; permissions?: string[] };
+export type TemplateChannel = string | ({ name: string; permissions?: string[] } & TemplateHostDecl);
 
 export interface TemplateEnvVar {
   name: string;
@@ -74,8 +83,10 @@ export interface TemplateContract {
   version: 1;
   name: string;
   description?: string;
+  /** issue#75 生成目标(local=本机 daemon,provides_host=运行时检测;cf-workers=非 Node 恒空,检测面是部署目标)。 */
+  target?: "local" | "cf-workers";
   /** 随包内置插件(module 缺省 `@cospi/<名>`),create 启用进 plugins.json。 */
-  plugins?: { name: string; module?: string; permissions: string[]; config?: unknown; requires?: string[] }[];
+  plugins?: ({ name: string; module?: string; permissions: string[]; config?: unknown; requires?: string[] } & TemplateHostDecl)[];
   marketPlugins?: TemplateMarketPlugin[];
   channelChoices?: TemplateChannel[];
   piExtensions?: TemplatePiExtension[];
@@ -107,6 +118,8 @@ export type TemplateSelection = string[] | "none";
 export interface TemplateSelectOpts {
   /** --channels:精确勾选(契约 channelChoices 校验);缺省=无额外渠道。 */
   channels?: string[];
+  /** issue#75 生成目标的能力面(缺省:cf-workers 契约=空;其余=本机 detectHostCapabilities())。 */
+  providesHost?: readonly string[];
   /** --market-plugins:缺省=契约 default:true 勾选。 */
   marketPlugins?: TemplateSelection;
   /** --pi-ext:缺省=契约 default:true 勾选;none=一个不预置。 */
@@ -128,6 +141,8 @@ export interface TemplatePlan {
   envVars: TemplateEnvVar[];
   /** issue#59:选中安装的 skill 名(由 cmdCreate 走 skillstore 管线落盘+写 lock)。 */
   skills: string[];
+  /** issue#75 生成期渠道过滤:宿主能力不满足而不生成的条目(跳过≠失败,原因对齐 hostGateReason;长连接=需外部桥接)。 */
+  skipped: { name: string; reason: string }[];
 }
 
 // ---------- 交互式勾选(仅 TTY;非 TTY 全走参数,确定性落盘) ----------
@@ -402,7 +417,7 @@ function pickSelected<T extends { name: string; default?: boolean }>(all: T[], s
   return out;
 }
 
-function pluginEntry(p: { name: string; module?: string; permissions: string[]; config?: unknown; requires?: string[] }, source?: { kind: "local" | "marketplace"; ref: string }): Record<string, unknown> {
+function pluginEntry(p: { name: string; module?: string; permissions: string[]; config?: unknown; requires?: string[] } & TemplateHostDecl, source?: { kind: "local" | "marketplace"; ref: string }): Record<string, unknown> {
   return {
     module: p.module ?? `plugins/${p.name}.ts`, // issue#69:内置=真落盘相对路径(applyManagedFiles 已拷入 plugins/)。
     name: p.name,
@@ -410,6 +425,9 @@ function pluginEntry(p: { name: string; module?: string; permissions: string[]; 
     permissions: [...p.permissions],
     ...(p.config !== undefined ? { config: p.config } : {}),
     ...(p.requires ? { requires: p.requires } : {}),
+    // issue#75 宿主能力声明随生成登记(装载闸 hostGateReason 直读同名字段)。
+    ...(p.requires_host?.length ? { requires_host: p.requires_host } : {}),
+    ...(p.min_core ? { min_core: p.min_core } : {}),
     ...(source ? { source } : {}),
   };
 }
@@ -433,17 +451,32 @@ function mergeEnvExample(base: string, vars: TemplateEnvVar[]): string {
  */
 export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = {}): TemplatePlan {
   const { contract } = loaded;
+  // issue#75 生成期过滤消费面:provides_host 由部署目标决定(cf-workers=非 Node 恒空),判定复用 hostGateReason 单一真源。
+  const providesHost = opts.providesHost ?? (contract.target === "cf-workers" ? [] : detectHostCapabilities());
+  const skipped: { name: string; reason: string }[] = [];
+  const gateOf = (name: string, d: TemplateHostDecl): boolean => {
+    const reason = hostGateReason({ module: name, requires_host: d.requires_host, min_core: d.min_core }, providesHost, detectCoreVersion());
+    if (reason) {
+      skipped.push({ name, reason: d.requires_host?.includes("long-connection") && !providesHost.includes("long-connection") ? `${reason}——长连接型:经 RemoteChannelAdapter 外部桥接接入` : reason });
+      return true;
+    }
+    return false;
+  };
   // issue#53:渠道权限按契约逐条声明(webhook 型 ["channel","http"];字符串条目缺省 ["channel"]),不写死单一值。
   const chanPerms = new Map<string, string[]>();
   for (const c of contract.channelChoices ?? []) {
     if (typeof c === "string") chanPerms.set(c, ["channel"]);
     else chanPerms.set(c.name, c.permissions ?? ["channel"]);
   }
-  const channels = opts.channels ?? [];
-  for (const ch of channels) {
+  const chanDecl = new Map<string, TemplateHostDecl>();
+  for (const c of contract.channelChoices ?? []) {
+    if (typeof c !== "string") chanDecl.set(c.name, c);
+  }
+  const channels = (opts.channels ?? []).filter((ch) => {
     if (chanPerms.size > 0 && !chanPerms.has(ch)) throw new Error(`--channels 未命中契约 channelChoices: ${ch}(可选:${[...chanPerms.keys()].join(", ")})`);
     if (!FLAT_RE.test(ch)) throw new Error(`渠道名不合法: ${ch}`);
-  }
+    return !gateOf(ch, chanDecl.get(ch) ?? {});
+  });
   const market = pickSelected(contract.marketPlugins ?? [], opts.marketPlugins, "market-plugins");
   const piExt = pickSelected(contract.piExtensions ?? [], opts.piExt, "pi-ext");
   // issue#59:skill 选择(与市场插件同语义:缺省=契约 default:true;none=一个不装;名字须在 skillChoices 内)。
@@ -458,16 +491,21 @@ export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = 
   // plugins.json:随包内置插件(契约 plugins)+ 选中渠道(有内置 .ts 的走 @cospi/<名>,其余按市场条目预登记待装)。
   // 市场面未落位条目 enabled:false——`cospi plugin install <名>` 落位即启用(upsert 同名条目),引导期不起装载错。
   const entries: Record<string, unknown>[] = [];
-  for (const p of contract.plugins ?? []) entries.push(pluginEntry(p));
+  for (const p of contract.plugins ?? []) {
+    if (gateOf(p.name, p)) continue;
+    entries.push(pluginEntry(p));
+  }
   const builtin = builtinPluginNames();
   for (const ch of channels) {
     // 渠道与 plugins 声明重名(如 personal 的 webapp)→ 以 plugins 那条为准,不重复登记。
     if (entries.some((e) => e.name === ch)) continue;
     const perms = chanPerms.get(ch) ?? ["channel"];
-    entries.push(builtin.has(ch) ? pluginEntry({ name: ch, permissions: perms }) : { ...pluginEntry({ name: ch, module: `@cospi/${ch}`, permissions: perms }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
+    const decl = chanDecl.get(ch) ?? {};
+    entries.push(builtin.has(ch) ? pluginEntry({ name: ch, permissions: perms, ...decl }) : { ...pluginEntry({ name: ch, module: `@cospi/${ch}`, permissions: perms, ...decl }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
   }
   for (const m of market) {
-    entries.push({ ...pluginEntry({ name: m.name, module: `@cospi/${m.name}`, permissions: m.permissions ?? ["submit"], ...(m.config !== undefined ? { config: m.config } : {}), ...(m.requires ? { requires: m.requires } : {}) }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
+    if (gateOf(m.name, m)) continue;
+    entries.push({ ...pluginEntry({ name: m.name, module: `@cospi/${m.name}`, permissions: m.permissions ?? ["submit"], ...(m.config !== undefined ? { config: m.config } : {}), ...(m.requires ? { requires: m.requires } : {}), ...(m.requires_host?.length ? { requires_host: m.requires_host } : {}), ...(m.min_core ? { min_core: m.min_core } : {}) }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
   }
   if (entries.length > 0) writes.set("plugins.json", Buffer.from(JSON.stringify(entries, null, 2) + "\n"));
 
@@ -490,5 +528,5 @@ export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = 
   const envVars = contract.envVars ?? [];
   if (envBase || envVars.length > 0) writes.set(".env.example", Buffer.from(mergeEnvExample(envBase, envVars)));
 
-  return { contract, writes, channels, workerExt, interactiveExt, market, envVars, skills };
+  return { contract, writes, channels, workerExt, interactiveExt, market, envVars, skills, skipped };
 }

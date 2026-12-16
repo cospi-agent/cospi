@@ -2270,6 +2270,8 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   for (const n of next) console.log(`  · ${n}`);
   // issue#66:可选技能面可见(交互提示与非交互输出都列出来;--skills 按名勾选)。
   if (plan.contract.skillChoices?.length) console.log(`  · 可选技能(--skills 勾选): ${plan.contract.skillChoices.map((s) => s.name).join("/")}`);
+  // issue#75 生成期渠道过滤:宿主能力不满足的条目不生成并点名原因(跳过≠失败;长连接=需外部桥接)。
+  for (const s of plan.skipped) console.log(`  · 未生成 ${s.name}: ${s.reason}`);
   if (positional[0]) console.log(`  进仓库:cd ${positional[0]} && ${pm} install && cospi start`);
   else console.log(`  启动:${pm} install 后 cospi start(当前目录即仓库根)`);
 }
