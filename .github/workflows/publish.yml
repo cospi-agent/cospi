@@ -94,10 +94,12 @@ jobs:
           MISSING=""
           for name in $(node --input-type=module -e 'const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs"); console.log(PUBLISH_ORDER.join(" "))'); do
             ver=$(node -p "require('/tmp/cospi-publish/cospi-$name/package.json').version")
-            # CDN 传播窗:发布后 npm view 可能短暂查不到——重试 5 次 ×20s 再判缺失(终检不误报)。
+            # CDN 传播窗:发布后版本端点可能短暂 404——直连 registry(curl 带 cache-buster,不吃 npm 本地缓存里
+            # 的旧 packument)重试 10 次 ×20s 再判缺失(终检不误报)。
             seen=""
-            for k in 1 2 3 4 5; do
-              npm view "@cospi/$name@$ver" version --registry https://registry.npmjs.org >/dev/null 2>&1 && { seen=1; break; }
+            for k in $(seq 1 10); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@cospi/$name/$ver?cb=$RANDOM$k")
+              [ "$code" = "200" ] && { seen=1; break; }
               sleep 20
             done
             [ -n "$seen" ] || MISSING="$MISSING @cospi/$name@$ver"
@@ -107,15 +109,16 @@ jobs:
       - name: publish integrity check(依赖精确锁版,issue#73)
         run: |
           # 发出去的 dependencies/optionalDependencies/peerDependencies 必须精确版本——范围声明(旧 ^ 写法回潮)即拦。
+          # 直取版本清单(fetch 无缓存 + cache-buster):npm 本地缓存的旧 packument 会让发布后终检误报。
           node --input-type=module -e '
-            const { execFileSync } = await import("node:child_process");
             const { readFileSync } = await import("node:fs");
             const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs");
             const bad = [];
             for (const name of PUBLISH_ORDER) {
               const ver = JSON.parse(readFileSync(`/tmp/cospi-publish/cospi-${name}/package.json`, "utf8")).version;
-              const raw = execFileSync("npm", ["view", `@cospi/${name}@${ver}`, "dependencies", "optionalDependencies", "peerDependencies", "--json", "--registry", "https://registry.npmjs.org"], { encoding: "utf8" });
-              const doc = JSON.parse(raw || "{}");
+              const r = await fetch(`https://registry.npmjs.org/@cospi/${name}/${ver}?cb=${Date.now()}`);
+              if (!r.ok) { console.error(`版本清单取不到:@cospi/${name}@${ver}(HTTP ${r.status})`); process.exit(1); }
+              const doc = await r.json();
               for (const sec of ["dependencies", "optionalDependencies", "peerDependencies"]) {
                 for (const [k, v] of Object.entries(doc[sec] ?? {})) {
                   if (/^[\^~*]|latest/.test(String(v))) bad.push(`@cospi/${name}@${ver} ${sec}.${k} = ${v}`);
