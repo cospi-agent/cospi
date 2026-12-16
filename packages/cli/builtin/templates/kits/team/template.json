@@ -29,7 +29,8 @@
   "envVars": [
     { "name": "OIDC_CLIENT_SECRET", "required": true, "note": "OIDC 客户端密钥(IdP 发放)" },
     { "name": "OTLP_ENDPOINT", "required": false, "note": "Agent 遥测 OTLP HTTP 上报地址" },
-    { "name": "GITHUB_TOKEN", "required": true, "note": "github-mr/github-sync 进化流令牌" }
+    { "name": "GITHUB_TOKEN", "required": true, "note": "github-mr/github-sync 进化流令牌" },
+    { "name": "COSPI_MCP_USER", "required": false, "note": "MCP 门面归属名(经 magpie Library→MCP 接入时在 mcpServers.env 里填;见 docs/integration.md §2)" }
   ],
   "overlay": ["config"]
 }

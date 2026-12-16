@@ -1,4 +1,5 @@
 {
+  "_magpie": "MCP 接入首选 magpie(Library→MCP 粘贴本文件的 mcpServers 片段),cospi 不自建 MCP 商店;完整步骤见 docs/integration.md §2。凭据只走 env: 引用(如 \"COSPI_TOKEN\": \"env:COSPI_TOKEN\"),绝不写明文。",
   "mcpServers": {
     "cospi": {
       "command": "node",

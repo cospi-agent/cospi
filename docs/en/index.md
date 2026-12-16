@@ -23,6 +23,8 @@ features:
     details: .env, MCP servers, and skills run normally while sensitive files are blocked from Git, MRs, and backups. Outputs, failure branches, drift patches, archives, and plugins (api.redact) are redacted end-to-end.
   - title: Two Clean Extension Layers
     details: Daemon plugins run in PluginHost behind fail-closed permission whitelists; worker-side pi runtime extensions are authorized per ticket (`pi_ext:<name>`) with `readOnlySafe` narrowing and `required` preflight.
+  - title: MCP via magpie (recommended)
+    details: The stdio facade exposes four narrow tools (submit_task / task_status / wiki_search / usage_query). Wire it up through magpie's Library→MCP; cospi never runs its own MCP store.
   - title: Built-in Metering & Governance
     details: Every LLM call flows through ModelGW with a 5D usage ledger, named principals, OAuth2/OIDC, daily hard/soft budgets, 4-tier destructive approvals, and OTLP telemetry export.
   - title: Tiered Executors & Thin Channels

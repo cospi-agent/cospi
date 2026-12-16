@@ -24,7 +24,16 @@ cospi doctor
 
 ## 2. magpie / 任意 MCP 客户端
 
-**接**：把 [docs/mcp.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/mcp.example.json) 贴进 magpie Library→MCP（或任何 `mcpServers` 配置），env 填 `COSPI_TOKEN`（若开了鉴权）+ `COSPI_MCP_USER=<你>`。
+**MCP 首选 [magpie](https://github.com/earendil-works/magpie)**（Library→MCP 聚合配置、密钥走其本地存储）——cospi **不自建 MCP 商店**，只提供窄门四工具的 stdio 门面（`@cospi/mcp`，产物 `dist/main.js`）。
+
+**接（四步）**：
+
+1. 安装 magpie 并打开 Library→MCP；
+2. 粘贴 [docs/mcp.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/mcp.example.json) 的 `mcpServers` 片段（生成工程内即 `config/mcp.json`；`args` 已指向 `node_modules/@cospi/mcp/dist/main.js`，需 `<pm> install` 装好 `@cospi/mcp`）；
+3. env 填 `COSPI_TOKEN`（若开了鉴权；内容见 `daemon.secret`）+ `COSPI_MCP_USER=<你>`（归属记账与可见面；`COSPI_MCP_PERSON` 留空=只看 public）；
+4. 保存并连接。
+
+**外部 MCP server**（知识源等）同样从 magpie Library→MCP 接入，cospi 不代管它们的配置存储。
 
 **验**：调 `wiki_search {"query":"架构"}`、`submit_task {"text":"..."}`、`task_status`、`usage_query` 四工具。
 

@@ -54,6 +54,7 @@ cospi service start && cospi doctor
 | **身份、权限与预算** | `principals.json` 具名票、OAuth2/OIDC 资源服务器、`identity ↔ person` 认领码、`config/grants.json`、`pre-commit` 审计、日预算 429 | `cospi audit` · `oauth.example.json` |
 | **计量与可观测** | 五维用量台账（`settled` / `reported_external` 两本账）、日对账 `reconcile`、OTLP 三流导出、`/panel` 实时 SSE 面板 | `cospi usage` · `otlp.example.json` |
 | **插件与市场** | `PluginHost` 权限硬闸 + `requires` 拓扑依赖 + 持久化 `cron` + 自有 HTTP/SSE 路由；内置 [cospi-agent/marketplace](https://github.com/cospi-agent/marketplace) | [插件开发指南](./plugin-dev) |
+| **MCP 门面** | 窄门四工具 stdio 门面（`submit_task`/`task_status`/`wiki_search`/`usage_query`）；**MCP 接入首选 [magpie](https://github.com/earendil-works/magpie)**（Library→MCP），cospi 不自建 MCP 商店 | [接入指南 §2](./integration) |
 | **pi 执行期扩展** | 手工清单 + 插件 `api.piExtension` 声明合并、逐票 `pi_ext:<name>` `use` 闸、计划段 `readOnlySafe` 收窄、`0600` 配置注入、`required` fail-closed | [插件开发指南 §8](./plugin-dev) |
 | **知识与自我进化** | 本地 `wiki`（FTS5 中文检索）+ 带 ACL 外部知识源、个人工作区 `curate` → `review`、托管仓 `repofs`、受保护自我进化环 | `cospi wiki` · `cospi repo` |
 | **Hooks 与主动性** | OpenClaw 兼容文件夹热重载 Hooks、Trigger 两级过滤（规则 → 小模型 → Router）、Watchdog 停顿检测 | [Hooks 指南](./hooks) |

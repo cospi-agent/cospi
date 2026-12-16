@@ -1,13 +1,14 @@
 {
-  "_说明": "MCP 客户端配置片段(magpie Library→MCP / 任意 mcpServers 配置)。args 用绝对路径;env 可省(默认 http://127.0.0.1:3470/v1,归属 mcp@mcp)。",
+  "_说明": "这是给 magpie Library→MCP 的配置片段(MCP 首选走 magpie,cospi 不自建 MCP 商店;接入步骤见 docs/integration.md §2)。args 指向安装产物 dist/main.js(node_modules 解析,不写死源码路径);凭据一律 env: 引用,不写明文。",
   "mcpServers": {
     "cospi": {
       "command": "node",
-      "args": ["/ABSOLUTE/PATH/TO/cospi/packages/mcp/src/main.ts"],
+      "args": ["node_modules/@cospi/mcp/dist/main.js"],
       "env": {
-        "COSPI_URL": "http://127.0.0.1:3470/v1",
-        "COSPI_MCP_USER": "wuyiwei",
-        "COSPI_MCP_CHANNEL": "mcp:magpie"
+        "COSPI_HOME": ".",
+        "COSPI_TOKEN": "env:COSPI_TOKEN",
+        "COSPI_MCP_USER": "your-name",
+        "COSPI_MCP_PERSON": ""
       }
     }
   }

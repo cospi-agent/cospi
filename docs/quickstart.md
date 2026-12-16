@@ -76,6 +76,16 @@ cospi plugin list                      # 查看已装插件与状态
 
 如需编写自己的插件或 pi 执行期扩展，请参阅 [插件与 pi 扩展开发指南](./plugin-dev)。
 
+## 6. 接 MCP（推荐走 magpie）
+
+MCP 接入**首选 [magpie](https://github.com/earendil-works/magpie)**（Library→MCP 配置聚合），cospi **不自建 MCP 商店**。生成工程的 `config/mcp.json` 就是给 magpie 用的配置片段：
+
+1. 安装 magpie，打开 Library→MCP，粘贴 `config/mcp.json` 的 `mcpServers` 片段（或 [docs/mcp.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/mcp.example.json)）；
+2. env 填 `COSPI_TOKEN`（鉴权开启时；内容见 `daemon.secret`）与 `COSPI_MCP_USER=<你的名字>`（归属与可见面）；
+3. 验证四个窄门工具：`wiki_search` / `submit_task` / `task_status` / `usage_query`。
+
+完整步骤与排查见 [接入测试指南 §2](./integration)。`cospi doctor` 在检测到 `config/mcp.json` 但缺 magpie 引导项时会给出提示（不报错）。
+
 ---
 
 ## 6. 常用运维速查

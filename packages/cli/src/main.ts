@@ -1497,6 +1497,17 @@ function cmdDoctor(): void {
       row("tickets", "schema 未迁移完整(daemon 首启自动补;doctor 只读不动库)");
     }
     row("skills", existsSync(join(stateDir, "skills")) ? "skills/ ✓" : "none");
+    // issue#60:MCP 首选 magpie(Library→MCP)——已配 mcp.json 但缺引导项时给提示(不报错)。
+    {
+      const mcpPath = join(stateDir, "config", "mcp.json");
+      if (existsSync(mcpPath)) {
+        const txt = readFileSync(mcpPath, "utf8");
+        const magpieReady = txt.includes("magpie") || /COSPI_MCP_USER/.test(txt);
+        row("mcp", magpieReady ? "config/mcp.json ✓(magpie 接入面)" : "config/mcp.json ✓ ⚠ 推荐走 magpie 接入(docs/integration.md §2;配置片段 docs/mcp.example.json)");
+      } else {
+        row("mcp", "未配置(MCP 接入首选 magpie Library→MCP)");
+      }
+    }
     row("otlp", existsSync(join(stateDir, "otlp.json")) ? "otlp.json ✓(出库启用)" : "未配置(OTLP 出库关闭)");
     console.log("\n就绪判据:doctor 无缺项 + `cospi ls` 列得出工单。迁移/升级详见 docs/upgrade.md");
   } finally {
