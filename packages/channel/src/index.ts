@@ -18,6 +18,7 @@ export type { ChannelCard } from "@cospi/core";
 /** Kernel-facing surface PluginHost needs — ChannelManager satisfies it structurally. */
 export interface ChannelBus {
   register(adapter: ChannelAdapter): void;
+  unregister?(adapterName: string): void;
   ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
 }
 
@@ -49,6 +50,10 @@ export class ChannelManager implements ChannelBus {
 
   register(adapter: ChannelAdapter): void {
     this.adapters.set(adapter.name, adapter);
+  }
+
+  unregister(adapterName: string): void {
+    this.adapters.delete(adapterName);
   }
 
   /** Inbound IM message -> Router chat -> answer back to the same chat. identity=插件 resolveSender 的翻译结果。 */

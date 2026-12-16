@@ -87,6 +87,8 @@ jobs:
         run: node tools/tui-test.mjs
       - name: "plugin module 形制(包名/本地 js/ts/双基点/@cospi 未装报错)"
         run: node tools/plugin-module-test.mjs
+      - name: "plugin reload(#68:单插件热重载/回滚/级联/无重复注册)"
+        run: node tools/plugin-reload-test.mjs
       # issue#58:外部集成可自动化切片(假 OIDC/HMAC webhook/OTLP 本地接收端)——可选集成测试,不阻塞默认 CI(真外部服务联调见 docs/integration-log.md)。
       - name: external integration slices (issue #58: fake OIDC issuer / webhook HMAC / OTLP sink, optional)
         continue-on-error: true

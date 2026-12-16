@@ -20,7 +20,7 @@ import { cmdTui } from "./tui.ts";
 import { askComma, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
 import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
 import { createHash } from "node:crypto";
-import { adminRouter } from "./routes.ts";
+import { setPluginReloader, adminRouter } from "./routes.ts";
 import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
 import { skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
@@ -285,6 +285,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   const node = ensureNodeIdentity(stateDir);
   const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler, journal: scheduleStore, node });
 
+  if (pluginHost) setPluginReloader((n) => pluginHost.reload(n)); // issue#68:热重载口接线
   engine.onReport = async (t, assignmentId) => {
     printReport(t);
     await channels.notify(t, assignmentId ?? undefined); // 抛错=effects 退避重试(中危#10)
@@ -927,7 +928,15 @@ async function cmdFn(args: string[], flags: Record<string, string>): Promise<voi
       if (!r.ok) process.exitCode = 1;
       return;
     }
-    if (sub === "remove") {
+    if (sub === "reload") {
+    const name = args[1] ?? "";
+    if (!name) { console.error("用法: cospi plugin reload <名>"); process.exitCode = 1; return; }
+    const via = await daemonWrite("/v1/plugin/reload", { name });
+    if (via && via.ok) console.log(`reload → ${name}(${via.body.ok ? "已重载" : "失败,旧实例已恢复"})`);
+    else { console.error("reload 失败(需 daemon 运行)"); process.exitCode = 1; }
+    return;
+  }
+  if (sub === "remove") {
       const r = await removeFunction(engine, runners, { name, ...(flags.runner ? { runner: flags.runner } : {}) });
       console.log(r.ok ? `removed ${name}` : `FAIL ${r.error}`);
       if (!r.ok) process.exitCode = 1;

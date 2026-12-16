@@ -171,7 +171,21 @@ function ticketOwnerGate(engine: Engine, req: IncomingMessage, ticketId: string)
 
 // issue#67:会话级在途 chat 取消表(/v1/chat/cancel 命中即 abort 对应上游调用)。
 const chatAborts = new Map<string, AbortController>();
+// issue#68:单插件热重载口(开发期;daemon 侧回调由 cmdStart 注入,路由只做鉴权转发)。
+let pluginReloader: ((name: string) => Promise<boolean>) | undefined;
+export function setPluginReloader(fn: (name: string) => Promise<boolean>): void {
+  pluginReloader = fn;
+}
 export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }, drift?: DriftGuard): Promise<boolean> {
+  if (req.method === "POST" && url.pathname === "/v1/plugin/reload") {
+    const body = (await readReqBody(req).then((b) => JSON.parse(b.toString("utf8"))).catch(() => ({}))) as { name?: unknown };
+    const name = typeof body.name === "string" ? body.name : "";
+    if (!pluginReloader) { sendJson(res, 400, { error: "reload 面未接线(daemon bug)" }); return true; }
+    if (!name) { sendJson(res, 400, { error: "缺 name" }); return true; }
+    const ok = await pluginReloader(name).catch((e: unknown) => { sendJson(res, 500, { error: String(e instanceof Error ? e.message : e).slice(0, 160) }); return null; });
+    if (ok !== null) sendJson(res, 200, { ok });
+    return true;
+  }
   if (req.method === "POST" && url.pathname === "/v1/chat/cancel") {
     // issue#67:取消在途 chat(会话级 abort;路由端同步中断上游调用,不只断客户端连接)。
     let cbody: { session?: unknown } = {};

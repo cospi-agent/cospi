@@ -50,6 +50,11 @@ export default function setup(api: PluginApi, config: unknown): void {
 
 **铁律**：`permissions` 是白名单，未声明即抛 `permission "x" not declared`——先声明再用。
 
+## 开发期热重载(issue #68)
+- **开关**:仅 `COSPI_PLUGIN_WATCH=1` 时启用(生产默认零变化);手动面 `cospi plugin reload <名>` / `host.reload(name)`。
+- **语义**:拆旧副作用(cron/http 路由/channel/exec/事件/效果/stop 钩子)→ 新模块 setup 成功才替换;任一步失败**回滚旧实例**并告警;同版本不自动重试(等文件再变或手动 reload);`requires` 依赖者级联重载。
+- **限制**:模块级状态随重载丢失;watch 只盯本地插件 mtime(`node_modules` 变更仍需重启);有在飞 cron 任务时以 reload 不打断计时为准(Scheduler 同名声明保留武装槽)。
+
 ## 2. 五个典型模式（照内置插件抄）
 
 1. **渠道**（照 `plugins/webapp.ts`/`qqbot.ts`）：`api.channel` 注册 `send` + 无状态身份翻译（`resolveSender`/`resolveTarget`），可选 `api.http` 挂 webhook。

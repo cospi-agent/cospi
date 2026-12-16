@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync , statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -100,6 +100,10 @@ export class ExecRegistry {
     return [...this.providers.keys()].map((n) => ({ name: n }));
   }
 
+  unregister(name: string): void {
+    this.providers.delete(name);
+  }
+
   /** issue#64:全部已注册 Runner(fn/runner CLI 与 Router 共用)。 */
   all(): ExecProvider[] {
     return [...this.providers.values()];
@@ -119,6 +123,10 @@ export class PluginHttpRegistry {
     const key = `${method} ${path}`;
     if (this.routes.has(key)) throw new Error(`ext http route "${key}" already registered`);
     this.routes.set(key, handler);
+  }
+
+  unregister(method: string, path: string): void {
+    this.routes.delete(`${method} ${path}`);
   }
 
   async handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
@@ -279,6 +287,7 @@ export type PluginProvides = () => unknown | Promise<unknown>;
  */
 export interface PluginChannelBus {
   register(adapter: { name: string; send(target: string, text: string): Promise<void>; sendCard?(target: string, card: ChannelCard): Promise<void> }): void;
+  unregister?(adapterName: string): void;
   ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
 }
 
@@ -305,6 +314,17 @@ export class PluginHost {
   readonly effectKinds = new Set<string>();
 
   /** issue#62:登记事件退订句柄,返回包装后的幂等退订函数(调用即摘表 + 退订;重复调用无害)。 */
+  // issue#68 开发期热重载:每插件副作用拆卸清单 + 模块句柄(失败回滚用)。
+  private readonly pluginCleanup = new Map<string, (() => void | Promise<void>)[]>();
+  private readonly pluginModule = new Map<string, { file?: string; mod: unknown; entry: PluginEntry }>();
+  private watchTimer: NodeJS.Timeout | undefined;
+
+  private trackCleanup(name: string, fn: () => void | Promise<void>): void {
+    const list = this.pluginCleanup.get(name) ?? [];
+    list.push(fn);
+    this.pluginCleanup.set(name, list);
+  }
+
   private trackEventUnsub(unsub: () => void): () => void {
     this.eventUnsubs.add(unsub);
     return () => {
@@ -312,6 +332,72 @@ export class PluginHost {
       unsub();
     };
   }
+  /**
+   * issue#68:单插件热重载(cache-busting ?v)。语义:先拆旧副作用 → 新模块 import+setup 成功才替换;
+   * 任一步失败 → 用旧模块实例重新 setup 回滚并告警;同版本不自动重试(等文件再变或手动 reload)。
+   */
+  async reload(name: string): Promise<boolean> {
+    const rec = this.pluginModule.get(name);
+    if (!rec) throw new Error(`ext ${name}: 未装载,无可重载`);
+    await this.teardown(name);
+    const { entry, file, mod: oldMod } = rec;
+    type SetupMod = { default?: (api: PluginApi, cfg: unknown) => Promise<void> | void };
+    try {
+      const fresh = file ? ((await import(`${pathToFileURL(file).href}?v=${Date.now()}`)) as SetupMod) : (oldMod as SetupMod);
+      if (!fresh || typeof fresh.default !== "function") throw new Error("新模块无 default setup 导出");
+      await fresh.default(this.makeApi(name, entry, file), resolveSecrets(entry.config ?? {}));
+      this.pluginModule.set(name, { file, mod: fresh, entry });
+      console.log(`ext ${name}: reloaded`);
+      // issue#68:requires 级联——依赖该插件者一并重载(仅成功路径;失败路径保留旧面不惊动依赖)。
+      for (const e of this.entries) {
+        const depName = e.name ?? e.module;
+        if (depName !== name && (e.requires ?? []).includes(name) && this.pluginModule.has(depName)) {
+          await this.reload(depName).catch((err) => console.error(`ext ${depName}: 级联重载失败 ${String(err).slice(0, 80)}`));
+        }
+      }
+      return true;
+    } catch (e) {
+      console.error(`ext ${name}: reload 失败(${String(e instanceof Error ? e.message : e).slice(0, 120)})——回滚旧实例`);
+      await this.teardown(name);
+      const old = oldMod as SetupMod;
+      try {
+        if (old && typeof old.default === "function") await old.default(this.makeApi(name, entry, file), resolveSecrets(entry.config ?? {}));
+      } catch (e2) {
+        console.error(`ext ${name}: 回滚亦失败(${String(e2 instanceof Error ? e2.message : e2).slice(0, 80)});修复后手动 reload`);
+      }
+      return false;
+    }
+  }
+
+  /** issue#68:开发期 watch(仅 COSPI_PLUGIN_WATCH=1;只盯本地模块 mtime,node_modules 不盯;requires 级联)。 */
+  startWatch(): void {
+    if (process.env.COSPI_PLUGIN_WATCH !== "1" || this.watchTimer) return;
+    const stamps = new Map<string, number>();
+    for (const [name, rec] of this.pluginModule) if (rec.file) stamps.set(name, statSync(rec.file).mtimeMs);
+    this.watchTimer = setInterval(() => {
+      for (const [name, rec] of this.pluginModule) {
+        if (!rec.file) continue;
+        const t = statSync(rec.file).mtimeMs;
+        if (t === stamps.get(name)) continue;
+        stamps.set(name, t);
+        const cascade = this.entries.filter((e) => (e.requires ?? []).includes(name)).map((e) => e.name ?? e.module);
+        void this.reload(name).then((done) => {
+          if (done) for (const dep of cascade) void this.reload(dep).catch((err) => console.error(`ext ${dep}: 级联重载失败 ${String(err).slice(0, 80)}`));
+        });
+      }
+    }, 5000);
+    this.watchTimer.unref?.();
+    console.log("plugin watch: 开发期热重载已启用(COSPI_PLUGIN_WATCH=1)");
+  }
+
+  /** issue#68:拆卸某插件全部副作用(cron/http/channel/exec/事件/效果/stop 钩子);幂等。 */
+  private async teardown(name: string): Promise<void> {
+    for (const fn of (this.pluginCleanup.get(name) ?? []).reverse()) {
+      try { await fn(); } catch (e) { console.error(`ext ${name}: teardown ${String(e instanceof Error ? e.message : e).slice(0, 80)}`); }
+    }
+    this.pluginCleanup.set(name, []);
+  }
+
   private readonly cronNames = new Set<string>(); // api.every 注册进共享 Scheduler 的调度名(stop 逐个摘除)
   private readonly journal: OccurrenceJournal | undefined; // api.every 的 occurrence 流水(CLI 落 trigger_queue)
 
@@ -491,6 +577,7 @@ export class PluginHost {
       mod = (await import(pathToFileURL(modFile).href)) as Loaded;
     }
     if (typeof mod.default !== "function") throw new Error(`${entry.module} has no default setup export`);
+    this.pluginModule.set(name, { file: modFile, mod, entry }); // issue#68:热重载句柄
     await mod.default(this.makeApi(name, entry, modFile), resolveSecrets(entry.config ?? {}));
     if (typeof mod.provides === "function") this.services.set(name, await mod.provides());
     console.log(`ext ${name}: loaded`);
@@ -608,6 +695,7 @@ export class PluginHost {
         const k = effectKind(name, kind);
         host.engine.on(k, handler as (p: Record<string, unknown>) => void);
         host.effectKinds.add(k); // issue#62:登记 kind,PluginHost.stop() 时注销(重载不再撞"重复注册")
+        host.trackCleanup(name, () => { host.engine.off(k); });
       },
       onEvent(fn) {
         if (!granted.has("events")) deny("events");
@@ -622,6 +710,7 @@ export class PluginHost {
             data,
           });
         });
+        host.trackCleanup(name, () => { unsub(); });
         return host.trackEventUnsub(unsub); // issue#62:退订句柄入登记表;包装后幂等
       },
       get knowledge(): PluginApi["knowledge"] {
@@ -667,6 +756,7 @@ export class PluginHost {
         const nextTs = stored?.next_ts ?? new Date(Date.now() - 1).toISOString();
         if (!stored) host.db.insert(schema.extCron).values({ name: jobName, next_ts: nextTs }).run();
         host.cronNames.add(jobName);
+        host.trackCleanup(name, () => { host.scheduler.remove(jobName); host.cronNames.delete(jobName); });
         host.scheduler.add({
           name: jobName,
           everyMs: seconds * 1000,
@@ -690,6 +780,7 @@ export class PluginHost {
         const bus = host.channels;
         if (!bus) throw new Error(`ext ${name}: channel bus unavailable (daemon bug)`);
         bus.register(def);
+        host.trackCleanup(name, () => bus.unregister?.(def.name));
         return (e) => bus.ingest(def.name, e.target, e.user, e.text, def.resolveSender ? def.resolveSender(e) ?? undefined : undefined);
       },
       exec(provider) {
@@ -697,6 +788,7 @@ export class PluginHost {
         if (!host.execs) throw new Error(`ext ${name}: exec registry unavailable (daemon bug)`);
         host.execs.register(provider);
         console.log(`ext ${name}: exec provider "${provider.name}" registered`);
+        host.trackCleanup(name, () => host.execs?.unregister(provider.name));
       },
       http(def) {
         if (!granted.has("http")) deny("http");
@@ -704,6 +796,7 @@ export class PluginHost {
         const path = `/v1/plugin/${name}/${def.path.replace(/^\/+/, "")}`;
         host.http.register(def.method, path, def.handler);
         console.log(`ext ${name}: http ${def.method} ${path} mounted`);
+        host.trackCleanup(name, () => host.http?.unregister(def.method, path));
       },
       piExtension(def) {
         // issue#49:未声明 "pi_extension" 直接 fail-closed(不进默认组);声明面校验全在装载期抛。
@@ -732,6 +825,7 @@ export class PluginHost {
       },
       onStop(fn) {
         host.stopHooks.push(fn);
+        host.trackCleanup(name, () => fn());
       },
       log(msg) {
         console.log(`[ext:${name}] ${msg}`);
