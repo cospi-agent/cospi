@@ -103,17 +103,18 @@ jobs:
           MISSING=""
           for name in $(node --input-type=module -e 'const { PUBLISH_ORDER } = await import("./tools/publish-order.mjs"); console.log(PUBLISH_ORDER.join(" "))'); do
             ver=$(node -p "require('/tmp/cospi-publish/cospi-$name/package.json').version")
-            # CDN 传播窗:发布后版本端点可能短暂 404——直连 registry(curl 带 cache-buster,不吃 npm 本地缓存里
-            # 的旧 packument)给 15s × 12 ≈ 3min 的传播耐心;仍不可见 = 真没发出去,红并打印缺失清单。
+            # CDN 传播窗:发布后版本端点可能短暂 404(实测最坏 >3min,git 与 npm 抖动同病)——直连 registry
+            # (curl 带 cache-buster,不吃 npm 本地缓存里的旧 packument)给 20s × 30 ≈ 10min 的传播耐心;
+            # 逐包就绪屏障已垫掉大部分等待,这里只是兜底。判词不武断:慢传播与真缺包在本步不可区分。
             seen=""
-            for k in $(seq 1 12); do
+            for k in $(seq 1 30); do
               code=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@cospi/$name/$ver?cb=$RANDOM$k")
               [ "$code" = "200" ] && { seen=1; break; }
-              [ "$k" = 12 ] || sleep 15
+              [ "$k" = 30 ] || sleep 20
             done
             [ -n "$seen" ] || MISSING="$MISSING @cospi/$name@$ver"
           done
-          if [ -n "$MISSING" ]; then echo "缺失:$MISSING(发布后 3min 仍不可见,非传播延迟)"; exit 1; fi
+          if [ -n "$MISSING" ]; then echo "缺失:$MISSING(发布后 10min 仍不可见:先幂等重跑 gh workflow run publish.yml --ref $GITHUB_REF_NAME 复核,真缺包才会再红)"; exit 1; fi
           echo "11 包全部在 npm 到位 ✓"
       - name: publish integrity check(依赖精确锁版,issue#73)
         if: steps.tok.outputs.has_token == 'true'
