@@ -90,6 +90,16 @@ MCP 接入**首选 [magpie](https://github.com/earendil-works/magpie)**（Librar
 
 ---
 
+## Docker 启动(容器化)
+```bash
+docker compose up -d                 # 首启自举 create(默认 personal)+ 前台 daemon
+open http://127.0.0.1:3470/panel      # 面板;登录 token = 卷内 /data/daemon.secret
+docker compose exec cospi cospi doctor
+```
+- 首启空卷自动 `cospi create . --template ${COSPI_TEMPLATE:-plain} --no-install`;重启保留卷内状态。
+- 凭据一律 `env:` 引用:按需 `environment:` 注入 `GITHUB_TOKEN`/`OPENAI_API_KEY` 等,**不落盘**。
+- 验证:`node tools/docker-test.mjs`(构建→探活→doctor→干净停)。
+
 ## 7. 常用运维速查
 
 | 场景 | 命令 / 入口 |

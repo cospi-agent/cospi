@@ -147,6 +147,9 @@ jobs:
         run: node tools/version-test.mjs
       - name: "release pipeline 守门(并发/原子推送/拓扑序单一真源/终检/bump 覆盖面)"
         run: node tools/release-pipeline-test.mjs
+      - name: "docker 启动面(镜像构建/首启自举/探活;可选,不阻塞默认 CI)"
+        continue-on-error: true
+        run: node tools/docker-test.mjs
       - name: ticket GC (全量归档/failed 保留/fail-closed)
         run: node tools/gc-test.mjs
       - name: event runtime (occurrence 幂等/async 总线/插件运行时)

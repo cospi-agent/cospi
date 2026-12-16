@@ -1,0 +1,8 @@
+node_modules
+**/node_modules
+**/.wrangler
+.git
+build
+**/dist
+packages/webview/web
+cospi-state

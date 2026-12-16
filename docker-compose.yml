@@ -1,0 +1,18 @@
+# cospi 单容器启动面(issue: Docker):
+#   docker compose up -d           # 首启自举 create(personal 模板)+ 前台 daemon
+#   open http://127.0.0.1:3470/panel   # 面板(登录 token=卷内 /data/daemon.secret)
+# 凭据:按需 -e GITHUB_TOKEN=… / OPENAI_API_KEY=…(gw.json 走 env: 引用,密钥不落盘)。
+services:
+  cospi:
+    build: .
+    image: cospi:local
+    container_name: cospi
+    restart: unless-stopped
+    ports:
+      - "3470:3470"
+    environment:
+      COSPI_TEMPLATE: ${COSPI_TEMPLATE:-personal}
+    volumes:
+      - cospi-state:/data
+volumes:
+  cospi-state:
