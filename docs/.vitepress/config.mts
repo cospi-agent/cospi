@@ -27,6 +27,7 @@ export default defineConfig({
               { text: "首页 · 能力全景", link: "/" },
               { text: "快速上手（5 分钟）", link: "/quickstart" },
               { text: "介绍与推广", link: "/promo" },
+              { text: "与同类产品对比", link: "/comparison" },
               { text: "接入测试指南", link: "/integration" },
               { text: "数据迁移与更新", link: "/upgrade" },
             ],
