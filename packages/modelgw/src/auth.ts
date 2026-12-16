@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+// issue#74 Web 标准鉴权闸:Request/Response(零 node:http)——Node 侧由 server.ts 薄包装接线。
 import { createHash, timingSafeEqual } from "node:crypto";
 import { principalOf, setPrincipal, type Principal } from "@cospi/core";
 import { verifyJwt, type OAuthConfig } from "./oauth.ts";
@@ -17,8 +17,8 @@ export interface PrincipalDef {
 
 export interface AuthGate {
   required: boolean;
-  /** true=响应已发出,调用方必须立刻 return,不再走后续路由 */
-  handle(req: IncomingMessage, res: ServerResponse, url: URL): boolean;
+  /** Web 标准闸:返回 Response=当场拒(401/403/换 cookie);null=放行(principal 已挂 req)。 */
+  check(req: Request, url: URL): Promise<Response | null>;
 }
 
 // worker(执行体工作票面)只到任务面:模型端点 + /v1/exec/*(poll/claim/heartbeat/report)——
@@ -63,10 +63,10 @@ export function makeAuthGate(
   localSecret?: string,
 ): AuthGate {
   const cookieName = "cospi_token=";
-  const present = (req: IncomingMessage): string | undefined => {
-    const h = req.headers.authorization;
+  const present = (req: Request): string | undefined => {
+    const h = req.headers.get("authorization");
     if (h?.startsWith("Bearer ")) return h.slice(7);
-    const c = (req.headers.cookie ?? "").match(/(?:^|;\s*)cospi_token=([^;]*)/);
+    const c = (req.headers.get("cookie") ?? "").match(/(?:^|;\s*)cospi_token=([^;]*)/);
     return c ? safeDecode(c[1]) : undefined;
   };
   // 常数时间比较(低危#10):逐字节等值比较可被计时侧信道猜出;比定长哈希。
@@ -88,67 +88,44 @@ export function makeAuthGate(
     }
     return undefined;
   };
-  const json = (res: ServerResponse, status: number, body: unknown): void => {
-    res.writeHead(status, { "content-type": "application/json" });
-    res.end(JSON.stringify(body));
-  };
+  const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
   return {
     get required() {
       const cfg = oauth.config();
       // 有本地密钥即必验:同机任意进程不再裸进(§49);显式构造无任何凭据才保持开放(测试/嵌入方自担)。
       return (localSecret !== undefined && localSecret !== "") || (token !== undefined && token !== "") || Object.keys(principals()).length > 0 || (!!cfg && !!(cfg.secret || cfg.public_key_pem));
     },
-    handle(req, res, url): boolean {
+    async check(req, url): Promise<Response | null> {
       const p = resolve(present(req));
       if (url.pathname === "/v1/auth/check") {
-        json(res, 200, { required: this.required, ok: !this.required || p !== undefined, ...(p ? { user: p.user } : {}) });
-        return true;
+        return json(200, { required: this.required, ok: !this.required || p !== undefined, ...(p ? { user: p.user } : {}) });
       }
       if (url.pathname === "/v1/auth" && req.method === "POST") {
-        const done = (buf: Buffer): void => {
-          let t = "";
-          try {
-            t = String((JSON.parse(buf.toString("utf8")) as { token?: unknown }).token ?? "");
-          } catch {
-            /* 非法体按错 token 处理 */
-          }
-          const hit = resolve(t);
-          if (hit) {
-            res.writeHead(200, {
-              "content-type": "application/json",
-              "set-cookie": `${cookieName}${encodeURIComponent(t)}; Path=/; HttpOnly; SameSite=Strict`,
-            });
-            res.end(JSON.stringify({ ok: true, user: hit.user, scope: hit.scope }));
-          } else {
-            json(res, 401, { error: "bad token" });
-          }
-        };
-        const chunks: Buffer[] = [];
-        let authBodySize = 0;
-        req.on("data", (c: Buffer) => {
-          authBodySize += c.length;
-          if (authBodySize > 65536) {
-            req.destroy();
-            json(res, 413, { error: "body too large" });
-            return;
-          }
-          chunks.push(c);
+        // 换 cookie 口:64KiB 体量闸(POST /v1/auth 的载荷只有一个 token)。
+        const buf = await req.arrayBuffer();
+        if (buf.byteLength > 65536) return json(413, { error: "body too large" });
+        let t = "";
+        try {
+          t = String((JSON.parse(new TextDecoder().decode(buf)) as { token?: unknown }).token ?? "");
+        } catch {
+          /* 非法体按错 token 处理 */
+        }
+        const hit = resolve(t);
+        if (!hit) return json(401, { error: "bad token" });
+        return json(200, { ok: true, user: hit.user, scope: hit.scope }, {
+          "set-cookie": `${cookieName}${encodeURIComponent(t)}; Path=/; HttpOnly; SameSite=Strict`,
         });
-        req.on("end", () => done(Buffer.concat(chunks)));
-        req.on("error", () => json(res, 400, { error: "body read failed" }));
-        return true;
       }
-      if (!this.required) return false;
+      if (!this.required) return null;
       if (!p) {
-        json(res, 401, { error: "unauthorized", hint: "Authorization: Bearer <token> 或先 POST /v1/auth 换 cookie" });
-        return true;
+        return json(401, { error: "unauthorized", hint: "Authorization: Bearer <token> 或先 POST /v1/auth 换 cookie" });
       }
       if (p.scope === "worker" ? !workerAllowed(url.pathname) : SCOPE_RANK[p.scope] < rankOfPath(url.pathname)) {
-        json(res, 403, { error: `scope "${p.scope}" cannot access this surface` });
-        return true;
+        return json(403, { error: `scope "${p.scope}" cannot access this surface` });
       }
       setPrincipal(req, p);
-      return false;
+      return null;
     },
   };
 }

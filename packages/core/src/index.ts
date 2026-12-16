@@ -1,5 +1,11 @@
-export { openDb, migrate } from "./db.ts";
+export { drizzleFrom, migrate } from "./db.ts";
+export type { SqliteDriver, SqliteStmt, SqlParam } from "./db.ts";
+export { openDb } from "./sqlite-node.ts";
+export { openEngine } from "./local.ts";
+export { PURE_HOST } from "./host.ts";
+export type { EngineHost, AssetGate, AssetStamp } from "./host.ts";
 export { Engine, BusyError } from "./engine.ts";
+export type { EngineOpts } from "./engine.ts";
 export { WikiIndex } from "./wiki.ts";
 export type { WikiHit, WikiPageRef, WikiPage } from "./wiki.ts";
 export type { SubmitInput, LedgerRecord, Stage, TicketRow, AssignmentRow, TriggerQueueRow, RecordEventInput } from "./engine.ts";
@@ -8,7 +14,7 @@ export { decideNext, confidenceOf, sanitizeReport, type TriageState, type Triage
 export { resolveEvidence, redactPii, type ResolveResult, type EvidenceRefLike } from "./l3.ts";
 export { replayCompare, replayStats, candidateDue, checkPatchPaths, decaySkills, capSkills, DENY_PATHS, type ReplayOutcome, type ReplayCompareResult } from "./selfdev.ts";
 export { proposeEvolution } from "./evolve.ts";
-export { OtlpExporter, type OtlpConfig } from "./otlp.ts";
+export { OtlpExporter, type OtlpConfig, type CursorStore, type Cursor } from "./otlp.ts";
 export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, payloadLeaks, SecretVault, TEMPLATE_CONFIG_NAMES, type RedactResult } from "./secrets.ts";
 // issue#52 受控 sync 插件面数据原语(导出脱敏/幂等导入;网络协议归 marketplace 插件)
 export { SyncStore, type SyncRecord, type SyncCursor, type SyncDelta, type SyncImportResult } from "./sync.ts";
@@ -28,7 +34,7 @@ export { Subscriptions } from "./subscription.ts";
 export type { SubHandler, SubCtx, SubEngine, SubConfig, Subscription, ChannelCard } from "./subscription.ts";
 export { loadResources, resourceId, fileVersion } from "./catalog.ts";
 export type { Resource } from "./catalog.ts";
-export { Grants, ResourceResolver, importGrantsFile } from "./grants.ts";
+export { Grants, ResourceResolver, importGrantsText } from "./grants.ts";
 export type { GrantLevel, GrantRow, DanglingGrant, DefaultPolicy, ResourceInput, ResourceAction, GrantsTruth, GrantsFile, GrantsFileEntry } from "./grants.ts";
 export { resolveRuntime, DURABILITY } from "./runtime.ts";
 export type { RuntimeContext, NodeIdentity } from "./runtime.ts";

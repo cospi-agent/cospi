@@ -1,5 +1,3 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { resolveSecrets } from "@cospi/core";
 
 export interface AliasConfig {
@@ -22,7 +20,7 @@ export interface GwConfig {
   aliases: Record<string, AliasConfig>;
 }
 
-const DEFAULTS: GwConfig = {
+export const DEFAULTS: GwConfig = {
   port: 3470,
   default_alias: "worker",
   aliases: {
@@ -59,7 +57,7 @@ function isAliasConfig(v: unknown): v is AliasConfig {
     && (o.transport === "gateway" || o.transport === "local" || o.transport === "direct");
 }
 
-function parseGwConfig(text: string): GwConfig {
+export function parseGwConfig(text: string): GwConfig {
   const raw: unknown = JSON.parse(text);
   if (!raw || typeof raw !== "object") throw new Error("gw.json: not an object");
   const o = raw as Record<string, unknown>;
@@ -81,11 +79,3 @@ function parseGwConfig(text: string): GwConfig {
   return resolveSecrets({ port: o.port, default_alias: o.default_alias, aliases, ...(grants ? { grants } : {}) });
 }
 
-export function ensureGwConfig(path: string): GwConfig {
-  if (existsSync(path)) {
-    return parseGwConfig(readFileSync(path, "utf8"));
-  }
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(DEFAULTS, null, 2));
-  return structuredClone(DEFAULTS);
-}

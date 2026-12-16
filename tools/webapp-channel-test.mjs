@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
-import { openDb } from "../packages/core/src/db.ts";
+import { openDb } from "../packages/core/src/sqlite-node.ts";
 import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
 import { ChannelManager } from "../packages/channel/src/index.ts";
 

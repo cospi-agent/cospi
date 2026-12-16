@@ -7,7 +7,6 @@
 // 两档 level:`read` | `use`,use 满足 read,read 不满足 use。默认策略显式(ctor defaultPolicy,默认 "deny");
 // subject 在检查期才解析(懒):组成员即时生效,授权条目不动。悬空即拒:dangling grant / 不在 catalog 的
 // resource_id 一律 allows=false——拒绝调用,不静默(`*` 通配行恒不悬空)。
-import { readFileSync } from "node:fs";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "./db.ts";
 import { resourceCatalog, resourceGrant, personGroup } from "./schema.ts";
@@ -81,15 +80,16 @@ export interface GrantsFile {
   groups: { person_id: string; group: string }[];
 }
 
-/** issue#21(a) 启动对齐:真源文件 → 派生索引整体重建(resource_grant/person_group 以文件为准;坏文件=抛,启动侧显式报)。 */
-export function importGrantsFile(db: Db, path: string): number {
-  const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (!raw || typeof raw !== "object" || !("grants" in raw) || !Array.isArray(raw.grants)) throw new Error(`grants 真源文件坏: ${path}`);
+/** issue#21(a) 启动对齐:真源文本 → 派生索引整体重建(resource_grant/person_group 以真源为准;坏真源=抛,启动侧显式报)。
+ *  issue#74 纯面:文件读取在调用侧(本地宿主),core 只吃文本——source 只进错误串。 */
+export function importGrantsText(db: Db, text: string, source: string): number {
+  const raw: unknown = JSON.parse(text);
+  if (!raw || typeof raw !== "object" || !("grants" in raw) || !Array.isArray(raw.grants)) throw new Error(`grants 真源文件坏: ${source}`);
   const file = raw as { version?: unknown; grants: unknown[]; groups?: unknown };
   if (file.version !== 1) throw new Error(`grants 真源版本不识别: ${String(file.version)}`);
   const grants = new Map<string, { subject: string; resource_id: string; level: GrantLevel; note: string | null }>();
   for (const g of file.grants) {
-    if (!g || typeof g !== "object") throw new Error(`grants 真源条目坏: ${path}`);
+    if (!g || typeof g !== "object") throw new Error(`grants 真源条目坏: ${source}`);
     const e = g as Record<string, unknown>;
     if (typeof e.subject !== "string" || typeof e.resource_id !== "string" || (e.level !== "read" && e.level !== "use")) {
       throw new Error(`grants 真源条目坏: ${JSON.stringify(e).slice(0, 120)}`);
@@ -103,9 +103,9 @@ export function importGrantsFile(db: Db, path: string): number {
   }
   const groups: { person_id: string; group_name: string }[] = [];
   if (file.groups !== undefined) {
-    if (!Array.isArray(file.groups)) throw new Error(`grants 真源 groups 坏: ${path}`);
+    if (!Array.isArray(file.groups)) throw new Error(`grants 真源 groups 坏: ${source}`);
     for (const m of file.groups) {
-      if (!m || typeof m !== "object") throw new Error(`grants 真源组成员坏: ${path}`);
+      if (!m || typeof m !== "object") throw new Error(`grants 真源组成员坏: ${source}`);
       const e = m as Record<string, unknown>;
       if (typeof e.person_id !== "string" || typeof e.group !== "string") throw new Error(`grants 真源组成员坏: ${JSON.stringify(e).slice(0, 120)}`);
       groups.push({ person_id: e.person_id, group_name: normalizeGroup(e.group) });

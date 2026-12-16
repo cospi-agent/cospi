@@ -4,7 +4,7 @@ import { createHmac, createSign, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { Engine } from "../packages/core/src/engine.ts";
+import { openEngine } from "../packages/core/src/local.ts";
 import { principalOf } from "../packages/core/src/principal.ts";
 import { verifyJwt, makeAuthGate } from "../packages/modelgw/src/index.ts";
 
@@ -40,7 +40,7 @@ ok(verifyJwt(`${tampered[0]}.${Buffer.from(JSON.stringify({ sub: "admin", exp: l
 
 // ---- L2:engine 身份表 + 认领码 ----
 const state = mkdtempSync(join(tmpdir(), "identity-"));
-const engine = new Engine(state);
+const engine = openEngine(state);
 ok(engine.identityNote("qq", "openid-1", "c2c") === true && engine.identityNote("qq", "openid-1") === false, "identityNote 幂等登记");
 ok(engine.pendingIdentities().some((p) => p.provider === "qq" && p.external_id === "openid-1"), "未映射入 pending");
 ok(engine.resolvePerson("qq", "openid-1") === null && engine.resolvePerson("qq", "nope") === null, "未映射解析=null(fail-closed)");
@@ -66,12 +66,27 @@ const gate = makeAuthGate(undefined, () => ({}), {
   config: () => ({ secret: SEC }),
   identityOf: (sub, auto) => engine.oauthPerson(sub, auto),
 });
+// issue#74:AuthGate 改 Web Request/Response 形——测试侧薄适配(Node req → Request,Response 回写)。
 const app = createServer((req, res) => {
-  const url = new URL(req.url, "http://x");
-  if (gate.handle(req, res, url)) return;
-  const p = principalOf(req);
-  res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ user: p?.user, scope: p?.scope }));
+  void (async () => {
+    const url = new URL(req.url, "http://x");
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const request = new Request(url, {
+      method: req.method,
+      headers: req.headers,
+      ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+    });
+    const challenge = await gate.check(request, url);
+    if (challenge) {
+      res.writeHead(challenge.status, { "content-type": "application/json" });
+      res.end(Buffer.from(await challenge.arrayBuffer()));
+      return;
+    }
+    const p = principalOf(request);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ user: p?.user, scope: p?.scope }));
+  })();
 });
 await new Promise((r) => app.listen(0, "127.0.0.1", r));
 const call = async (bearer) => {

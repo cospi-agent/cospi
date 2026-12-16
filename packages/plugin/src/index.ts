@@ -110,16 +110,59 @@ export class ExecRegistry {
   }
 }
 
+/** Web 形插件路由(issue#74 一等形):Request → Response,本地 daemon 与 Workers 同形可跑。 */
+export type PluginFetchHandler = (req: Request) => Response | Promise<Response>;
+/** legacy Node 形(本地插件存量):写 res 并返回 handled;双轨期保留,零回归。 */
 export type PluginHttpHandler = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean | Promise<boolean>;
+/** issue#74 双轨:声明参数 ≤1 = Web 形,否则按 Node 形分派。 */
+export type PluginRouteHandler = PluginFetchHandler | PluginHttpHandler;
+
+const isFetchHandler = (h: PluginRouteHandler): h is PluginFetchHandler => h.length <= 1;
+
+/** Node → Web 请求(缓冲 body:插件路由体量小,JSON/文本形语义不变)。 */
+async function toWebRequest(req: IncomingMessage, url: URL): Promise<Request> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (v === undefined) continue;
+    for (const one of Array.isArray(v) ? v : [v]) headers.append(k, one);
+  }
+  return new Request(url, {
+    method: req.method ?? "GET",
+    headers,
+    ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+  });
+}
+
+/** Web 响应 → Node 写出(SSE/大 body 边到边发)。 */
+async function writeWebResponse(res: ServerResponse, response: Response): Promise<void> {
+  const headers: Record<string, string> = {};
+  response.headers.forEach((v, k) => {
+    headers[k] = v;
+  });
+  res.writeHead(response.status, headers);
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  const reader = response.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!res.write(Buffer.from(value))) await new Promise((drained) => res.once("drain", drained));
+  }
+  res.end();
+}
 
 /**
  * Exact-match route table mounted into the daemon admin chain before the panel router
  * falls through. Paths are namespaced per plugin by api.http (`/v1/plugin/<name>/<path>`).
  */
 export class PluginHttpRegistry {
-  private readonly routes = new Map<string, PluginHttpHandler>();
+  private readonly routes = new Map<string, PluginRouteHandler>();
 
-  register(method: "GET" | "POST", path: string, handler: PluginHttpHandler): void {
+  register(method: "GET" | "POST", path: string, handler: PluginRouteHandler): void {
     const key = `${method} ${path}`;
     if (this.routes.has(key)) throw new Error(`ext http route "${key}" already registered`);
     this.routes.set(key, handler);
@@ -129,9 +172,24 @@ export class PluginHttpRegistry {
     this.routes.delete(`${method} ${path}`);
   }
 
+  /** Node 装配面(daemon admin 链):双轨分派——Web 形经薄适配运行,Node 形直跑(存量零回归)。 */
   async handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const h = this.routes.get(`${req.method} ${url.pathname}`);
-    return h ? h(req, res, url) : false;
+    if (!h) return false;
+    if (isFetchHandler(h)) {
+      await writeWebResponse(res, await h(await toWebRequest(req, url)));
+      return true;
+    }
+    return h(req, res, url);
+  }
+
+  /** Web 装配面(issue#74/#75 fetch 直驱):只跑 Web 形;Node 形仍归本地 Node 装配(迁移是明面口径)。 */
+  async handleFetch(req: Request): Promise<Response | null> {
+    const url = new URL(req.url);
+    const h = this.routes.get(`${req.method} ${url.pathname}`);
+    if (!h) return null;
+    if (!isFetchHandler(h)) throw new Error(`插件路由 ${req.method} ${url.pathname} 仍是本地 Node 形态:迁到 (req: Request) => Response(#74 双轨)`);
+    return h(req);
   }
 }
 
@@ -247,7 +305,7 @@ export interface PluginApi {
    * port. Return true once the response is (or will be) written — SSE handlers keep `res`
    * open and still return true immediately.
    */
-  http(def: { method: "GET" | "POST"; path: string; handler: PluginHttpHandler }): void;
+  http(def: { method: "GET" | "POST"; path: string; handler: PluginRouteHandler }): void;
   /**
    * permission "pi_extension"(issue#49,不进默认组,必须显式声明)。
    * 声明本插件自带的 pi 执行期扩展:落位名强制 `<插件段>__<name>.ts` 命名空间(防跨插件覆盖),

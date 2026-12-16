@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveSecrets, hasInlineSecrets } from "../packages/core/src/secrets.ts";
-import { ensureGwConfig } from "../packages/modelgw/src/config.ts";
+import { ensureGwConfig } from "../packages/modelgw/src/config-local.ts";
 import { Engine } from "../packages/core/src/engine.ts";
 import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
 

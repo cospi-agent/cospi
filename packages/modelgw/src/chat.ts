@@ -1,4 +1,5 @@
-import type http from "node:http";
+// issue#74 Web 标准装配面:chat 路由 Request → Response(零 node:http)——Node 侧由 server.ts 薄包装。
+// 语义不变:转发 OpenAI/Anthropic 形上游、计量收口(LedgerRecord)、日预算硬顶/并发闸、凭据载荷拒发、SSE 流式。
 import { randomUUID } from "node:crypto";
 import { APICallError, generateText, streamText, type LanguageModel } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
@@ -105,8 +106,11 @@ function fillUsage(rec: LedgerRecord, usage: OpenAiUsageJson | null, alias: Alia
   rec.cost = costOf(alias, usage);
 }
 
-function sse(res: http.ServerResponse, obj: unknown): void {
-  res.write(`data: ${JSON.stringify(obj)}\n\n`);
+const ENCODER = new TextEncoder();
+
+/** SSE 帧写入(Response 流写端):客户端断开=写失败静默,上游由 req.signal 收口中止。 */
+function sse(writer: WritableStreamDefaultWriter<Uint8Array>, obj: unknown): void {
+  void writer.write(ENCODER.encode(`data: ${JSON.stringify(obj)}\n\n`)).catch(() => {});
 }
 
 const numOpt = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
@@ -123,23 +127,23 @@ function estCallCny(alias: AliasConfig, body: Record<string, unknown>): number {
 }
 
 export function chatRoute(deps: ChatDeps) {
-  return (req: http.IncomingMessage, res: http.ServerResponse, bodyBuf: Buffer): Promise<void> => {
+  return (req: Request, bodyBuf: Uint8Array): Promise<Response> => {
     const started = performance.now();
     const gwId = `gw_${randomUUID().slice(0, 12)}`;
-    return runChat(deps, bodyBuf, gwId, started, req, res);
+    return runChat(deps, bodyBuf, gwId, started, req);
   };
 }
 
-async function runChat(deps: ChatDeps, bodyBuf: Buffer, gwId: string, started: number, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+async function runChat(deps: ChatDeps, bodyBuf: Uint8Array, gwId: string, started: number, req: Request): Promise<Response> {
   let body: Record<string, unknown>;
   try {
-    const raw: unknown = JSON.parse(bodyBuf.toString("utf8"));
+    const raw: unknown = JSON.parse(new TextDecoder().decode(bodyBuf));
     if (!raw || typeof raw !== "object") throw new Error("body not an object");
     body = raw as Record<string, unknown>;
   } catch {
-    return sendError(res, 400, "invalid JSON body");
+    return sendError(400, "invalid JSON body");
   }
-  const attr = parseAttribution(req.headers["x-mastrap-attribution"] as string | undefined);
+  const attr = parseAttribution(req.headers.get("x-mastrap-attribution") ?? undefined);
   // M9:具名票=已验证归因(自报 header 作废);legacy 共享票维持自报,存量零变化。硬预算在派单前执法。
   // issue#31:worker 票面的预算主体从 token 绑定的可信任务上下文派生(assignment→ticket→归属人),
   // COSPI_ATTR 自报换不了账——header 里的 user/ticket/assignment 一概不采信。
@@ -157,16 +161,16 @@ async function runChat(deps: ChatDeps, bodyBuf: Buffer, gwId: string, started: n
   const hardCny = principal?.scope === "worker" ? deps.hardLimitOf?.(attr.user ?? "") : principal?.hardCny;
   if (hardCny !== undefined && deps.dayCost && budgetUser) {
     const used = deps.dayCost(budgetUser);
-    if (used >= hardCny) return sendError(res, 429, `日预算耗尽:${budgetUser} 已用 ${used.toFixed(4)} ≥ ${hardCny} 元(本地零点重置)`);
+    if (used >= hardCny) return sendError(429, `日预算耗尽:${budgetUser} 已用 ${used.toFixed(4)} ≥ ${hardCny} 元(本地零点重置)`);
   }
   // M12 票级硬顶:排障票的调用/token 上限在转发前执法(§36 停止条件③,宿主裁决非模型自觉)。
   if (attr.ticket && deps.ticketOverBudget) {
     const over = deps.ticketOverBudget(attr.ticket);
-    if (over) return sendError(res, 429, over);
+    if (over) return sendError(429, over);
   }
   const aliasKey = typeof body.model === "string" && deps.config.aliases[body.model] ? body.model : deps.config.default_alias;
   const alias = deps.config.aliases[aliasKey];
-  if (!alias) return sendError(res, 404, `no alias configured for model "${String(body.model)}"`);
+  if (!alias) return sendError(404, `no alias configured for model "${String(body.model)}"`);
   // metering choke point: unknown models fall to default alias, never passthrough
 
   // issue#31(c) 预算并发闸(软预检+落账收口,无成本预留):预留估计=单笔请求上界,常态收口;
@@ -176,21 +180,21 @@ async function runChat(deps: ChatDeps, bodyBuf: Buffer, gwId: string, started: n
     const est = estCallCny(alias, body);
     const inflightN = inflight.get(budgetUser) ?? 0;
     if (!(settled + est * (inflightN + 1) <= hardCny || (settled < hardCny && inflightN === 0))) {
-      return sendError(res, 429, `并发预算闸:${budgetUser} 在途 ${inflightN} 笔,放行将越顶(已用 ${settled.toFixed(4)} / ${hardCny} 元)`);
+      return sendError(429, `并发预算闸:${budgetUser} 在途 ${inflightN} 笔,放行将越顶(已用 ${settled.toFixed(4)} / ${hardCny} 元)`);
     }
     inflight.set(budgetUser, inflightN + 1);
     try {
-      return await completeChat(deps, body, alias, aliasKey, attr, gwId, started, req, res);
+      return await completeChat(deps, body, alias, aliasKey, attr, gwId, started, req);
     } finally {
       const n = (inflight.get(budgetUser) ?? 1) - 1;
       if (n <= 0) inflight.delete(budgetUser);
       else inflight.set(budgetUser, n);
     }
   }
-  return completeChat(deps, body, alias, aliasKey, attr, gwId, started, req, res);
+  return completeChat(deps, body, alias, aliasKey, attr, gwId, started, req);
 }
 
-async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias: AliasConfig, aliasKey: string, attr: Attribution, gwId: string, started: number, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias: AliasConfig, aliasKey: string, attr: Attribution, gwId: string, started: number, req: Request): Promise<Response> {
   const { messages, system } = toModelMessages(Array.isArray(body.messages) ? body.messages : []);
   const tools = toToolSet(body.tools);
   const toolChoice = toToolChoice(body.tool_choice, tools !== undefined);
@@ -200,12 +204,11 @@ async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias
   // 发往上游前扫一遍:载荷里夹着已知凭据=拒发(错误串不含原文)。
   if (deps.vault && payloadLeaks(deps.vault, body)) {
     deps.recordLedger({ ...baseLedger(alias, attr, gwId, started, alias.model), status: "redacted" });
-    return sendError(res, 400, "request payload contains a known credential (redacted at the gateway)");
+    return sendError(400, "request payload contains a known credential (redacted at the gateway)");
   }
 
-  const closeCtrl = new AbortController();
-  res.on("close", () => closeCtrl.abort());
-  const abortSignal = AbortSignal.any([AbortSignal.timeout(streaming ? 600_000 : 300_000), closeCtrl.signal]);
+  // 客户端断开(换页/取消)=中止上游:Request.signal 由装配侧接线(Node 包装层把 socket close 接到它)。
+  const abortSignal = AbortSignal.any([AbortSignal.timeout(streaming ? 600_000 : 300_000), req.signal]);
 
   const callOptions = {
     model: modelFor(aliasKey, alias),
@@ -232,8 +235,7 @@ async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias
       rec.http_status = 200;
       fillUsage(rec, usage, alias);
       deps.recordLedger(rec);
-      res.writeHead(200, { "content-type": "application/json", "x-gw-request-id": gwId });
-      res.end(JSON.stringify({
+      return json(200, {
         id: gwId,
         object: "chat.completion",
         created: Math.floor(Date.now() / 1000),
@@ -250,7 +252,7 @@ async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias
           finish_reason: mapFinishReason(await Promise.resolve(r.finishReason)),
         }],
         usage,
-      }));
+      }, { "x-gw-request-id": gwId });
     } catch (err) {
       const rec = baseLedger(alias, attr, gwId, started, alias.model);
       let status = 502;
@@ -262,12 +264,13 @@ async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias
         rec.status = "transport_error";
       }
       deps.recordLedger(rec);
-      sendError(res, status, String((err as Error)?.message ?? err));
+      return sendError(status, String((err as Error)?.message ?? err));
     }
-    return;
   }
 
-  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-gw-request-id": gwId });
+  // 流式:Response 立即返回(可读端=TransformStream),生产端在后台边产边写——与 res.write 语义同形。
+  const ts = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = ts.writable.getWriter();
   const created = Math.floor(Date.now() / 1000);
   const chunk = (delta: Record<string, unknown>, finish?: string): unknown => ({
     id: gwId, object: "chat.completion.chunk", created, model: alias.model,
@@ -276,69 +279,74 @@ async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias
   let streamStatus: LedgerRecord["status"] = "ok";
   let streamError: string | null = null;
   let toolIndex = 0;
-  sse(res, chunk({ role: "assistant", content: "" }));
-  try {
-    const result = streamText(callOptions);
-    for await (const part of result.stream) {
-      if (part.type === "text-delta") sse(res, chunk({ content: part.text }));
-      else if (part.type === "reasoning-delta") sse(res, chunk({ reasoning_content: part.text }));
-      else if (part.type === "tool-call") {
-        sse(res, chunk({
-          tool_calls: [{
-            index: toolIndex++, id: part.toolCallId, type: "function",
-            function: { name: part.toolName, arguments: JSON.stringify(part.input ?? {}) },
-          }],
-        }));
-      } else if (part.type === "error") {
-        streamStatus = "stream_error";
-        streamError = String(part.error ?? "stream error");
-      }
-    }
-    let usage: OpenAiUsageJson | null = null;
-    let finish = "stop";
+  sse(writer, chunk({ role: "assistant", content: "" }));
+  void (async () => {
     try {
-      usage = toOpenAiUsage(await result.totalUsage);
-      finish = mapFinishReason(await result.finishReason);
-    } catch (err) {
-      if (streamStatus === "ok") {
-        streamStatus = "stream_error";
-        streamError = String((err as Error)?.message ?? err);
+      const result = streamText(callOptions);
+      for await (const part of result.stream) {
+        if (part.type === "text-delta") sse(writer, chunk({ content: part.text }));
+        else if (part.type === "reasoning-delta") sse(writer, chunk({ reasoning_content: part.text }));
+        else if (part.type === "tool-call") {
+          sse(writer, chunk({
+            tool_calls: [{
+              index: toolIndex++, id: part.toolCallId, type: "function",
+              function: { name: part.toolName, arguments: JSON.stringify(part.input ?? {}) },
+            }],
+          }));
+        } else if (part.type === "error") {
+          streamStatus = "stream_error";
+          streamError = String(part.error ?? "stream error");
+        }
       }
+      let usage: OpenAiUsageJson | null = null;
+      let finish = "stop";
+      try {
+        usage = toOpenAiUsage(await result.totalUsage);
+        finish = mapFinishReason(await result.finishReason);
+      } catch (err) {
+        if (streamStatus === "ok") {
+          streamStatus = "stream_error";
+          streamError = String((err as Error)?.message ?? err);
+        }
+      }
+      if (streamStatus === "ok") {
+        sse(writer, chunk({}, finish === "tool_calls" && toolIndex > 0 ? "tool_calls" : finish));
+      } else {
+        sse(writer, { error: { message: streamError ?? "stream error" } });
+      }
+      if (usage && includeUsage) {
+        sse(writer, { id: gwId, object: "chat.completion.chunk", created, model: alias.model, choices: [], usage });
+      }
+      const rec = baseLedger(alias, attr, gwId, started, alias.model);
+      rec.http_status = 200;
+      if (usage) {
+        fillUsage(rec, usage, alias);
+        rec.status = streamStatus;
+      } else {
+        rec.status = streamStatus === "ok" ? "ok_no_usage" : streamStatus;
+      }
+      deps.recordLedger(rec);
+    } catch (err) {
+      sse(writer, { error: { message: String((err as Error)?.message ?? err) } });
+      const rec = baseLedger(alias, attr, gwId, started, alias.model);
+      rec.status = "stream_error";
+      rec.http_status = 200;
+      deps.recordLedger(rec);
+    } finally {
+      await writer.write(ENCODER.encode("data: [DONE]\n\n")).catch(() => {});
+      await writer.close().catch(() => {});
     }
-    if (streamStatus === "ok") {
-      sse(res, chunk({}, finish === "tool_calls" && toolIndex > 0 ? "tool_calls" : finish));
-    } else {
-      sse(res, { error: { message: streamError ?? "stream error" } });
-    }
-    if (usage && includeUsage) {
-      sse(res, { id: gwId, object: "chat.completion.chunk", created, model: alias.model, choices: [], usage });
-    }
-    const rec = baseLedger(alias, attr, gwId, started, alias.model);
-    rec.http_status = 200;
-    if (usage) {
-      fillUsage(rec, usage, alias);
-      rec.status = streamStatus;
-    } else {
-      rec.status = streamStatus === "ok" ? "ok_no_usage" : streamStatus;
-    }
-    deps.recordLedger(rec);
-  } catch (err) {
-    sse(res, { error: { message: String((err as Error)?.message ?? err) } });
-    const rec = baseLedger(alias, attr, gwId, started, alias.model);
-    rec.status = "stream_error";
-    rec.http_status = 200;
-    deps.recordLedger(rec);
-  } finally {
-    res.write("data: [DONE]\n\n");
-    res.end();
-  }
+  })();
+  return new Response(ts.readable, {
+    status: 200,
+    headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-gw-request-id": gwId },
+  });
 }
 
-function sendError(res: http.ServerResponse, status: number, message: string): void {
-  if (res.headersSent) {
-    res.end();
-    return;
-  }
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify({ error: { message, type: "gw_error" } }));
+function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+function sendError(status: number, message: string): Response {
+  return json(status, { error: { message, type: "gw_error" } });
 }

@@ -35,7 +35,7 @@ export interface OtlpConfig {
   logs?: boolean;
 }
 
-interface Cursor {
+export interface Cursor {
   ev: number;
   tkt: number;
 }
@@ -55,30 +55,48 @@ const attr = (key: string, v: string | number | boolean | null): { key: string; 
 
 const nano = (iso: string): string => String(Math.max(0, Math.floor(new Date(iso).getTime() * 1e6)));
 
+/** issue#74 导出游标可持久化缝:本地文件 / 库表 / 对象存储皆可作实现。 */
+export interface CursorStore {
+  load(): Cursor;
+  save(cursor: Cursor): void;
+}
+
+/** 默认实现:本地文件(tmp + rename 原子换,读不动=从零起)。 */
+function fileCursorStore(path: string): CursorStore {
+  return {
+    load: () => {
+      try {
+        return JSON.parse(readFileSync(path, "utf8")) as Cursor;
+      } catch {
+        return { ev: 0, tkt: 0 };
+      }
+    },
+    save: (cursor) => {
+      mkdirSync(dirname(path), { recursive: true });
+      const tmp = `${path}.tmp`;
+      writeFileSync(tmp, JSON.stringify(cursor));
+      renameSync(tmp, path);
+    },
+  };
+}
+
 export class OtlpExporter {
   private readonly engine: Engine;
   private readonly cfg: Required<Pick<OtlpConfig, "service_name" | "interval_s">> & OtlpConfig;
-  private readonly cursorPath: string;
+  private readonly cursor: CursorStore;
 
-  constructor(engine: Engine, stateDir: string, cfg: OtlpConfig) {
+  constructor(engine: Engine, stateDir: string, cfg: OtlpConfig, cursor: CursorStore = fileCursorStore(join(stateDir, "otlp.cursor.json"))) {
     this.engine = engine;
     this.cfg = { service_name: "cospi", interval_s: 60, ...cfg };
-    this.cursorPath = join(stateDir, "otlp.cursor.json");
+    this.cursor = cursor;
   }
 
   private readCursor(): Cursor {
-    try {
-      return JSON.parse(readFileSync(this.cursorPath, "utf8")) as Cursor;
-    } catch {
-      return { ev: 0, tkt: 0 };
-    }
+    return this.cursor.load();
   }
 
   private writeCursor(c: Cursor): void {
-    mkdirSync(dirname(this.cursorPath), { recursive: true });
-    const tmp = `${this.cursorPath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(c));
-    renameSync(tmp, this.cursorPath);
+    this.cursor.save(c);
   }
 
   private resource(): Record<string, unknown> {

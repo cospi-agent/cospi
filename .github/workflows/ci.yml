@@ -147,6 +147,10 @@ jobs:
         run: node tools/version-test.mjs
       - name: "release pipeline 守门(并发/原子推送/拓扑序单一真源/终检/bump 覆盖面)"
         run: node tools/release-pipeline-test.mjs
+      - name: "可搬运性守卫(#74:纯核心面/核心路由零宿主导入)"
+        run: node tools/portable-core-audit.mjs
+      - name: "可搬运性测试(#74:无盘 Engine 闭环 + modelgw fetch 直驱)"
+        run: node tools/portable-core-test.mjs
       - name: "docker 启动面(镜像构建/首启自举/探活;可选,不阻塞默认 CI)"
         continue-on-error: true
         run: node tools/docker-test.mjs

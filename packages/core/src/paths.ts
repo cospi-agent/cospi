@@ -3,6 +3,9 @@
 // runtime root(COSPI_RUNTIME ?? COSPI_HOME/runtime,不进 git):state.db / sessions / logs / cache / wiki / worktrees / tmp。
 // 写边界:一切写入只收逻辑相对路径(拒绝绝对路径、"..",symlink 逃逸);读允许只读挂载;越界抛 PathEscapeError 并记事件。
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync, rmSync } from "node:fs";
+import { TEMPLATE_CONFIG_NAMES } from "./secrets.ts";
+import { resolveRuntime } from "./runtime.ts";
+import type { AssetStamp, EngineHost } from "./host.ts";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -632,4 +635,82 @@ export function checkDirtyGate(version: AssetVersion, tier: TicketTier): { runna
 /** 票面记录:资产 commit SHA + dirty 标记 + 资产状态三态。 */
 export function ticketAssetStamp(version: AssetVersion): { assetSha: string; assetDirty: boolean; assetState: AssetState } {
   return { assetSha: version.sha, assetDirty: version.dirty, assetState: version.state ?? (version.dirty ? "dirty" : "clean") };
+}
+
+function readTextOrNull(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** 托管仓克隆副本目录(runtime/repos/*):这些目录里的 .env 与工程根同源(issue#41)。 */
+function localRepoDirs(stateDir: string): string[] {
+  try {
+    const repos = join(resolveRuntime(stateDir).runtime, "repos");
+    if (!existsSync(repos)) return [];
+    return readdirSync(repos, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(repos, d.name));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * issue#74 本地宿主组件面(本地全量实现):Engine 的磁盘/Git 行为全在这组缝上——
+ * 纯域/云端模式换 PURE_HOST 即零磁盘运行;能力不裁剪,版本/部署/同步/会话契约归 #76。
+ */
+export function createLocalFace(stateDir: string): EngineHost {
+  return {
+    asset: {
+      stamp: () => ticketAssetStamp(assetVersion(stateDir)),
+      check: (tier: "normal" | "irreversible" | "selfdev", stamp: AssetStamp): void => {
+        checkDirtyGate({ sha: stamp.assetSha, dirty: stamp.assetDirty, state: stamp.assetState }, tier);
+      },
+    },
+    ensureDirs: (root) => {
+      mkdirSync(root, { recursive: true });
+      mkdirSync(join(root, "workers"), { recursive: true });
+    },
+    envTexts: () => {
+      // issue#41 .env 名单面:只按名单收文件、纯文本解析,不执行 shell、不扫用户家目录;
+      // 模板三件(.env.example 等)跳过——那是给人抄的样例,里面的串不是真凭据。
+      const roots = [stateDir, ...localRepoDirs(stateDir)];
+      const out: string[] = [];
+      for (const root of roots) {
+        if (out.length >= 64) break; // 名单规模闸:每多一个文件就多一轮全文扫描
+        let names: string[];
+        try {
+          names = readdirSync(root).filter((n) => /^\.env(\..+)?$/.test(n) && !TEMPLATE_CONFIG_NAMES.includes(n));
+        } catch {
+          continue;
+        }
+        for (const n of names) {
+          if (out.length >= 64) break;
+          try {
+            out.push(readFileSync(join(root, n), "utf8"));
+          } catch {
+            /* 读不动=不进名单(不改写、不删除原文件:.env 是依赖要加载的配置) */
+          }
+        }
+      }
+      return out;
+    },
+    sessionMtimes: (dir) => {
+      const out: number[] = [];
+      try {
+        for (const name of readdirSync(dir)) out.push(statSync(join(dir, name)).mtimeMs);
+      } catch {
+        /* 目录不在/读不动=恒冷 */
+      }
+      return out;
+    },
+    removeDir: (dir) => {
+      if (!existsSync(dir)) return false;
+      rmSync(dir, { recursive: true, force: true });
+      return true;
+    },
+    executorsJson: () => readTextOrNull(join(stateDir, "executors.json")),
+    approvalTemplatesJson: () => readTextOrNull(join(stateDir, "approval-templates.json")),
+  };
 }

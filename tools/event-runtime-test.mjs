@@ -20,7 +20,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventBus, Scheduler } from "../packages/core/src/events.ts";
 import { Subscriptions } from "../packages/core/src/subscription.ts";
-import { openDb } from "../packages/core/src/db.ts";
+import { openDb } from "../packages/core/src/sqlite-node.ts";
 import { PluginHost } from "../packages/plugin/src/index.ts";
 import { installPlugin, listPlugins, removePlugin } from "../packages/plugin/src/manager.ts";
 

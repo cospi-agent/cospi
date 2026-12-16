@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../packages/core/src/db.ts";
+import { openDb } from "../packages/core/src/sqlite-node.ts";
 import { ensureRuntime, PathGuard } from "../packages/core/src/index.ts";
 import { WikiIndex } from "../packages/core/src/wiki.ts";
 import { WorkspaceStore } from "../packages/core/src/workspace.ts";

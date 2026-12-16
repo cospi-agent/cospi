@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openDb } from "../packages/core/src/db.ts";
+import { openDb } from "../packages/core/src/sqlite-node.ts";
 import { loadResources } from "../packages/core/src/catalog.ts";
 import { Grants, ResourceResolver } from "../packages/core/src/grants.ts";
 import { WorkView } from "../packages/core/src/workview.ts";

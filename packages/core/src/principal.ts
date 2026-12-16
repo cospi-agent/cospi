@@ -1,9 +1,9 @@
-import type { IncomingMessage } from "node:http";
-
 /**
  * 已验证凭证身份(M9):鉴权闸解析 Bearer/cookie 后挂到 request 上。
  * 归因(user)与访问(auth)从本轮起**同源**——持票人只能以票面身份记账,
  * 自报 header 只在无凭证(legacy 共享 token)或渠道面(IM 平台已验证 id)生效。
+ * issue#74:挂载面改 WeakMap<object, Principal>——Node `IncomingMessage` 与 Web `Request` 同一口
+ * (纯 Map 抽象,零宿主依赖),不再往 request 对象上打符号属性。
  */
 export interface Principal {
   /** 记账/归因用的稳定身份名 */
@@ -20,12 +20,12 @@ export interface Principal {
   scope: "panel" | "chat" | "admin" | "worker";
 }
 
-const SYM = "__cospiPrincipal";
+const MOUNTED = new WeakMap<object, Principal>();
 
-export function setPrincipal(req: IncomingMessage, p: Principal): void {
-  (req as IncomingMessage & { [SYM]?: Principal })[SYM] = p;
+export function setPrincipal(req: object, p: Principal): void {
+  MOUNTED.set(req, p);
 }
 
-export function principalOf(req: IncomingMessage): Principal | undefined {
-  return (req as IncomingMessage & { [SYM]?: Principal })[SYM];
+export function principalOf(req: object): Principal | undefined {
+  return MOUNTED.get(req);
 }

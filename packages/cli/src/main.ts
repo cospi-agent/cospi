@@ -5,9 +5,10 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { Engine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsFile, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { openEngine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
+import type { Engine } from "@cospi/core";
 import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
@@ -138,7 +139,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     console.error(`cospi daemon 启动被拒:${String((e as Error)?.message ?? e)}`);
     process.exit(1);
   }
-  const engine = new Engine(stateDir, { bus });
+  const engine = openEngine(stateDir, { bus });
   // issue#17(a) env 先于配置:密钥只存 env_kv 时冷启动必须先注入,ensureGwConfig 才解析得了 env:KEY。
   const envCount = engine.envApply();
   if (envCount > 0) console.log(`env: ${envCount} 个库内变量已注入(先于 gw 配置解析)`);
@@ -186,7 +187,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   try {
     const truthPath = join(stateDir, "config", "grants.json");
     if (existsSync(truthPath)) {
-      const n = importGrantsFile(engine.db, truthPath);
+      const n = importGrantsText(engine.db, readFileSync(truthPath, "utf8"), truthPath);
       console.log(`grants: 真源对齐 ${n} 条(${truthPath})`);
     } else {
       grants.syncTruth();
@@ -665,7 +666,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
       // daemon 不可达 → 真离线:先取独占锁再直写(issue#26(a)「网络失败」≠「没有其他写者」)
     }
     withWriteLock(join(stateDir, "write.lock"), () => {
-      const engine = new Engine(stateDir);
+      const engine = openEngine(stateDir);
       try {
         engine.wiki.setAcl(target.slice(0, slash), target.slice(slash + 1), acl);
         console.log(`acl ${target} → ${acl === "public" ? "public" : acl.join(",")} (offline)`);
@@ -798,7 +799,7 @@ function cmdIntegrate(args: string[], flags: Record<string, string>): void {
 async function cmdIdentity(args: string[]): Promise<void> {
   const op = args[0];
   if (!op || op === "list") {
-    const engine = new Engine(stateDir, { readOnly: true }); // 只读命令(低危#10):不跑迁移、不占写锁
+    const engine = openEngine(stateDir, { readOnly: true }); // 只读命令(低危#10):不跑迁移、不占写锁
     try {
       for (const p of engine.persons()) console.log(`person   ${p.id}  role=${p.role}  ${p.display ?? ""}`);
       for (const i of engine.identities()) console.log(`identity ${i.provider}:${i.external_id} → ${i.person_id ?? "(未认领)"}${i.revoked_ts ? " [revoked]" : ""}`);
@@ -829,7 +830,7 @@ async function cmdIdentity(args: string[]): Promise<void> {
     return;
   }
   withWriteLock(join(stateDir, "write.lock"), () => {
-    const engine = new Engine(stateDir);
+    const engine = openEngine(stateDir);
     try {
       if (op === "issue") {
         const r = engine.claimIssue(args[1] ?? "", args[2] ?? "");
@@ -873,7 +874,7 @@ async function daemonWrite(path: string, body: unknown): Promise<{ ok: boolean; 
 // 执行闸复用 core 的 runFunction/deployFunction/removeFunction(授权→安全→能力→记账一条链)。
 async function withRunners<T>(fn: (ctx: { engine: Engine; runners: ExecProvider[]; resolver: ResourceResolver }) => Promise<T>): Promise<T> {
   const execs = new ExecRegistry();
-  const engine = new Engine(stateDir);
+  const engine = openEngine(stateDir);
   // issue#65:只装载声明了 exec 权限的已启用插件(渠道/HTTP/cron 类不进 CLI 进程,避免与运行中 daemon 冲突)。
   const host = PluginHost.fromConfig({ stateDir, engine, execs, bus: engine.bus, scheduler: new Scheduler(), node: { id: "cli", role: "primary" }, only: ["exec"] });
   if (!host) throw new Error("plugins.json 缺失或为空(Runner 由插件注册)");
@@ -940,7 +941,7 @@ async function cmdFn(args: string[], flags: Record<string, string>): Promise<voi
   });
 }
 function cmdLs(stage?: string): void {
-  const engine = new Engine(stateDir, { readOnly: true });
+  const engine = openEngine(stateDir, { readOnly: true });
   for (const t of engine.listTickets(stage)) {
     console.log(`${t.id}  ${t.stage.padEnd(7)} ${t.model_alias.padEnd(7)} ${t.user.padEnd(10)} ${t.created_ts.slice(11, 19)}  ${t.title}`);
   }
@@ -948,7 +949,7 @@ function cmdLs(stage?: string): void {
 }
 
 function cmdShow(id: string): void {
-  const engine = new Engine(stateDir, { readOnly: true });
+  const engine = openEngine(stateDir, { readOnly: true });
   const v = engine.ticketShow(id);
   if (!v.ticket) {
     console.error(`no ticket ${id}`);
@@ -1018,7 +1019,7 @@ function cmdShow(id: string): void {
 }
 
 function cmdUsage(): void {
-  const engine = new Engine(stateDir, { readOnly: true });
+  const engine = openEngine(stateDir, { readOnly: true });
   console.log("user × channel × purpose × class × transport × basis");
   for (const r of engine.usageSummary()) {
     console.log(`  ${r.user.padEnd(10)} ${r.channel.padEnd(6)} ${r.purpose.padEnd(13)} ${String(r.model_class).padEnd(5)} ${r.transport.padEnd(8)} ${r.basis.padEnd(18)} calls=${String(r.calls).padStart(3)} in=${String(r.tokens_in).padStart(7)} out=${String(r.tokens_out).padStart(5)} cost=${r.cost.toFixed(4)}`);
@@ -1053,7 +1054,7 @@ function cmdReconcile(flags: Record<string, string>): void {
     process.exitCode = 1;
     return;
   }
-  const engine = new Engine(stateDir, { readOnly: true });
+  const engine = openEngine(stateDir, { readOnly: true });
   try {
     const rows = engine.db
       .select({ user: schema.usageLedger.user, cost: sql<number>`SUM(${schema.usageLedger.cost})` })
@@ -1084,7 +1085,7 @@ function cmdReconcile(flags: Record<string, string>): void {
 function cmdTriage(args: string[], flags: Record<string, string>): void {
   const sub = args[0] ?? "";
   if (sub === "decide") {
-    const engine = new Engine(stateDir, { readOnly: true });
+    const engine = openEngine(stateDir, { readOnly: true });
     const ticket = engine.getTicket(flags.ticket ?? args[1] ?? "");
     if (!ticket) {
       console.error("无此票(宿主裁决需读票面预算与台账)");
@@ -1331,7 +1332,7 @@ async function offlineWrite<T>(fn: () => Promise<T> | T): Promise<T> {
 
 /** issue#12 工作区 CLI 面:curate 提审 → review 批准/拒绝;pending 列队。直连 state 库(WAL 多进程安全)。 */
 function workspaceStore(): { store: WorkspaceStore; close: () => void } {
-  const engine = new Engine(stateDir);
+  const engine = openEngine(stateDir);
   const store = new WorkspaceStore(engine.db, {
     wiki: engine.wiki,
     guard: new PathGuard({ home: stateDir, runtime: resolveRuntime(stateDir).runtime }), // issue#40:外置 COSPI_RUNTIME 时写边界跟着 RuntimeContext 走
@@ -1442,7 +1443,7 @@ function cmdDoctor(): void {
     console.log(`doctor: ${join(stateDir, "cospi.db")} 不存在——先 \`cospi start\` 建库(迁移在 daemon 启动时执行),再回来体检。`);
     process.exit(1);
   }
-  const engine = new Engine(stateDir, { readOnly: true }); // 只读自检(低危#10):迁移归 daemon 启动,doctor 不再旁路写
+  const engine = openEngine(stateDir, { readOnly: true }); // 只读自检(低危#10):迁移归 daemon 启动,doctor 不再旁路写
   try {
     const alive = daemonAlive();
     const row = (label: string, v: string) => console.log(`  ${label.padEnd(13)} ${v}`);
@@ -2148,7 +2149,7 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
   } catch {
     // issue#26(a) 真离线:先取独占锁再直写(「网络失败」≠「没有其他写者」);ls 只读不锁。
     if (sub === "ls") {
-      const engine = new Engine(stateDir, { readOnly: true });
+      const engine = openEngine(stateDir, { readOnly: true });
       try {
         for (const row of engine.envList()) console.log(`${row.key.padEnd(28)} ${row.hint}  ${row.updated_ts}`);
       } finally {
@@ -2157,7 +2158,7 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
       return;
     }
     withWriteLock(join(stateDir, "write.lock"), () => {
-      const engine = new Engine(stateDir);
+      const engine = openEngine(stateDir);
       try {
         if (sub === "set" && args[1]) {
           const value = flags.value ?? args.slice(2).join(" ");
@@ -2241,7 +2242,7 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   });
   // 真源即种子:config/grants.json(含模板收紧的组隔离基线)全量对齐 DB 派生索引——不再另写常量。
   const seedDb = openDb(join(target, "cospi.db"));
-  importGrantsFile(seedDb, join(target, "config", "grants.json"));
+  importGrantsText(seedDb, readFileSync(join(target, "config", "grants.json"), "utf8"), "config/grants.json");
   seedDb.$client.close();
   console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@^${coreVersion};模板:${src.label})`);
   console.log(`  运行根:${target}(cospi start/doctor 从含 cospi.json 的树解析,子目录内亦同根)`);

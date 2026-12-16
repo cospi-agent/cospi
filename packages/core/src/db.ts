@@ -1,24 +1,38 @@
-// 数据库对接层(ORM):openDb 吐 drizzle 实例(node:sqlite 驱动,同步语义)——数据面查询一律走 query builder,
+// 数据库对接层(ORM):openDb 吐 drizzle 实例(同步语义)——数据面查询一律走 query builder,
 // 换底层库(如 PostgreSQL)只换驱动与本文件 DDL。不可移植点(仅此三类,调用处标 ⚠):
 //   1) PRAGMA;2) DDL(建表/索引,F5 之类虚拟表);3) 事务括号(BEGIN IMMEDIATE 等)——走 db.$client 裸通道。
-// issue:node:sqlite 是实验特性,每次进程都弹 ExperimentalWarning——仅静音该条,其余告警照常透传。
-import "./sqlite-quiet.ts";
-import { DatabaseSync } from "node:sqlite";
-import { drizzle } from "drizzle-orm/node-sqlite";
+// issue#74 驱动适配层:node:sqlite 不再是本文件硬依赖——SqliteDriver 是极薄同步面(exec/prepare),
+// node:sqlite 只是默认本地实现(sqlite-node.ts);内存驱动与 Durable Object `ctx.storage.sql` 同形可注入。
+import { drizzle, type NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 import * as schema from "./schema.ts";
 
-export type Db = ReturnType<typeof openDb>;
+export type SqlParam = string | number | bigint | Uint8Array | null;
 
-export function openDb(file: string, opts: { readOnly?: boolean } = {}) {
-  const raw = new DatabaseSync(file, opts.readOnly ? { readOnly: true } : {});
-  const db = drizzle({ client: raw, schema });
-  if (opts.readOnly) {
-    raw.exec("PRAGMA busy_timeout=5000;"); // ⚠ 不可移植点
-    return db;
-  }
-  raw.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;"); // ⚠ 不可移植点
-  migrate(db);
-  return db;
+/** 极薄同步语句面(node:sqlite 与 DO storage.sql 同构)。 */
+export interface SqliteStmt {
+  run(...params: SqlParam[]): unknown;
+  get(...params: SqlParam[]): unknown;
+  all(...params: SqlParam[]): unknown;
+  /** drizzle node-sqlite 会话按位置数组映射行,进查询前必调;替代驱动须等价实现(开=行以数组返回)。 */
+  setReturnArrays(toggle: boolean): void;
+}
+
+/** 极薄驱动面:exec(裸 SQL/PRAGMA/DDL)+ prepare(语句)+ close(生命周期;内存/DO 驱动给空实现)。 */
+export interface SqliteDriver {
+  exec(sql: string): unknown;
+  prepare(sql: string): SqliteStmt;
+  close(): void;
+}
+
+/** 数据面实例:drizzle 同步查询面 + 裸通道($client=驱动本体;PRAGMA/DDL/事务走它)。 */
+export type Db = NodeSQLiteDatabase<typeof schema> & { $client: SqliteDriver };
+
+/** Drizzle 实例工厂(issue#74 驱动缝):替代驱动(内存/DO storage.sql)结构等价即等价运行。 */
+export function drizzleFrom(driver: SqliteDriver): Db {
+  // drizzle 的 node-sqlite 会话只用 exec/prepare/setReturnArrays 同步面;受控缝:契约形状就是本文件的
+  // SqliteDriver(非外部数据),此处一次适配其 client 形参。
+  const factory = drizzle as unknown as (cfg: { client: SqliteDriver; schema: typeof schema }) => Db;
+  return factory({ client: driver, schema });
 }
 
 /** 建表(⚠ DDL 不可移植点):破坏性更新无迁移链——结构以 schema.ts 为准,这里与之逐列对齐。 */

@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, sym
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../packages/core/src/db.ts";
+import { openDb } from "../packages/core/src/sqlite-node.ts";
 import { Grants, ResourceResolver } from "../packages/core/src/grants.ts";
 import {
   PluginHost,

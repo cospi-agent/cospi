@@ -90,10 +90,11 @@ const stageBad = stageSet(BAD, (dest, dir, m) => {
   injectMigration(dest, dir, m);
   if (dir === "cospi-modelgw") {
     // 坏版:health 回报假版本 → 升级试跑的「版本身份探针」必须拦下并自动回滚。
-    const p = join(dest, dir, "dist", "server.js");
-    const src = readFileSync(p, "utf8");
-    assert.ok(src.includes("version: deps.version"), "夹具前提:编译产物含 version 回报点(编译形制变了要同步改夹具)");
-    writeFileSync(p, src.replace("version: deps.version", 'version: "9.9.9-broken"'));
+    // health 路由在 fetch 装配面(app.ts,#74):找含 version 回报点的那份 dist 产物打补丁。
+    const candidates = ["app.js", "server.js"].map((f) => join(dest, dir, "dist", f)).filter(existsSync);
+    const p = candidates.find((f) => readFileSync(f, "utf8").includes("version: deps.version"));
+    assert.ok(p, "夹具前提:编译产物含 version 回报点(编译形制变了要同步改夹具)");
+    writeFileSync(p, readFileSync(p, "utf8").replace("version: deps.version", 'version: "9.9.9-broken"'));
   }
   if (dir === "cospi-cli") {
     appendFileSync(join(dest, dir, "builtin", "webapp.ts"), "// 坏版内置内容(升级试跑失败后必须被回滚)\n");

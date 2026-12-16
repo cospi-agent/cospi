@@ -1,16 +1,16 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, not, or, sql } from "drizzle-orm";
-import { openDb, type Db } from "./db.ts";
+import type { Db } from "./db.ts";
+import { openDb } from "./sqlite-node.ts";
 import * as schema from "./schema.ts";
-import { assetVersion, checkDirtyGate, ticketAssetStamp } from "./paths.ts";
 import { EventBus, isEventSource, type EventSource, type SysEvent } from "./events.ts";
+import type { EngineHost } from "./host.ts";
+import { createLocalFace } from "./paths.ts";
 import { WikiIndex } from "./wiki.ts";
 import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
-import { SecretVault, TEMPLATE_CONFIG_NAMES } from "./secrets.ts";
-import { resolveRuntime } from "./runtime.ts";
+import { SecretVault } from "./secrets.ts";
 
 export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended";
 
@@ -173,6 +173,17 @@ export interface RecordEventInput {
   key?: string;
 }
 
+/** issue#74 装配契约:数据面与本地宿主组件面皆可注入(内存/替代 SQLite 驱动 + PURE_HOST → 无盘启动);
+ *  缺省=本地开箱(行为与注入前完全一致)。纯域/云端显式传 `PURE_HOST`(零磁盘、无 Git 脏门)。 */
+export interface EngineOpts {
+  readOnly?: boolean;
+  bus?: EventBus;
+  /** 数据面实例(驱动见 db.ts SqliteDriver);缺省 openLocalDb(<stateDir>/cospi.db)。 */
+  db?: Db;
+  /** 本地宿主能力面(host.ts):磁盘/Git 行为全走这组缝;缺省 createLocalFace(本地全量)。 */
+  host?: EngineHost;
+}
+
 export class Engine {
   db: Db;
   stateDir: string;
@@ -192,14 +203,15 @@ export class Engine {
   /** 名单里已有过的值(含已轮换掉的旧值):重算名单时不撤,轮换 ≠ 失效。 */
   private lastEnvValues = new Set<string>();
   private timer: ReturnType<typeof setInterval> | undefined;
+  private readonly host: EngineHost;
 
-  constructor(stateDir: string, opts: { readOnly?: boolean; bus?: EventBus } = {}) {
+  constructor(stateDir: string, opts: EngineOpts = {}) {
     this.bus = opts.bus ?? new EventBus();
     this.stateDir = stateDir;
-    mkdirSync(stateDir, { recursive: true });
+    this.host = opts.host ?? createLocalFace(stateDir);
+    this.host.ensureDirs(stateDir);
     this.workersDir = join(stateDir, "workers");
-    mkdirSync(this.workersDir, { recursive: true });
-    this.db = openDb(join(stateDir, "cospi.db"), opts);
+    this.db = opts.db ?? openDb(join(stateDir, "cospi.db"), opts);
     this.wiki = new WikiIndex(this.db, join(stateDir, "wiki"), opts);
     this.refreshVault(); // 库里已有的键值先入名单(含轮换前的旧值:活跃会话窗口里它们仍解得开)
     this.on("deliver_report", async (p) => {
@@ -312,11 +324,7 @@ export class Engine {
       .all();
     let n = 0;
     for (const r of rows) {
-      const dir = join(this.workersDir, r.id, "session");
-      if (existsSync(dir)) {
-        rmSync(dir, { recursive: true, force: true });
-        n++;
-      }
+      if (this.host.removeDir(join(this.workersDir, r.id, "session"))) n++;
       // 表清理(低危#10):im_notify/tool_history 随终态票清掉,不再无上限累积(表未建时静默)。
       try {
         this.db.delete(schema.imNotify).where(eq(schema.imNotify.ticket_id, r.id)).run();
@@ -372,45 +380,8 @@ export class Engine {
       if (/^(COSPI_|MASTRAP_|PI_)/.test(name) || /_(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)$/.test(name)) keep(v);
     }
     // 只写在工程 .env 里、没录进 env_kv 的凭据同样要入名单——否则上行闸门看不见它。
-    for (const file of this.envFileCandidates()) {
-      try {
-        this.vault.addEnvText(readFileSync(file, "utf8"));
-      } catch {
-        /* 读不动=不进名单(不改写、不删除原文件:.env 是依赖要加载的配置) */
-      }
-    }
-  }
-
-  /**
-   * 工程内可能被加载的 .env 面(issue#41):工程根 + 托管仓克隆副本。
-   * 只按名单收文件、纯文本解析,不执行 shell、不扫用户家目录;模板三件(.env.example 等)跳过——
-   * 那是给人抄的样例,里面的串不是真凭据,进去只会把名单灌满噪音。
-   */
-  private envFileCandidates(): string[] {
-    const roots = [this.stateDir, ...this.repoDirs()];
-    const out: string[] = [];
-    for (const root of roots) {
-      let names: string[];
-      try {
-        names = readdirSync(root).filter((n) => /^\.env(\..+)?$/.test(n) && !TEMPLATE_CONFIG_NAMES.includes(n));
-      } catch {
-        continue;
-      }
-      for (const n of names) out.push(join(root, n));
-      if (out.length >= 64) break; // 名单规模闸:每多一个文件就多一轮全文扫描
-    }
-    return out;
-  }
-
-  /** 托管仓的克隆副本所在目录(runtime/repos/*):这些目录里的 .env 与工程根同源。 */
-  private repoDirs(): string[] {
-    try {
-      const repos = join(resolveRuntime(this.stateDir).runtime, "repos");
-      if (!existsSync(repos)) return [];
-      return readdirSync(repos, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(repos, d.name));
-    } catch {
-      return [];
-    }
+    // issue#74:本地 .env 扫描面整体在宿主侧(见 paths.ts createLocalFace);纯域模式不扫盘。
+    for (const text of this.host.envTexts()) this.vault.addEnvText(text);
   }
 
   /** 出口脱敏:没命中=原文逐字不变;命中才改写并发审计事件(只记规则名与次数,不回显原值)。 */
@@ -527,10 +498,11 @@ export class Engine {
       throw new Error(`hop_count ${hops} 超上限 ${maxHops}(跨节点委派防环,fail-closed 拒建单)`);
     }
     // issue#13 dirty 闸:票面记资产 SHA + dirty;普通票打标跑,不可逆/自进化 dirty fail-closed。
-    const ver = assetVersion(this.stateDir);
-    checkDirtyGate(ver, input.destructive === "irreversible" ? "irreversible" : "normal");
-    input.assetSha ??= ticketAssetStamp(ver).assetSha;
-    input.assetDirty ??= ticketAssetStamp(ver).assetDirty;
+    // issue#74:资产闸走宿主注入(纯域模式无本地 Git 脏门,票面记 `(pure)`)。
+    const stamp = this.host.asset.stamp();
+    this.host.asset.check(input.destructive === "irreversible" ? "irreversible" : "normal", stamp);
+    input.assetSha ??= stamp.assetSha;
+    input.assetDirty ??= stamp.assetDirty;
     const user = input.user ?? "local";
     const channel = input.channel ?? "cli";
     const alias = input.alias ?? "worker";
@@ -699,16 +671,9 @@ export class Engine {
   /** 会话目录热度:最新文件 mtime 在 60s 内=可能有孤儿 pi 还在写(中危#10)——冷却后再重派,避免双进程写同一 session。 */
   private sessionHot(sessionDir: string | null): boolean {
     if (!sessionDir) return false;
-    try {
-      let newest = 0;
-      for (const name of readdirSync(sessionDir)) {
-        const m = statSync(join(sessionDir, name)).mtimeMs;
-        if (m > newest) newest = m;
-      }
-      return newest > 0 && Date.now() - newest < 60_000;
-    } catch {
-      return false;
-    }
+    const mtimes = this.host.sessionMtimes(sessionDir);
+    const newest = mtimes.length > 0 ? Math.max(...mtimes) : 0;
+    return newest > 0 && Date.now() - newest < 60_000;
   }
 
   /** 本地派遣恢复(boot 与 tick 共用,幂等):running 孤儿冷却后转 pending 重派;pending 缺 launch 补队。 */
@@ -914,7 +879,9 @@ export class Engine {
    */
   registry(): { defs: ExecDef[]; staleAfterS: number | null } {
     try {
-      const raw = JSON.parse(readFileSync(join(this.stateDir, "executors.json"), "utf8")) as unknown;
+      const text = this.host.executorsJson();
+      if (text === null) return { defs: [], staleAfterS: null };
+      const raw = JSON.parse(text) as unknown;
       const arr = Array.isArray(raw)
         ? raw
         : raw && typeof raw === "object" && Array.isArray((raw as { executors?: unknown }).executors)
@@ -1196,15 +1163,8 @@ export class Engine {
     const out: { id: string; ticket_id: string; title: string; started_ts: string; progress_ts: string; stall_ms: number }[] = [];
     for (const a of rows) {
       let prog = Date.parse(a.started_ts ?? now());
-      if (a.session_dir && existsSync(a.session_dir)) {
-        for (const f of readdirSync(a.session_dir)) {
-          try {
-            const m = statSync(join(a.session_dir, f)).mtimeMs;
-            if (m > prog) prog = m;
-          } catch {
-            /* raced delete: ignore */
-          }
-        }
+      if (a.session_dir) {
+        for (const m of this.host.sessionMtimes(a.session_dir)) if (m > prog) prog = m;
       }
       const stall = Date.now() - prog;
       if (stall >= stallMs) out.push({ id: a.id, ticket_id: a.ticket_id, title: a.title, started_ts: a.started_ts ?? "", progress_ts: new Date(prog).toISOString(), stall_ms: stall });
@@ -1338,9 +1298,11 @@ export class Engine {
    */
   approvalCreate(templateId: string, fields: Record<string, string>, who: { user?: string; channel?: string; person?: string }): { ok: boolean; ref?: string; error?: string } {
     type Tpl = { fields: Record<string, { required?: boolean; enum?: string[] }> };
+    const tplText = this.host.approvalTemplatesJson();
+    if (tplText === null) return { ok: false, error: "无审批模板注册表(approval-templates.json)" };
     let reg: Record<string, Tpl>;
     try {
-      reg = JSON.parse(readFileSync(join(this.stateDir, "approval-templates.json"), "utf8")) as Record<string, Tpl>;
+      reg = JSON.parse(tplText) as Record<string, Tpl>;
     } catch {
       return { ok: false, error: "无审批模板注册表(approval-templates.json)" };
     }
