@@ -1,0 +1,41 @@
+name: auto-release
+# 发布策略(日期制 + diff 驱动):packages/ 有变化即自动 bump 日期版号并打 tag,
+# 由 publish.yml 继续(npm + GitHub Release)。release 提交自身不二次触发。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/**"
+      - "tools/build-packages.mjs"
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    if: ${{ !contains(github.event.head_commit.message, 'release:') && !contains(github.event.head_commit.message, '[skip-release]') }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 检测 packages/ diff(自上个 release tag)
+        id: diff
+        run: |
+          LAST=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          if [ -n "$LAST" ] && git diff --quiet "$LAST"..HEAD -- packages/ tools/build-packages.mjs; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "packages/ 无变化(自 $LAST),跳过自动发布"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 日期版号 bump + 打 tag
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          node tools/bump-version.mjs --date
+          VER=$(node -p "require('./package.json').version")
+          git -c user.name=cospi-bot -c user.email=release@cospi.dev add -A
+          git -c user.name=cospi-bot -c user.email=release@cospi.dev commit -m "release: v$VER(自动发布·日期制)"
+          git tag "v$VER"
+          git push origin main --tags

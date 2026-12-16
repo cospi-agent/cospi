@@ -49,7 +49,9 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
         run: |
-          for dir in /tmp/cospi-publish/*/; do
+          # 依赖拓扑序发布(core 先、cli 后),杜绝「依赖未上架先发消费方」的安装窗口(ETARGET)。
+          for name in core repofs plugin kernel modelgw channel router mcp webview magpie-plugin cli; do
+            dir="/tmp/cospi-publish/cospi-$name"
             echo "dry-run $(node -p "require('$dir/package.json').name")@$(node -p "require('$dir/package.json').version")"
             npm publish "$dir" --dry-run --access public --registry https://registry.npmjs.org
           done
