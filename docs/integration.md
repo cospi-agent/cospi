@@ -73,6 +73,12 @@ cospi doctor
 - 仅本机回环 daemon（`COSPI_URL` 非回环即拒启）；`COSPI_ACP_USER`/`COSPI_ACP_PERSON`/`COSPI_ACP_CHANNEL` 或 `--user/--person/--channel` 指定主体，未配 `person` 降权只看公开面；
 - `session/cancel` 真实取消在途工作（中断上游调用 + 通知 daemon `/v1/chat/cancel`）；出口文本脱敏；`file://` 资源不读取；`hop_count` 超限回 `refusal`。
 
+**验**：IDE 发起一次对话 → 回复以 `session/update`（`agent_message_chunk`）流回；中途停止 → prompt 回 `stopReason: "cancelled"`，daemon 侧日志出现会话取消（不只断连）；再对已关闭会话发消息 → 标准 JSON-RPC 错误。
+
+**预期**：`cospi acp` 只做协议翻译（stdout 纯 JSON-RPC 单行、日志走 stderr）；派单照常进工单面（`channel=acp`，未配 `person` 只见公开面）；子进程退出不影响 daemon。
+
+**排查**：启动即退 → `COSPI_URL` 是否本机回环地址；无回复 → daemon 是否在跑（`cospi doctor`）；取消没生效 → daemon `/v1/chat/cancel` 是否可达；看到明文密钥 → 提 issue（出口脱敏失效）。
+
 ## 5. 身份与隔离（多委托人）
 
 **接**：`principals.json` 发令牌（每人一个）；渠道侧 identity 映射走 `cospi identity issue/bind`；OAuth 走 `oauth.json`（HS256 secret 或 RS256 PEM）。
