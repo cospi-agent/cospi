@@ -1,11 +1,33 @@
 import { defineConfig } from "vitepress";
 
+/** 把 ```mermaid 代码块渲染为 <pre class="mermaid">，由主题里的客户端脚本加载 mermaid 渲染（零构建依赖）。 */
+function mermaidFence(md: {
+  renderer: { rules: Record<string, (tokens: { info: string; content: string }[], idx: number, options: unknown, env: unknown, self: unknown) => string> };
+}): void {
+  const defaultFence = md.renderer.rules.fence;
+  md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+    const token = tokens[idx];
+    const lang = (token.info ?? "").trim().split(/\s+/)[0];
+    if (lang === "mermaid") {
+      const body = (token.content ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+      return `<div class="mermaid-wrap"><pre class="mermaid">${body}</pre></div>\n`;
+    }
+    return defaultFence ? defaultFence(tokens, idx, options, env, self) : "";
+  };
+}
+
 export default defineConfig({
   base: "/cospi/",
   title: "cospi",
   cleanUrls: true,
   lastUpdated: true,
   srcExclude: ["**/*.example.json"],
+  markdown: {
+    config: mermaidFence,
+  },
   locales: {
     root: {
       label: "简体中文",
@@ -70,6 +92,8 @@ export default defineConfig({
         nav: [
           { text: "Home", link: "/en/" },
           { text: "Quick Start", link: "/en/quickstart" },
+          { text: "Architecture", link: "/en/architecture" },
+          { text: "Comparison", link: "/en/comparison" },
           { text: "Architecture (ZH)", link: "/architecture" },
           { text: "Plugins (ZH)", link: "/plugin-dev" },
           { text: "Marketplace", link: "https://github.com/cospi-agent/marketplace" },
@@ -80,6 +104,8 @@ export default defineConfig({
             items: [
               { text: "Overview", link: "/en/" },
               { text: "Quick Start (5 min)", link: "/en/quickstart" },
+              { text: "Architecture", link: "/en/architecture" },
+              { text: "Comparison", link: "/en/comparison" },
             ],
           },
           {
