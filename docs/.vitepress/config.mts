@@ -53,6 +53,7 @@ export default defineConfig({
               { text: "快速上手（5 分钟）", link: "/quickstart" },
               { text: "介绍与推广", link: "/promo" },
               { text: "与同类产品对比", link: "/comparison" },
+              { text: "magpie 资源插件", link: "/magpie" },
               { text: "接入测试指南", link: "/integration" },
               { text: "数据迁移与更新", link: "/upgrade" },
             ],
@@ -109,6 +110,7 @@ export default defineConfig({
               { text: "Quick Start (5 min)", link: "/en/quickstart" },
               { text: "Architecture", link: "/en/architecture" },
               { text: "Comparison", link: "/en/comparison" },
+              { text: "magpie Resource Plugin", link: "/en/magpie" },
             ],
           },
           {
