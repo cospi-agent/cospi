@@ -47,3 +47,22 @@
 ## [0.2.2] 及更早
 
 见 [issue 列表](https://github.com/cospi-agent/cospi/issues) 与 git 历史（0.2.0 曾直发 TS 源产物，运行即崩，已 npm deprecate；0.2.1 起从 dist 暂存产物发布）。
+
+## [0.4.1] - 2026-12-16
+
+### 变更(issues)
+- #67 [design] 本地 ACP 渠道入口（cospi acp）：把 ACP v1 stdio 作为薄 channel 适配器接入本机 daemon
+- #66 [chore] Starter Kits 的 skillChoices 随官方 skills 商店扩充同步补充
+- #65 [fix] 收口 #59/#60/#64 验收缺陷：cmdSkill remove 离线化与 source 修正、skillstore sha256 fail-closed、functions 软链/字节闸与 withRunners 隔离
+- #64 [design] L2 轻量沙箱与固化函数层：平台中立 Runner 协议、functions/ 资产契约与去厂商化 CLI（取代 cospi cf）
+- #63 [refactor] 主仓插件面收缩：迁移 archive/feishu/qqbot/github-sync/github-mr/knowledge-sync 到 marketplace，仅保留 console + webapp
+- #62 [fix] Engine.onEvent / PluginApi.onEvent 缺少退订：返回 unsub 并由 PluginHost.stop 统一清理
+- #61 [fix] 自进化出站闭环：补齐分支推送与 422 语义错误，并按当前 Git 仓库自适应多平台（GitHub/GitLab/Gitea/纯 Git）
+- #60 [docs] MCP 接入推荐走 magpie：文档与 Starter Kits 引导、doctor 提示
+- #59 [design] Skill 商店：cospi skill CLI + 官方 cospi-agent/skills 仓 + 目录哈希/安全硬闸 + Starter Kits 预装联动
+- #58 [release] 核心外部集成真实联调：OIDC IdP、OTLP 采集端、GitHub 同步/MR、真实 chat 与面板
+- #57 [release] 建立官方模板仓 cospi-agent/templates 并跑通 --template 短名拉取路径
+- #56 [release] 开源发布基本盘：治理文档、CI 密钥/依赖审计、tag→Release→npm 发布流水线与文档站部署验证
+- #55 [release] 发布候选端到端验收：npm pack 产物安装、三套 Starter Kit 真启动、插件安装与备份恢复全链路
+- #54 [fix] team Starter Kit 内置插件权限与必填配置补齐：knowledge-sync / github-sync 及 template-test 离线化
+- #53 [fix] 收口验收缺陷：Starter Kits 插件权限对齐、模板 subdir 越界与 fetch 超时、sync 补 router_message 与入口兜底脱敏
