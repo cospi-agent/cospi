@@ -4,17 +4,19 @@
 
 ## 1. 创建数字员工仓库
 
-不必全局安装 CLI。在终端运行：
+不必全局安装 CLI。**个人数字员工（`--template personal`）默认安家在 `~/.cospi`**（隐藏目录，工具的家；位置参数是名字、不作落点，改落点用 `--dir <path>`）：
 
 ```bash
-npx @cospi/cli@latest create my-agent --pm npm --no-install
-cd my-agent
+npx @cospi/cli@latest create --template personal --pm npm --no-install
+cd ~/.cospi
 npm install
 ```
 
-脚手架生成 `package.json`、`cospi.json`、标准目录树、`config/grants.json`、凭据 `.gitignore`、`.githooks/pre-commit` 与初始 Git 提交。生成工程已在 `devDependencies` 声明 `@cospi/cli` 和 `@cospi/mcp`，普通 `npm install` 会安装它们；不要在本流程使用 `--omit=dev`。
+**落位规矩（issue#100）**：personal 默认 `~/.cospi`，目标已存在/非空会提示「换名/合并/放弃」，**绝不覆盖**既有文件；team 默认落**当前目录**，当前目录非空则落 `./cospi-project/` 子目录（交互可确认落点，`create <项目名>` 目录名可带项目名）；`--dir <path>` 可改任意落点。**端口可选（缺省 3470）**：创建时做占用检测，被占会提示并自动换空闲口（交互可自选；只提示探测到的进程，绝不擅自杀进程），结果写进 `gw.json`。**默认用户名分模板**：personal=系统用户名、team=`admin`，`--user <名>` 或交互可改（票面归属名，名=归属、token=凭据，见鉴权段）。**git remote**：交互问一次可跳过（personal 可无、team 建议填），非交互用 `--remote <url>`；remote 只是内容来源/备份通道，不改版本层语义。
 
-后续命令都在 **my-agent 工程根目录**运行，统一使用 `npx @cospi/cli <命令>`，由 npx 使用本地已安装的 CLI。请勿写成 `npx cospi`：npm 包名是 `@cospi/cli`，`cospi` 是它提供的可执行文件名。若使用 pnpm，创建时改成 `--pm pnpm`，依赖安装用 `pnpm install`，之后可用 `pnpm exec cospi <命令>`。只有明确全局安装 `npm install -g @cospi/cli` 后，才直接输入 `cospi <命令>`。
+脚手架生成 `package.json`、`cospi.json`、标准目录树、`config/grants.json`、凭据 `.gitignore`、`.githooks/pre-commit` 与初始 Git 提交，并带简短公共底座 `soul.md`（性格，个性段与公共段分开，升级重放不覆盖你的个性段）与 `AGENTS.md`（运行约束）。生成工程已在 `devDependencies` 声明 `@cospi/cli` 和 `@cospi/mcp`，普通 `npm install` 会安装它们；不要在本流程使用 `--omit=dev`。
+
+后续命令都在 **工程根目录**（personal 即 `~/.cospi`）运行，统一使用 `npx @cospi/cli <命令>`，由 npx 使用本地已安装的 CLI。请勿写成 `npx cospi`：npm 包名是 `@cospi/cli`，`cospi` 是它提供的可执行文件名。若使用 pnpm，创建时改成 `--pm pnpm`，依赖安装用 `pnpm install`，之后可用 `pnpm exec cospi <命令>`。只有明确全局安装 `npm install -g @cospi/cli` 后，才直接输入 `cospi <命令>`。
 
 > 从源码参与开发：克隆 cospi 源码仓并运行 `pnpm install`；在源码仓根目录用 `node packages/cli/src/main.ts <命令>`。源码仓与生成的数字员工工程不是同一目录，不要混用路径。
 

@@ -4,15 +4,17 @@ Go from a new workspace to an audited task. Requires **Node.js ≥ 23.6, npm, an
 
 ## 1. Create a workspace
 
-No global CLI installation is required:
+No global CLI installation is required. **A personal digital employee (`--template personal`) homes in `~/.cospi` by default** (a hidden "tool home"; a positional name is a name, not a location — use `--dir <path>` to change the target):
 
 ```bash
-npx @cospi/cli@latest create my-agent --pm npm --no-install
-cd my-agent
+npx @cospi/cli@latest create --template personal --pm npm --no-install
+cd ~/.cospi
 npm install
 ```
 
-The scaffolder creates `package.json`, `cospi.json`, the standard directory tree, `config/grants.json`, credential ignore rules, a grant-auditing Git hook, and an initial commit. The generated workspace declares `@cospi/cli` and `@cospi/mcp` in `devDependencies`; install them with a normal `npm install`, not `--omit=dev`.
+**Placement rules (issue#100)**: personal defaults to `~/.cospi`, and if the target already exists/is non-empty you are prompted to rename/merge/abort — existing files are **never overwritten**. team lands in the **current directory**; if that is non-empty it falls back to a `./cospi-project/` subdirectory (confirmable interactively; `create <project-name>` may carry the project name). `--dir <path>` changes any target. **Port is optional (default 3470)**: creation probes for occupancy and, when taken, suggests a free port (auto-picked or chosen interactively; the occupying process is only reported, never killed) and writes the result to `gw.json`. **Default user name per template**: personal = the system user name, team = `admin`; override with `--user <name>` or interactively (the principal ticket-face name; a name is attribution, a token is the credential — see the auth section). **git remote**: asked once interactively and skippable (optional for personal, recommended for team); use `--remote <url>` non-interactively. A remote is only a content source/backup channel and never changes version-layer semantics.
+
+The scaffolder creates `package.json`, `cospi.json`, the standard directory tree, `config/grants.json`, credential ignore rules, a grant-auditing Git hook, and an initial commit, plus a short shared baseline: `soul.md` (personality; the personal section is kept separate and never overwritten by upgrade replays) and `AGENTS.md` (runtime constraints). The generated workspace declares `@cospi/cli` and `@cospi/mcp` in `devDependencies`; install them with a normal `npm install`, not `--omit=dev`.
 
 Run all following commands **inside the generated workspace root**, using `npx @cospi/cli <command>`. After installation this uses the local CLI. Do not substitute `npx cospi`: the package is named `@cospi/cli`, while its executable is named `cospi`. With pnpm, select `--pm pnpm`, run `pnpm install`, and use `pnpm exec cospi <command>`. A bare `cospi` command requires an explicit global installation (`npm install -g @cospi/cli`) or a package-script environment.
 

@@ -151,8 +151,15 @@ See the [full quick start](docs/en/quickstart.md) for starter kits, skills, plug
 ```text
 Deploy cospi using published npm packages (Node.js >= 23.6, npm, Git):
 
-1. npx @cospi/cli@latest create my-agent --pm npm --no-install
-2. cd my-agent and run npm install (include devDependencies).
+1. npx @cospi/cli@latest create --template personal --pm npm --no-install
+   Placement rules: personal homes in ~/.cospi (the tool's home; a positional name like my-agent is
+   a name, not a location — use --dir <path> to change the target); team lands in the current
+   directory (falling back to ./cospi-project/ when it is non-empty). An existing non-empty target
+   is never overwritten (prompted rename/merge/abort). Port is optional (default 3470) and probed
+   at creation: when taken, a free port is suggested and written to gw.json (the occupying process
+   is only reported, never killed). Default user name: personal = system user, team = admin;
+   override with --user <name> (the principal ticket-face name).
+2. cd ~/.cospi and run npm install (include devDependencies).
 3. From this workspace root, use npx @cospi/cli for every CLI command.
 4. Store credentials with npx @cospi/cli env set KEY_NAME VALUE;
    reference them as env:KEY_NAME in gw.json. Never commit plaintext keys.

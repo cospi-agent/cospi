@@ -151,8 +151,12 @@ Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.m
 ```text
 请用已发布 npm 包部署 cospi（Node.js >= 23.6、npm、Git）：
 
-1. npx @cospi/cli@latest create my-agent --pm npm --no-install
-2. 进入 my-agent，运行 npm install，包含 devDependencies。
+1. npx @cospi/cli@latest create --template personal --pm npm --no-install
+   落位规矩：personal 默认 ~/.cospi（工具的家；my-agent 这类位置参数是名字、不作落点，改落点用 --dir <path>）；
+   team 落当前目录（非空落 ./cospi-project/）；目标已存在非空绝不覆盖（交互提示换名/合并/放弃）。
+   端口可选（缺省 3470），创建时做占用检测：被占提示换空闲口并写 gw.json（只提示进程、绝不杀进程）。
+   默认用户名：personal=系统用户名、team=admin，--user <名> 可改（票面归属名）。
+2. cd ~/.cospi，运行 npm install，包含 devDependencies。
 3. 后续在该工程根目录始终使用 npx @cospi/cli 调 CLI。
 4. 用 npx @cospi/cli env set KEY_NAME VALUE 写入凭据，
    在 gw.json 使用 env:KEY_NAME 引用；不提交明文密钥。

@@ -15,7 +15,7 @@ import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
 import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type MarketplacePlugin, type PluginEntry } from "@cospi/plugin";
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
-import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo } from "./scaffold.ts";
+import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo, planCreateTarget, askUserName, askRemote, askPortPick, probePortFree, findFreePort, portOccupant, systemUserName } from "./scaffold.ts";
 import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
 import { probeNode } from "./nodehealth.ts";
 import { apiHostOf, apiUrlHost, assertExposureAllowed, isLoopback, resolveListenHost } from "./listen.ts";
@@ -2383,8 +2383,22 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
 
 /** cospi create:唯一的仓库创建入口——问包管理器 → 生成工程(依赖 @cospi/core,scripts 走 @cospi/cli)→ 资产标准树 + runtime 三区 + git。 */
 async function cmdCreate(flags: Record<string, string>, positional: string[]): Promise<void> {
-  // P0-1:create 建在哪,根就在哪——无位置参数=就地建(cwd 即仓库根,不再错位建进 .cospi);COSPI_HOME 仍是绝对覆写。
-  const target = resolve(positional[0] ?? process.env.COSPI_HOME ?? ".");
+  // issue#100 安家规矩:模板短名决定落点/默认用户名语义(personal=工具的家 ~/.cospi、team=项目、plain=现状),
+  // 先定模板再定落点;--dir 是唯一落点 flag,路径形态位置参数=显式落点(personal 裸名=名字不作落点)。
+  const templateSpec = flags.template ?? (await askTemplate()) ?? "plain";
+  const trimmedSpec = templateSpec.trim();
+  const targetPlan = await planCreateTarget({
+    kind: trimmedSpec === "personal" ? "personal" : trimmedSpec === "team" ? "team" : "plain",
+    ...(flags.dir !== undefined ? { dir: flags.dir } : {}),
+    ...(positional[0] !== undefined ? { name: positional[0] } : {}),
+  });
+  if (targetPlan.abort) {
+    console.error(`cospi create: ${targetPlan.abort}`);
+    process.exit(1);
+  }
+  const target = targetPlan.target;
+  if (targetPlan.note) console.log(`  提示:${targetPlan.note}`);
+  // 缺 cospi.json fail-closed 不变:已初始化的树拒绝重复 create。
   if (readManifest(target)) {
     console.error(`cospi create: ${target} 已初始化(${MANIFEST_NAME} 在),拒绝重复创建`);
     process.exit(1);
@@ -2395,6 +2409,37 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   // 包管理器:--pm 指定;TTY 问一句;非 TTY(detectPm)默认不安装——脚本/CI 可 --install。
   const pm = isPm(flags.pm) ? flags.pm : ((await askPm()) ?? detectPm());
   const install = flags.install !== undefined ? true : flags["no-install"] !== undefined ? false : process.stdin.isTTY === true;
+  // ④ 默认用户名(issue#100,票面归属名,#77):分模板默认(personal/plain=系统用户名、team=admin);--user/交互可改。
+  //    名字是归属、token 是凭据——admin 名与 admin token 语义不冲突。
+  const userName = flags.user ?? (await askUserName(trimmedSpec === "team" ? "admin" : systemUserName()));
+  // ② 端口(issue#100):--port 可选缺省 3470;创建时占用探测——被占=提示换空口(自动找/人选),
+  //    端口开着但非 cospi 给探测进程提示,绝不擅自杀进程;结果写 gw.json。
+  const wantPort = flags.port !== undefined ? Number(flags.port) : 3470;
+  if (!Number.isInteger(wantPort) || wantPort < 1 || wantPort > 65535) {
+    console.error(`cospi create: --port 不合法(${flags.port})——1-65535 整数`);
+    process.exit(1);
+  }
+  let port = wantPort;
+  if (!(await probePortFree(port))) {
+    const occ = portOccupant(port);
+    console.log(`  端口 ${port} 被占用:${occ ? `${occ.cospi ? "疑似 cospi 进程" : "非 cospi 进程"} pid ${occ.pid ?? "?"}${occ.command ? `(${occ.command.slice(0, 80)})` : ""}` : "占用者未知(本机无 lsof)"}——绝不擅自杀进程,请自行处置`);
+    const picked = process.stdin.isTTY && process.stdout.isTTY ? await askPortPick(port) : "auto";
+    const base = picked === "auto" ? port + 1 : picked;
+    port = (await probePortFree(base)) ? base : await findFreePort(base + 1);
+    console.log(`  端口改用 ${port}(已探测空闲;要指定就 --port <N>)——写入 gw.json`);
+  }
+  // ⑤ git remote(issue#100):交互问一次可跳过(personal 可无、team 建议填),--remote 给非交互;
+  //    remote 只是内容来源/备份通道(#76 Git 属开发域),不改版本层语义。
+  let remote: string | undefined;
+  if (flags.remote !== undefined) {
+    remote = flags.remote.trim();
+    if (!remote || remote === "true") {
+      console.error("cospi create: --remote 需要 git URL(非交互);不想设 remote 就去掉该 flag");
+      process.exit(1);
+    }
+  } else {
+    remote = await askRemote(trimmedSpec === "team" ? "team 建议填" : "personal 可无");
+  }
   // issue#50:Starter Kit——先解析/加载/过模板安全闸(任一不过=拒绝且零写入);TTY 可选,
   // 非 TTY 全参数确定性落盘(--template/--channels/--market-plugins/--pi-ext)。
   const splitList = (v: string): string[] => v.split(",").map((s) => s.trim()).filter(Boolean);
@@ -2445,7 +2490,6 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
     if (!process.stdin.isTTY || !process.stdout.isTTY || choices.length === 0) return undefined;
     return askGrouped(label, groupByCategory(choices, (c) => catCache.get(kind)?.get(c.name)).map(([title, items]) => ({ title, items })));
   };
-  const templateSpec = flags.template ?? (await askTemplate()) ?? "plain";
   const src = await resolveTemplate(templateSpec);
   let plan: TemplatePlan;
   try {
@@ -2484,26 +2528,33 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
     }
     skillOverlay.set("config/skills.lock.json", Buffer.from(JSON.stringify(lock, null, 2) + "\n"));
   }
-  const { next } = scaffoldRepo(target, {
+  const { next, kept } = scaffoldRepo(target, {
     pm,
     install,
     coreVersion,
     cliVersion,
     overlay: [...plan.writes, ...skillOverlay].map(([rel, content]) => ({ rel, content })),
     recommendations: { piExtensions: plan.interactiveExt.map((x) => ({ name: x.name, source: x.source, ...(x.note ? { note: x.note } : {}) })) },
+    port,
+    ...(remote !== undefined ? { remote } : {}),
+    ...(targetPlan.merge ? { keepExisting: true } : {}),
   });
   // 真源即种子:config/grants.json(含模板收紧的组隔离基线)全量对齐 DB 派生索引——不再另写常量。
   const seedDb = openDb(join(target, "cospi.db"));
   importGrantsText(seedDb, readFileSync(join(target, "config", "grants.json"), "utf8"), "config/grants.json");
   seedDb.$client.close();
+  // ④ 票面归属(issue#100):默认名即 principal 票面名(#77)——名=归属、token=凭据,二者不冲突。
+  const seeded = issueToken(target, { user: userName, scope: "admin" });
   console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@^${coreVersion};模板:${src.label})`);
   console.log(`  运行根:${target}(cospi start/doctor 从含 cospi.json 的树解析,子目录内亦同根)`);
   console.log(`  标准树:${MANIFEST_NAME} + 顶层[${TOP_LEVEL_WHITELIST.join(", ")}] + runtime 三区(不进 git)`);
+  console.log(`  端口:${port}(gw.json;--port 可改,创建时已过占用探测)`);
+  console.log(`  票面:归属 ${userName} ${maskToken(seeded.token)}(principals.json;名=归属、token=凭据(#77);轮换:cospi token rotate ${userName})`);
+  if (kept.length) console.log(`  合并保留(绝不覆盖,${kept.length} 件):${kept.slice(0, 8).join(", ")}${kept.length > 8 ? " …" : ""}`);
   for (const n of next) console.log(`  · ${n}`);
   // issue#66:可选技能面可见(交互提示与非交互输出都列出来;--skills 按名勾选)。
   if (plan.contract.skillChoices?.length) console.log(`  · 可选技能(--skills 勾选): ${plan.contract.skillChoices.map((s) => s.name).join("/")}`);
   // issue#75 生成期渠道过滤:宿主能力不满足的条目不生成并点名原因(跳过≠失败;长连接=需外部桥接)。
   for (const s of plan.skipped) console.log(`  · 未生成 ${s.name}: ${s.reason}`);
-  if (positional[0]) console.log(`  进仓库:cd ${positional[0]} && ${pm} install && cospi start`);
-  else console.log(`  启动:${pm} install 后 cospi start(当前目录即仓库根)`);
+  console.log(`  进仓库:cd ${target} && ${pm} install && cospi start`);
 }
