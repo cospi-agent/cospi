@@ -22,7 +22,8 @@ jobs:
       # issue#56 发布前自检:密钥扫描(gitleaks 开源免账号;阈值=检出 0 条,基线豁免见 .gitleaks.toml)。
       - name: secret scan (gitleaks)
         run: |
-          curl -sSfL -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          # 二进制下载过 GitHub releases 的 CDN,偶发 5xx/504(实测 2026-12-16 一次 504 打红)——重试兜底,与扫描本体无关。
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 15 -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks detect --source . --no-git -v
       # issue#56 依赖审计:生产依赖 high/critical 即 fail(阈值=high;low/moderate 记账不拦)。
