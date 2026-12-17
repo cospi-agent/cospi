@@ -27,8 +27,9 @@ import { builtinPluginNames, templateRoot } from "./scaffold.ts";
 
 export const BUILTIN_TEMPLATES = ["plain", "personal", "team"] as const;
 
-/** 模板可写的顶层文件面(目录面走 contract.overlay ∩ 标准树白名单)。 */
-const ROOT_TEMPLATE_FILES = [".env.example", "oauth.json", "otlp.json", "principals.json"] as const;
+/** 模板可写的顶层文件面(目录面走 contract.overlay ∩ 标准树白名单)。
+ *  templates#2:含 starter 底座镜像面(soul.md/AGENTS.md)——镜像纪律=差异仅限 `cospi:workers` 适配块(模板仓 check.mjs 逐字 diff 断言)。 */
+const ROOT_TEMPLATE_FILES = [".env.example", "oauth.json", "otlp.json", "principals.json", "soul.md", "AGENTS.md"] as const;
 
 /** pi 扩展落位面(issue#50):模板可直接预置扩展源文件(pi-extensions.json 由生成面写,模板不许手写)。 */
 const EXTRA_OVERLAY_DIRS = ["pi-extensions"];
@@ -38,6 +39,9 @@ export const TEMPLATE_PROTECTED = ["cospi.json", ".gitignore", ".githooks/pre-co
 
 const FLAT_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const ENV_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+/** templates#2/env 声明纪律(marketplace#21 同款):desc 必填写人话;凭据类名必 secret: true(脱敏联动)。 */
+const ENV_DESC_FILLER = /^(env|environment)[ _-]?(var|variable)s?$|^env$|^环境变量$/i;
+const SECRET_ENV_NAME = /(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AES_KEY|OAUTH|_AK$)/;
 
 // ---------- 模板契约(template.json) ----------
 
@@ -78,7 +82,10 @@ export type TemplateChannel = string | ({ name: string; permissions?: string[] }
 export interface TemplateEnvVar {
   name: string;
   required?: boolean;
-  note?: string;
+  /** 必填写人话(marketplace#21 纪律,禁 "env var" 类废话/名字复读);`.env.example` 注释直出。 */
+  desc: string;
+  /** 凭据类必标 true(脱敏联动);名字特征命中(TOKEN/SECRET/KEY/PASSWORD/AK/OAUTH 等)由契约硬门强制。 */
+  secret?: boolean;
 }
 
 export interface TemplateContract {
@@ -328,6 +335,10 @@ function parseContract(text: string): TemplateContract {
   }
   for (const v of (c.envVars ?? []) as TemplateEnvVar[]) {
     if (!ENV_NAME_RE.test(v.name)) problem(`envVars.name 不合法: ${v.name}`);
+    if (typeof v.desc !== "string" || !v.desc.trim() || ENV_DESC_FILLER.test(v.desc.trim()) || v.desc.trim() === v.name) problem(`envVars.${v.desc ?? v.name}: desc 必填写人话(marketplace#21 纪律,禁废话/名字复读)`);
+    if (v.secret !== undefined && typeof v.secret !== "boolean") problem(`envVars.${v.name}: secret 只认布尔`);
+    if (SECRET_ENV_NAME.test(v.name) && v.secret !== true) problem(`envVars.${v.name}: 凭据类必标 secret: true(脱敏联动硬门)`);
+    if (v.required !== undefined && typeof v.required !== "boolean") problem(`envVars.${v.name}: required 只认布尔`);
   }
   for (const ch of (c.channelChoices ?? []) as TemplateChannel[]) {
     const chName = typeof ch === "string" ? ch : ch.name;
@@ -471,7 +482,7 @@ function mergeEnvExample(base: string, vars: TemplateEnvVar[]): string {
   if (missing.length === 0) return base;
   const add = ["", "# Starter Kit 环境变量(issue#50:配置经 env: 引用,凭据绝不落盘)"];
   for (const v of missing) {
-    add.push(`# ${v.required ? "必填" : "可选"}${v.note ? `:${v.note}` : ""}`, `${v.name}=`);
+    add.push(`# ${v.required ? "必填" : "可选"}:${v.desc}${v.secret ? "(secret,脱敏联动)" : ""}`, `${v.name}=`);
   }
   return base + add.join("\n") + "\n";
 }

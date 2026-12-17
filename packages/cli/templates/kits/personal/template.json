@@ -179,12 +179,13 @@
     {
       "name": "WEB_TOKEN",
       "required": false,
-      "note": "webapp 渠道访问令牌(gw 面引用)"
+      "secret": true,
+      "desc": "webapp 渠道访问令牌(gw 面引用)"
     },
     {
       "name": "COSPI_MCP_USER",
       "required": false,
-      "note": "MCP 门面归属名(经 magpie Library→MCP 接入时在 mcpServers.env 里填;见 docs/integration.md §2)"
+      "desc": "MCP 门面归属名(经 magpie Library→MCP 接入时在 mcpServers.env 里填;见 docs/integration.md §2)"
     }
   ],
   "overlay": []
