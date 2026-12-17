@@ -108,6 +108,48 @@ feed("bun.lock", `{
   ok(dep.issues.some((i) => i.code === "lockfile" && i.level === "error"), `真不一致仍报错(实录:${dep.issues.map((i) => i.code).join(",") || "无"})`);
 }
 
+// ⑦ issue#103:目录型 file: 依赖——npm v3 link 形(node_modules 条目无 version,版本在 resolved 目标块)解析得出;
+//   path-pin 值(file:/link: 前缀、yarn link 哨兵)不做 semver 比对;真缺条目仍报错(修误报不许修聋)。
+{
+  // (a) npm v3 link 形:解析目标块版本,checkDeps 零误报
+  const home = join(T, "home-link");
+  mkdirSync(join(home, "node_modules", "pkg-p"), { recursive: true });
+  mkdirSync(join(home, "fixtures", "pkg-p"), { recursive: true });
+  writeFileSync(join(home, "package.json"), JSON.stringify({ dependencies: { "pkg-p": "file:./fixtures/pkg-p" } }));
+  writeFileSync(join(home, "package-lock.json"), JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      "": { dependencies: { "pkg-p": "file:./fixtures/pkg-p" } },
+      "node_modules/pkg-p": { resolved: "fixtures/pkg-p", link: true },
+      "fixtures/pkg-p": { name: "pkg-p", version: "1.0.0" },
+    },
+  }));
+  writeFileSync(join(home, "node_modules", "pkg-p", "package.json"), JSON.stringify({ name: "pkg-p", version: "1.0.0" }));
+  ok(lockedVersions(join(home, "package-lock.json"), ["pkg-p"])?.["pkg-p"] === "1.0.0", "npm link 形解析目标块版本(=1.0.0)");
+  const dep = checkDeps(home);
+  ok(!dep.issues.some((i) => i.code === "lockfile"), `目录型 file: 依赖零误报(实录:${dep.issues.map((i) => i.text).join(" | ") || "无"})`);
+
+  // (b) path-pin 值跳过 semver 比对:yarn v1 形解析值=file:./p(非数字形)→ 不报「不一致」
+  const home2 = join(T, "home-pin");
+  mkdirSync(join(home2, "node_modules", "pkg-p"), { recursive: true });
+  writeFileSync(join(home2, "package.json"), JSON.stringify({ dependencies: { "pkg-p": "file:./p" } }));
+  writeFileSync(join(home2, "yarn.lock"), `"pkg-p@file:./p":
+  version "file:./p"
+`);
+  writeFileSync(join(home2, "node_modules", "pkg-p", "package.json"), JSON.stringify({ name: "pkg-p", version: "1.0.0" }));
+  const dep2 = checkDeps(home2);
+  ok(!dep2.issues.some((i) => i.code === "lockfile"), `path-pin 值跳过 semver 比对(实录:${dep2.issues.map((i) => i.text).join(" | ") || "无"})`);
+
+  // (c) 真缺条目仍报错:声明 file: 依赖但 lockfile 无任何条目 → 「缺解析版本」保持
+  const home3 = join(T, "home-missing");
+  mkdirSync(join(home3, "node_modules", "pkg-p"), { recursive: true });
+  writeFileSync(join(home3, "package.json"), JSON.stringify({ dependencies: { "pkg-p": "file:./p" } }));
+  writeFileSync(join(home3, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { "pkg-p": "file:./p" } } } }));
+  writeFileSync(join(home3, "node_modules", "pkg-p", "package.json"), JSON.stringify({ name: "pkg-p", version: "1.0.0" }));
+  const dep3 = checkDeps(home3);
+  ok(dep3.issues.some((i) => i.code === "lockfile" && /解析版本/.test(i.text)), `真缺条目仍报错(实录:${dep3.issues.map((i) => i.code).join(",") || "无"})`);
+}
+
 rmSync(T, { recursive: true, force: true });
 if (fails) { console.error(`lock-parse: ${fails} 项失败`); process.exit(1); }
 console.log("lock-parse: 全绿 ✓");

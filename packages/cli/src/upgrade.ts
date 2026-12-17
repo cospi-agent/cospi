@@ -188,8 +188,17 @@ export function lockedVersions(lockPath: string, names: string[]): Record<string
   if (lockPath.endsWith(".lockb")) return null; // 二进制 bun 锁:解析留白,调用方显式告警
   if (lockPath.endsWith("package-lock.json")) {
     // npm v1-v3:v3=`packages["node_modules/<n>"].version`;v1=`dependencies["<n>"].version`。
-    const doc = JSON.parse(raw) as { packages?: Record<string, { version?: string }>; dependencies?: Record<string, { version?: string }> };
-    for (const name of names) out[name] = doc.packages?.[`node_modules/${name}`]?.version ?? doc.dependencies?.[name]?.version ?? null;
+    // issue#103:目录型 file: 依赖在 v3 是 link 形(node_modules 条目无 version、只有 resolved 目标),
+    // 版本在目标块(`packages["<resolved>"]`)——跟读目标块;仍拿不到=真缺,留 null 给上层报错。
+    const doc = JSON.parse(raw) as {
+      packages?: Record<string, { version?: string; link?: boolean; resolved?: string }>;
+      dependencies?: Record<string, { version?: string }>;
+    };
+    for (const name of names) {
+      const entry = doc.packages?.[`node_modules/${name}`];
+      const linkTarget = entry?.link === true && typeof entry.resolved === "string" ? doc.packages?.[entry.resolved] : undefined;
+      out[name] = entry?.version ?? linkTarget?.version ?? doc.dependencies?.[name]?.version ?? null;
+    }
     return out;
   }
   if (lockPath.endsWith("pnpm-lock.yaml")) return parsePnpmVersions(raw, names, out);
@@ -250,7 +259,8 @@ function parseYarnVersions(raw: string, names: string[], out: Record<string, str
       pending = names.filter((n) => new RegExp(`["']?${n.replace("/", "\\/")}@`).test(line));
       continue;
     }
-    const ver = line.match(/^\s+version[:=]?\s*["']?([0-9][^"'\s,\])]*)/);
+    // issue#103:值放开非数字形——本地依赖的解析值就是路径(file:./p);path-pin 形比对层跳过 semver。
+    const ver = line.match(/^\s+version[:=]?\s*["']?([^"'\s,\])]*)/);
     if (ver && pending.length) for (const n of pending) out[n] = ver[1];
   }
   return out;
@@ -264,6 +274,10 @@ function parseBunVersions(raw: string, names: string[], out: Record<string, stri
   }
   return out;
 }
+
+/** issue#103:path-pin(lock 解析值是 file:/link: 路径或 yarn link 哨兵 0.0.0-use.local)——
+ *  本地依赖以路径为锁,不是 semver,不做版本比对;缺条目/实装缺失照常报错。 */
+const isPathPin = (v: string): boolean => /^(?:file:|link:)/.test(v) || v === "0.0.0-use.local";
 
 /**
  * issue#73 四层校验:package.json 声明 / lockfile / node_modules / (@cospi/cli 实装)必须同版本;
@@ -299,7 +313,7 @@ export function checkDeps(home: string): DepCheck {
       }
       if (locked !== null && lock === null) {
         issues.push({ code: "lockfile", level: "error", text: `lockfile 缺 ${d.name} 解析版本(与 package.json 不同步):跑 \`${pm} install\` 重算后提交` });
-      } else if (locked !== null && lock !== installed) {
+      } else if (locked !== null && lock !== null && lock !== installed && !isPathPin(lock)) {
         issues.push({ code: "lockfile", level: "error", text: `${d.name} lockfile=${lock} 与 node_modules=${installed} 不一致:勿手改 lockfile/\`npm i <单包>\`,走 \`cospi upgrade\`` });
       }
     }
