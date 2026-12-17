@@ -1,6 +1,8 @@
 {
   "_说明": "key 支持明文或 env:VAR 引用(加载时解析为环境变量值,缺变量即拒,密钥不落盘);本地网关可填任意串。",
   "port": 3470,
+  "host": "127.0.0.1",
+  "public_url": "http://127.0.0.1:3470",
   "default_alias": "worker",
   "aliases": {
     "router": {

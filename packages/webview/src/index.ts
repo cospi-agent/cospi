@@ -95,7 +95,8 @@ function serveAsset(req: IncomingMessage, res: ServerResponse, file: string): bo
  * snapshot and the SSE event tail. Returns false for anything else so the host
  * server can keep handling its own routes.
  */
-export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[]; piExtensions?: () => PiExtensionView[]; approvals?: () => { pending: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[]; stuck: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[] } } = {}): PanelRouter {
+export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[]; piExtensions?: () => PiExtensionView[]; publicUrl?: string;
+    approvals?: () => { pending: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[]; stuck: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[] } } = {}): PanelRouter {
   return (req, res, url) => {
     const path = url.pathname;
     const isPanel = path === "/panel" || path === "/panel/" || path.startsWith("/panel/");
@@ -162,6 +163,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         const state = buildState(engine, ticket, opts.budgets?.() ?? [], scope, opts.piExtensions?.() ?? []);
         // issue#77 审批面按 principal 出数据(admin/panel 全量;chat=无面,UI 不渲染同一份 SPA)。
         if (scope?.full && opts.approvals) state.approvals = opts.approvals();
+        if (opts.publicUrl) state.public_url = opts.publicUrl;
         body = JSON.stringify(state);
       } catch (err) {
         res.writeHead(500, { "content-type": "application/json" });

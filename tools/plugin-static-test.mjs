@@ -89,6 +89,17 @@ const skipped = host.skippedPlugins();
 ok(skipped.some((s) => s.name === "delta" && /缺宿主能力/.test(s.reason)), `requires_host 不满足=跳过+原因(${skipped.map((s) => s.name).join(",")})`);
 ok(!skipped.some((s) => s.name === "beta"), "beta 无能力声明=装载(跳过≠失败的对照)");
 ok(skipped.some((s) => s.name === "gamma" && /core/.test(s.reason)), "min_core_version 不满足=跳过+原因");
+// issue#80 断链用例:注册表删条目 → 装载报「未登记」可行动错误(不是静默丢、不是崩)。
+{
+  const iso = new Engine(stateDir, { db: openDb(":memory:"), host: PURE_HOST, bus: new EventBus() });
+  const broken = PluginHost.fromLoader(new StaticPluginLoader(manifest, { alpha: { default: () => {} } }), { stateDir, engine: iso, bus: iso.bus, http: new PluginHttpRegistry(), coreVersion: detectCoreVersion() });
+  const errs = [];
+  const realErr = console.error;
+  console.error = (...a) => errs.push(a.join(" "));
+  await broken.start();
+  console.error = realErr;
+  ok(errs.some((e) => e.includes("未登记")), `断链=装载报「未登记」可行动错误(不静默丢、不崩;实录 ${errs.length} 条:${errs[0]?.slice(0, 48) ?? "-"})`);
+}
 console.warn = realWarn;
 ok(warns.some((w) => /skipped/.test(w) && /宿主能力|清单格式/.test(w)), `跳过必带显式告警(文档口径=跳过+告警,不静默降级;实录 ${warns.length} 条)`);
 ok(hostGateReason({ module: "x" }, detectHostCapabilities(), detectCoreVersion()) === null, "无声明=放行(词表封闭,默认 edge-ok)");

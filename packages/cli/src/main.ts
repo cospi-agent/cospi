@@ -18,6 +18,7 @@ import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_L
 import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo } from "./scaffold.ts";
 import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
 import { probeNode } from "./nodehealth.ts";
+import { apiHostOf, apiUrlHost, assertExposureAllowed, isLoopback, resolveListenHost } from "./listen.ts";
 import { cmdAcp } from "./acp.ts";
 import { cmdTui } from "./tui.ts";
 import { askComma, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
@@ -37,6 +38,18 @@ import { createBackup, restoreBackup } from "./backup.ts";
 const stateDir = resolveStateDir(); // P0-1:COSPI_HOME → 含 cospi.json 的最近祖先(create 建的仓库根)→ 兼容 .cospi
 const gwPath = join(stateDir, "gw.json");
 const pidPath = join(stateDir, "daemon.pid");
+
+/** issue#81:本机 daemon API 基址(CLI helper 同口径:监听解析 flag>配置>env>默认,0.0.0.0/:: 内部走环回)。 */
+function daemonBase(): string {
+  let cfgHost: string | undefined;
+  try {
+    const raw = JSON.parse(readFileSync(gwPath, "utf8")) as { host?: unknown };
+    if (typeof raw.host === "string") cfgHost = raw.host;
+  } catch {
+    /* 无 gw.json=默认环回 */
+  }
+  return `http://${apiUrlHost(resolveListenHost({ ...(cfgHost ? { config: cfgHost } : {}), ...(process.env.COSPI_HOST ? { env: process.env.COSPI_HOST } : {}) }))}:${readGwPort()}`;
+}
 
 function readGwPort(): number {
   return readGwPortAt(stateDir);
@@ -214,6 +227,8 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // issue#49:面板「资源」页展示已注册 pi 扩展(来源/alias/readOnlySafe/required/present,与派单物化同一真源)。
   const panelRouter = mountPanel(engine, {
     budgets: () => panelBudgets(engine, principals),
+    // issue#81:对外宣告地址上板(分享/展示用)。
+    ...(config.public_url ? { publicUrl: config.public_url } : {}),
     // issue#77 审批面上板(curate→review + 破坏性四档):admin/panel 视角给数据,普通 principal 缺席=UI 不渲染。
     approvals: () => {
       const { store, close } = workspaceStore();
@@ -237,12 +252,21 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
         present: d.present,
       })),
   });
+  // issue#81 监听面:flag > gw.json host > COSPI_HOST > 127.0.0.1(默认零破坏);非环回=对外暴露面,必配 token 否则拒启(fail-closed)。
+  const bindHost = resolveListenHost({
+    ...(flags.host !== undefined ? { flag: String(flags.host) } : {}),
+    ...(typeof config.host === "string" ? { config: config.host } : {}),
+    ...(process.env.COSPI_HOST ? { env: process.env.COSPI_HOST } : {}),
+  });
+  assertExposureAllowed(bindHost, { envToken: process.env.COSPI_TOKEN !== undefined, principals: Object.keys(principals()).length });
+  const apiHost = apiUrlHost(bindHost);
+  if (!isLoopback(bindHost)) console.warn(`⚠ 监听 ${bindHost}:${config.port} 是对外暴露面(建议反代做 TLS 终止);鉴权/分权/审计包 403 语义保持`);
   const router = config.aliases.router
-    ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs, apiKey: localSecret })
+    ? new Router({ engine, db: engine.db, gwBaseUrl: `http://${apiHost}:${config.port}/v1`, alias: "router", execs, apiKey: localSecret })
     : undefined;
   const timeoutMs = Number(process.env.COSPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   // 渠道即插件:kernel 只提供总线,具体协议由 plugins/*.ts 经 api.channel 注册。
-  const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db, token: localSecret });
+  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: localSecret });
   // 资产生命周期(资产系统):boot 后稍后一扫,此后每日——归档/删除不靠人记。
   const assetStore = new LocalAssetStore(join(stateDir, "assets"));
   const sweepAssets = (): void => {
@@ -500,11 +524,11 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     }
     throw e;
   });
-  await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
+  await new Promise<void>((r) => server.listen(config.port, bindHost, r));
   writeFileSync(pidPath, String(process.pid));
   // issue#36:周期巡检必须在监听就绪后真启动,否则运行期零变更守卫只是摆设(手动 scan 才生效)。
   driftGuard.start();
-  console.log(`cospi daemon on 127.0.0.1:${config.port} · root ${stateDir} · recovered ${recovered}`);
+  console.log(`cospi daemon on ${bindHost}:${config.port}${config.public_url ? ` · public_url ${config.public_url}` : ""} · root ${stateDir} · recovered ${recovered}`);
   console.log(`auth: 本地密钥 daemon.secret 生效(0600;CLI 自动携带,面板登录填该文件内容)${process.env.COSPI_TOKEN ? " · COSPI_TOKEN 共享票并行" : ""}`);
   {
     const defs = principals();
@@ -581,7 +605,7 @@ async function cmdChat(text: string, flags: Record<string, string>): Promise<voi
     return;
   }
   const port = gwFilePort() ?? readGwPort();
-  const res = await fetch(`http://127.0.0.1:${port}/v1/chat`, {
+  const res = await fetch(`${daemonBase()}/v1/chat`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
     body: JSON.stringify({
@@ -604,7 +628,7 @@ async function cmdChat(text: string, flags: Record<string, string>): Promise<voi
 
 async function cmdSubmit(text: string, flags: Record<string, string>): Promise<void> {
   const port = gwFilePort() ?? readGwPort();
-  const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
+  const res = await fetch(`${daemonBase()}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
     body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined, destructive: flags.destructive, reviewOf: flags["review-of"] }),
@@ -630,7 +654,7 @@ async function cmdTrigger(args: string[], flags: Record<string, string>): Promis
     return;
   }
   const port = gwFilePort() ?? readGwPort();
-  const res = await fetch(`http://127.0.0.1:${port}/v1/trigger`, {
+  const res = await fetch(`${daemonBase()}/v1/trigger`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
     body: JSON.stringify({ text, kind: flags.kind ?? "manual", source: flags.source ?? "manual", key: flags.key }),
@@ -664,7 +688,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
     const port = gwFilePort() ?? readGwPort();
     const token = cliToken();
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/v1/admin/wiki-acl`, {
+      const r = await fetch(`${daemonBase()}/v1/admin/wiki-acl`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ target, acl }),
@@ -699,7 +723,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
       return;
     }
     const res = await fetch(
-      `http://127.0.0.1:${port}/v1/wiki/page?repo=${encodeURIComponent(flags.page.slice(0, slash))}&path=${encodeURIComponent(flags.page.slice(slash + 1))}`,
+      `${daemonBase()}/v1/wiki/page?repo=${encodeURIComponent(flags.page.slice(0, slash))}&path=${encodeURIComponent(flags.page.slice(slash + 1))}`,
       { headers: { authorization: `Bearer ${cliToken()}` } },
     );
     const body = (await res.json()) as { content?: string; error?: string };
@@ -717,7 +741,7 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
     return;
   }
   const res = await fetch(
-    `http://127.0.0.1:${port}/v1/wiki/search?q=${encodeURIComponent(query)}${flags.repo ? `&repo=${encodeURIComponent(flags.repo)}` : ""}${flags.source ? `&source=${encodeURIComponent(flags.source)}` : ""}`,
+    `${daemonBase()}/v1/wiki/search?q=${encodeURIComponent(query)}${flags.repo ? `&repo=${encodeURIComponent(flags.repo)}` : ""}${flags.source ? `&source=${encodeURIComponent(flags.source)}` : ""}`,
     { headers: { authorization: `Bearer ${cliToken()}` } },
   );
   const body = (await res.json()) as { hits?: { repo: string; path: string; title: string; snippet: string }[]; error?: string };
@@ -868,7 +892,7 @@ async function cmdIdentity(args: string[]): Promise<void> {
 async function daemonWrite(path: string, body: unknown): Promise<{ ok: boolean; body: Record<string, unknown> } | undefined> {
   const port = gwFilePort() ?? readGwPort();
   try {
-    const r = await fetch(`http://127.0.0.1:${port}${path}`, {
+    const r = await fetch(`${daemonBase()}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
       body: JSON.stringify(body),
@@ -1139,7 +1163,7 @@ function cmdTriage(args: string[], flags: Record<string, string>): void {
     const body = sub === "ask"
       ? { ticket_id: flags.ticket, question: flags.question, options: (flags.options ?? "").split(",").map((s) => s.trim()).filter(Boolean), default_option: flags.default }
       : { ticket_id: flags.ticket, choice: flags.choice };
-    void fetch(`http://127.0.0.1:${port}/v1/triage/${sub}`, {
+    void fetch(`${daemonBase()}/v1/triage/${sub}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
@@ -2220,7 +2244,7 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
   const headers = { "content-type": "application/json", authorization: `Bearer ${token}` };
   try {
     if (sub === "ls") {
-      const r = await fetch(`http://127.0.0.1:${port}/v1/admin/env`, { headers });
+      const r = await fetch(`${daemonBase()}/v1/admin/env`, { headers });
       const body = (await r.json()) as { rows: { key: string; hint: string; updated_ts: string }[] };
       for (const row of body.rows ?? []) console.log(`${row.key.padEnd(28)} ${row.hint}  ${row.updated_ts}`);
       return;
@@ -2233,7 +2257,7 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
         process.exitCode = 1;
         return;
       }
-      const r = await fetch(`http://127.0.0.1:${port}/v1/admin/env`, { method: "POST", headers, body: JSON.stringify({ key, value }) });
+      const r = await fetch(`${daemonBase()}/v1/admin/env`, { method: "POST", headers, body: JSON.stringify({ key, value }) });
       const body = (await r.json()) as { ok?: boolean; hint?: string; error?: string };
       if (!r.ok) {
         console.error(`env set 失败:${body.error ?? r.status}`);
@@ -2244,7 +2268,7 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
       return;
     }
     if (sub === "rm") {
-      const r = await fetch(`http://127.0.0.1:${port}/v1/admin/env?key=${encodeURIComponent(args[1] ?? "")}`, { method: "DELETE", headers });
+      const r = await fetch(`${daemonBase()}/v1/admin/env?key=${encodeURIComponent(args[1] ?? "")}`, { method: "DELETE", headers });
       console.log(r.ok ? `rm ${args[1]}` : `env rm 失败:${r.status}`);
       return;
     }

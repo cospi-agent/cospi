@@ -56,7 +56,11 @@ npx @cospi/cli token revoke bob                               # 作废
 - 票登记 `<stateDir>/principals.json`（0600），改文件即生效；也可用 `COSPI_TOKEN`（共享票）或 `oauth.json`（OIDC）。
 - **不要公开令牌或提交到仓库**；轮换无宽限窗，泄漏就 `token rotate`。
 
-### 面板一览
+### 局域网访问(issue#81,默认不暴露)
+
+默认只绑 `127.0.0.1`。要手机/他机看面板:改 `gw.json` 的 `host`(如 `0.0.0.0`)→ **先配 token 票面**(`cospi token issue --user me --scope admin`,非环回无票面=启动拒启)→ 访问 `http://<你的IP>:3470/panel`;`public_url` 填对外地址(分享链接/面板页脚展示)。推荐反代做 TLS 终止。
+
+## 面板一览
 
 打开 `http://127.0.0.1:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）——9 个 Tab：
 

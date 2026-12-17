@@ -14,6 +14,10 @@ export interface AliasConfig {
 
 export interface GwConfig {
   port: number;
+  /** issue#81:监听地址(默认 127.0.0.1 环回;非环回=对外暴露面,启动必配 token 票面 fail-closed)。 */
+  host?: string;
+  /** issue#81:对外宣告地址(canonical URL,分享/展示用;与 bind 分开——绑 0.0.0.0 ≠ 对外地址)。 */
+  public_url?: string;
   default_alias: string;
   /** P0-4:资源授权默认策略(缺省 deny)——skills 注入/共享技能目录过滤用;面板沿用 core 默认。 */
   grants?: { defaultPolicy?: "deny" | "public" };
@@ -22,6 +26,7 @@ export interface GwConfig {
 
 export const DEFAULTS: GwConfig = {
   port: 3470,
+  host: "127.0.0.1",
   default_alias: "worker",
   aliases: {
     worker: {
@@ -76,6 +81,13 @@ export function parseGwConfig(text: string): GwConfig {
     const dp: unknown = rawGrants.defaultPolicy;
     if (dp === "public" || dp === "deny") grants = { defaultPolicy: dp };
   }
-  return resolveSecrets({ port: o.port, default_alias: o.default_alias, aliases, ...(grants ? { grants } : {}) });
+  return resolveSecrets({
+    port: o.port,
+    default_alias: o.default_alias,
+    aliases,
+    ...(grants ? { grants } : {}),
+    ...(typeof o.host === "string" ? { host: o.host } : {}),
+    ...(typeof o.public_url === "string" ? { public_url: o.public_url } : {}),
+  });
 }
 

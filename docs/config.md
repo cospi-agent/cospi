@@ -2,6 +2,21 @@
 
 全部配置住在 **state 目录**（默认 `.cospi/`，`COSPI_HOME` 可换）。本文逐份讲字段；样例文件在 [docs/*.example.json](https://github.com/cospi-agent/cospi/tree/main/docs)。改配置的生效方式各不相同，逐条标注。
 
+## 监听与对外地址(issue#81)
+
+- `gw.json` `host`(默认 `127.0.0.1` 环回;CLI `--host` 同名覆盖;env `COSPI_HOST` 兜底——**优先级:flag > 配置 > env > 默认**)。
+- `gw.json` `public_url`:**对外宣告地址**(面板分享/展示用)——与 bind 分开:绑 `0.0.0.0` 不等于对外地址是什么。
+- **安全红线(fail-closed)**:host 非环回(`0.0.0.0`/`::`/网卡 IP)= 对外暴露面,启动必须已配 token 票面(`principals.json` 非空或 `COSPI_TOKEN`),否则**拒绝启动**并给出可行动报错(`cospi token issue`);启动日志显式告警暴露面。
+- 推荐反代(nginx/caddy)做 TLS 终止后再暴露;acp 仍只走本机 stdio(DESIGN §4.2 红线不动)。
+
+```json
+{
+  "port": 3470,
+  "host": "127.0.0.1",
+  "public_url": "http://127.0.0.1:3470"
+}
+```
+
 ## gw.json —— 模型网关（必需）
 
 ```jsonc

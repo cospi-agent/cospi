@@ -2,48 +2,281 @@
   "version": 1,
   "name": "team",
   "description": "团队与企业级协作:OIDC 骨架 + Agent 遥测骨架 + 分组权限/日预算 + 研发进化流",
-  "plugins": [],
+  "plugins": [
+    {
+      "name": "webapp",
+      "module": "plugins/webapp.ts",
+      "permissions": [
+        "channel",
+        "http"
+      ],
+      "requires_host": [],
+      "min_core_version": "0.4.4",
+      "manifest_version": 1
+    },
+    {
+      "name": "console",
+      "module": "plugins/console.ts",
+      "permissions": [
+        "channel",
+        "submit",
+        "events"
+      ],
+      "requires_host": [],
+      "min_core_version": "0.4.4",
+      "manifest_version": 1
+    }
+  ],
   "marketPlugins": [
-    { "name": "archive", "default": true, "permissions": ["cron"], "config": { "interval_s": 900, "sessions": true }, "note": "本地 git 脱敏归档(自主仓迁出,#63)" },
-    { "name": "knowledge-sync", "default": true, "permissions": ["cron", "knowledge"], "config": { "interval_s": 3600, "sources": [{ "name": "example", "command": "echo", "args": ["占位知识源:请替换为真实命令"] }] }, "note": "外部知识源→wiki 受控同步(迁出)" },
-    { "name": "github-sync", "default": true, "permissions": ["effect", "events", "http", "submit"], "config": { "bot_login": "your-github-bot-login", "token": "env:GITHUB_TOKEN", "dispatch_label": "cospi", "user": "github" }, "note": "Issue 回写+标签派单(迁出)" },
-    { "name": "git-mr", "default": true, "permissions": ["effect"], "config": { "repo": "your-org/your-repo", "base": "main", "token": "env:GITHUB_TOKEN" }, "note": "变更单出站(多 provider;迁出,#61)" },
-    { "name": "approval-im", "permissions": ["effect", "http", "events", "trigger"], "note": "审批消费插件" },
-    { "name": "ops-alert", "permissions": ["events", "effect"], "note": "漂移/预算/故障告警" },
-    { "name": "node-sync", "default": false, "permissions": ["cron", "sync", "submit", "events", "knowledge"], "note": "多机 Git 分支同步与公共工具分发(issue#52 原语)" },
-    { "name": "agent-mesh-hub", "default": false, "permissions": ["http", "effect", "exec", "trigger", "events", "submit"], "note": "主节点:SSE 下行指令流/任务委派/反向沟通" },
-    { "name": "agent-mesh-node", "default": false, "permissions": ["submit", "effect", "events", "cron"], "note": "子节点:任务受领/反向沟通" }
+    {
+      "name": "archive",
+      "default": true,
+      "permissions": [
+        "cron"
+      ],
+      "config": {
+        "interval_s": 900,
+        "sessions": true
+      },
+      "note": "本地 git 脱敏归档(自主仓迁出,#63)"
+    },
+    {
+      "name": "knowledge-sync",
+      "default": true,
+      "permissions": [
+        "cron",
+        "knowledge"
+      ],
+      "config": {
+        "interval_s": 3600,
+        "sources": [
+          {
+            "name": "example",
+            "command": "echo",
+            "args": [
+              "占位知识源:请替换为真实命令"
+            ]
+          }
+        ]
+      },
+      "note": "外部知识源→wiki 受控同步(迁出)"
+    },
+    {
+      "name": "github-sync",
+      "default": true,
+      "permissions": [
+        "effect",
+        "events",
+        "http",
+        "submit"
+      ],
+      "config": {
+        "bot_login": "your-github-bot-login",
+        "token": "env:GITHUB_TOKEN",
+        "dispatch_label": "cospi",
+        "user": "github"
+      },
+      "note": "Issue 回写+标签派单(迁出)"
+    },
+    {
+      "name": "git-mr",
+      "default": true,
+      "permissions": [
+        "effect"
+      ],
+      "config": {
+        "repo": "your-org/your-repo",
+        "base": "main",
+        "token": "env:GITHUB_TOKEN"
+      },
+      "note": "变更单出站(多 provider;迁出,#61)"
+    },
+    {
+      "name": "approval-im",
+      "permissions": [
+        "effect",
+        "http",
+        "events",
+        "trigger"
+      ],
+      "note": "审批消费插件"
+    },
+    {
+      "name": "ops-alert",
+      "permissions": [
+        "events",
+        "effect"
+      ],
+      "note": "漂移/预算/故障告警"
+    },
+    {
+      "name": "node-sync",
+      "default": false,
+      "permissions": [
+        "cron",
+        "sync",
+        "submit",
+        "events",
+        "knowledge"
+      ],
+      "note": "多机 Git 分支同步与公共工具分发(issue#52 原语)"
+    },
+    {
+      "name": "agent-mesh-hub",
+      "default": false,
+      "permissions": [
+        "http",
+        "effect",
+        "exec",
+        "trigger",
+        "events",
+        "submit"
+      ],
+      "note": "主节点:SSE 下行指令流/任务委派/反向沟通"
+    },
+    {
+      "name": "agent-mesh-node",
+      "default": false,
+      "permissions": [
+        "submit",
+        "effect",
+        "events",
+        "cron"
+      ],
+      "note": "子节点:任务受领/反向沟通"
+    }
   ],
   "channelChoices": [
-    { "name": "feishu", "permissions": ["channel"] },
-    { "name": "wecom", "permissions": ["channel", "http"] },
-    { "name": "slack", "permissions": ["channel", "http"] },
-    { "name": "custom-channel-bridge", "permissions": ["channel", "http"] }
+    {
+      "name": "feishu",
+      "permissions": [
+        "channel"
+      ]
+    },
+    {
+      "name": "wecom",
+      "permissions": [
+        "channel",
+        "http"
+      ]
+    },
+    {
+      "name": "slack",
+      "permissions": [
+        "channel",
+        "http"
+      ]
+    },
+    {
+      "name": "custom-channel-bridge",
+      "permissions": [
+        "channel",
+        "http"
+      ]
+    }
   ],
   "piExtensions": [
-    { "name": "pi-secret", "source": "npm:kslamph/pi-secret", "mode": "worker", "aliases": ["worker"], "default": false, "note": "凭据替身(团队合规脱敏参考)" },
-    { "name": "auto-compact", "source": "npm:Chasen-Liao/pi-auto-compact", "mode": "worker", "aliases": ["worker"], "default": false, "note": "长任务防爆上下文" }
+    {
+      "name": "pi-secret",
+      "source": "npm:kslamph/pi-secret",
+      "mode": "worker",
+      "aliases": [
+        "worker"
+      ],
+      "default": false,
+      "note": "凭据替身(团队合规脱敏参考)"
+    },
+    {
+      "name": "auto-compact",
+      "source": "npm:Chasen-Liao/pi-auto-compact",
+      "mode": "worker",
+      "aliases": [
+        "worker"
+      ],
+      "default": false,
+      "note": "长任务防爆上下文"
+    }
   ],
   "skillChoices": [
-    { "name": "weekly-report", "note": "周报汇总" },
-    { "name": "meeting-notes", "note": "会议纪要" },
-    { "name": "code-review", "note": "代码评审清单" },
-    { "name": "magpie-mcp", "note": "用 magpie 接 MCP 的引导(#60)" },
-    { "name": "pr-description", "note": "PR/MR 五段式描述(对齐 git-mr)" },
-    { "name": "bug-repro", "note": "最小复现与回归测试建议" },
-    { "name": "dep-upgrade", "note": "依赖升级风险评估与分步计划" },
-    { "name": "sql-review", "note": "迁移安全性与索引审查" },
-    { "name": "incident-triage", "note": "排障票标准流程(时间线/根因/止血)" },
-    { "name": "release-checklist", "note": "发布前检查清单" },
-    { "name": "adr-writing", "note": "架构决策记录模板" },
-    { "name": "fn-authoring", "note": "固化函数沉淀规范(#64)" }
+    {
+      "name": "weekly-report",
+      "note": "周报汇总"
+    },
+    {
+      "name": "meeting-notes",
+      "note": "会议纪要"
+    },
+    {
+      "name": "code-review",
+      "note": "代码评审清单"
+    },
+    {
+      "name": "magpie-mcp",
+      "note": "用 magpie 接 MCP 的引导(#60)"
+    },
+    {
+      "name": "pr-description",
+      "note": "PR/MR 五段式描述(对齐 git-mr)"
+    },
+    {
+      "name": "bug-repro",
+      "note": "最小复现与回归测试建议"
+    },
+    {
+      "name": "dep-upgrade",
+      "note": "依赖升级风险评估与分步计划"
+    },
+    {
+      "name": "sql-review",
+      "note": "迁移安全性与索引审查"
+    },
+    {
+      "name": "incident-triage",
+      "note": "排障票标准流程(时间线/根因/止血)"
+    },
+    {
+      "name": "release-checklist",
+      "note": "发布前检查清单"
+    },
+    {
+      "name": "adr-writing",
+      "note": "架构决策记录模板"
+    },
+    {
+      "name": "fn-authoring",
+      "note": "固化函数沉淀规范(#64)"
+    }
   ],
-  "configTemplates": ["oauth.json", "otlp.json", "config/grants.json", "config/repos.json", ".env.example"],
+  "configTemplates": [
+    "oauth.json",
+    "otlp.json",
+    "config/grants.json",
+    "config/repos.json",
+    ".env.example"
+  ],
   "envVars": [
-    { "name": "OIDC_CLIENT_SECRET", "required": true, "note": "OIDC 客户端密钥(IdP 发放)" },
-    { "name": "OTLP_ENDPOINT", "required": false, "note": "Agent 遥测 OTLP HTTP 上报地址" },
-    { "name": "GITHUB_TOKEN", "required": true, "note": "github-mr/github-sync 进化流令牌" },
-    { "name": "COSPI_MCP_USER", "required": false, "note": "MCP 门面归属名(经 magpie Library→MCP 接入时在 mcpServers.env 里填;见 docs/integration.md §2)" }
+    {
+      "name": "OIDC_CLIENT_SECRET",
+      "required": true,
+      "note": "OIDC 客户端密钥(IdP 发放)"
+    },
+    {
+      "name": "OTLP_ENDPOINT",
+      "required": false,
+      "note": "Agent 遥测 OTLP HTTP 上报地址"
+    },
+    {
+      "name": "GITHUB_TOKEN",
+      "required": true,
+      "note": "github-mr/github-sync 进化流令牌"
+    },
+    {
+      "name": "COSPI_MCP_USER",
+      "required": false,
+      "note": "MCP 门面归属名(经 magpie Library→MCP 接入时在 mcpServers.env 里填;见 docs/integration.md §2)"
+    }
   ],
-  "overlay": ["config"]
+  "overlay": [
+    "config"
+  ]
 }

@@ -122,7 +122,9 @@ export class StaticPluginLoader implements PluginLoader {
     return this.manifest;
   }
   async resolve(entry: PluginEntry): Promise<ResolvedPlugin | null> {
-    const mod = this.registry.get(entry.module) ?? this.registry.get(entry.name ?? "");
+    // issue#80 键口径统一:目录条目 name 为主键(市场名/包名/落盘路径三者归一的可解析键),
+    // module 为次键(落盘相对路径形兼容)——DiskPluginLoader 与静态表同口径,未登记=返回 null 由宿主报「未登记」fail-closed。
+    const mod = this.registry.get(entry.name ?? "") ?? this.registry.get(entry.module);
     return mod ? { mod } : null;
   }
 }

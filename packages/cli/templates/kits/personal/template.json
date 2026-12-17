@@ -3,39 +3,189 @@
   "name": "personal",
   "description": "个人数字员工:webapp 渠道 + archive 本地 git 脱敏归档 + 自我进化插件 + 本地交互增强",
   "plugins": [
-    { "name": "webapp", "permissions": ["channel", "http"] }
+    {
+      "name": "webapp",
+      "permissions": [
+        "channel",
+        "http"
+      ],
+      "module": "plugins/webapp.ts",
+      "requires_host": [],
+      "min_core_version": "0.4.4",
+      "manifest_version": 1
+    },
+    {
+      "name": "console",
+      "module": "plugins/console.ts",
+      "permissions": [
+        "channel",
+        "submit",
+        "events"
+      ],
+      "requires_host": [],
+      "min_core_version": "0.4.4",
+      "manifest_version": 1
+    }
   ],
   "marketPlugins": [
-    { "name": "archive", "default": true, "permissions": ["cron"], "config": { "interval_s": 900, "sessions": true }, "note": "本地 git 脱敏归档(自主仓迁出,#63)" },
-    { "name": "self-review", "default": true, "permissions": ["cron", "submit"], "config": { "interval_s": 86400, "alias": "worker" }, "note": "定期复盘" },
-    { "name": "skill-distill", "default": true, "permissions": ["events", "cron", "submit"], "note": "Skill 自动提炼" },
-    { "name": "local-notes-sync", "default": false, "permissions": ["cron", "knowledge"], "note": "本地笔记入 wiki" },
-    { "name": "node-sync", "default": false, "permissions": ["cron", "sync", "submit", "events", "knowledge"], "note": "多机 Git 分支同步与离线事实合回(issue#52 原语)" }
+    {
+      "name": "archive",
+      "default": true,
+      "permissions": [
+        "cron"
+      ],
+      "config": {
+        "interval_s": 900,
+        "sessions": true
+      },
+      "note": "本地 git 脱敏归档(自主仓迁出,#63)"
+    },
+    {
+      "name": "self-review",
+      "default": true,
+      "permissions": [
+        "cron",
+        "submit"
+      ],
+      "config": {
+        "interval_s": 86400,
+        "alias": "worker"
+      },
+      "note": "定期复盘"
+    },
+    {
+      "name": "skill-distill",
+      "default": true,
+      "permissions": [
+        "events",
+        "cron",
+        "submit"
+      ],
+      "note": "Skill 自动提炼"
+    },
+    {
+      "name": "local-notes-sync",
+      "default": false,
+      "permissions": [
+        "cron",
+        "knowledge"
+      ],
+      "note": "本地笔记入 wiki"
+    },
+    {
+      "name": "node-sync",
+      "default": false,
+      "permissions": [
+        "cron",
+        "sync",
+        "submit",
+        "events",
+        "knowledge"
+      ],
+      "note": "多机 Git 分支同步与离线事实合回(issue#52 原语)"
+    }
   ],
   "channelChoices": [
-    { "name": "webapp", "permissions": ["channel", "http"] },
-    { "name": "telegram", "permissions": ["channel", "http"] },
-    { "name": "discord", "permissions": ["channel", "http"] },
-    { "name": "qqbot", "permissions": ["channel"] },
-    { "name": "feishu", "permissions": ["channel"] }
+    {
+      "name": "webapp",
+      "permissions": [
+        "channel",
+        "http"
+      ]
+    },
+    {
+      "name": "telegram",
+      "permissions": [
+        "channel",
+        "http"
+      ]
+    },
+    {
+      "name": "discord",
+      "permissions": [
+        "channel",
+        "http"
+      ]
+    },
+    {
+      "name": "qqbot",
+      "permissions": [
+        "channel"
+      ]
+    },
+    {
+      "name": "feishu",
+      "permissions": [
+        "channel"
+      ]
+    }
   ],
   "piExtensions": [
-    { "name": "cc-extensions", "source": "npm:minuque/pi-cc-extensions", "mode": "interactive", "default": true, "note": "TUI 体验与会话引用,仅本地交互,不注入 headless RPC worker" },
-    { "name": "auto-compact", "source": "npm:Chasen-Liao/pi-auto-compact", "mode": "worker", "aliases": ["worker"], "default": false, "note": "worker 侧上下文自动压缩" },
-    { "name": "web-access", "source": "npm:pi-web-access", "mode": "worker", "default": false, "note": "worker 侧网页访问" }
+    {
+      "name": "cc-extensions",
+      "source": "npm:minuque/pi-cc-extensions",
+      "mode": "interactive",
+      "default": true,
+      "note": "TUI 体验与会话引用,仅本地交互,不注入 headless RPC worker"
+    },
+    {
+      "name": "auto-compact",
+      "source": "npm:Chasen-Liao/pi-auto-compact",
+      "mode": "worker",
+      "aliases": [
+        "worker"
+      ],
+      "default": false,
+      "note": "worker 侧上下文自动压缩"
+    },
+    {
+      "name": "web-access",
+      "source": "npm:pi-web-access",
+      "mode": "worker",
+      "default": false,
+      "note": "worker 侧网页访问"
+    }
   ],
   "skillChoices": [
-    { "name": "weekly-report", "note": "把本周工单与台账整理成周报" },
-    { "name": "meeting-notes", "note": "会议纪要:决议/待办/未决三段" },
-    { "name": "project-retro", "note": "项目复盘(引导式)" },
-    { "name": "daily-brief", "note": "晨报/晚间收口(待办+近期工单)" },
-    { "name": "reading-digest", "note": "长文/播客拆解沉淀" },
-    { "name": "spec-interview", "note": "模糊需求收敛成 DESIGN 规格" }
+    {
+      "name": "weekly-report",
+      "note": "把本周工单与台账整理成周报"
+    },
+    {
+      "name": "meeting-notes",
+      "note": "会议纪要:决议/待办/未决三段"
+    },
+    {
+      "name": "project-retro",
+      "note": "项目复盘(引导式)"
+    },
+    {
+      "name": "daily-brief",
+      "note": "晨报/晚间收口(待办+近期工单)"
+    },
+    {
+      "name": "reading-digest",
+      "note": "长文/播客拆解沉淀"
+    },
+    {
+      "name": "spec-interview",
+      "note": "模糊需求收敛成 DESIGN 规格"
+    }
   ],
-  "configTemplates": [".env.example"],
+  "configTemplates": [
+    ".env.example"
+  ],
   "envVars": [
-    { "name": "WEB_TOKEN", "required": false, "note": "webapp 渠道访问令牌(gw 面引用)" },
-    { "name": "COSPI_MCP_USER", "required": false, "note": "MCP 门面归属名(经 magpie Library→MCP 接入时在 mcpServers.env 里填;见 docs/integration.md §2)" }
+    {
+      "name": "WEB_TOKEN",
+      "required": false,
+      "note": "webapp 渠道访问令牌(gw 面引用)"
+    },
+    {
+      "name": "COSPI_MCP_USER",
+      "required": false,
+      "note": "MCP 门面归属名(经 magpie Library→MCP 接入时在 mcpServers.env 里填;见 docs/integration.md §2)"
+    }
   ],
   "overlay": []
 }

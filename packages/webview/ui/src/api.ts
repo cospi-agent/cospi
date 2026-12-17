@@ -162,6 +162,8 @@ export interface ApprovalRow {
 export interface PanelState {
   /** issue#77 审批面:admin/panel 视角才有数据(服务端按 principal 出面)。 */
   approvals?: { pending: ApprovalRow[]; stuck: ApprovalRow[] };
+  /** issue#81:对外宣告地址(与 state.ts 同名同形)。 */
+  public_url?: string;
   generated_ts: string;
   stats: PanelStats;
   tickets: TicketView[];

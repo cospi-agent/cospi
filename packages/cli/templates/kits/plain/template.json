@@ -2,7 +2,31 @@
   "version": 1,
   "name": "plain",
   "description": "极简空白基座(缺省):零业务插件、默认全放行基线、渠道与插件全按需自配",
-  "plugins": [],
+  "plugins": [
+    {
+      "name": "webapp",
+      "module": "plugins/webapp.ts",
+      "permissions": [
+        "channel",
+        "http"
+      ],
+      "requires_host": [],
+      "min_core_version": "0.4.4",
+      "manifest_version": 1
+    },
+    {
+      "name": "console",
+      "module": "plugins/console.ts",
+      "permissions": [
+        "channel",
+        "submit",
+        "events"
+      ],
+      "requires_host": [],
+      "min_core_version": "0.4.4",
+      "manifest_version": 1
+    }
+  ],
   "marketPlugins": [],
   "channelChoices": [],
   "piExtensions": [],

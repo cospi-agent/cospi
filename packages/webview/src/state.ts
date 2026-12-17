@@ -121,6 +121,8 @@ export interface PanelState {
   detail?: TicketDetail;
   /** issue#77 审批面(curate→review + 破坏性四档):admin 视角才有数据,普通 principal 缺席=UI 不渲染。 */
   approvals?: { pending: ApprovalRow[]; stuck: ApprovalRow[] };
+  /** issue#81:对外宣告地址(gw.json public_url;分享/展示用,与 bind 分开)。 */
+  public_url?: string;
 }
 
 /** 审批行(curate 提审 / 落地卡壳可重试)。 */
