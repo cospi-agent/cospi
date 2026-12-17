@@ -136,3 +136,19 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.5.0] - 2026-12-17
+
+### 变更(issues)
+- #79 [feat/docs] Windows 部署与 PATH 治理：doctor node 解析诊断、.node-version 版本锚与 Windows 部署文档（mise 收口）
+- #78 [docs] 文档×真实对账：token/审计/审批零覆盖、manifest 与同步语义旧版、README/部署 Prompt/profile 口径更新
+- #77 [feat] 单据/账/闸面板实证 + 身份分权：实测剧本、audit/审批 UI 入口与 admin token（可轮换）
+- #76 [design] 变更/部署/同步/会话四层契约：资产版本第一层、S3 形内容取用、Git 退回开发域
+- #75 [design] 多运行时 Channel 与 Plugin 双层模型：Webhook 远端渠道与静态/跨 Worker 插件契约
+- #74 [design] 架构可搬运性解耦：核心零宿主依赖、Web Request/Response 统一与本地组件剥离
+- #73 [chore] 全链路依赖精确锁版：cospi 包自身、第三方子依赖与生成工程统一锁死版本
+- #72 [design] 升级系统（cospi upgrade）：多包锁步升级、受管文件重放、试跑验活与自动回滚
+- #71 [chore] 发布管线可靠性：并发互斥、发布后完整性校验、可重跑恢复、diff 基准与原子推送
+- #70 [fix] publish.yml 实际发布循环仍是 glob 字母序：拓扑序只应用在 dry-run 预检
+- #69 [fix] 发布包环境插件装载：`@cospi/<name>` 与包名引用的 module 解析不应依赖仓库源码
+- #68 [feat] 插件开发期热重载：对齐 DeepSeek Harness（Cordis）的插件生命周期，PluginHost 支持单插件 reload 与失败回滚
