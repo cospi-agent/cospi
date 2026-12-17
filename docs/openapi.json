@@ -3439,6 +3439,123 @@
         }
       }
     },
+    "/panel/env": {
+      "get": {
+        "summary": "环境变量清单(残影/作用域/过期状态,secret 全打码)",
+        "description": "issue#101 env 面板面:GET=清单/残影/作用域/必填/过期状态(secret 全打码,值零明文)。写面 POST/DELETE 归 admin/legacy。",
+        "responses": {
+          "200": {
+            "description": "EnvView(残影/打码,值零明文)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "scope": {
+                            "type": "string"
+                          },
+                          "required": {
+                            "type": "boolean"
+                          },
+                          "secret": {
+                            "type": "boolean"
+                          },
+                          "hint": {
+                            "type": "string"
+                          },
+                          "expires": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "设置环境变量(admin/legacy)",
+        "description": "issue#101:key 须为 <插件名>:<KEY>(scope 形)或旧全局形;value 必填(空密钥是静默故障);可选 expires(TTL/ISO,已过期拒);secret 类按声明打码。动作入 env.set 域事件(操作者+键名,不含值)。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "value"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  },
+                  "expires": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ok, key, hint}"
+          },
+          "400": {
+            "description": "{error}:key 形错/空值/已过期 expires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "delete": {
+        "summary": "删除环境变量(admin/legacy)",
+        "description": "issue#101:?key=<键> 删除。写面权限同 POST(admin/legacy,否则 403)。",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "query",
+            "required": true,
+            "description": "要删除的键",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ok: true}"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/panel/history": {
       "get": {
         "summary": "终态回溯检索(库内票行 ∪ GC 归档)",
