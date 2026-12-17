@@ -18,6 +18,12 @@ function processEnvTyped(): Record<string, string | undefined> {
   return Object.fromEntries(Object.entries(process.env));
 }
 
+/** turn 级错误 → 结构 {kind,message}(issue#86 #3):Error 对象保留类名(StreamProviderError 等),裸字符串归 turn_error。 */
+export function turnError(e: unknown): { kind: string; message: string } {
+  if (e instanceof Error) return { kind: e.name || e.constructor?.name || "Error", message: e.message || String(e) };
+  return { kind: "turn_error", message: String(e) };
+}
+
 /** Newest pi session jsonl in the dir, i.e. the session a crashed worker left behind. */
 function latestSession(sessionDir: string): string | undefined {
   if (!existsSync(sessionDir)) return undefined;
@@ -208,7 +214,7 @@ export class Supervisor {
       if (event.type === "tool_execution_end") {
         const s = toolStarts.get(event.toolCallId);
         toolStarts.delete(event.toolCallId);
-        const durationMs = s ? Date.now() - s.ts : 0;
+        const durationMs = s ? Date.now() - s.ts : null; // 起点没见到=未知时长,不伪 0(结构化 toolTrace,issue#86 #4)
         const seq = s?.seq ?? ++toolCalls;
         this.engine.logTool(spec.assignmentId, seq, event.toolName, !event.isError, durationMs);
         this.engine.emit("assignment.tool_finished", `assignment:${spec.assignmentId}`, { tool: event.toolName, seq, ok: !event.isError, durationMs });
@@ -239,8 +245,10 @@ export class Supervisor {
       try {
         await promise;
         if (agentError) {
+          const err = turnError(agentError); // issue#86 #3:turn 错误进结果体 {kind,message},不再当"正常结束 0 字"
           this.engine.finishAssignment(spec.assignmentId, false, {
-            error: agentError,
+            error: err.message,
+            errorKind: err.kind,
             result: finalText || undefined,
             tokensIn,
             tokensOut,
@@ -275,8 +283,10 @@ export class Supervisor {
         clearTimeout(timer);
       }
     } catch (err) {
+      const e = turnError(err); // issue#86 #3:类名(StreamProviderError 等)随错误进结果体
       this.engine.finishAssignment(spec.assignmentId, false, {
-        error: String((err as Error).message ?? err),
+        error: e.message,
+        errorKind: e.kind,
         result: finalText || undefined,
         tokensIn,
         tokensOut,

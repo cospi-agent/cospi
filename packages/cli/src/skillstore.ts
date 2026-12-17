@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { findSecretText, hasInlineSecrets, isSensitivePath, writeAtomic } from "@cospi/core";
+import { CATEGORY_IDS, findSecretText, hasInlineSecrets, isCategory, isSensitivePath, writeAtomic } from "@cospi/core";
 
 export interface SkillIndexEntry {
   name: string;
@@ -16,6 +16,8 @@ export interface SkillIndexEntry {
   sha256: string;
   author?: string;
   tags?: string[];
+  /** issue#97 分类(封闭词表,单一真源 @cospi/core CATEGORY_IDS):安装闸必填+词表外拒;旧索引缺=拒装不猜。 */
+  category?: string;
   /** 可选:skill 源仓(缺省=市场索引隐含仓;raw.githubusercontent URL 自动反推)。 */
   repo?: string;
   ref?: string;
@@ -136,6 +138,9 @@ export function fetchSkillFiles(entry: SkillIndexEntry, indexUrl: string): Map<s
 export function skillSecurityGates(entry: SkillIndexEntry, files: Map<string, Buffer>): void {
   const problems: string[] = [];
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(entry.name)) problems.push(`skill 名不合法: ${entry.name}`);
+  // issue#97 分类校验门(必填+词表外拒,与 sha256 同款 fail-closed 纪律):缺/词表外一律拒装,报错点名补哪里。
+  if (!entry.category) problems.push(`缺 category(fail-closed 拒装):在 skills.json 条目与 SKILL.md frontmatter 补 category(词表:${CATEGORY_IDS.join("/")})`);
+  else if (!isCategory(entry.category)) problems.push(`category 不在封闭词表: ${entry.category}(词表:${CATEGORY_IDS.join("/")})`);
   for (const [rel, bytes] of files) {
     const clean = rel.split("\\").join("/");
     if (clean.includes("..") || clean.startsWith("/") || /^[A-Za-z]:/.test(clean)) problems.push(`${rel}: 路径穿越/绝对路径`);

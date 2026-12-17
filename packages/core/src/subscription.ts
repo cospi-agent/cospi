@@ -392,9 +392,10 @@ const SUB_FAMILIES: Record<string, true> = {
 const DOMAIN_EVENT_TYPES = [
   "approval.created", "assignment.recovered", "budget.soft", "exec.abandoned", "exec.claimed", "exec.late_report",
   "exec.lease_reclaimed", "exec.reported", "exec.resumed", "exec.unavailable", "human.answered", "human.requested",
-  "human.timeout", "identity.auto", "identity.claim", "identity.claim_issued", "identity.revoke", "report.delivered",
+  "human.timeout", "identity.auto", "identity.claim", "identity.claim_issued", "identity.revoke",
+  "report.deliver_attempt", "report.deliver_failed", "report.delivered",
   "selfdev.candidate", "stage.changed", "ticket.created", "triage.demoted", "triage.report_unstructured",
-  "trigger.enqueued", "trigger.received", "trigger.triaged",
+  "trigger.enqueued", "trigger.received", "trigger.triaged", "worker-report",
 ];
 
 function eventKnown(ev: string): boolean {
@@ -407,11 +408,23 @@ function eventKnown(ev: string): boolean {
   return SUB_FAMILIES[fam] === true; // 兼容族精确名由渠道/桥在运行期派发
 }
 
-/** 卡片载荷(issue#9 P2;单一真源,channel/plugin 再导出):渠道自行渲染;progress=执行中、final=完成、error=失败。 */
+/**
+ * 卡片载荷(issue#9 P2;单一真源,channel/plugin 再导出):渠道自行渲染;progress=执行中、final=完成、error=失败。
+ *
+ * **仅整卡、无流式传输面(issue#86 #1)**:契约不提供增量/流式更新设施;长任务进展以整卡多次投递表达。
+ * **live 卡更新协议**:同一 (target, sessionKey) 的后续 sendCard/notify 卡就是同一张 live 卡的更新帧——
+ * upsert 语义、整卡替换(即 card.replace:新卡全量顶替旧卡,无合并/无增量);渠道渲染自理。
+ * sessionKey 与会话归属同源(ticket.channel,如 `web:tab1`),无 sessionKey 的卡=独立卡(既有行为)。
+ */
 export interface ChannelCard {
   kind: "progress" | "final" | "error";
   body: string;
+  /** 稳定会话键(issue#86 #1):与会话归属同源(ticket.channel)——live 卡去重/合并键。 */
+  sessionKey?: string;
   progressLines?: string[];
-  toolTrace?: string[];
+  /** 结构化工具轨迹(issue#86 #4):渲染(符号/耗时格式)归各渠道,不再预拼字符串。 */
+  toolTrace?: { tool: string; ok: boolean; durationMs: number | null }[];
+  /** turn 级错误(issue#86 #3):结果体带 error 形 {kind,message}(已脱敏);错误态卡必带,渲染方必须显式呈现,不得空卡/静默。 */
+  error?: { kind: string; message: string };
   footer?: string;
 }

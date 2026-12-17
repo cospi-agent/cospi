@@ -75,9 +75,10 @@ export default function setup(api: PluginApi, config: unknown): void {
 | `findTicket(origin)` / `getTicket(id)` / `closeTicket(id, note)` | `submit` | 外部来源归并、回写定位、联动关单（仅未落地票可关） |
 | `trigger({kind, text, source?, key?, sameSince?})` | `trigger` | 事件入主动队列（两级过滤），`key` 去重 |
 | `every(seconds, job)` | `cron` | 定时任务；下次触发时刻持久化（重启不重复触发、逾期补跑一次） |
-| `channel({name, send, resolveSender?, resolveTarget?, capabilities?})` | `channel` | 注册 IM 渠道；返回 ingest 函数把入站消息推进对话 |
+| `channel({name, send, sendCard?, onWorkerReport?, resolveSender?, resolveTarget?, capabilities?})` | `channel` | 注册 IM 渠道；返回 ingest 函数把入站消息推进对话（卡契约与 worker 报告面见「渠道卡契约」） |
 | `exec(provider)` | `exec` | 注册远程算力（Router 出现 `remote_exec` 工具） |
 | `http({method, path, handler})` | `http` | 挂 `/v1/plugin/<name>/<path>` 路由（webhook 入站面） |
+| `logSink(sink)` | `log_sink` | daemon 运行日志流可插拔出库（LogSink 契约 `append(batch)`/`flush`）：多 sink 并存、失败统一指数退避（超上限丢弃并计数）、单 sink 失败不拖垮 daemon；行出进程前统一脱敏（`vault.redact` 同口径），凭据不出去；sink 名自动命名空间 `<插件名>:<name>` |
 | `effect({kind, payload, once?})` / `onEffect(kind, handler)` | `effect` | 幂等出站队列（`once` 键=同一逻辑效果至多一行，失败退避重试） |
 | `onEvent(fn)` | `events` | 订阅域事件（`ticket.created`/`stage.changed`/…，落库后同步回调）；**返回退订函数**（幂等，`PluginHost.stop()` 兜底清理，手动调用安全） |
 | `knowledge.upsert/remove/cursor/setCursor/resolvePerson` | `knowledge` | 外部知识写入同一索引（source+acl 两维） |
@@ -89,9 +90,20 @@ export default function setup(api: PluginApi, config: unknown): void {
 
 **铁律**：`permissions` 是白名单，未声明即抛 `permission "x" not declared`——先声明再用。
 
-## 开发期热重载(issue #68)
+**权限词表演进（manifest_version 同款纪律）**：词表封闭、只增不改，新增词必须带版本语义说明；`log_sink`（issue#87 A7②，`api.logSink` 注册日志流出库 sink）为新增词，不进默认组、必须显式声明——旧插件不声明即不受影响，旧 core 读到新词=装载失败显式报错（fail-closed，绝不静默降级）。
+
+## 渠道卡契约与 worker 报告事件面(issue #86)
+
+- **仅整卡、无流式传输面**:`ChannelCard` 契约不提供增量/流式更新设施;长任务进展以整卡多次投递表达。
+- **live 卡更新协议**:同一 `(target, sessionKey)` 的后续 `sendCard`/`notify` 卡是同一张 live 卡的更新帧——upsert 语义、整卡替换(即 card.replace,无合并/无增量),渠道渲染自理。`sessionKey` 与会话归属同源(`ticket.channel`,如 `web:tab1`);无 sessionKey 的卡=独立卡(既有行为)。
+- **toolTrace 结构化**:`toolTrace: {tool, ok, durationMs}[]`(未知时长为 `null`,不伪 0);符号/耗时等渲染格式归各渠道,契约不再预拼字符串。
+- **turn 错误也是结果**:结果体带 `error: {kind, message}`(已脱敏);错误态卡(`kind: "error"`)必须显式渲染错误,不得空卡/静默;0 字静默不可接受。
+- **worker-report 事件(报告也是 Event)**:引擎报告回流处在单一事件总线发 `worker-report`(与 `api.onEvent` 同一条总线),事件体带 `ticketId`/`body`/`sessionKey` 归属;`api.channel` 的 `onWorkerReport` 把报告并入对应会话 live 卡,无归属退回独立卡(既有 notify 行为不回归)。
+
+## 开发期热重载(issue #68/#86)
 - **开关**:仅 `COSPI_PLUGIN_WATCH=1` 时启用(生产默认零变化);手动面 `cospi plugin reload <名>` / `host.reload(name)`。
 - **语义**:拆旧副作用(cron/http 路由/channel/exec/事件/效果/stop 钩子)→ 新模块 setup 成功才替换;任一步失败**回滚旧实例**并告警;同版本不自动重试(等文件再变或手动 reload);`requires` 依赖者级联重载。
+- **收尾保证(issue #86 #6)**:旧实例 `onStop`(含 server close)**await 完成之后**才装载新实例;同名 reload 串行化(并发调用零交错拆装);http/ingress 注册面单例语义——同路由替换注册,不重复注册、不双投递。
 - **限制**:模块级状态随重载丢失;watch 只盯本地插件 mtime(`node_modules` 变更仍需重启);有在飞 cron 任务时以 reload 不打断计时为准(Scheduler 同名声明保留武装槽)。
 
 ## 2. 五个典型模式（照内置插件抄）

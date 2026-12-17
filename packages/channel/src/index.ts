@@ -4,7 +4,8 @@ import { schema, eq, and, sql, desc, type Db, type TicketRow, type ChannelCard }
 export interface ChannelAdapter {
   readonly name: string;
   send(target: string, text: string): Promise<void>;
-  /** 富卡片(可选,issue#9 P2):实现则 notify 发卡,未实现降级纯文本零回归。 */
+  /** 富卡片(可选,issue#9 P2):实现则 notify 发卡,未实现降级纯文本零回归。
+   *  仅整卡、无流式传输面(issue#86 #1):同 (target, sessionKey) 的后续卡=同一张 live 卡的更新帧(upsert/整卡替换),渲染自理。 */
   sendCard?(target: string, card: ChannelCard): Promise<void>;
   /** 无状态身份翻译(§33.4);映射归中心,插件只翻译。 */
   resolveSender?(e: unknown): { provider: string; external_id: string } | null;
@@ -104,20 +105,34 @@ export class ChannelManager implements ChannelBus {
     const adapter = this.adapters.get(adapterName);
     if (!adapter) return;
     const channel = `${adapterName}:${target}`;
-    let reply: string;
+    const fail = async (err: { kind: string; message: string }): Promise<void> => {
+      // issue#86 #3:turn 级错误=结果的一部分(结果体带 error 形 {kind,message})——
+      // 错误态交付、显式错误正文,绝不再拿"0 字/兜底文案"顶替错误。error 已在上游脱敏(网关/引擎出口)。
+      const body = `执行出错(${err.kind}): ${err.message}`;
+      await this.deliver(adapter, target, {
+        text: body,
+        card: { kind: "error", body, sessionKey: channel, error: err },
+        visibility: "owner",
+        redacted: false,
+      }).catch((e) => console.error(`channel ${adapterName} send:`, e));
+    };
     try {
       const res = await fetch(`${this.baseUrl}/chat`, {
         method: "POST",
         headers: { "content-type": "application/json", ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) },
         body: JSON.stringify({ message: text, session: channel, user, channel, ...(identity ? { identity } : {}) }),
       });
-      const data = (await res.json()) as { reply?: string; error?: string | { message?: string } };
-      const errText = typeof data.error === "string" ? data.error : data.error ? JSON.stringify(data.error) : undefined;
-      reply = data.reply ?? errText ?? `(网关无响应 ${res.status})`;
+      const data = (await res.json()) as { reply?: string; error?: string | { kind?: string; message?: string } };
+      const err = turnErrorOf(data.error);
+      if (err) return await fail(err);
+      const reply = typeof data.reply === "string" && data.reply.trim() ? data.reply : "";
+      // issue#86 #3:0 字静默不可接受——空正文也走错误态(显式),不发空回复。
+      if (!reply) return await fail({ kind: "empty_result", message: `本轮回复正文为空(HTTP ${res.status})` });
+      await this.deliver(adapter, target, { text: reply, visibility: "owner", redacted: false })
+        .catch((e) => console.error(`channel ${adapterName} send:`, e));
     } catch (e) {
-      reply = `(对话通道故障: ${String(e)})`;
+      await fail(turnErrorOf(e) ?? { kind: "channel_error", message: String(e) });
     }
-    await this.deliver(adapter, target, { text: reply, visibility: "owner", redacted: false }).catch((e) => console.error(`channel ${adapterName} send:`, e));
   }
 
   /**
@@ -135,9 +150,12 @@ export class ChannelManager implements ChannelBus {
     const target = ticket.channel.slice(sep + 1);
     const kind = adapter.resolveTarget?.(target)?.kind ?? "dm";
     const redacted = kind === "group" && ticket.visibility !== "public";
+    const turnErr = reportErrorOf(ticket.report_json);
     const text = redacted
       ? `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`
-      : `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title}\n${ticket.report ?? ""}`.trim();
+      : turnErr
+        ? `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title}\n执行出错(${turnErr.kind}): ${turnErr.message}`
+        : `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title}\n${ticket.report ?? ""}`.trim();
     // 幂等=每(票,派遣)一次:同派遣重试不重发;sent_ts NULL=上次失败,交由 effects 退避重试节奏再试。
     const claim = this.db
       .insert(schema.imNotify)
@@ -156,10 +174,11 @@ export class ChannelManager implements ChannelBus {
       const wantCard = isRemote(adapter) || !!adapter.sendCard;
       const card = wantCard ? this.cardOf(ticket) : undefined;
       if (card && redacted) {
-        // 群隔离(中危#10):progressLines 带 stage note(错误全文/人批问题)、toolTrace 带工具名——整卡降级单行摘要。
+        // 群隔离(中危#10):progressLines 带 stage note(错误全文/人批问题)、toolTrace 带工具名、error 带错误正文——整卡降级单行摘要。
         card.body = `[任务 ${ticket.id} ${ticket.stage}] ${ticket.title} —已完成;完整报告见面板,群内公开需标 public`;
         card.progressLines = [];
         card.toolTrace = [];
+        card.error = undefined;
       }
       await this.deliver(adapter, target, { text, ...(card ? { card } : {}), visibility: ticket.visibility ?? "owner", redacted });
       confirm();
@@ -169,7 +188,8 @@ export class ChannelManager implements ChannelBus {
     }
   }
 
-  /** 卡片装配(issue#9 P2):stage.changed 要素齐备后这里零补查地拼 progressLines/toolTrace。 */
+  /** 卡片装配(issue#9 P2):stage.changed 要素齐备后这里零补查地拼 progressLines/toolTrace;
+   *  issue#86 #1 会话键=同源归属(ticket.channel)、#3 错误态取 Report 数据 report_json.error、#4 toolTrace 结构化。 */
   private cardOf(t: TicketRow): ChannelCard {
     const terminal = t.stage === "ready" || t.stage === "ended" || t.stage === "failed";
     const stages = this.db.select({ stage: schema.stageHistory.stage, note: schema.stageHistory.note }).from(schema.stageHistory).where(eq(schema.stageHistory.ticket_id, t.id)).orderBy(desc(schema.stageHistory.id)).limit(5).all();
@@ -180,12 +200,36 @@ export class ChannelManager implements ChannelBus {
       .orderBy(desc(schema.toolHistory.seq))
       .limit(8)
       .all();
+    const turnErr = reportErrorOf(t.report_json);
     return {
       kind: t.stage === "failed" ? "error" : terminal ? "final" : "progress",
-      body: t.report || t.brief || t.title,
+      body: turnErr ? `执行出错(${turnErr.kind}): ${turnErr.message}` : t.report || t.brief || t.title,
+      sessionKey: t.channel,
       progressLines: stages.reverse().map((s: { stage: string; note: string | null }) => `${s.stage}${s.note ? ": " + s.note : ""}`),
-      toolTrace: tools.reverse().map((x: { tool: string; ok: number; duration_ms: number | null }) => `${x.ok ? "✓" : "✗"} ${x.tool} ${x.duration_ms}ms`),
+      toolTrace: tools.reverse().map((x: { tool: string; ok: number; duration_ms: number | null }) => ({ tool: x.tool, ok: x.ok === 1, durationMs: x.duration_ms ?? null })),
+      ...(turnErr ? { error: turnErr } : {}),
       footer: `${t.id} · ${t.stage}${t.user ? " · " + t.user : ""}`,
     };
   }
+}
+
+/** turn 级错误归一(issue#86 #3):响应/Report 数据里的 error(string 或 {kind?,message?})→ 结构 {kind,message};空值/坏值不挡出站。 */
+function turnErrorOf(raw: unknown): { kind: string; message: string } | undefined {
+  if (typeof raw === "string") return raw.trim() ? { kind: "turn_error", message: raw } : undefined;
+  if (raw instanceof Error) return { kind: raw.name || "Error", message: raw.message || String(raw) };
+  if (raw && typeof raw === "object" && "message" in raw && typeof raw.message === "string" && raw.message.trim()) {
+    const kind = "kind" in raw && typeof raw.kind === "string" && raw.kind ? raw.kind : "turn_error";
+    return { kind, message: raw.message };
+  }
+  return undefined;
+}
+
+/** Report 数据(ticket.report_json)里的 turn 错误:解析失败/坏值只当无错误,绝不挡出站。 */
+function reportErrorOf(reportJson: string | null): { kind: string; message: string } | undefined {
+  if (!reportJson) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(reportJson);
+    if (parsed && typeof parsed === "object" && "error" in parsed) return turnErrorOf(parsed.error);
+  } catch { /* 坏 report_json 不挡出站 */ }
+  return undefined;
 }

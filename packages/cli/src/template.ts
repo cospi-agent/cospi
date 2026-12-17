@@ -163,6 +163,35 @@ export async function askTemplate(): Promise<string | undefined> {
   }
 }
 
+/**
+ * issue#97 生成期分类翻页勾选(选项太多翻不动):按分类逐页问。
+ * 每页:回车=本页契约缺省(default:true);none=本页不选;all=本页全选;否则逗号名精确选。结果=各页并集。
+ * 非 TTY 返回 undefined(全走参数,确定性落盘)。
+ */
+export async function askGrouped(label: string, groups: { title: string; items: { name: string; default?: boolean }[] }[]): Promise<TemplateSelection | undefined> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return undefined;
+  if (groups.length === 0) return [];
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const out: string[] = [];
+    for (const [i, g] of groups.entries()) {
+      const { promise, resolve } = Promise.withResolvers<string>();
+      rl.question(`${label} [${i + 1}/${groups.length}] 分类 ${g.title}(可选:${g.items.map((x) => x.name).join(",") || "无"})[回车=本页缺省/none=不选/all=全选] `, resolve);
+      const pick = (await promise).trim();
+      if (!pick) {
+        for (const x of g.items) if (x.default === true) out.push(x.name);
+      } else if (pick.toLowerCase() === "all") {
+        out.push(...g.items.map((x) => x.name));
+      } else if (pick.toLowerCase() !== "none") {
+        out.push(...pick.split(",").map((s) => s.trim()).filter(Boolean));
+      }
+    }
+    return out;
+  } finally {
+    rl.close();
+  }
+}
+
 /** 逗号勾选:回车=契约缺省;none=一个不选;否则精确选。非 TTY 返回 undefined。 */
 export async function askComma(label: string, hint: string): Promise<TemplateSelection | undefined> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return undefined;

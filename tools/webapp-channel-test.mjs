@@ -1,12 +1,13 @@
 // webapp 默认渠道验收:真实 plugins/webapp.ts + 真实 ChannelManager + PluginHttpRegistry 挂真 HTTP 服务器。
 // 链路:①GET events(SSE)hello → ②POST inbound → bus.ingest → fake /chat(session=web:tab1,user=webuser)
-// → adapter.send → 同一条 SSE 收到回复帧;③engine 报告 notify(ticket 渠道 web:tab1)→ SSE 报告帧且恰好一次;
+// → adapter.send → 同一条 SSE 收到回复帧;③engine 报告 notify(ticket 渠道 web:tab1)→ live 卡更新帧
+// (card.replace,issue#86 #1 整卡替换)且恰好一次;③b worker-report(问题#86 #2)并入同一会话 live 卡;
 // ④入站校验(缺 text/坏 session 400);⑤未声明 http 权限 → 路由不装载(404)。全程无 LLM、无 daemon。
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
-import { openDb } from "../packages/core/src/sqlite-node.ts";
+import { Engine } from "../packages/core/src/index.ts";
 import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
 import { ChannelManager } from "../packages/channel/src/index.ts";
 
@@ -20,7 +21,7 @@ function assert(cond, msg) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const dir = mkdtempSync(join(tmpdir(), "webchan-"));
-const engine = { db: openDb(join(dir, "engine.db")), submit: () => ({ ticketId: "tkt_fake" }), emit: () => {}, stateDir: dir, workersDir: dir };
+const engine = new Engine(join(dir, "engine")); // 真 Engine:worker-report 走单一事件总线(engine.emit → bus)
 const chats = []; // fake router 收到的 body
 let replyText = "pong";
 
@@ -113,18 +114,25 @@ const reply = await next("message");
 assert(reply.text === "pong:hi", `SSE 收到路由回复:${reply.text}`);
 assert(chats.length === 1 && chats[0].session === "web:tab1" && chats[0].user === "webuser" && chats[0].channel === "web:tab1", `ingest 归属:${JSON.stringify(chats[0])}`);
 
-// ③ 任务报告经 notify 恰好一次回推同一通道
-await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "done", title: "跑个数", report: "结果是 42" });
-const rep = await next("message");
-assert(rep.text.includes("[任务 tkt_9 done]") && rep.text.includes("结果是 42"), `报告帧:${rep.text}`);
+// ③ 任务报告经 notify 恰好一次回推同一通道(issue#86 #1:live 卡更新帧 card.replace,带 sessionKey 归属)
+await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "ready", title: "跑个数", report: "结果是 42" });
+const rep = await next("card.replace");
+assert(rep.card.kind === "final" && rep.card.sessionKey === "web:tab1" && rep.card.body.includes("结果是 42"), `报告卡:${JSON.stringify(rep.card)}`);
+assert(Array.isArray(rep.card.toolTrace) && rep.card.toolTrace.every((x) => typeof x === "object" && "tool" in x && "ok" in x && "durationMs" in x), "toolTrace 结构化 {tool,ok,durationMs}(issue#86 #4)");
+
+// ③b worker-report 并入同一会话 live 卡(issue#86 #2:同 sessionKey=同一张 live 卡,更新帧替换)
+engine.emit("worker-report", "ticket:tkt_9", { ticketId: "tkt_9", assignmentId: "asg_wr", sessionKey: "web:tab1", ok: true, body: "并入 live 卡的增量报告" });
+const merged = await next("card.replace");
+assert(merged.card.sessionKey === "web:tab1" && merged.card.body === "并入 live 卡的增量报告", `worker-report 并入 live 卡:${merged.card.body}`);
+
 // 幂等键=(票,派遣)(中危#10):dry-run 重跑=新派遣=第二份报告必须照发
-await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "done", title: "跑个数", report: "重跑后的最终结果 43" }, "asg_2");
-const rerun = await next("message");
-assert(rerun.text.includes("重跑后的最终结果 43"), `重跑二次投递:${rerun.text}`);
-await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "done", title: "跑个数", report: "重复" });
+await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "ready", title: "跑个数", report: "重跑后的最终结果 43" }, "asg_2");
+const rerun = await next("card.replace");
+assert(rerun.card.body.includes("重跑后的最终结果 43"), `重跑二次投递:${rerun.card.body}`);
+await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "ready", title: "跑个数", report: "重复" });
 let leaked = false;
 try {
-  await next("message", 400);
+  await next("card.replace", 400);
   leaked = true;
 } catch {
   /* 期望超时:无第二帧 */

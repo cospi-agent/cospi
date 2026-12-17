@@ -9,13 +9,15 @@
 //   ⑧(issue#38 缺省 prompt 不动工作树;auto 才还原)+ ⑨(issue#36 读口鉴权:chat 票面 403 / .. 与 symlink 逃逸拒)
 //   + ⑩(issue#38 漂移转 MR 闭环:真 Engine + 真托管仓副本 → 进化票 + create_mr 效果入队)。
 //   + ⑪(issue#46 补丁/事件摘要含明文凭据 = 整段抑制 + 拒绝给全文;干净补丁不受影响)。
+//   + ⑫(issue#88 漂移巡检严格吃 .gitignore:node_modules/构建产物/嵌套 .gitignore/.git/info/exclude 命中的变更
+//     不进清单与 asset.drift 事件;ignored-files 管理面照旧列被忽略文件,零回归)。
 import assert from "node:assert";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, createDriftGuard, resolveRuntime, setPrincipal } from "../packages/core/src/index.ts";
+import { Engine, createDriftGuard, enumerateIgnored, resolveRuntime, setPrincipal } from "../packages/core/src/index.ts";
 import { PathGuard } from "../packages/core/src/paths.ts";
 import { RepoFs } from "../packages/repofs/src/index.ts";
 import { createDriftPropose } from "../packages/cli/src/drift-mr.ts";
@@ -545,6 +547,83 @@ rmSync(sandbox, { recursive: true, force: true });
   const ex3 = guard3.exportPatch();
   ok(ex3.ok === true && ex3.patch.includes("+CLEAN-MARKER"), "⑪对照:干净补丁仍原样可导(闸门不伤归档)");
   console.log("⑪ 补丁/事件摘要的凭据面整段抑制 + 拒绝全文 ✓");
+}
+
+// ---- ⑫(issue#88)漂移巡检严格吃 .gitignore:被忽略变更不进清单/事件,ignored-files 面照旧 ----
+{
+  // ⑫a node_modules/构建产物变更(含「被跟踪但仍命中 .gitignore」的误提交形态)+ 一处真代码变更:
+  //     漂移清单与 asset.drift 事件只含真变更;全量补丁照旧收(还原要逐字可恢复);ignored-files 面照旧列被忽略文件。
+  const dir = join(sandbox, "p12");
+  makeRepo(dir);
+  mkdirSync(join(dir, "node_modules", "lib"), { recursive: true });
+  mkdirSync(join(dir, "assets", "objects"), { recursive: true });
+  writeFileSync(join(dir, "node_modules", "lib", "x.js"), "OLD-NM\n");
+  writeFileSync(join(dir, "assets", "objects", "out.js"), "OLD-BUILD\n");
+  git(dir, ["add", "-f", "node_modules/lib/x.js", "assets/objects/out.js"]); // 误提交:被跟踪但仍命中 .gitignore
+  git(dir, ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-qm", "deps committed"]);
+  writeFileSync(join(dir, "config", "app.json"), "REAL-CHANGE-MARKER\n"); // 真代码变更
+  writeFileSync(join(dir, "note.md"), "NEW-FILE-MARKER\n"); // 未被忽略的新增(要报)
+  writeFileSync(join(dir, "node_modules", "lib", "x.js"), "NM-NOISE-MARKER\n"); // node_modules 变更(跟踪后仍命中忽略)
+  writeFileSync(join(dir, "node_modules", "lib", "y.js"), "NM-NOISE-MARKER\n"); // node_modules 未跟踪新增(本就被忽略)
+  writeFileSync(join(dir, "assets", "objects", "out.js"), "BUILD-NOISE-MARKER\n"); // 构建产物变更
+  writeFileSync(join(dir, "assets", "objects", "gen.js"), "BUILD-NOISE-MARKER\n"); // 构建产物未跟踪新增(本就被忽略)
+
+  const engine = stubEngine(dir);
+  const guard = createDriftGuard(engine, { onPropose: () => ({ ok: false, reason: "未接线" }), mode: "local", intervalMs: 0 });
+  const r = guard.scan();
+  ok(r.drift === true, "⑫真变更照常检出漂移");
+  const paths = r.snapshot.files.map((f) => f.path).sort();
+  ok(paths.join() === "config/app.json,note.md", "⑫漂移清单只含真变更(node_modules/构建产物变更被 .gitignore 吃掉)");
+  const ev = engine.events.find((e) => e.type === "asset.drift" && e.data.phase === "detected");
+  ok(ev.data.files.map((f) => f.path).sort().join() === "config/app.json,note.md", "⑫asset.drift 事件清单同步干净");
+  ok(!JSON.stringify(ev.data).includes("NOISE") && ev.data.diff.includes("+REAL-CHANGE-MARKER") && ev.data.diff.includes("+NEW-FILE-MARKER"), "⑫事件数据零 ignored 噪音、真变更内容照给(下游不收噪音)");
+  const ex = guard.exportPatch();
+  ok(ex.ok === true && ex.patch.includes("+NM-NOISE-MARKER") && ex.patch.includes("+BUILD-NOISE-MARKER"), "⑫全量补丁照旧收被忽略变更(还原逐字可恢复,清单口径不减保底面)");
+  const listing = enumerateIgnored(resolveRuntime(dir), {});
+  const listed = listing.files.map((f) => f.path);
+  ok(listed.includes("node_modules/lib/y.js") && listed.includes("assets/objects/gen.js"), "⑫ignored-files 管理面照旧列被忽略文件(node_modules 照旧在列,职责不变,零回归)");
+  console.log("⑫ node_modules/构建产物变更不进漂移清单/事件 ✓");
+}
+{
+  // ⑫b 嵌套 .gitignore:命中子目录忽略规则的跟踪变更同样不进清单/事件
+  const dir = join(sandbox, "p12b");
+  makeRepo(dir);
+  mkdirSync(join(dir, "sub"), { recursive: true });
+  writeFileSync(join(dir, "sub", "gen.js"), "OLD\n");
+  git(dir, ["add", "-A"]);
+  git(dir, ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-qm", "gen committed"]);
+  writeFileSync(join(dir, "sub", ".gitignore"), "gen.js\n"); // 嵌套 .gitignore(仅子目录生效)
+  git(dir, ["add", "-A"]);
+  git(dir, ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-qm", "nested ignore committed"]);
+  writeFileSync(join(dir, "sub", "gen.js"), "NESTED-NOISE-MARKER\n");
+  writeFileSync(join(dir, "config", "app.json"), "REAL-B-MARKER\n");
+
+  const engine = stubEngine(dir);
+  const guard = createDriftGuard(engine, { onPropose: () => ({ ok: false, reason: "未接线" }), mode: "local", intervalMs: 0 });
+  const r = guard.scan();
+  ok(r.snapshot.files.map((f) => f.path).join() === "config/app.json", "⑫嵌套 .gitignore 命中的变更不进清单");
+  const ev = engine.events.find((e) => e.type === "asset.drift" && e.data.phase === "detected");
+  ok(!JSON.stringify(ev.data).includes("NESTED-NOISE") && ev.data.diff.includes("+REAL-B-MARKER"), "⑫嵌套 .gitignore 命中的变更不进事件数据");
+  console.log("⑫ 嵌套 .gitignore 实测 ✓");
+}
+{
+  // ⑫c .git/info/exclude:排除文件命中的跟踪变更同样不进清单/事件
+  const dir = join(sandbox, "p12c");
+  makeRepo(dir);
+  writeFileSync(join(dir, "scratch.js"), "OLD\n");
+  git(dir, ["add", "-A"]);
+  git(dir, ["-c", "user.email=cospi@local", "-c", "user.name=cospi", "commit", "-qm", "scratch committed"]);
+  appendFileSync(join(dir, ".git", "info", "exclude"), "scratch.js\n"); // .git/info/exclude 仓内排除
+  writeFileSync(join(dir, "scratch.js"), "EXCLUDE-NOISE-MARKER\n");
+  writeFileSync(join(dir, "config", "app.json"), "REAL-C-MARKER\n");
+
+  const engine = stubEngine(dir);
+  const guard = createDriftGuard(engine, { onPropose: () => ({ ok: false, reason: "未接线" }), mode: "local", intervalMs: 0 });
+  const r = guard.scan();
+  ok(r.snapshot.files.map((f) => f.path).join() === "config/app.json", "⑫.git/info/exclude 命中的变更不进清单");
+  const ev = engine.events.find((e) => e.type === "asset.drift" && e.data.phase === "detected");
+  ok(!JSON.stringify(ev.data).includes("EXCLUDE-NOISE") && ev.data.diff.includes("+REAL-C-MARKER"), "⑫.git/info/exclude 命中的变更不进事件数据");
+  console.log("⑫ .git/info/exclude 实测 ✓");
 }
 
 rmSync(sandbox, { recursive: true, force: true });

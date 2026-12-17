@@ -2,12 +2,14 @@
 // P0-3 归因出身铁律:identity/user 只来自 ①已验证票面(principalOf)或 ②受信渠道面(legacy 共享票上的
 // resolveSender / 门面 person 声明)——自报字段仅 legacy 共享票照旧(存量零变化),其余一概不采信。
 // 查看视角 ?person=(MCP 门面 COSPI_MCP_PERSON 每请求带):即使 admin/legacy 也照此收窄(读泄漏收口)。
-import { closeSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard } from "@cospi/core";
+import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard, type OtlpConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken } from "./tokens.ts";
+import { OPENAPI_SPEC } from "./openapi.ts";
 import type { Router } from "@cospi/router";
+import { registryView } from "@cospi/webview";
 import {
   DEFAULT_MARKETPLACE_URL, installPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl,
   addSource, removeSource, setDefaultSource,
@@ -106,6 +108,220 @@ function isTextFile(abs: string): boolean {
   }
 }
 
+// ---- issue#87 观测面(A1 全链 trace / A2 调用归因 / C1 effect 队列)共用小工具 ----
+
+/** 时间线一行摘要:长文本截断(明细别进 summary)。 */
+function snip(s: string, n = 160): string {
+  return s.length <= n ? s : s.slice(0, n) + "…";
+}
+
+/** JSON 列读回:坏档原样回字符串,不当错误。 */
+function safeJson(s: string): unknown {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return s;
+  }
+}
+
+/** 观测面出口脱敏:回包字符串叶子逐个过 vault.redact(与 engine.scrubOut 同口径)——凭据/派生形式不出进程。 */
+function scrubDeep(engine: Engine, v: unknown): unknown {
+  if (typeof v === "string") return engine.vault.redact(v).text;
+  if (Array.isArray(v)) return v.map((x) => scrubDeep(engine, x));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrubDeep(engine, x)]));
+  return v;
+}
+
+// ---- issue#87 观测收尾(A5 OTLP 配置面板化 / B1 用量趋势对比 / B2 两本账对账 / C3 全局搜索)----
+
+/** OTLP 三流(DESIGN §8:独立成败、各自游标,失败不拖垮 daemon)。 */
+const OTLP_STREAMS = ["traces", "metrics", "logs"] as const;
+type OtlpStream = (typeof OTLP_STREAMS)[number];
+
+/** issue#87 A5:单流发送状态(otlp.status.json 侧车——daemon 每轮 flush 记一笔,面板读出失败计数/最近成功)。 */
+export interface OtlpStreamSendState {
+  /** 最近一轮 flush 结果串(sent N … / error: … / skipped / busy) */
+  result: string | null;
+  /** 累计失败轮数(仅 error 轮 +1;sent/busy/skipped 不动) */
+  failures: number;
+  /** 最近一次成功发送时刻 */
+  last_success: string | null;
+  /** 最近一次失败原因(成功不清除,排障看最后炸点;固定格式串,零凭据) */
+  last_error: string | null;
+  /** 最近一次记录时刻 */
+  last_ts: string | null;
+}
+export type OtlpSendStatus = Record<OtlpStream, OtlpStreamSendState>;
+
+const OTLP_STATUS_FILE = "otlp.status.json";
+
+function emptySendState(): OtlpStreamSendState {
+  return { result: null, failures: 0, last_success: null, last_error: null, last_ts: null };
+}
+
+/** 读出库状态侧车(缺档/坏档=空态,不当错误)。 */
+function readOtlpSendStatus(stateDir: string): OtlpSendStatus {
+  const out: OtlpSendStatus = { traces: emptySendState(), metrics: emptySendState(), logs: emptySendState() };
+  try {
+    const raw = JSON.parse(readFileSync(join(stateDir, OTLP_STATUS_FILE), "utf8")) as Partial<Record<OtlpStream, OtlpStreamSendState>>;
+    for (const s of OTLP_STREAMS) if (raw[s]) out[s] = { ...emptySendState(), ...raw[s] };
+  } catch { /* 缺档/坏档=空态 */ }
+  return out;
+}
+
+/**
+ * issue#87 A5:记录一轮 OTLP flush 结果(daemon tick 调用;GET /v1/admin/otlp/status 读出)。
+ * 写侧车 best-effort:失败吞掉只记 stderr,绝不影响 flush 语义/三流独立成败/daemon 生命周期(DESIGN §8 不变量)。
+ */
+export function recordOtlpFlush(stateDir: string, result: { traces: string; metrics: string; logs: string }): void {
+  try {
+    const cur = readOtlpSendStatus(stateDir);
+    const ts = new Date().toISOString();
+    for (const s of OTLP_STREAMS) {
+      const r = result[s] ?? "";
+      const st = cur[s];
+      st.result = r;
+      st.last_ts = ts;
+      if (r.startsWith("error")) {
+        st.failures += 1;
+        st.last_error = r;
+      } else if (r.startsWith("sent")) {
+        st.last_success = ts;
+      }
+      // busy/skipped:本轮未真发,不动成败面
+    }
+    const p = join(stateDir, OTLP_STATUS_FILE);
+    const tmp = `${p}.tmp`;
+    writeFileSync(tmp, JSON.stringify(cur));
+    renameSync(tmp, p);
+  } catch (e) {
+    console.error("otlp status 侧车写入失败(best-effort,不影响出库):", String(e).slice(0, 120));
+  }
+}
+
+/** otlp.json 读回(缺=未配置;坏档显式报 parse_error,不当 500)。 */
+function readOtlpConfigFile(stateDir: string): { exists: boolean; raw: OtlpConfig | null; parse_error: string | null } {
+  const p = join(stateDir, "otlp.json");
+  if (!existsSync(p)) return { exists: false, raw: null, parse_error: null };
+  try {
+    return { exists: true, raw: JSON.parse(readFileSync(p, "utf8")) as OtlpConfig, parse_error: null };
+  } catch (e) {
+    return { exists: true, raw: null, parse_error: String((e as Error)?.message ?? e).slice(0, 120) };
+  }
+}
+
+/** issue#87 A5 生效语义=真:daemon 启动时载入 otlp.json,面板改完**重启 daemon 生效**——不静默假装已生效。 */
+const OTLP_RESTART_NOTE = "配置已写入 otlp.json(daemon 启动时载入):重启 daemon 生效。";
+
+/** 配置回显面:headers 只回键名(脱敏红线:凭据值不出进程);effective/note 说清生效语义。 */
+function otlpConfigView(cfg: { exists: boolean; raw: OtlpConfig | null; parse_error: string | null }): Record<string, unknown> {
+  const raw = cfg.raw;
+  return {
+    configured: !!raw && typeof raw.endpoint === "string" && raw.endpoint !== "" && raw.enabled !== false,
+    config: raw
+      ? {
+          enabled: raw.enabled !== false,
+          endpoint: raw.endpoint ?? "",
+          service_name: raw.service_name ?? "cospi",
+          interval_s: raw.interval_s ?? 60,
+          traces: raw.traces !== false,
+          metrics: raw.metrics !== false,
+          logs: raw.logs !== false,
+        }
+      : null,
+    header_keys: raw?.headers ? Object.keys(raw.headers) : [],
+    parse_error: cfg.parse_error,
+    effective: "restart",
+    note: OTLP_RESTART_NOTE,
+  };
+}
+
+/** otlp.cursor.json 读回(issue#90 同款迁移口径:旧版 tkt 不是 stage_history 水位,按 0 算)。 */
+function readOtlpCursor(stateDir: string): { ev: number; tkt: number; v: number } {
+  try {
+    const c = JSON.parse(readFileSync(join(stateDir, "otlp.cursor.json"), "utf8")) as { ev?: number; tkt?: number; v?: number };
+    return c.v === 2 ? { ev: c.ev ?? 0, tkt: c.tkt ?? 0, v: 2 } : { ev: c.ev ?? 0, tkt: 0, v: 2 };
+  } catch {
+    return { ev: 0, tkt: 0, v: 2 };
+  }
+}
+
+/** issue#87 B1/B2:本地自然日界(engine.dayCost 同口径:本地零点切;#95 趋势同一日界,ts 存 UTC ISO 归本地日)。 */
+function localDayOf(ts: string): string | null {
+  const t = Date.parse(ts);
+  if (!Number.isFinite(t)) return null;
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** 本地今天零点 ± offset 天(偏移走本地日历日)。 */
+function localMidnight(offsetDays: number): Date {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + offsetDays);
+  return d;
+}
+
+/** 用量聚合值(B1/B2 通用)。 */
+interface UsageFig {
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost: number;
+}
+
+function emptyFig(): UsageFig {
+  return { calls: 0, tokens_in: 0, tokens_out: 0, cost: 0 };
+}
+
+function addFig(a: UsageFig, calls: number, tokens_in: number, tokens_out: number, cost: number): void {
+  a.calls += calls;
+  a.tokens_in += tokens_in;
+  a.tokens_out += tokens_out;
+  a.cost += cost;
+}
+
+/** 台账窗口行(比较/对账共用;alias=票面 model_alias,无票行回退 model_id)。 */
+interface UsageWindowRow {
+  ts: string;
+  basis: string;
+  user: string | null;
+  channel: string | null;
+  purpose: string | null;
+  model_class: string | null;
+  alias: string | null;
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost: number;
+}
+
+function fetchUsageWindow(engine: Engine, startIso: string, endIso: string): UsageWindowRow[] {
+  return engine.db
+    .select({
+      ts: schema.usageLedger.ts,
+      basis: sql<string>`COALESCE(${schema.usageLedger.basis},'settled')`,
+      user: schema.usageLedger.user,
+      channel: schema.usageLedger.channel,
+      purpose: schema.usageLedger.purpose,
+      model_class: schema.usageLedger.model_class,
+      alias: sql<string>`COALESCE(${schema.ticket.model_alias}, ${schema.usageLedger.model_id})`,
+      calls: sql<number>`1`,
+      tokens_in: sql<number>`COALESCE(${schema.usageLedger.tokens_in},0)`,
+      tokens_out: sql<number>`COALESCE(${schema.usageLedger.tokens_out},0)`,
+      cost: sql<number>`COALESCE(${schema.usageLedger.cost},0)`,
+    })
+    .from(schema.usageLedger)
+    .leftJoin(schema.ticket, eq(schema.usageLedger.ticket, schema.ticket.id))
+    .where(and(gte(schema.usageLedger.ts, startIso), lt(schema.usageLedger.ts, endIso)))
+    .all() as unknown as UsageWindowRow[];
+}
+
+function intParam(url: URL, key: string, def: number, min: number, max: number): number {
+  const v = Number(url.searchParams.get(key) ?? def);
+  return Number.isFinite(v) ? Math.min(Math.max(Math.floor(v), min), max) : def;
+}
+
 /** 已验证具名票 → 票面 user(自报作废);legacy 共享票 / 无票 → undefined(自报是否采信见 selfReportTrusted)。 */
 function verifiedUser(req: IncomingMessage): string | undefined {
   const p = principalOf(req);
@@ -152,6 +368,7 @@ const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource
   "/v1/admin/drift/patch": { scope: "admin", resource: "漂移补丁导出(入档保底)" },
   "/v1/admin/drift/propose": { scope: "admin", resource: "漂移转 MR(调 onPropose)" },
   "/v1/trigger": { scope: "admin", resource: "全局触发队列(具名票仅允许 manual)" },
+  "/v1/admin/otlp/config": { scope: "admin", resource: "OTLP 出库配置(外送端点=数据出口面,仅 admin/legacy)" },
 };
 
 /** admin/legacy(受信内部面)判定;具名票一律不算。 */
@@ -177,7 +394,258 @@ let pluginReloader: ((name: string) => Promise<boolean>) | undefined;
 export function setPluginReloader(fn: (name: string) => Promise<boolean>): void {
   pluginReloader = fn;
 }
+
+// ---- issue#96 §3 webmcp:agent 自控面板 MCP 工具面(`/v1/mcp`,HTTP/SSE) ----
+// 形态=MCP Streamable HTTP 子集:POST JSON-RPC 2.0(initialize/ping/tools/list/tools/call),
+// Accept 含 text/event-stream 即以 SSE 帧回包(GET 面=心跳通道)。工具面=DESIGN §4.2 MCP 工具登记表:
+// 仅出登记清单内工具;分权随 token(#77 / openapi 权限口径)——admin/legacy 全量,普通票(chat/panel/worker)
+// 仅本人(票/账/事件/效果与 buildState 降权裁剪同口径),注册面与面板 `/panel/registry` 同闸;
+// 写工具(admin-only,如触发漂移巡检)对非 admin 一律 403;回包统一过 vault.redact 出口脱敏。
+
+interface WebMcpToolDef {
+  name: string;
+  title: string;
+  description: string;
+  /** 写操作类工具(触发巡检/清理等):仅 admin/legacy 可调,非 admin 403。 */
+  write: boolean;
+  inputSchema: Record<string, unknown>;
+}
+
+function webMcpObjSchema(properties: Record<string, unknown>): Record<string, unknown> {
+  return { type: "object", properties, additionalProperties: false };
+}
+
+const WEB_MCP_TOOLS: WebMcpToolDef[] = [
+  {
+    name: "ticket_query",
+    title: "查询票",
+    description:
+      "查询票(五词链 Ticket 面):带 ticket_id 回一票全链(阶段/派遣/用量/报告);不带回票列表。admin/legacy 全量,普通票仅本人票。",
+    write: false,
+    inputSchema: webMcpObjSchema({
+      ticket_id: { type: "string", description: "票 id(如 tkt_xxx);给=回该票全链详情" },
+      stage: { type: "string", description: "按阶段过滤(open/queued/working/ready/failed…)" },
+      limit: { type: "integer", description: "列表条数(缺省 50,上限 100)" },
+    }),
+  },
+  {
+    name: "usage_query",
+    title: "查账(用量台账)",
+    description:
+      "查 token/成本台账(user × channel × purpose × model_class × transport,按 basis 两本账分列)。" +
+      "admin/legacy 可查全量或指定 user;普通票仅本人——跨 user 查询与跨 user 聚合(by=user)一律 403(#77)。",
+    write: false,
+    inputSchema: webMcpObjSchema({
+      user: { type: "string", description: "按归因 user 收窄(admin/legacy 可指定他人;普通票仅本人)" },
+      by: { type: "string", enum: ["user", "channel", "purpose", "model_class", "transport"], description: "聚合维度(按 basis 分列;跨 user 聚合面 admin-only)" },
+    }),
+  },
+  {
+    name: "event_query",
+    title: "查事件(domain_events)",
+    description:
+      "查域事件(只追加账面):按 type/subject/票过滤,自 since 游标向更旧翻页。admin/legacy 全量;普通票仅本人票事件(面板 eventsPage 降权同口径)。",
+    write: false,
+    inputSchema: webMcpObjSchema({
+      type: { type: "string", description: "事件类型精确匹配(如 ticket.sourced / budget.soft)" },
+      subject: { type: "string", description: "subject 精确匹配(如 ticket:<id>)" },
+      ticket_id: { type: "string", description: "= subject `ticket:<id>` 的简写(普通票仅本人票)" },
+      since: { type: "integer", description: "游标:已加载最早事件 id(不含),向更旧翻页" },
+      limit: { type: "integer", description: "条数(缺省 50,上限 200)" },
+    }),
+  },
+  {
+    name: "registry_query",
+    title: "查注册面",
+    description:
+      "注册盘点(cron/trigger/hook/channel 四类只读聚合,与面板 /panel/registry 同源):调度登记、触发裁决分布、hook 声明、渠道接入。" +
+      "配置聚合面无本人切面:admin/legacy 全量;普通票 403(#77 聚合面对降权主体关闭)。",
+    write: false,
+    inputSchema: webMcpObjSchema({
+      face: { type: "string", enum: ["cron", "trigger", "hook", "channel"], description: "只回某一类" },
+    }),
+  },
+  {
+    name: "effect_query",
+    title: "查 effect 队列(只读)",
+    description:
+      "effect 队列只读(出站/退避重试/失败态;不触发任何执行):status 过滤 + limit/offset 分页 + total。admin/legacy 全量;普通票仅本人票效果行。",
+    write: false,
+    inputSchema: webMcpObjSchema({
+      status: { type: "string", description: "按状态过滤(pending/failed/done…)" },
+      limit: { type: "integer", description: "条数(缺省 50,上限 200)" },
+      offset: { type: "integer", description: "分页偏移" },
+    }),
+  },
+  {
+    name: "drift_inspect",
+    title: "触发漂移巡检",
+    description: "触发一次工程目录漂移巡检(写:按模式保底/清理/转 MR,产 asset.drift 域事件)。admin-only:非 admin 一律 403。",
+    write: true,
+    inputSchema: webMcpObjSchema({}),
+  },
+];
+
+/** 注册面单类 → registryView 键。 */
+const REGISTRY_FACE_KEYS: Record<string, "cron" | "triggers" | "hooks" | "channels"> = {
+  cron: "cron", trigger: "triggers", hook: "hooks", channel: "channels",
+};
+
+type WebMcpOutcome = { payload: unknown } | { status: number; error: string };
+const webMcpErr = (status: number, error: string): WebMcpOutcome => ({ status, error });
+
+/** 工具执行:写工具 admin-only(登记表 write=true 统一闸),读工具按 token 分权收窄(回包另过 scrubDeep)。 */
+function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard | undefined, name: string, args: Record<string, unknown>): WebMcpOutcome {
+  const tool = WEB_MCP_TOOLS.find((t) => t.name === name);
+  if (!tool) return webMcpErr(404, `unknown tool: ${name}`);
+  const p = principalOf(req);
+  const admin = isAdminPrincipal(req);
+  const subject = verifiedUser(req) ?? p?.user ?? "local";
+  const str = (k: string): string | undefined => (typeof args[k] === "string" && args[k] !== "" ? (args[k] as string) : undefined);
+  const argInt = (k: string, def: number, min: number, max: number): number => {
+    const v = Number(args[k] ?? def);
+    return Number.isFinite(v) ? Math.min(Math.max(Math.floor(v), min), max) : def;
+  };
+  // 写操作类工具(触发巡检/清理等)只对 admin token 开:非 admin 403,零副作用。
+  if (tool.write && !admin) return webMcpErr(403, `write tool admin-only (${name}; non-admin refused)`);
+
+  switch (name) {
+    case "ticket_query": {
+      const id = str("ticket_id");
+      if (id) {
+        const show = engine.ticketShow(id);
+        const t = show.ticket;
+        // 降权主体(buildState 降权裁剪同口径):仅本人票(user/person 命中);不可见与不存在同形(面板 404 语义)。
+        if (!t || (!admin && t.user !== subject && t.person !== subject)) {
+          return webMcpErr(404, "no such ticket (for this principal)");
+        }
+        return { payload: show };
+      }
+      const rows = admin ? engine.listTickets(str("stage")) : engine.listTickets(str("stage"), subject);
+      return { payload: { tickets: rows.slice(0, argInt("limit", 50, 1, 100)) } };
+    }
+    case "usage_query": {
+      const user = str("user");
+      const by = str("by");
+      if (!admin) {
+        // 越权提问=拒绝并说明,不是模糊裁剪(#77 / issue#96 §2)。
+        if (user !== undefined && user !== subject) return webMcpErr(403, "cross-user query closed for non-admin tokens (#77): own ledger only");
+        if (by === "user") return webMcpErr(403, "cross-user aggregation closed for non-admin tokens (#77)");
+      }
+      const rows = engine.usageSummary(admin ? user : subject);
+      if (!by) return { payload: { rows } };
+      // 聚合按 basis 分列(DESIGN §6:两本账不混算)。
+      type AggRow = { key: string; basis: string; calls: number; tokens_in: number; tokens_out: number; cost: number };
+      const dims: AggRow[] = [];
+      const seen = new Map<string, AggRow>();
+      for (const r of rows) {
+        const key = (by === "model_class" ? r.model_class : by === "user" ? r.user : by === "channel" ? r.channel : by === "purpose" ? r.purpose : r.transport) ?? "(none)";
+        const k = `${key} ${r.basis}`;
+        let cell = seen.get(k);
+        if (!cell) {
+          cell = { key, basis: r.basis, calls: 0, tokens_in: 0, tokens_out: 0, cost: 0 };
+          seen.set(k, cell);
+          dims.push(cell);
+        }
+        cell.calls += r.calls;
+        cell.tokens_in += r.tokens_in;
+        cell.tokens_out += r.tokens_out;
+        cell.cost += r.cost;
+      }
+      dims.sort((a, b) => b.cost - a.cost);
+      return { payload: { by, rows: dims } };
+    }
+    case "event_query": {
+      const ticketId = str("ticket_id");
+      const subjectFilter = str("subject") ?? (ticketId ? `ticket:${ticketId}` : undefined);
+      let ownSubjects: string[] | null = null;
+      if (!admin) {
+        if (ticketId) {
+          const t = engine.getTicket(ticketId);
+          if (!t || (t.user !== subject && t.person !== subject)) return webMcpErr(404, "no such ticket (for this principal)");
+        }
+        // 降权裁剪与面板 eventsPage 同口径:只留本人票的 ticket: 事件。
+        ownSubjects = engine.listTickets(undefined, subject).map((t) => `ticket:${t.id}`);
+        if (ownSubjects.length === 0) return { payload: { events: [] } };
+      }
+      const limit = argInt("limit", 50, 1, 200);
+      const rows = engine.db.select({
+        id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type,
+        subject: schema.domainEvents.subject, data: schema.domainEvents.data,
+      })
+        .from(schema.domainEvents)
+        .where(and(
+          lt(schema.domainEvents.id, argInt("since", Number.MAX_SAFE_INTEGER, 0, Number.MAX_SAFE_INTEGER)),
+          str("type") ? eq(schema.domainEvents.type, str("type")!) : undefined,
+          subjectFilter ? eq(schema.domainEvents.subject, subjectFilter) : undefined,
+          ownSubjects ? inArray(schema.domainEvents.subject, ownSubjects) : undefined,
+        ))
+        .orderBy(desc(schema.domainEvents.id))
+        .limit(limit)
+        .all();
+      return { payload: { events: rows.map((e) => ({ id: e.id, ts: e.ts, type: e.type, subject: e.subject, data: e.data ? safeJson(e.data) : null })) } };
+    }
+    case "registry_query": {
+      // 注册面=配置聚合面(触发裁决计数为跨 user 聚合,无本人切面):降权主体 403,同观测聚合面口径(#77)。
+      if (!admin) return webMcpErr(403, "registry aggregate denied: admin/legacy required (#77)");
+      const view = registryView(engine) as unknown as Record<string, unknown>;
+      const face = str("face");
+      return { payload: face ? { [face]: view[REGISTRY_FACE_KEYS[face] ?? face] } : view };
+    }
+    case "effect_query": {
+      const status = str("status");
+      const limit = argInt("limit", 50, 1, 200);
+      const offset = argInt("offset", 0, 0, 100000);
+      const conds = [status ? eq(schema.effects.status, status) : undefined];
+      if (!admin) {
+        const ids = engine.listTickets(undefined, subject).map((t) => t.id);
+        if (ids.length === 0) return { payload: { rows: [], total: 0, limit, offset } };
+        conds.push(inArray(sql`json_extract(payload,'$.ticketId')`, ids));
+      }
+      const where = and(...conds);
+      const rows = engine.db.select().from(schema.effects).where(where)
+        .orderBy(desc(schema.effects.id)).limit(limit).offset(offset).all();
+      const total = engine.db.select({ n: count() }).from(schema.effects).where(where).get()?.n ?? 0;
+      return {
+        payload: {
+          rows: rows.map((r) => {
+            const pk = safeJson(r.payload);
+            const pld = (pk && typeof pk === "object" ? pk : {}) as Record<string, unknown>;
+            return {
+              id: r.id,
+              kind: r.kind,
+              target: typeof pld.ticketId === "string" ? pld.ticketId : typeof pld.assignmentId === "string" ? pld.assignmentId : typeof pld.ref === "string" ? pld.ref : null,
+              status: r.status,
+              retries: r.attempts,
+              attempts: r.attempts,
+              next_ts: r.next_ts,
+              last_error: r.last_error,
+              updated_at: null,
+              once_key: r.once_key,
+              payload: pk,
+            };
+          }),
+          total,
+          limit,
+          offset,
+        },
+      };
+    }
+    case "drift_inspect": {
+      if (!drift) return webMcpErr(503, "drift guard 未接线(装配点由调度者接线)");
+      return { payload: drift.scan() };
+    }
+    default:
+      return webMcpErr(404, `unknown tool: ${name}`);
+  }
+}
 export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }, drift?: DriftGuard): Promise<boolean> {
+  // 契约:OpenAPI 文档面(纯文档,零鉴权、零运行时数据)——内容=JSON.stringify(OPENAPI_SPEC),生成物见 docs/openapi.json。
+  if (req.method === "GET" && url.pathname === "/openapi.json") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(OPENAPI_SPEC));
+    return true;
+  }
   if (req.method === "POST" && url.pathname === "/v1/plugin/reload") {
     const body = (await readReqBody(req).then((b) => JSON.parse(b.toString("utf8"))).catch(() => ({}))) as { name?: unknown };
     const name = typeof body.name === "string" ? body.name : "";
@@ -903,6 +1371,30 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     res.end(buf);
     return true;
   }
+  // ---- 契约:daemon 日志只读 tail(<stateDir>/daemon.log;与 ignored-files/tail 的 tailText 同形游标;行出进程前过出口脱敏) ----
+  if (url.pathname === "/v1/admin/logs/tail") {
+    if (req.method !== "GET") {
+      sendJson(res, 405, { error: "method not allowed" });
+      return true;
+    }
+    // admin 门与 ignored-files 同口径(#77:admin 全量,普通票/foreign 一律 403)。
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "logs tail denied: admin/legacy required" });
+      return true;
+    }
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 200) || 200, 1), TAIL_MAX_LINES);
+    const offset = Math.max(Number(url.searchParams.get("offset") ?? 0) || 0, 0);
+    const abs = join(engine.stateDir, "daemon.log");
+    if (!existsSync(abs)) {
+      // 文件缺失 = 200 空窗(与空文件的 tailText 同形),不是 500。
+      sendJson(res, 200, { path: "daemon.log", lines: [], totalLines: 0, nextOffset: offset, eof: true, windowed: false });
+      return true;
+    }
+    const t = tailText(abs, limit, offset);
+    // 出口脱敏单一收口(core redactSecrets/SecretVault#redact,与 engine.scrubOut 同口径):每行出进程前过闸。
+    sendJson(res, 200, { path: "daemon.log", lines: t.lines.map((l) => engine.vault.redact(l).text), totalLines: t.totalLines, nextOffset: t.nextOffset, eof: t.eof, windowed: t.windowed });
+    return true;
+  }
   if (req.method === "POST" && url.pathname === "/v1/admin/ignored-files/clean") {
     if (!isAdminPrincipal(req)) {
       sendJson(res, 403, { error: `ignored-files clean denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/ignored-files/clean"]?.resource}` });
@@ -959,6 +1451,635 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     }
     sendJson(res, 200, drift.propose());
+    return true;
+  }
+  // ---- issue#87 P0 观测三件套(A1 全链 trace / A2 调用归因 / C1 effect 队列):
+  // 只读聚合(auditBundle 同源 + im_notify/effects 现成行,零新表零引擎改动);admin 门与 ignored-files
+  // 同口径(#77:聚合面对降权主体关闭,普通/降权票一律 403);回包统一过 vault.redact 出口脱敏。 ----
+  if (req.method === "GET" && url.pathname === "/v1/admin/trace") {
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "trace denied: admin/legacy required" });
+      return true;
+    }
+    const ticketId = url.searchParams.get("ticket") ?? "";
+    if (!ticketId) {
+      sendJson(res, 400, { error: "ticket required" });
+      return true;
+    }
+    const t = engine.getTicket(ticketId);
+    if (!t) {
+      sendJson(res, 404, { error: `no such ticket: ${ticketId}` });
+      return true;
+    }
+    const assignments = engine.db.select().from(schema.assignment)
+      .where(eq(schema.assignment.ticket_id, ticketId)).orderBy(schema.assignment.created_ts).all();
+    const stages = engine.db.select().from(schema.stageHistory)
+      .where(eq(schema.stageHistory.ticket_id, ticketId)).orderBy(schema.stageHistory.ts, schema.stageHistory.id).all();
+    // 域事件按 subject 收口(auditBundle 同口径):ticket / 全部 assignment / 来源 trigger。
+    const subjects = [`ticket:${ticketId}`, ...assignments.map((a) => `assignment:${a.id}`)];
+    if (t.origin_trigger) subjects.push(`trigger:${t.origin_trigger}`);
+    const events = engine.db.select().from(schema.domainEvents)
+      .where(inArray(schema.domainEvents.subject, subjects)).orderBy(schema.domainEvents.id).all();
+    const ledger = engine.db.select().from(schema.usageLedger)
+      .where(eq(schema.usageLedger.ticket, ticketId)).orderBy(schema.usageLedger.ts, schema.usageLedger.id).all();
+    // 出站环 effects:载荷 ticketId / assignmentId 命中即属本票(create_approval 等非票系效果不入链)。
+    const effRefs = [sql`json_extract(payload,'$.ticketId') = ${ticketId}`];
+    const asgIds = assignments.map((a) => a.id);
+    if (asgIds.length) effRefs.push(inArray(sql`json_extract(payload,'$.assignmentId')`, asgIds));
+    const effects = engine.db.select().from(schema.effects).where(or(...effRefs)).orderBy(schema.effects.id).all();
+    // 出站环 im_notify:渠道侧懒建(表未建=本机无出站回执),缺席按空集,不当错误。
+    let notifies: { ticket_id: string; assignment_id: string; sent_ts: string | null; claim_ts: string | null }[] = [];
+    try {
+      notifies = engine.db.select().from(schema.imNotify)
+        .where(eq(schema.imNotify.ticket_id, ticketId)).all() as typeof notifies;
+    } catch { /* 表未建 */ }
+    type ChainNode = { kind: string; id: string; ts: string; summary: string; detail?: unknown };
+    const chain: ChainNode[] = [];
+    if (t.origin_trigger) {
+      const trg = engine.db.select().from(schema.triggerMsg).where(eq(schema.triggerMsg.id, t.origin_trigger)).get();
+      if (trg) chain.push({ kind: "trigger", id: trg.id, ts: trg.ts, summary: snip(trg.text), detail: { source: trg.source, channel: trg.channel, sender: trg.sender } });
+    }
+    chain.push({
+      kind: "ticket", id: t.id, ts: t.created_ts, summary: t.title,
+      detail: { stage: t.stage, user: t.user, person: t.person, channel: t.channel, model_alias: t.model_alias, stages },
+    });
+    for (const a of assignments) {
+      chain.push({
+        kind: "assignment", id: a.id, ts: a.created_ts,
+        summary: `${a.status}${a.error ? `: ${snip(a.error, 80)}` : ""}`,
+        detail: { status: a.status, started_ts: a.started_ts, ended_ts: a.ended_ts, tokens_in: a.tokens_in, tokens_out: a.tokens_out, cost: a.cost },
+      });
+    }
+    if (t.report !== null) {
+      chain.push({ kind: "report", id: t.id, ts: t.report_ts ?? t.updated_ts, summary: snip(t.report), detail: { report_ts: t.report_ts, dryrun: t.dryrun } });
+    }
+    for (const l of ledger) {
+      chain.push({
+        kind: "ledger", id: l.gw_request_id, ts: l.ts,
+        summary: `${l.purpose ?? "-"} ${l.model_id ?? ""} cost=${l.cost}`,
+        detail: {
+          gw_request_id: l.gw_request_id, turn: l.assignment, ticket: l.ticket, purpose: l.purpose,
+          alias: t.model_alias, user: l.user, class: l.model_class, channel: l.channel, basis: l.basis, amount: l.cost,
+        },
+      });
+    }
+    for (const e of events) {
+      chain.push({ kind: "event", id: String(e.id), ts: e.ts, summary: e.type, detail: { subject: e.subject, data: e.data ? safeJson(e.data) : null } });
+    }
+    for (const n of notifies) {
+      chain.push({
+        kind: "im_notify", id: `${n.ticket_id}:${n.assignment_id}`, ts: n.sent_ts ?? n.claim_ts ?? t.created_ts,
+        summary: n.sent_ts ? "im 回执已发" : "im 回执占位(在途)", detail: { assignment_id: n.assignment_id, sent_ts: n.sent_ts, claim_ts: n.claim_ts },
+      });
+    }
+    for (const ef of effects) {
+      chain.push({
+        // effects 无 created/updated 列:时间线用 next_ts(入队=now,退避重试=下次到期)。
+        kind: "effect", id: String(ef.id), ts: ef.next_ts,
+        summary: `${ef.kind} ${ef.status}${ef.attempts > 1 ? ` ×${ef.attempts}` : ""}`,
+        detail: { kind: ef.kind, status: ef.status, attempts: ef.attempts, next_ts: ef.next_ts, last_error: ef.last_error, once_key: ef.once_key, payload: safeJson(ef.payload) },
+      });
+    }
+    chain.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+    sendJson(res, 200, scrubDeep(engine, { ticket: t, chain }));
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/admin/usage/attrib") {
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "usage attrib denied: admin/legacy required" });
+      return true;
+    }
+    const ticket = url.searchParams.get("ticket");
+    const gw = url.searchParams.get("gw_request_id");
+    if (!ticket && !gw) {
+      sendJson(res, 400, { error: "ticket or gw_request_id required" });
+      return true;
+    }
+    // 环节归因直答用途:purpose=router/过滤/摘要/执行……;alias=票面 model_alias(无票行回退 model_id)。
+    const rows = engine.db.select({
+      gw_request_id: schema.usageLedger.gw_request_id, ts: schema.usageLedger.ts,
+      user: schema.usageLedger.user, channel: schema.usageLedger.channel, purpose: schema.usageLedger.purpose,
+      ticket: schema.usageLedger.ticket, assignment: schema.usageLedger.assignment,
+      provider: schema.usageLedger.provider, model_id: schema.usageLedger.model_id, model_class: schema.usageLedger.model_class,
+      tokens_in: schema.usageLedger.tokens_in, tokens_out: schema.usageLedger.tokens_out,
+      cache_read: schema.usageLedger.cache_read, reasoning: schema.usageLedger.reasoning,
+      transport: schema.usageLedger.transport, status: schema.usageLedger.status,
+      latency_ms: schema.usageLedger.latency_ms, http_status: schema.usageLedger.http_status,
+      cost: schema.usageLedger.cost, basis: schema.usageLedger.basis,
+      t_alias: schema.ticket.model_alias,
+    })
+      .from(schema.usageLedger)
+      .leftJoin(schema.ticket, eq(schema.usageLedger.ticket, schema.ticket.id))
+      .where(and(ticket ? eq(schema.usageLedger.ticket, ticket) : undefined, gw ? eq(schema.usageLedger.gw_request_id, gw) : undefined))
+      .orderBy(schema.usageLedger.ts, schema.usageLedger.id)
+      .all();
+    const entries = rows.map((r) => ({
+      gw_request_id: r.gw_request_id,
+      turn: r.assignment,
+      ticket: r.ticket,
+      purpose: r.purpose,
+      alias: r.t_alias ?? r.model_id,
+      user: r.user,
+      class: r.model_class,
+      channel: r.channel,
+      basis: r.basis,
+      amount: r.cost,
+      ts: r.ts,
+      assignment: r.assignment,
+      provider: r.provider,
+      model_id: r.model_id,
+      model_class: r.model_class,
+      tokens_in: r.tokens_in,
+      tokens_out: r.tokens_out,
+      cache_read: r.cache_read,
+      reasoning: r.reasoning,
+      transport: r.transport,
+      status: r.status,
+      latency_ms: r.latency_ms,
+      http_status: r.http_status,
+      cost: r.cost,
+    }));
+    sendJson(res, 200, scrubDeep(engine, { entries }));
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/admin/effects") {
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "effects denied: admin/legacy required" });
+      return true;
+    }
+    const status = url.searchParams.get("status") ?? undefined;
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 50) || 50, 1), 200);
+    const offset = Math.max(Number(url.searchParams.get("offset") ?? 0) || 0, 0);
+    const where = status ? eq(schema.effects.status, status) : undefined;
+    const rows = engine.db.select().from(schema.effects).where(where)
+      .orderBy(desc(schema.effects.id)).limit(limit).offset(offset).all();
+    const total = engine.db.select({ n: count() }).from(schema.effects).where(where).get()?.n ?? 0;
+    sendJson(res, 200, scrubDeep(engine, {
+      rows: rows.map((r) => {
+        const p = safeJson(r.payload);
+        const pk = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
+        return {
+          id: r.id,
+          kind: r.kind,
+          target: typeof pk.ticketId === "string" ? pk.ticketId : typeof pk.assignmentId === "string" ? pk.assignmentId : typeof pk.ref === "string" ? pk.ref : null,
+          status: r.status,
+          // 重试计数=effects.attempts 留痕(claim 每试 +1,含首试);失败态必带,排障看「试了几次」。
+          retries: r.attempts,
+          attempts: r.attempts,
+          next_ts: r.next_ts,
+          last_error: r.last_error,
+          updated_at: null, // effects 无更新时间列(契约不加列):最近动作时间看 stage_history/domain_events
+          once_key: r.once_key,
+          payload: p,
+        };
+      }),
+      total,
+      limit,
+      offset,
+    }));
+    return true;
+  }
+  // ---- issue#87 A5:OTLP 出库配置面板化(配置读写 + 三流游标/发送状态可视化) ----
+  if (url.pathname === "/v1/admin/otlp/config") {
+    if (req.method === "GET") {
+      if (!isAdminPrincipal(req)) {
+        sendJson(res, 403, { error: "otlp config denied: admin/legacy required" });
+        return true;
+      }
+      sendJson(res, 200, scrubDeep(engine, otlpConfigView(readOtlpConfigFile(engine.stateDir))));
+      return true;
+    }
+    if (req.method === "PUT") {
+      // 敏感写口:外送端点=数据出口面,admin/legacy 专属(chat/降权/foreign 一律 403)。
+      if (!isAdminPrincipal(req)) {
+        sendJson(res, 403, { error: `otlp config write denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/otlp/config"]?.resource}` });
+        return true;
+      }
+      let raw: Record<string, unknown>;
+      try {
+        raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON body" });
+        return true;
+      }
+      const prev: Partial<OtlpConfig> = readOtlpConfigFile(engine.stateDir).raw ?? {};
+      // 与未给字段=沿用现值(合并语义:PUT 不清掉手工配过的 headers/service_name)。
+      const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v.trim() : undefined);
+      const bool = (v: unknown, fallback: boolean): boolean => (typeof v === "boolean" ? v : fallback);
+      const endpoint = str(raw.endpoint) ?? prev.endpoint;
+      if (typeof endpoint !== "string" || endpoint === "") {
+        sendJson(res, 400, { error: "endpoint required" });
+        return true;
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(endpoint);
+      } catch {
+        sendJson(res, 400, { error: "endpoint 非合法 URL" });
+        return true;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        sendJson(res, 400, { error: "endpoint 只接受 http(s) URL" });
+        return true;
+      }
+      const intervalRaw = typeof raw.interval_s === "number" ? raw.interval_s : prev.interval_s ?? 60;
+      if (!Number.isFinite(intervalRaw) || intervalRaw <= 0) {
+        sendJson(res, 400, { error: "interval_s 非法" });
+        return true;
+      }
+      const service_name = str(raw.service_name) ?? prev.service_name ?? "cospi";
+      let headers = prev.headers;
+      if (raw.headers !== undefined) {
+        if (typeof raw.headers !== "object" || raw.headers === null || Array.isArray(raw.headers)) {
+          sendJson(res, 400, { error: "headers 需为 string→string 对象" });
+          return true;
+        }
+        const entries = Object.entries(raw.headers as Record<string, unknown>);
+        if (entries.some(([, v]) => typeof v !== "string")) {
+          sendJson(res, 400, { error: "headers 需为 string→string 对象" });
+          return true;
+        }
+        headers = Object.fromEntries(entries.map(([k, v]) => [k, v as string]));
+      }
+      const cfg: OtlpConfig = {
+        enabled: bool(raw.enabled, prev.enabled !== false),
+        endpoint,
+        service_name,
+        interval_s: Math.max(10, Math.floor(intervalRaw)),
+        traces: bool(raw.traces, prev.traces !== false),
+        metrics: bool(raw.metrics, prev.metrics !== false),
+        logs: bool(raw.logs, prev.logs !== false),
+        ...(headers ? { headers } : {}),
+      };
+      // 落盘原子换(tmp+rename);生效语义=真:daemon 启动载入,改完重启生效(回包明示,不静默)。
+      const p = join(engine.stateDir, "otlp.json");
+      const tmp = `${p}.tmp`;
+      writeFileSync(tmp, JSON.stringify(cfg, null, 2));
+      renameSync(tmp, p);
+      // 审计留痕(外送端点变更=数据出口面变更);端点过 vault.redact 再入事件,防夹带凭据。
+      engine.emit("config.otlp", "otlp:config", {
+        by: verifiedUser(req) ?? "admin",
+        endpoint: engine.vault.redact(endpoint).text,
+        enabled: cfg.enabled, traces: cfg.traces, metrics: cfg.metrics, logs: cfg.logs, interval_s: cfg.interval_s,
+      });
+      sendJson(res, 200, scrubDeep(engine, { ok: true, ...otlpConfigView(readOtlpConfigFile(engine.stateDir)) }));
+      return true;
+    }
+    sendJson(res, 405, { error: "GET/PUT required" });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/admin/otlp/status") {
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "otlp status denied: admin/legacy required" });
+      return true;
+    }
+    // 三流各自游标 + 发送状态(失败计数/最近成功);游标=core 导出侧车 otlp.cursor.json,发送状态=daemon 每轮 flush 落的 otlp.status.json。
+    const cfg = readOtlpConfigFile(engine.stateDir);
+    const cursor = readOtlpCursor(engine.stateDir);
+    const send = readOtlpSendStatus(engine.stateDir);
+    const configured = !!cfg.raw && cfg.raw.enabled !== false && !!cfg.raw.endpoint;
+    // 积压:logs=未出库事件行数;traces=未出库终态票数(与导出器同口径:每票首次进终态的 stage_history.id 水位);
+    // metrics=累计口径全量重算,无游标无积压(null,不是 0)。
+    const logsPending = engine.db.select({ n: count() }).from(schema.domainEvents).where(sql`rowid > ${cursor.ev}`).get()?.n ?? 0;
+    const tracesPending = engine.db
+      .select({ rid: sql<number>`MIN(${schema.stageHistory.id})` })
+      .from(schema.stageHistory)
+      .where(inArray(schema.stageHistory.stage, ["ready", "failed", "ended"]))
+      .groupBy(schema.stageHistory.ticket_id)
+      .having(sql`MIN(${schema.stageHistory.id}) > ${cursor.tkt}`)
+      .all().length;
+    const streamView = (s: OtlpStream): Record<string, unknown> => ({
+      enabled: configured && (cfg.raw?.[s] !== false),
+      cursor: s === "logs" ? cursor.ev : s === "traces" ? cursor.tkt : null,
+      pending: s === "logs" ? logsPending : s === "traces" ? tracesPending : null,
+      ...send[s],
+    });
+    sendJson(res, 200, scrubDeep(engine, {
+      configured,
+      cursor: { ev: cursor.ev, tkt: cursor.tkt, v: cursor.v },
+      streams: { traces: streamView("traces"), metrics: streamView("metrics"), logs: streamView("logs") },
+    }));
+    return true;
+  }
+  // ---- issue#87 B1:用量趋势对比(两等长周期,本地自然日界;两本账分列不混算) ----
+  if (req.method === "GET" && url.pathname === "/v1/admin/usage/compare") {
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "usage compare denied: admin/legacy required" });
+      return true;
+    }
+    const days = intParam(url, "days", 7, 1, 90);
+    // 窗口:近 N 本地日(含今日) 对 前 N 本地日;边界=本地零点(engine.dayCost/#95 同界)。
+    const curStartDay = localDayOf(localMidnight(-(days - 1)).toISOString())!;
+    const prevStartDay = localDayOf(localMidnight(-(2 * days - 1)).toISOString())!;
+    const todayDay = localDayOf(localMidnight(0).toISOString())!;
+    const rows = fetchUsageWindow(engine, localMidnight(-(2 * days - 1)).toISOString(), localMidnight(1).toISOString());
+    type ByBasis = Map<string, UsageFig>;
+    const bucket = (m: ByBasis, basis: string, r: UsageWindowRow): void => {
+      let f = m.get(basis);
+      if (!f) {
+        f = emptyFig();
+        m.set(basis, f);
+      }
+      addFig(f, r.calls, r.tokens_in, r.tokens_out, r.cost);
+    };
+    const curByDay = new Map<string, ByBasis>();
+    const prevByDay = new Map<string, ByBasis>();
+    const curTotal: ByBasis = new Map();
+    const prevTotal: ByBasis = new Map();
+    const dims: Record<string, Map<string, { cur: ByBasis; prev: ByBasis }>> = {
+      user: new Map(), alias: new Map(), purpose: new Map(), class: new Map(), channel: new Map(),
+    };
+    const dimKey = (r: UsageWindowRow, dim: string): string =>
+      (dim === "user" ? r.user : dim === "alias" ? r.alias : dim === "purpose" ? r.purpose : dim === "class" ? r.model_class : r.channel) ?? "(none)";
+    for (const r of rows) {
+      const day = localDayOf(r.ts);
+      if (day === null) continue;
+      const isCur = day >= curStartDay;
+      const isPrev = !isCur && day >= prevStartDay;
+      if (!isCur && !isPrev) continue;
+      bucket(isCur ? curTotal : prevTotal, r.basis, r);
+      const byDay = isCur ? curByDay : prevByDay;
+      let dmap = byDay.get(day);
+      if (!dmap) {
+        dmap = new Map();
+        byDay.set(day, dmap);
+      }
+      bucket(dmap, r.basis, r);
+      for (const dim of Object.keys(dims)) {
+        const key = dimKey(r, dim);
+        let cell = dims[dim]!.get(key);
+        if (!cell) {
+          cell = { cur: new Map(), prev: new Map() };
+          dims[dim]!.set(key, cell);
+        }
+        bucket(isCur ? cell.cur : cell.prev, r.basis, r);
+      }
+    }
+    const dayRows = (byDay: Map<string, ByBasis>): ({ day: string; basis: string } & UsageFig)[] =>
+      [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).flatMap(([day, m]) =>
+        [...m.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([basis, f]) => ({ day, basis, ...f })),
+      );
+    const totalRows = (m: ByBasis): ({ basis: string } & UsageFig)[] =>
+      [...m.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([basis, f]) => ({ basis, ...f }));
+    const deltaRows = (): ({ basis: string } & UsageFig)[] => {
+      const bases = new Set([...curTotal.keys(), ...prevTotal.keys()]);
+      return [...bases].sort().map((basis) => {
+        const c = curTotal.get(basis) ?? emptyFig();
+        const p = prevTotal.get(basis) ?? emptyFig();
+        return { basis, calls: c.calls - p.calls, tokens_in: c.tokens_in - p.tokens_in, tokens_out: c.tokens_out - p.tokens_out, cost: c.cost - p.cost };
+      });
+    };
+    const dimRows = (dim: string): { key: string; basis: string; cur: UsageFig; prev: UsageFig; delta: UsageFig }[] => {
+      const out: { key: string; basis: string; cur: UsageFig; prev: UsageFig; delta: UsageFig }[] = [];
+      for (const [key, cell] of dims[dim]!) {
+        for (const basis of new Set([...cell.cur.keys(), ...cell.prev.keys()])) {
+          const c = cell.cur.get(basis) ?? emptyFig();
+          const p = cell.prev.get(basis) ?? emptyFig();
+          out.push({
+            key, basis, cur: c, prev: p,
+            delta: { calls: c.calls - p.calls, tokens_in: c.tokens_in - p.tokens_in, tokens_out: c.tokens_out - p.tokens_out, cost: c.cost - p.cost },
+          });
+        }
+      }
+      return out.sort((a, b) => b.cur.cost + b.prev.cost - (a.cur.cost + a.prev.cost));
+    };
+    sendJson(res, 200, scrubDeep(engine, {
+      days,
+      cur: { start: curStartDay, end: todayDay, byDay: dayRows(curByDay), total: totalRows(curTotal) },
+      prev: { start: prevStartDay, end: curStartDay, byDay: dayRows(prevByDay), total: totalRows(prevTotal) },
+      delta: deltaRows(),
+      dims: Object.fromEntries(Object.keys(dims).map((d) => [d, dimRows(d)])),
+    }));
+    return true;
+  }
+  // ---- issue#87 B2:两本账对账视图(settled vs reported_external 逐日分列,差额可见不混算) ----
+  if (req.method === "GET" && url.pathname === "/v1/admin/usage/recon") {
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "usage recon denied: admin/legacy required" });
+      return true;
+    }
+    const days = intParam(url, "days", 7, 1, 90);
+    const startDay = localDayOf(localMidnight(-(days - 1)).toISOString())!;
+    const endDay = localDayOf(localMidnight(0).toISOString())!;
+    const rows = fetchUsageWindow(engine, localMidnight(-(days - 1)).toISOString(), localMidnight(1).toISOString());
+    const byDay = new Map<string, Map<string, UsageFig>>();
+    for (const r of rows) {
+      const day = localDayOf(r.ts);
+      if (day === null) continue;
+      let m = byDay.get(day);
+      if (!m) {
+        m = new Map();
+        byDay.set(day, m);
+      }
+      let f = m.get(r.basis);
+      if (!f) {
+        f = emptyFig();
+        m.set(r.basis, f);
+      }
+      addFig(f, r.calls, r.tokens_in, r.tokens_out, r.cost);
+    }
+    const dayList: string[] = [];
+    for (let i = -(days - 1); i <= 0; i++) dayList.push(localDayOf(localMidnight(i).toISOString())!);
+    const booksOf = (m: Map<string, UsageFig> | undefined): Record<string, unknown> => {
+      const settled = m?.get("settled") ?? null;
+      const external = m?.get("reported_external") ?? null;
+      const other = [...(m ?? new Map<string, UsageFig>())].filter(([b]) => b !== "settled" && b !== "reported_external")
+        .map(([basis, f]) => ({ basis, ...f }));
+      // 差额=两本账对照值(展示用),不是并账:任何汇总仍按 basis 分列。
+      return { settled, reported_external: external, other, diff: (settled?.cost ?? 0) - (external?.cost ?? 0) };
+    };
+    const dayRows = dayList.map((day) => ({ day, ...booksOf(byDay.get(day)) }));
+    const totalM = new Map<string, UsageFig>();
+    for (const m of byDay.values()) for (const [basis, f] of m) {
+      let t = totalM.get(basis);
+      if (!t) {
+        t = emptyFig();
+        totalM.set(basis, t);
+      }
+      addFig(t, f.calls, f.tokens_in, f.tokens_out, f.cost);
+    }
+    // recon.diff 事件(超阈值留痕,禁止静默改账)随视图展示;窗口内新→旧,至多 50 条。
+    const diffs = engine.db.select({ id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
+      .from(schema.domainEvents)
+      .where(and(eq(schema.domainEvents.type, "recon.diff"), gte(schema.domainEvents.ts, localMidnight(-(days - 1)).toISOString()), lt(schema.domainEvents.ts, localMidnight(1).toISOString())))
+      .orderBy(desc(schema.domainEvents.id))
+      .limit(50)
+      .all()
+      .map((e) => ({ id: e.id, ts: e.ts, type: e.type, subject: e.subject, data: e.data ? safeJson(e.data) : null }));
+    sendJson(res, 200, scrubDeep(engine, {
+      days,
+      start: startDay,
+      end: endDay,
+      rows: dayRows,
+      totals: booksOf(totalM),
+      recon_diffs: diffs,
+    }));
+    return true;
+  }
+  // ---- issue#87 C3:全局搜索(票/事件/日志跨面检索;输入 id/关键词直达对应面) ----
+  if (req.method === "GET" && url.pathname === "/v1/admin/search") {
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: "search denied: admin/legacy required" });
+      return true;
+    }
+    const q = (url.searchParams.get("q") ?? "").trim();
+    if (!q) {
+      sendJson(res, 400, { error: "q required" });
+      return true;
+    }
+    const limit = intParam(url, "limit", 20, 1, 100);
+    const n = q.toLowerCase();
+    // 票:id/标题;精确 id 命中置顶(搜 id 直达票详情)。
+    const tickets = engine.db.select({ id: schema.ticket.id, title: schema.ticket.title, stage: schema.ticket.stage, user: schema.ticket.user, updated_ts: schema.ticket.updated_ts })
+      .from(schema.ticket)
+      .where(or(
+        sql`instr(lower(COALESCE(${schema.ticket.id}, '')), ${n}) > 0`,
+        sql`instr(lower(COALESCE(${schema.ticket.title}, '')), ${n}) > 0`,
+      ))
+      .orderBy(desc(schema.ticket.updated_ts))
+      .limit(limit)
+      .all()
+      .sort((a, b) => Number(b.id.toLowerCase() === n) - Number(a.id.toLowerCase() === n));
+    // 事件:id 精确命中(搜事件 id 直达)或 type/subject/data 关键词命中(排障搜关键词要能进事件行)。
+    const events = engine.db.select({ id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
+      .from(schema.domainEvents)
+      .where(or(
+        ...(/^\d+$/.test(q) ? [eq(schema.domainEvents.id, Number(q))] : []),
+        sql`instr(lower(COALESCE(${schema.domainEvents.type}, '')), ${n}) > 0`,
+        sql`instr(lower(COALESCE(${schema.domainEvents.subject}, '')), ${n}) > 0`,
+        sql`instr(lower(COALESCE(${schema.domainEvents.data}, '')), ${n}) > 0`,
+      ))
+      .orderBy(desc(schema.domainEvents.id))
+      .limit(limit)
+      .all()
+      .map((e) => ({ id: e.id, ts: e.ts, type: e.type, subject: e.subject, data: e.data ? safeJson(e.data) : null }));
+    // 日志:daemon.log 尾窗(与 /v1/admin/logs/tail 同窗),命中行给行号直跳日志行查看器。
+    const logLines: { line: number; text: string }[] = [];
+    let logsWindowed = false;
+    const logAbs = join(engine.stateDir, "daemon.log");
+    if (existsSync(logAbs)) {
+      const t = tailText(logAbs, TAIL_MAX_LINES, 0);
+      logsWindowed = t.windowed;
+      // tailText 只回尾 500 行;搜索扫整个尾窗(4MiB),行号=窗口内 1-based。
+      const size = statSync(logAbs).size;
+      const windowBytes = Math.min(size, TAIL_WINDOW_BYTES);
+      const fd = openSync(logAbs, "r");
+      let text: string;
+      try {
+        const buf = Buffer.allocUnsafe(windowBytes);
+        readSync(fd, buf, 0, windowBytes, size - windowBytes);
+        text = buf.toString("utf8");
+      } finally {
+        closeSync(fd);
+      }
+      if (logsWindowed) text = text.slice(text.indexOf("\n") + 1);
+      const all = text.split("\n");
+      if (all.length && all[all.length - 1] === "") all.pop();
+      for (let i = 0; i < all.length && logLines.length < limit; i++) {
+        if (all[i]!.toLowerCase().includes(n)) logLines.push({ line: i + 1, text: all[i]! });
+      }
+    }
+    // 直达:精确票 id → 票详情;纯数字且事件 id 命中 → 事件行。
+    const direct = tickets.some((t) => t.id.toLowerCase() === n)
+      ? { kind: "ticket", id: tickets.find((t) => t.id.toLowerCase() === n)!.id }
+      : /^\d+$/.test(q) && events.some((e) => String(e.id) === q)
+        ? { kind: "event", id: q }
+        : null;
+    sendJson(res, 200, scrubDeep(engine, {
+      q,
+      tickets,
+      events,
+      logs: { lines: logLines, windowed: logsWindowed },
+      direct: direct as { kind: "ticket" | "event"; id: string } | null,
+    }));
+    return true;
+  }
+  // ---- issue#96 §3 webmcp:agent 自控面板 MCP 工具面(JSON-RPC over HTTP;工具=DESIGN §4.2 登记表) ----
+  if (url.pathname === "/v1/mcp") {
+    if (req.method === "GET") {
+      // SSE 通道(MCP Streamable HTTP GET 面):服务端暂无主动消息,发心跳注释保活;非 SSE 诉求 405。
+      if (!(req.headers.accept ?? "").includes("text/event-stream")) {
+        sendJson(res, 405, { error: "GET /v1/mcp requires Accept: text/event-stream" });
+        return true;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+      res.write(": cospi webmcp\n\n");
+      const hb = setInterval(() => res.write(": ping\n\n"), 25000);
+      res.on("close", () => clearInterval(hb));
+      return true;
+    }
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "POST required (JSON-RPC over HTTP)" });
+      return true;
+    }
+    if (!principalOf(req)) {
+      // fail-closed:上游鉴权闸缺席时工具面也不放行匿名(闸在场时匿名先被 401)。
+      sendJson(res, 401, { error: "mcp face requires a verified principal" });
+      return true;
+    }
+    const raw = (await readReqBody(req)).toString("utf8");
+    let msg: { id?: number | string | null; method?: string; params?: Record<string, unknown> };
+    try {
+      msg = JSON.parse(raw) as typeof msg;
+    } catch {
+      sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
+      return true;
+    }
+    if (!msg || typeof msg !== "object" || Array.isArray(msg) || typeof msg.method !== "string") {
+      sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "invalid request (batch not supported)" } });
+      return true;
+    }
+    // 通知(无 id / notifications/*):202 空体,不回消息。
+    if (msg.id === undefined || msg.method.startsWith("notifications/")) {
+      res.writeHead(202).end();
+      return true;
+    }
+    const reply = (payload: unknown): void => {
+      if ((req.headers.accept ?? "").includes("text/event-stream")) {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+        res.end(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+      } else {
+        sendJson(res, 200, payload);
+      }
+    };
+    const rpcResult = (result: unknown): void => reply({ jsonrpc: "2.0", id: msg.id, result });
+    const rpcError = (code: number, message: string): void => reply({ jsonrpc: "2.0", id: msg.id, error: { code, message } });
+    const params = (msg.params ?? {}) as Record<string, unknown>;
+    if (msg.method === "initialize") {
+      rpcResult({
+        protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
+        capabilities: { tools: {} },
+        serverInfo: { name: "cospi", version: "0.1.0" },
+        instructions:
+          "cospi webmcp(issue#96 §3 agent 自控面板工具面):工具集=DESIGN §4.2 MCP 工具登记表,只出登记清单内工具;" +
+          "返回面按 token 分权——admin/legacy 全量、普通票仅本人;写工具(触发漂移巡检)admin-only。",
+      });
+      return true;
+    }
+    if (msg.method === "ping") {
+      rpcResult({});
+      return true;
+    }
+    if (msg.method === "tools/list") {
+      rpcResult({
+        tools: WEB_MCP_TOOLS.map(({ name, title, description, inputSchema }) => ({ name, title, description, inputSchema })),
+      });
+      return true;
+    }
+    if (msg.method === "tools/call") {
+      const name = typeof params.name === "string" ? params.name : "";
+      if (!WEB_MCP_TOOLS.some((t) => t.name === name)) {
+        // 不暴露未登记工具:登记表之外的名字一律 -32602。
+        rpcError(-32602, `unknown tool: ${name}`);
+        return true;
+      }
+      const toolArgs = (typeof params.arguments === "object" && params.arguments !== null ? params.arguments : {}) as Record<string, unknown>;
+      const r = webMcpToolCall(engine, req, drift, name, toolArgs);
+      if ("error" in r) rpcResult({ content: [{ type: "text", text: `${r.status} ${r.error}` }], isError: true });
+      else rpcResult({ content: [{ type: "text", text: JSON.stringify(scrubDeep(engine, r.payload), null, 2) }] });
+      return true;
+    }
+    rpcError(-32601, `method not found: ${msg.method}`);
     return true;
   }
   return false;

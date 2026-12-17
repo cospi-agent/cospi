@@ -109,7 +109,7 @@ Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.m
 - **身份与权限**：具名票、OAuth2/OIDC、identity ↔ person 认领码、版本化 grants 与审计钩子。
 - **Token 分权与轮换**：`cospi token list|issue|rotate|revoke` 管理 `tk_` 票面（登记于 `<stateDir>/principals.json`，改动即生效）；admin / panel / chat / worker 分权，admin token = 全量读 + 审批与管理；轮换发新作旧、旧票即刻拒（fail-closed，无宽限窗）。
 - **审批链与审计包**：`cospi curate` 提审 → `cospi review` 批准/拒绝 → `cospi pending` 看卡壳，全程留痕（面板「审批」Tab 同链路）；审计包（一票全记录，json / jsonl 六类行：export/ticket/assignment/stage/ledger/event）走 `GET /panel/audit?ticket=<id>&format=json|jsonl`，面板票行即导出入口（`cospi audit` 是另一件事=授权审计，pre-commit 闸主体）。
-- **计量与遥测**：五维台账、日对账 reconcile、OTLP 与实时 SSE 面板；无头环境以 `cospi tui` 为备选交互面。
+- **计量与遥测**：五维台账、日对账 reconcile、OTLP 与实时 SSE 面板；无头环境以 `cospi tui` 为备选交互面。观测接入照抄即通：一份 `otlp.json` 即把 traces/metrics/logs 出库到 SkyWalking / Jaeger / Tempo 或任意 OTLP 后端，见[快速上手 §观测快速接入](https://cospi-agent.github.io/cospi/quickstart)。
 
 **插件与 pi 执行期扩展**
 - **manifest 能力声明**：五类声明 `permissions` / `requires_host` / `min_core_version` / `manifest_version` / `requires`·`provides`（`transport` 为派生字段）；装载闸不满足（`requires_host ⊄ provides_host`、core 低于 `min_core_version`、清单版本无法解析）= 显式跳过 + 告警，跳过 ≠ 失败、绝不静默降级放行；`cospi plugin inspect` 逐条 ✓/✗，`cospi doctor` 同口径点名。

@@ -35,8 +35,8 @@ export interface SubmitInput {
   execHint?: "external" | "human";
   /** 任务声明能力(§32 封闭词表);缺省=最小集 fail-closed。 */
   caps?: string[];
-  /** 票种:triage=排障链(证据链报告契约+宿主裁决可用)。 */
-  kind?: "triage";
+  /** 票种:triage=排障链(证据链报告契约+宿主裁决可用);analysis=问一问分析链(结论=数据+引用,报告语义照常)。 */
+  kind?: "triage" | "analysis";
   /** 票级硬顶(M12):网关预检执法,超限 429——不能只靠模型自觉收口。 */
   maxCalls?: number;
   maxTokens?: number;
@@ -56,6 +56,17 @@ export interface SubmitInput {
   hop_count?: number;
   /** issue#52 来源节点 id(信封 from;审计与防环定位用)。 */
   origin_node?: string;
+}
+
+/** issue#96 进程内执行体当轮回包(与 finishAssignment 同形;ok=false 走 #86 turn 错误态)。 */
+export interface InlineExecResult {
+  ok: boolean;
+  result?: string;
+  error?: string;
+  errorKind?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  cost?: number;
 }
 
 export interface LedgerRecord {
@@ -203,6 +214,8 @@ export class Engine {
   private lastEnvValues = new Set<string>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly host: EngineHost;
+  /** issue#96 进程内执行体在跑的派遣(execInline):tick 恢复不得把在跑当孤儿重派;进程重启即清空=照常重放。 */
+  private readonly inlineRuns = new Set<string>();
 
   constructor(stateDir: string, opts: EngineOpts = {}) {
     this.bus = opts.bus ?? new EventBus();
@@ -215,11 +228,25 @@ export class Engine {
     this.refreshVault(); // 库里已有的键值先入名单(含轮换前的旧值:活跃会话窗口里它们仍解得开)
     this.on("deliver_report", async (p) => {
       const ticketId = String(p.ticketId);
-      this.db.update(schema.ticket).set({ report_ts: now(), updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
-      this.emit("report.delivered", `ticket:${ticketId}`, p);
+      const assignmentId = typeof p.assignmentId === "string" ? p.assignmentId : null;
+      const data = { ticketId, assignmentId };
+      // issue#89 deliver 幂等:同一次派遣(ticketId+assignmentId)以「渠道确认成功」为唯一 delivered 事实——
+      // 崩溃重放/重复入队见到既有 delivered 记录即收口,绝不产生第二张卡或第二条成功记录。
+      if (this.deliveryRecorded(ticketId, assignmentId)) return;
       const ticket = this.getTicket(ticketId);
-      // onReport 抛错=effects 队列退避重试(中危#10):IM 报告不再丢——排期由退避承担,attempts 留痕。
-      if (ticket) await this.onReport?.(ticket, typeof p.assignmentId === "string" ? p.assignmentId : null);
+      if (!ticket) return; // 票已不在:无可投递物,收口但不伪造 delivered
+      this.emit("report.deliver_attempt", `ticket:${ticketId}`, data);
+      try {
+        // onReport 抛错=effects 队列退避重试(中危#10):IM 报告不再丢——排期由退避承担,失败留痕(含错误)。
+        await this.onReport?.(ticket, assignmentId);
+      } catch (err) {
+        const message = this.scrubOut(String((err as Error)?.message ?? err), "report.deliver", `ticket:${ticketId}`) ?? "";
+        this.emit("report.deliver_failed", `ticket:${ticketId}`, { ...data, error: message });
+        throw err;
+      }
+      // 渠道确认成功才记送达(report_ts=送达时刻):审计时点归正——渠道确认前不给已送达证据。
+      this.db.update(schema.ticket).set({ report_ts: now(), updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
+      this.emit("report.delivered", `ticket:${ticketId}`, data);
     });
     // 接线(issue#33 进化流):git 托管插件回执变更单已建(mr_created)→报告补链接,
     // 再经原渠道回推(deliver_report→onReport→渠道 notify:im_notify 恰好一次,群聊产出隔离随 notify 执法)。
@@ -261,6 +288,21 @@ export class Engine {
   /** issue#62:效果处理器注销口(停用/重载收尾用;未注册返回 false,幂等)。 */
   off(kind: string): boolean {
     return this.handlers.delete(kind);
+  }
+
+  /** issue#89:同一次派遣(ticketId+assignmentId)的 delivered 记录即送达唯一事实,重放据此幂等收口。 */
+  private deliveryRecorded(ticketId: string, assignmentId: string | null): boolean {
+    const rows = this.db.select({ data: schema.domainEvents.data }).from(schema.domainEvents)
+      .where(and(eq(schema.domainEvents.type, "report.delivered"), eq(schema.domainEvents.subject, `ticket:${ticketId}`)))
+      .all() as { data: string | null }[];
+    return rows.some((r) => {
+      try {
+        const d = JSON.parse(r.data ?? "{}") as { assignmentId?: unknown };
+        return (typeof d.assignmentId === "string" ? d.assignmentId : null) === assignmentId;
+      } catch {
+        return false;
+      }
+    });
   }
 
   /** issue#25 事务内只入 outbox:domain_events 行随事务落库,总线投递压到 COMMIT 之后——ROLLBACK 连缓冲一并丢,不漏回滚事件。 */
@@ -395,7 +437,7 @@ export class Engine {
   /** P0-5 计划段兜底名单:写/执行类工具(pi 内建 write/edit/bash/powershell + codemode 脚本面)。 */
   static readonly PLAN_BLOCKED_TOOLS: Record<string, true> = { write: true, edit: true, bash: true, powershell: true, codemode: true };
 
-  logTool(assignmentId: string, seq: number, tool: string, ok: boolean, durationMs: number): void {
+  logTool(assignmentId: string, seq: number, tool: string, ok: boolean, durationMs: number | null): void {
     if (!this.toolHistoryReady) {
       this.db.$client.exec(`CREATE TABLE IF NOT EXISTS tool_history(assignment_id TEXT NOT NULL, seq INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER, ts TEXT NOT NULL)`); // ⚠ 不可移植点
       this.toolHistoryReady = true;
@@ -405,12 +447,12 @@ export class Engine {
     const t = a ? this.getTicket(a.ticket_id) : undefined;
     const blocked = (t?.dryrun === "plan" || t?.dryrun === "awaiting") && Engine.PLAN_BLOCKED_TOOLS[tool.toLowerCase()] === true;
     this.db.insert(schema.toolHistory)
-      .values({ assignment_id: assignmentId, seq, tool, ok: ok && !blocked ? 1 : 0, duration_ms: Math.max(0, durationMs), ts: now() })
+      .values({ assignment_id: assignmentId, seq, tool, ok: ok && !blocked ? 1 : 0, duration_ms: durationMs === null ? null : Math.max(0, durationMs), ts: now() })
       .run();
     if (blocked) this.emit("tool.plan_blocked", `assignment:${assignmentId}`, { ticket: a?.ticket_id ?? null, tool, seq });
   }
 
-  toolHistory(assignmentId: string, limit = 20): { seq: number; tool: string; ok: boolean; durationMs: number }[] {
+  toolHistory(assignmentId: string, limit = 20): { seq: number; tool: string; ok: boolean; durationMs: number | null }[] {
     const rows = this.db
       .select({ seq: schema.toolHistory.seq, tool: schema.toolHistory.tool, ok: schema.toolHistory.ok, duration_ms: schema.toolHistory.duration_ms })
       .from(schema.toolHistory)
@@ -484,6 +526,30 @@ export class Engine {
     });
     this.setStage(ticketId, "ended", note);
     return true;
+  }
+
+  /** issue#96 进程内执行体当轮收口(问一问分析链等):建票 → 本体当轮执行 → finishAssignment 同一报告语义。
+   *  launch_worker 不出队(执行体=本进程,不起外部 worker);执行窗口由 inlineRuns 遮罩 tick/重启恢复,
+   *  进程崩溃后恢复语义不变(该派遣照常补队 launch_worker,本地 worker 兜底重跑,零数据随行)。 */
+  async execInline(input: SubmitInput, run: (ctx: { ticketId: string; assignmentId: string }) => Promise<InlineExecResult>): Promise<{ ticketId: string; triggerId: string; assignmentId: string }> {
+    const r = this.submit(input);
+    // 同步摘掉 launch_worker(同 tick 内无间隙):本体执行,外派只会双跑。
+    this.db.update(schema.effects)
+      .set({ status: "done", last_error: "cancelled: inline executor" })
+      .where(and(eq(schema.effects.kind, "launch_worker"), eq(schema.effects.status, "pending"), sql`json_extract(payload,'$.assignmentId') = ${r.assignmentId}`))
+      .run();
+    this.markAssignmentStarted(r.assignmentId, `inline:${input.alias ?? "worker"}`, null, null);
+    this.inlineRuns.add(r.assignmentId);
+    let out: InlineExecResult;
+    try {
+      out = await run({ ticketId: r.ticketId, assignmentId: r.assignmentId });
+    } catch (err) {
+      out = { ok: false, error: String((err as Error)?.message ?? err), errorKind: "InlineExecError" };
+    } finally {
+      this.inlineRuns.delete(r.assignmentId);
+    }
+    this.finishAssignment(r.assignmentId, out.ok, out);
+    return r;
   }
 
   submit(input: SubmitInput): { ticketId: string; triggerId: string; assignmentId: string } {
@@ -577,6 +643,15 @@ export class Engine {
     }).run();
   }
 
+  /** issue#87 A2 调用↔回合:可信调用路径把「回合或触发 ID ↔ 网关请求 ID」映射落账(无票调用同样入键)。
+   *  查无此账行(迟到回包/外置网关)=不落,展示侧按未关联;历史账无键亦然。 */
+  linkTurnRef(gwRequestId: string, turnRef: string): boolean {
+    return this.db.update(schema.usageLedger)
+      .set({ turn_ref: turnRef })
+      .where(eq(schema.usageLedger.gw_request_id, gwRequestId))
+      .run().changes > 0;
+  }
+
   getAssignment(id: string): AssignmentRow | undefined {
     return this.db.select().from(schema.assignment).where(eq(schema.assignment.id, id)).get();
   }
@@ -585,7 +660,7 @@ export class Engine {
     return this.db.select().from(schema.ticket).where(eq(schema.ticket.id, id)).get() as TicketRow | undefined;
   }
 
-  markAssignmentStarted(assignmentId: string, cwd: string, sessionDir: string, pid: number | null): void {
+  markAssignmentStarted(assignmentId: string, cwd: string, sessionDir: string | null, pid: number | null): void {
     this.db.update(schema.assignment)
       .set({ status: "running", started_ts: now(), cwd, session_dir: sessionDir, pid })
       .where(eq(schema.assignment.id, assignmentId))
@@ -595,12 +670,19 @@ export class Engine {
   }
 
   finishAssignment(assignmentId: string, ok: boolean, data: {
-    result?: string; error?: string; tokensIn?: number; tokensOut?: number; cost?: number;
+    result?: string;
+    /** 失败正文(裸文本形;外部执行体回包直传);一律脱敏后落库/出站。 */
+    error?: string;
+    /** turn 级错误 kind(issue#86 #3,如 StreamProviderError):与 error 组成结果体 error 形 {kind,message}(已脱敏)。 */
+    errorKind?: string;
+    tokensIn?: number; tokensOut?: number; cost?: number;
   }): void {
     // issue#41:worker 回包先过脱敏再落库。这一处同时喂三张出口(派遣行→面板、
     // ticket.report→IM 回推、以及面板详情),漏一处就是三处一起漏。
     const result = this.scrubOut(data.result, "assignment.result", `assignment:${assignmentId}`);
     const error = this.scrubOut(data.error, "assignment.error", `assignment:${assignmentId}`);
+    const errorKind = this.scrubOut(data.errorKind ?? "error", "assignment.error", `assignment:${assignmentId}`) ?? "error";
+    const turnError = error ? { kind: errorKind, message: error } : undefined;
     this.db.update(schema.assignment).set({
       status: ok ? "done" : "failed", ended_ts: now(), result: result ?? null, error: error ?? null,
       tokens_in: data.tokensIn ?? 0, tokens_out: data.tokensOut ?? 0, cost: data.cost ?? 0,
@@ -629,12 +711,39 @@ export class Engine {
           this.emit("triage.report_unstructured", `ticket:${a.ticket_id}`, {});
         }
       }
-      this.db.insert(schema.effects)
-        .values({ kind: "deliver_report", payload: JSON.stringify({ ticketId: a.ticket_id, assignmentId }), status: "pending", next_ts: now() })
-        .run();
+      // issue#89 once_key=同一次派遣至多一行:崩溃重放/重复回写复用原行,绝不二次投递。
+      this.addEffect("deliver_report", { ticketId: a.ticket_id, assignmentId }, `deliver:${a.ticket_id}:${assignmentId}`);
     } else {
       this.setStage(a.ticket_id, "failed", error ?? "assignment failed"); // issue#41:未净化的报错会进 stage_history.note 与 stage.changed
+      // issue#86 #3:turn 级错误必须成为 turn 结果/Report 数据的一部分(结果体带 error 形 {kind,message},已脱敏)——
+      // 渠道据错误态渲染明确错误,不再"正常结束 0 字"。合并不覆盖既有 report_json(排障报告保留)。
+      if (turnError) {
+        let merged: Record<string, unknown> = {};
+        try {
+          const parsed: unknown = JSON.parse(this.getTicket(a.ticket_id)?.report_json ?? "{}");
+          const obj = parsed as Record<string, unknown>; // JSON 对象键集无法静态表达,取宽键型
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) merged = { ...obj };
+        } catch { /* 坏值不挡出站 */ }
+        this.db.update(schema.ticket)
+          .set({ report_json: JSON.stringify({ ...merged, error: turnError }), updated_ts: now() })
+          .where(eq(schema.ticket.id, a.ticket_id))
+          .run();
+      }
+      // 错误也是结果:失败同样回流渠道(错误态卡)——此前失败分支不派 deliver_report,渠道只见静默。
+      // issue#89 once_key=同一次派遣至多一行:崩溃重放/重复回写复用原行,绝不二次投递。
+      this.addEffect("deliver_report", { ticketId: a.ticket_id, assignmentId }, `deliver:${a.ticket_id}:${assignmentId}`);
     }
+    // issue#86 #2:worker 报告也是 Event——报告回流处发 worker-report 进单一事件总线(api.onEvent 同源),
+    // 事件体带 ticketId/body/sessionKey 归属(sessionKey=ticket.channel,与会话归属同源),渠道侧据此并入会话 live 卡。
+    const ticket = this.getTicket(a.ticket_id);
+    this.emit("worker-report", `ticket:${a.ticket_id}`, {
+      ticketId: a.ticket_id,
+      assignmentId,
+      sessionKey: ticket?.channel ?? "",
+      ok,
+      body: ok ? (result ?? "") : (error ?? ""),
+      ...(turnError ? { error: turnError } : {}),
+    });
   }
 
   startLoop(ms = 400): void {
@@ -686,6 +795,7 @@ export class Engine {
       .all();
     let n = 0;
     for (const a of stale) {
+      if (this.inlineRuns.has(a.id)) continue; // issue#96:进程内执行体在跑(模型调用可慢),不是孤儿;进程重启即清空
       if (a.status === "running" && this.sessionHot(a.session_dir)) continue; // 孤儿还热:等冷却,下轮 tick 再来(不计回收)
       n++; // 口径=本地滞留派遣数(与旧 recoverOnBoot 返回值一致)
       const due = this.db.select({ id: schema.effects.id })
@@ -846,12 +956,21 @@ export class Engine {
     return { triggerId, deduped: false };
   }
 
-  triageTrigger(id: string, status: "ignored" | "routed" | "failed", verdict: string, verdictBy: string, ticketId?: string): void {
+  /**
+   * 队列裁决落库(issue#87 A1):tickets=本次裁决派生的全部工单——首票写 trigger_queue.ticket_id(字段兼容),
+   * 每张派生票各追加一条 ticket.sourced 本票事件(指向源队列 ID + 裁决者 + 摘要),各票审计包都追得到源头。
+   * 无派单(ignore/直接回答)只有触发侧记录,不写票面。
+   */
+  triageTrigger(id: string, status: "ignored" | "routed" | "failed", verdict: string, verdictBy: string, tickets: readonly string[] = []): void {
+    const ids = [...new Set(tickets.filter((tid) => !!tid))];
     this.db.update(schema.triggerQueue)
-      .set({ status, verdict: verdict.slice(0, 400), verdict_by: verdictBy, ticket_id: ticketId ?? null })
+      .set({ status, verdict: verdict.slice(0, 400), verdict_by: verdictBy, ticket_id: ids[0] ?? null })
       .where(eq(schema.triggerQueue.id, id))
       .run();
-    this.emit("trigger.triaged", `evt:${id}`, { status, verdict_by: verdictBy, ticket: ticketId ?? null });
+    this.emit("trigger.triaged", `evt:${id}`, { status, verdict_by: verdictBy, ticket: ids[0] ?? null });
+    for (const tid of ids) {
+      this.emit("ticket.sourced", `ticket:${tid}`, { queue: id, verdict_by: verdictBy, verdict: verdict.slice(0, 200) });
+    }
   }
 
   /** 瞬时失败(如 gw 抖动)退回 pending 带退避,事件不丢。 */

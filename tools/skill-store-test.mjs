@@ -72,7 +72,7 @@ git(market, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "skill
 git(market, "tag", "v1");
 const bare = join(sandbox, "market.git");
 git(sandbox, "clone", "-q", "--bare", market, bare);
-const entry = (name, extra = {}) => ({ name, version: "1.0.0", path: `skills/${name}`, sha256: dirHash(join(market, "skills", name)), repo: `file://${bare}`, ref: "v1", ...extra });
+const entry = (name, extra = {}) => ({ name, version: "1.0.0", path: `skills/${name}`, sha256: dirHash(join(market, "skills", name)), repo: `file://${bare}`, ref: "v1", category: "devtools", ...extra });
 const e1 = entry("weekly-report");
 const e2 = entry("plain-skill");
 const idxSrv = createServer((req, res) => {
@@ -142,7 +142,7 @@ idxSrv.close();
   // 缺 sha256 的索引条目 fail-closed 拒装(零落盘)。
   const s1 = createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ name: "test skills", skills: [{ name: "nosh", version: "1.0.0", path: "skills/plain-skill", repo: `file://${bare}`, ref: "v1" }] }));
+    res.end(JSON.stringify({ name: "test skills", skills: [{ name: "nosh", version: "1.0.0", path: "skills/plain-skill", repo: `file://${bare}`, ref: "v1", category: "devtools" }] }));
   });
   await new Promise((r) => s1.listen(0, "127.0.0.1", r));
   const h6 = join(sandbox, "h6");
@@ -155,7 +155,7 @@ idxSrv.close();
   git(market, "add", "-A");
   git(market, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "add brokenjson");
   git(market, "push", "-q", bare, "HEAD:refs/tags/v2");
-  const eB = { name: "brokenjson", version: "1.0.0", path: "skills/brokenjson", sha256: dirHash(join(market, "skills", "brokenjson")), repo: `file://${bare}`, ref: "v2" };
+  const eB = { name: "brokenjson", version: "1.0.0", path: "skills/brokenjson", sha256: dirHash(join(market, "skills", "brokenjson")), repo: `file://${bare}`, ref: "v2", category: "devtools" };
   const s2 = createServer((req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ name: "test skills", skills: [eB] })); });
   await new Promise((r) => s2.listen(0, "127.0.0.1", r));
   const r7 = await run(["skill", "install", "brokenjson"], { ...process.env, COSPI_SKILLS_URL: `http://127.0.0.1:${s2.address().port}/skills.json`, COSPI_HOME: h6 });
@@ -174,6 +174,22 @@ idxSrv.close();
   // 断网/无效来源下 remove 仍可本地卸载。
   const r9 = await run(["skill", "remove", "plain-skill"], { ...process.env, COSPI_SKILLS_URL: "http://127.0.0.1:1/x.json", COSPI_HOME: h7 });
   ok(r9.status === 0 && !existsSync(join(h7, "skills", "plain-skill", "SKILL.md")), "无效来源下 skill remove 本地可卸载");
+}
+// ---- ⑦ issue#97 分类校验门:缺 category / 词表外一律拒装(可行动报错,零残留) ----
+{
+  const s4 = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ name: "test skills", skills: [{ ...e1, name: "nolcat", category: undefined }, { ...e1, name: "badcat", category: "bogus" }] }));
+  });
+  await new Promise((r) => s4.listen(0, "127.0.0.1", r));
+  const h8 = join(sandbox, "h8");
+  mkdirSync(join(h8, "config"), { recursive: true });
+  const env8 = { ...process.env, COSPI_SKILLS_URL: `http://127.0.0.1:${s4.address().port}/skills.json`, COSPI_HOME: h8 };
+  const ra = await run(["skill", "install", "nolcat"], env8);
+  ok(ra.status !== 0 && ra.out.includes("缺 category") && ra.out.includes("词表:") && !existsSync(join(h8, "skills", "nolcat")), `缺 category 技能拒装+可行动报错(${ra.out.trim().split("\n").pop()})`);
+  const rb = await run(["skill", "install", "badcat"], env8);
+  ok(rb.status !== 0 && rb.out.includes("不在封闭词表") && !existsSync(join(h8, "skills", "badcat")), `词表外 category 拒装(${rb.out.trim().split("\n").pop()})`);
+  s4.close();
 }
 rmSync(sandbox, { recursive: true, force: true });
 if (fails) {

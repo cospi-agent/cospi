@@ -1,9 +1,34 @@
-// MCP 门面验收:回环 mock daemon(仅 5 个端点)+ spawn packages/mcp/src/main.ts(stdio)。
-// 走真实 MCP JSON-RPC:initialize → tools/list(受控扩展四工具)→ tools/call
-// wiki_search/task_status/submit_task/usage_query,断言归属默认值(user=mcp)与透传、
-// sandbox→envTier=l1、usage 范围参数、daemon 不可达时 isError。无需真 daemon。
+// MCP 工具面验收(docs/DESIGN.md §4.2 登记表 = 真源;issue#96 §3 webmcp):
+//   ① 登记表一致性:DESIGN §4.2「MCP 工具登记表」解析出 stdio/web 面工具名,两面 tools/list 各自与登记表行集合相等(多出/少了都红);
+//   ② stdio 窄门(@cospi/mcp):回环 mock daemon(仅 5 个端点)+ spawn packages/mcp/src/main.ts(stdio)。
+//      走真实 MCP JSON-RPC:initialize → tools/list(登记表 stdio 行)→ tools/call
+//      wiki_search/task_status/submit_task/usage_query,断言归属默认值(user=mcp)与透传、
+//      sandbox→envTier=l1、usage 范围参数、daemon 不可达时 isError。无需真 daemon;
+//   ③ web 工具面(daemon /v1/mcp,HTTP/SSE):真 Engine + createGwServer + 真鉴权闸 + adminRouter——
+//      逐工具覆盖查票/查账/查事件/查注册面/effect 队列/触发漂移巡检;分权:admin/legacy 全量、
+//      普通票仅本人(跨 user 查询与聚合 403)、写工具非 admin 403、注册面聚合归 admin;
+//      未登记工具名 -32602;回包过 vault.redact(无明文密钥);SSE 帧回包 + GET 心跳通道可用;匿名 401。
+// 自含、确定性,CI 常跑。
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Engine } from "../packages/core/src/index.ts";
+import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
+import { adminRouter } from "../packages/cli/src/routes.ts";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+// ---- ① 登记表(DESIGN §4.2)解析:两面各自只出登记清单内工具 ----
+const design = readFileSync(join(root, "docs", "DESIGN.md"), "utf8");
+const section = design.split(/\n### 4\.2 /)[1]?.split(/\n## /)[0] ?? "";
+const tableRows = [...section.matchAll(/^\| `([a-z_]+)` \| (stdio|web) \|/gm)].map((m) => ({ name: m[1], face: m[2] }));
+const REG = {
+  stdio: tableRows.filter((r) => r.face === "stdio").map((r) => r.name).sort(),
+  web: tableRows.filter((r) => r.face === "web").map((r) => r.name).sort(),
+};
 
 const seen = []; // mock daemon 收到的请求
 let wikiHits = 0;
@@ -42,6 +67,7 @@ function assert(cond, msg) {
 }
 
 daemon.listen(0, "127.0.0.1", async () => {
+  assert(REG.stdio.length > 0 && REG.web.length > 0, "①DESIGN §4.2 登记表可解析(stdio=" + REG.stdio + " web=" + REG.web + ")");
   const base = `http://127.0.0.1:${daemon.address().port}/v1`;
   const child = spawn(process.execPath, ["packages/mcp/src/main.ts"], {
     env: { ...process.env, COSPI_URL: base },
@@ -99,7 +125,8 @@ daemon.listen(0, "127.0.0.1", async () => {
 
   const list = await rpc("tools/list", {});
   const names = (list.result?.tools ?? []).map((t) => t.name).sort();
-  assert(JSON.stringify(names) === JSON.stringify(["submit_task", "task_status", "usage_query", "wiki_search"]), "tools: " + names);
+  // ① 登记表一致性:stdio 面 tools/list == 登记表 stdio 行。
+  assert(JSON.stringify(names) === JSON.stringify(REG.stdio), "①stdio tools == 登记表 stdio 行: " + names);
   const submitTool = list.result.tools.find((t) => t.name === "submit_task");
   assert(submitTool.inputSchema?.properties?.text?.type === "string", "submit_task schema: " + JSON.stringify(submitTool.inputSchema).slice(0, 200));
 
@@ -130,8 +157,222 @@ daemon.listen(0, "127.0.0.1", async () => {
   child.stdin.end();
   child.kill();
   daemon.close();
-  console.log("MCP-OK tools=" + names.join(","));
+
+  // ---- ③ web 工具面(/v1/mcp):真链查票/账/事件 + 分权 + 脱敏 + HTTP/SSE ----
+  const SECRET = "sk-TESTSECRET1234567890abcdef";
+  const stateDir = mkdtempSync(join(tmpdir(), "cospi-mcp-web-"));
+  const engine = new Engine(stateDir);
+  const iso = () => new Date().toISOString();
+  const a = engine.submit({ text: `alice 排障任务 ${SECRET}`, user: "alice", channel: "im", alias: "worker" });
+  const b = engine.submit({ text: "bob 的任务", user: "bob", channel: "im", alias: "worker" });
+  const led = (id, user, t, cost) => ({
+    gw_request_id: id, ts: iso(), user, channel: "im", purpose: "worker",
+    ticket: t.ticketId, assignment: t.assignmentId, provider: "p", model_id: "m-small", model_class: "s",
+    tokens_in: 1, tokens_out: 1, cache_read: 0, reasoning: 0, transport: "gateway",
+    status: "ok", latency_ms: 5, http_status: 200, cost,
+  });
+  engine.recordLedger(led("gw-a", "alice", a, 0.1));
+  engine.recordLedger(led("gw-b", "bob", b, 0.2));
+  engine.emit("probe.note", `ticket:${a.ticketId}`, { note: `alice 事件 ${SECRET}` });
+  engine.emit("probe.note", `ticket:${b.ticketId}`, { note: "bob 事件" });
+  engine.addEffect("im_notify", { ticketId: a.ticketId, assignmentId: a.assignmentId, text: `出站 ${SECRET}` });
+  engine.addEffect("im_notify", { ticketId: b.ticketId, assignmentId: b.assignmentId, text: "bob 出站" });
+
+  let scans = 0;
+  const driftStub = {
+    mode: "local",
+    dir: stateDir,
+    scan: () => {
+      scans++;
+      return { drift: false, mode: "local", snapshot: null, action: "clean", archived: false, restored: false, branch: null, proposal: null, notice: "webmcp 巡检(桩)" };
+    },
+    exportPatch: () => ({ ok: false, reason: "stub" }),
+    propose: () => ({ ok: false, reason: "stub" }),
+  };
+  const web = createGwServer({
+    config: { aliases: {} },
+    reload: () => ({ aliases: {} }),
+    recordLedger: () => {},
+    auth: makeAuthGate(undefined, () => ({
+      "admin-tok": { user: "root", scope: "admin" },
+      "panel-tok": { user: "viewer", scope: "panel" },
+      "chat-tok": { user: "alice", scope: "chat" },
+      "worker-tok": { user: "w1", scope: "worker" },
+    })),
+    admin: (req, res, url) => adminRouter(engine, undefined, req, res, url, undefined, driftStub),
+  });
+  await new Promise((r) => web.listen(0, "127.0.0.1", r));
+  const wbase = `http://127.0.0.1:${web.address().port}`;
+
+  let wrpcSeq = 0;
+  const wrpc = async (method, params, token = "admin-tok") => {
+    const r = await fetch(`${wbase}/v1/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++wrpcSeq, method, params }),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  const webCalled = new Set();
+  const call = async (name, args, token = "admin-tok") => {
+    const r = await wrpc("tools/call", { name, arguments: args ?? {} }, token);
+    if (r.status === 200 && r.body?.result?.content) webCalled.add(name);
+    return { status: r.status, body: r.body, text: (r.body?.result?.content ?? []).map((c) => c.text).join("") };
+  };
+
+  const init3 = await wrpc("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "smoke", version: "0" } });
+  assert(init3.status === 200 && init3.body.result?.serverInfo?.name === "cospi", "③web initialize: " + JSON.stringify(init3.body).slice(0, 160));
+  const wl = await wrpc("tools/list", {});
+  const webNames = (wl.body.result?.tools ?? []).map((t) => t.name).sort();
+  // ① 登记表一致性:web 面 tools/list == 登记表 web 行。
+  assert(JSON.stringify(webNames) === JSON.stringify(REG.web), "①web tools == 登记表 web 行: " + webNames);
+  assert((wl.body.result?.tools ?? []).every((t) => t.inputSchema?.type === "object"), "③web 工具 schema 形制(object)");
+
+  // 查票:admin 全量,普通票仅本人票;他票详情 404(不可见与不存在同形)
+  {
+    const ta = await call("ticket_query", {});
+    const tickets = JSON.parse(ta.text).tickets ?? [];
+    assert(!ta.body.result.isError && tickets.length === 2, "③admin ticket_query 全量(2 票): got " + tickets.length);
+    const tc = await call("ticket_query", {}, "chat-tok");
+    const own = JSON.parse(tc.text).tickets ?? [];
+    assert(!tc.body.result.isError && own.length === 1 && own[0].user === "alice", "③普通票 ticket_query 仅本人票: " + JSON.stringify(own.map((t) => t.user)));
+    const td = await call("ticket_query", { ticket_id: a.ticketId }, "chat-tok");
+    assert(!td.body.result.isError && td.text.includes(a.ticketId), "③本人票详情可查");
+    const tf = await call("ticket_query", { ticket_id: b.ticketId }, "chat-tok");
+    assert(tf.body.result.isError && tf.text.startsWith("404"), "③他票详情=404: " + tf.text.slice(0, 80));
+  }
+
+  // 查账:普通票只见本人;跨 user 查询/聚合面一律 403(拒绝并说明,不模糊裁剪)
+  {
+    const uc = await call("usage_query", {}, "chat-tok");
+    const rows = JSON.parse(uc.text).rows ?? [];
+    assert(!uc.body.result.isError && rows.length > 0 && rows.every((r) => r.user === "alice"), "③普通票查账只见本人: " + JSON.stringify(rows.map((r) => r.user)));
+    const ux = await call("usage_query", { user: "bob" }, "chat-tok");
+    assert(ux.body.result.isError && ux.text.startsWith("403"), "③跨 user 查账 403: " + ux.text.slice(0, 80));
+    const ug = await call("usage_query", { by: "user" }, "chat-tok");
+    assert(ug.body.result.isError && ug.text.startsWith("403"), "③跨 user 聚合面 403: " + ug.text.slice(0, 80));
+    const ua = await call("usage_query", { by: "user" });
+    const agg = JSON.parse(ua.text).rows ?? [];
+    assert(!ua.body.result.isError && agg.some((r) => r.key === "bob") && agg.every((r) => typeof r.basis === "string"), "③admin 跨 user 聚合按 basis 分列");
+  }
+
+  // 查事件:admin 全量,普通票仅本人票事件(面板 eventsPage 降权同口径);他票 404
+  {
+    const ea = await call("event_query", { type: "probe.note" });
+    const evAll = JSON.parse(ea.text).events ?? [];
+    assert(!ea.body.result.isError && evAll.some((e) => e.subject === `ticket:${b.ticketId}`), "③admin 查事件全量");
+    const ec = await call("event_query", { type: "probe.note" }, "chat-tok");
+    const evOwn = JSON.parse(ec.text).events ?? [];
+    assert(evOwn.length > 0 && evOwn.every((e) => e.subject === `ticket:${a.ticketId}`), "③普通票查事件仅本人票事件: " + JSON.stringify(evOwn.map((e) => e.subject)));
+    const ef = await call("event_query", { ticket_id: b.ticketId }, "chat-tok");
+    assert(ef.body.result.isError && ef.text.startsWith("404"), "③普通票查他票事件=404");
+  }
+
+  // 查注册面:配置聚合面归 admin/legacy;普通票 403
+  {
+    const ra = await call("registry_query", {});
+    const reg = JSON.parse(ra.text);
+    assert(!ra.body.result.isError && ["cron", "triggers", "hooks", "channels"].every((k) => Array.isArray(reg[k])), "③admin 查注册面四类齐全");
+    const rf = await call("registry_query", { face: "trigger" });
+    const reg1 = JSON.parse(rf.text);
+    assert(!rf.body.result.isError && Array.isArray(reg1.trigger) && reg1.hooks === undefined, "③face=trigger 单类");
+    const rc = await call("registry_query", {}, "chat-tok");
+    assert(rc.body.result.isError && rc.text.startsWith("403"), "③普通票查注册面 403: " + rc.text.slice(0, 80));
+  }
+
+  // effect 队列只读:admin 全量,普通票仅本人票效果行;status 过滤
+  {
+    const qa = await call("effect_query", {});
+    const effAll = JSON.parse(qa.text);
+    assert(!qa.body.result.isError && effAll.total >= 2 && effAll.rows.some((r) => r.payload?.ticketId === b.ticketId), "③admin effect 队列全量(total=" + effAll.total + ")");
+    const qc = await call("effect_query", {}, "chat-tok");
+    const effOwn = JSON.parse(qc.text);
+    assert(effOwn.total >= 1 && effOwn.rows.every((r) => r.payload?.ticketId === a.ticketId), "③普通票 effect 队列仅本人票效果行(total=" + effOwn.total + ")");
+    const qs = await call("effect_query", { status: "failed" });
+    assert(JSON.parse(qs.text).rows.every((r) => r.status === "failed"), "③effect status 过滤");
+  }
+
+  // 写工具(触发漂移巡检)admin-only:非 admin 403 且零副作用;admin 真触发。
+  // 面板/worker 票面在鉴权闸就被拒(/v1/mcp 至少 chat 级,worker 走任务面白名单),403 在 HTTP 层;chat 票面到工具闸,403 在工具层。
+  {
+    const wv = await call("drift_inspect", {}, "chat-tok");
+    assert(wv.body.result.isError && wv.text.startsWith("403"), "③写工具 chat-tok=403(工具闸): " + wv.text.slice(0, 80));
+  }
+  for (const tok of ["panel-tok", "worker-tok"]) {
+    const wv = await wrpc("tools/call", { name: "drift_inspect", arguments: {} }, tok);
+    assert(wv.status === 403 || wv.body?.result?.isError === true, `③写工具 ${tok}=403(闸/工具闸): got ${wv.status} ${JSON.stringify(wv.body).slice(0, 80)}`);
+  }
+  assert(scans === 0, "③403 路径零副作用(巡检未触发)");
+  const wa = await call("drift_inspect", {});
+  assert(!wa.body.result.isError && scans === 1 && wa.text.includes("webmcp 巡检"), "③admin 触发漂移巡检真执行: " + wa.text.slice(0, 120));
+
+  // 出口脱敏:回包无明文密钥与派生形式,命中处 [REDACTED:*
+  for (const [name, args] of [["ticket_query", {}], ["event_query", { type: "probe.note" }], ["effect_query", {}]]) {
+    const r = await call(name, args);
+    const raw = r.text;
+    assert(!raw.includes(SECRET), `③${name} 回包不含明文密钥`);
+    assert(!raw.includes(Buffer.from(SECRET).toString("base64")), `③${name} 回包不含密钥 base64 派生形式`);
+    assert(raw.includes("[REDACTED"), `③${name} 命中处变 [REDACTED:*]`);
+  }
+
+  // 传输形态:SSE 帧回包 / GET 心跳通道 / 通知 202 / 坏体 400 / 匿名 401 / 非 SSE GET 405
+  {
+    const sseRes = await fetch(`${wbase}/v1/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "text/event-stream", authorization: "Bearer admin-tok" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "ping", params: {} }),
+    });
+    const sseText = await sseRes.text();
+    assert(sseRes.status === 200 && (sseRes.headers.get("content-type") ?? "").includes("text/event-stream"), "③POST SSE 回包 content-type");
+    assert(sseText.startsWith("event: message\ndata: "), "③POST SSE 帧形制: " + sseText.slice(0, 60));
+    const frame = JSON.parse(sseText.split("\n").find((l) => l.startsWith("data: ")).slice(6));
+    assert(frame.id === 99 && JSON.stringify(frame.result) === "{}", "③SSE 帧内 JSON-RPC 响应");
+
+    const ac = new AbortController();
+    const sseGet = await fetch(`${wbase}/v1/mcp`, { headers: { accept: "text/event-stream", authorization: "Bearer admin-tok" }, signal: ac.signal });
+    const first = (await sseGet.body.getReader().read()).value;
+    ac.abort();
+    assert(new TextDecoder().decode(first).includes(": cospi webmcp"), "③GET SSE 心跳通道");
+
+    const notif = await fetch(`${wbase}/v1/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer admin-tok" },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    });
+    assert(notif.status === 202, "③通知回 202(got " + notif.status + ")");
+    const bad = await fetch(`${wbase}/v1/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer admin-tok" },
+      body: "not json",
+    });
+    assert(bad.status === 400, "③坏体 400(got " + bad.status + ")");
+    const anon = await fetch(`${wbase}/v1/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    assert(anon.status === 401, "③匿名 401(got " + anon.status + ")");
+    const noSse = await fetch(`${wbase}/v1/mcp`, { headers: { authorization: "Bearer admin-tok" } });
+    assert(noSse.status === 405, "③GET 非 SSE 诉求 405(got " + noSse.status + ")");
+  }
+
+  // 不暴露未登记工具:登记表外工具名一律 -32602;未知方法 -32601
+  {
+    const un = await call("not_a_registered_tool", {});
+    assert(un.body.error?.code === -32602, "③未登记工具名 -32602: " + JSON.stringify(un.body).slice(0, 80));
+    const bad = await wrpc("no/such/method", {});
+    assert(bad.body.error?.code === -32601, "③未知方法 -32601");
+  }
+
+  // 新工具覆盖:登记表 web 行的每个工具都至少真调用过一次
+  const missing = REG.web.filter((n) => !webCalled.has(n));
+  assert(missing.length === 0, "③登记表 web 工具全覆盖,缺: " + missing);
+
+  web.close();
+  engine.db.$client.close();
+  rmSync(stateDir, { recursive: true, force: true });
+  console.log("MCP-OK stdio=" + names.join(",") + " web=" + webNames.join(","));
   process.exit(0);
 });
 
-setTimeout(() => fail("TIMEOUT"), 25000);
+setTimeout(() => fail("TIMEOUT"), 60000);

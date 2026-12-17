@@ -75,9 +75,10 @@ Pre-flight check: `cospi plugin inspect <name>` lists all five declarations plus
 | `findTicket(origin)` / `getTicket(id)` / `closeTicket(id, note)` | `submit` | Merge external sources, locate for write-back, close in concert (only undecided tickets can be closed) |
 | `trigger({kind, text, source?, key?, sameSince?})` | `trigger` | Push an event into the proactive queue (two-level filtering), `key` dedupes |
 | `every(seconds, job)` | `cron` | Scheduled job; next-run time is persisted (no double fire after restart, overdue jobs run once) |
-| `channel({name, send, resolveSender?, resolveTarget?, capabilities?})` | `channel` | Register an IM channel; returns the ingest function that pushes inbound messages into the conversation |
+| `channel({name, send, sendCard?, onWorkerReport?, resolveSender?, resolveTarget?, capabilities?})` | `channel` | Register an IM channel; returns the ingest function that pushes inbound messages into the conversation (card contract and worker-report surface: see "Channel card contract") |
 | `exec(provider)` | `exec` | Register remote compute (a `remote_exec` tool appears in the Router) |
 | `http({method, path, handler})` | `http` | Mount a route at `/v1/plugin/<name>/<path>` (webhook inbound surface) |
+| `logSink(sink)` | `log_sink` | Pluggable shipping of the daemon runtime log stream (LogSink contract `append(batch)`/`flush`): multiple sinks coexist, unified exponential backoff on failure (drop with a counter past the cap), one sink's failure never drags down the daemon; every line is redacted before leaving the process (`vault.redact` single choke point) so credentials never flow out; sink names are namespaced as `<plugin>:<name>` |
 | `effect({kind, payload, once?})` / `onEffect(kind, handler)` | `effect` | Idempotent outbound queue (`once` key = at most one row per logical effect; failures retry with backoff) |
 | `onEvent(fn)` | `events` | Subscribe to domain events (`ticket.created` / `stage.changed` / …, called after the write lands); **returns an unsubscribe function** (idempotent, `PluginHost.stop()` cleans up as a backstop, safe to call manually) |
 | `knowledge.upsert/remove/cursor/setCursor/resolvePerson` | `knowledge` | Write external knowledge into the same index (source + acl dimensions) |
@@ -89,10 +90,21 @@ Pre-flight check: `cospi plugin inspect <name>` lists all five declarations plus
 
 **Iron rule**: `permissions` is an allowlist; using an undeclared one throws `permission "x" not declared` — declare first, use second.
 
-## Hot reload during development (issue #68)
+**Permission-word evolution (manifest_version discipline)**: the vocabulary is closed and append-only; every new word ships with a version-semantics note. `log_sink` (issue#87 A7②, `api.logSink` registers a log-shipment sink) is such a new word — not in the default group, must be declared explicitly. Old plugins that never declare it are unaffected; an old core reading the new word fails the load explicitly (fail-closed, never a silent downgrade).
+
+## Channel card contract & worker-report event surface (issue #86)
+
+- **Whole cards only — no streaming/incremental transport**: the `ChannelCard` contract provides no incremental/streaming update facility; long-running progress is expressed as repeated whole-card deliveries.
+- **Live-card update protocol**: later `sendCard`/`notify` cards for the same `(target, sessionKey)` are update frames of the same live card — upsert semantics, whole-card replacement (i.e. card.replace; no merging, no deltas); channels render as they see fit. `sessionKey` shares the session-attribution source (`ticket.channel`, e.g. `web:tab1`); a card without `sessionKey` is an independent card (the pre-existing behavior).
+- **Structured toolTrace**: `toolTrace: {tool, ok, durationMs}[]` (unknown duration is `null`, never faked as 0); rendering of symbols/elapsed time belongs to each channel — the contract no longer pre-formats strings.
+- **A turn error is also a result**: the result body carries `error: {kind, message}` (already redacted); an error-state card (`kind: "error"`) must render the error explicitly — never an empty card, never silence; a silent 0-char end is unacceptable.
+- **worker-report event (a report is also an Event)**: at the engine's report ingress a `worker-report` is emitted on the single event bus (the same bus `api.onEvent` uses), the event body carrying `ticketId`/`body`/`sessionKey` attribution; `api.channel`'s `onWorkerReport` merges the report into the corresponding session's live card — without attribution it falls back to the independent card (the existing notify behavior does not regress).
+
+## Hot reload during development (issue #68/#86)
 
 - **Switch**: active only with `COSPI_PLUGIN_WATCH=1` (zero change in production by default); manual surface: `cospi plugin reload <name>` / `host.reload(name)`.
 - **Semantics**: tear down the old side effects (cron / http routes / channel / exec / events / effects / stop hooks) → replace only after the new module's setup succeeds; any failure **rolls back the old instance** and warns; the same version is not retried automatically (wait for another file change or reload manually); `requires` dependents cascade reload.
+- **Teardown guarantee (issue #86 #6)**: the old instance's `onStop` (including server close) is **awaited to completion** before the new instance loads; same-name reloads are serialized (concurrent calls never interleave teardown/setup); the http/ingress registration surface has singleton semantics — a same-route re-registration replaces, never double-registers or double-delivers.
 - **Limits**: module-level state is lost across reloads; the watch only tracks local plugin mtimes (`node_modules` changes still need a restart); when cron jobs are in flight, reload does not disturb their timers (the Scheduler keeps the armed slot for same-name declarations).
 
 ## 2. Five typical patterns (copy from the built-ins)

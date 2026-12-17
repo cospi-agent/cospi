@@ -84,7 +84,8 @@ export function migrate(db: Db): void {
     tokens_in INTEGER, tokens_out INTEGER, cache_read INTEGER, reasoning INTEGER,
     transport TEXT, status TEXT, latency_ms INTEGER, http_status INTEGER,
     cost REAL NOT NULL DEFAULT 0,
-    basis TEXT NOT NULL DEFAULT 'settled'
+    basis TEXT NOT NULL DEFAULT 'settled',
+    turn_ref TEXT
   );
   CREATE TABLE IF NOT EXISTS trigger_queue (
     id TEXT PRIMARY KEY, ts TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL,
@@ -187,6 +188,7 @@ export function migrate(db: Db): void {
     "ALTER TABLE ticket ADD COLUMN origin_node TEXT",
     "ALTER TABLE worker_token ADD COLUMN assignment_id TEXT",
     "ALTER TABLE workspace_pending ADD COLUMN apply_error TEXT",
+    "ALTER TABLE usage_ledger ADD COLUMN turn_ref TEXT",
   ]) {
     try {
       db.$client.exec(alter);

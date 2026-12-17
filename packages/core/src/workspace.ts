@@ -182,7 +182,8 @@ export class WorkspaceStore {
     const row = this.db.select().from(workspacePending).where(eq(workspacePending.id, pendingId)).get();
     if (!row) return false;
     if (row.status === "rejected") return false; // 已拒不可复审
-    if (row.status === "applied") return true; // 幂等:落地过=成功(重放安全)
+    // 幂等仅同向(issue#91):已落地再 approve=成功(重放安全);反向 reject=冲突(409,决定已生效不许推翻)。
+    if (row.status === "applied") return decision === "approve";
     if (row.status === "pending") {
       this.db.update(workspacePending).set({ status: decision === "approve" ? "approved" : "rejected", decided_ts: now(), decided_by: by }).where(eq(workspacePending.id, pendingId)).run();
       if (decision !== "approve") return true;
@@ -210,10 +211,11 @@ export class WorkspaceStore {
     return this.db.select().from(workspacePending).where(eq(workspacePending.status, "pending")).orderBy(asc(workspacePending.created_ts)).all();
   }
 
-  /** issue#26 落地卡壳面:approved/applying/failed(待续跑/待重试)——「approved 但没落地」在此可见、可重试。 */
+  /** issue#26 落地卡壳面:approved/applying/failed(待续跑/待重试)——「approved 但没落地」在此可见、可重试。
+   *  issue#91:applied=已落地、rejected=已拒,都不算卡壳,不出现在待办/卡壳队列。 */
   stuck(): PendingRow[] {
     return this.db.select().from(workspacePending).orderBy(asc(workspacePending.created_ts)).all()
-      .filter((r) => r.status !== "pending" && r.status !== "rejected");
+      .filter((r) => r.status === "approved" || r.status === "applying" || r.status === "failed");
   }
 
   // ---------- 检索:vfs_node FTS + wiki FTS 两源并查,标 source;可见范围仓储层收口 ----------

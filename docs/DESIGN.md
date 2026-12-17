@@ -67,7 +67,7 @@ flowchart TB
 ### 4.1 插件（plugin v2）
 
 - 形态：`plugins/<name>/` 或单文件 `plugins/<name>.ts`，默认导出 `setup(api: PluginApi, config)`；可选导出 `provides()`。
-- **权限硬闸**：`permissions` 白名单，未声明即抛。合法权限集：`channel / cron / effect / events / exec / http / knowledge / pi_extension / submit / trigger`。缺省仅 `submit / cron / channel`，其余**必须**显式声明。
+- **权限硬闸**：`permissions` 白名单，未声明即抛。合法权限集：`channel / cron / effect / events / exec / http / knowledge / log_sink / pi_extension / submit / sync / trigger`。缺省仅 `submit / cron / channel / trigger`，其余**必须**显式声明。
 - **依赖拓扑**：`requires` 决定装载序，依赖方经 `api.deps.<name>` 取用；缺依赖、成环或自身抛错只使该子树失败，daemon **禁止**因此崩溃。
 - **模块解析（发布包）**：`@cospi/<name>` 与包名引用**必须**按“随包 `builtin/` 与 `stateDir/plugins/` → 项目 `node_modules`（`createRequire(stateDir)` 锚定）→ fail-closed 可行动报错”三层执行，**禁止**回退读取源码仓路径。
 - **事件与副作用**：`api.onEvent` **必须**返回退订函数并由 `PluginHost.stop` 回收；插件 `effect` / `onEffect` 的 kind 自动加 `<插件名>:` 命名空间；`launch_worker` / `deliver_report` 为内核保留字，插件注册或投递**必须**抛错。
@@ -77,9 +77,26 @@ flowchart TB
 - **Skill**：纯 `SKILL.md` 指示文档，**禁止**夹带可执行脚本与明文密钥；来源为 `cospi-agent/skills`，安装落盘 `skills/<name>/` 并登记 `config/skills.lock.json`，整目录 sha256 不匹配**必须** fail-closed 拒装。
 - **Hook**：`hooks/<name>/HOOK.md`（frontmatter：`name`、`events`、`schedule`、`permissions`）加 `handler.ts`；handler **必须**只拿声明过的能力与 `AbortSignal`，超时后写口物理封锁。声明 `schedule` **必须**持有 `cron` 权限，occurrence 幂等。
 - **Workflow**：`workflows/<name>/` 文件夹承载（`WORKFLOW.md` 或 `workflow.json`），**禁止**另立调度概念。
-- **MCP 边界**：`@cospi/mcp` 是 stdio 窄门，**仅**暴露登记清单内的工具（当前为 `submit_task` / `task_status` / `wiki_search` / `usage_query`）；新增工具**必须**同步登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie。
+- **MCP 边界**：`@cospi/mcp` 是 stdio 窄门（四工具，见登记表），**仅**暴露登记清单内的工具；daemon 另开 web MCP 工具面（issue#96 §3 agent 自控面板，`/v1/mcp`，HTTP/SSE），同样**仅**出登记清单内工具。新增工具**必须**同步登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie。
 - **magpie 插件**：`@cospi/magpie-plugin` 与 `@cospi/mcp` 职责分离；前者按 drop 目录的 `version` 同步资源 bundle，**禁止**硬链接引用可变 skills，必须复制断硬链且 MCP 配置合并非覆盖。
 - **ACP 入口**：`cospi acp` 仅限本机 stdio 回环，**禁止**扩展为远端协议；跨机协同**必须**走 agent-mesh 插件。
+
+**MCP 工具登记表**（stdio 窄门与 web 面共用一张表；新增工具必入本表并同步 `tools/mcp-smoke-test.mjs`，未登记工具一律不暴露）：
+
+| 工具 | 面 | 读/写 | 返回面（token 分权，#77） |
+| --- | --- | --- | --- |
+| `submit_task` | stdio | 写 | 归属=门面主体（COSPI_MCP_USER/PERSON 显式上行） |
+| `task_status` | stdio | 读 | 本人票 + public（门面侧主体过滤） |
+| `wiki_search` | stdio | 读 | 检索按主体收窄（wiki_acl） |
+| `usage_query` | stdio | 读 | 仅本人台账行 |
+| `ticket_query` | web | 读 | admin/legacy 全量；普通票仅本人票（buildState 降权裁剪同口径） |
+| `usage_query` | web | 读 | admin/legacy 全量或指定 user；普通票仅本人——跨 user 查询与聚合 403 |
+| `event_query` | web | 读 | admin/legacy 全量；普通票仅本人票事件（面板 eventsPage 同口径） |
+| `registry_query` | web | 读 | 注册面（cron/trigger/hook/channel，与 `/panel/registry` 同源）：admin/legacy 全量；普通票 403（配置聚合面无本人切面） |
+| `effect_query` | web | 读 | admin/legacy 全量；普通票仅本人票效果行（effect 队列只读） |
+| `drift_inspect` | web | 写 | admin-only（触发漂移巡检）：非 admin 403 |
+
+web 面（`/v1/mcp`，MCP Streamable HTTP 子集）：写工具一律 admin-only；读工具回包统一过 `vault.redact` 出口脱敏。
 
 ## 5. 执行、状态与一致性
 
@@ -118,6 +135,7 @@ flowchart TB
 - **magpie 资源边界**：magpie 管“有哪些资源”（providers / skills / MCP 合并），cospi 管“谁能用”（permissions / policy）；真相源永远是 cospi。
 - **GitHub issue 双向同步**：入站必须验签并吞掉 bot 自身回声；回写复用 Effects 幂等；冲突优先级固定：执行中内部为准，外部 close 只作用于未落地票，字段类外部恒赢。
 - **OTLP 出库**：traces / metrics / logs 三流独立成败、各自游标；导出失败不得拖垮 daemon；配置在 `<stateDir>/otlp.json`。
+- **日志出库（LogSink）**：daemon 运行日志流可插拔出库——`LogSink` 契约（`append(batch)` / `flush`）多 sink 并存，失败统一指数退避（超上限丢弃并计数）、单 sink 失败不拖垮 daemon；出进程前统一过脱敏收口（`vault.redact` 同口径），凭据不出去；OTLP logs 只是内置 sink 之一，与外部 sink 并存互不干扰。
 - **对账**：ledger 是事实层，外部结算为对账参考；超阈值出 `recon.diff` 事件，禁止静默改账。
 
 ## 9. 不可自改清单（硬拦）

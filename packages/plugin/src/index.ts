@@ -5,10 +5,11 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isFlatName } from "@cospi/core";
 import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
-import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, schema, eq, EventBus, Scheduler, SyncStore, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult } from "@cospi/core";
+import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export type { ChannelCard } from "@cospi/core"; // 卡片载荷型(单一真源 core):渠道插件 sendCard 直接可用
 export type { NodeIdentity, SyncRecord, SyncCursor, SyncDelta, SyncImportResult } from "@cospi/core"; // issue#52:节点身份与同步原语型(单一真源 core)
+export type { LogSink } from "@cospi/core"; // issue#87 A7②:daemon 日志流出库 sink 契约(单一真源 core)
 export { listPiExtensions, piExtensionsFor, collectPiExtensions, planPiExtensions, gatePiExtensionLaunch, preflightPiExtension, piExtensionCatalog, qualifyExtName, type PiExtensionEntry, type PiExtensionRef, type PiExtensionDef, type PiExtensionDecl, type PiExtensionDeclInput, type PiExtensionCollection, type PiExtensionPlan, type PiExtensionIssue, type PiExtLaunchEngine } from "./piExtension.ts";
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, flatPluginSegment, pluginExtDir, type MarketSource, type PluginEntry, type PluginSource, type PiExtensionMeta, type MarketplaceIndex, type MarketplacePlugin, type InstallResult, type InspectResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
@@ -332,10 +333,9 @@ async function writeWebResponse(res: ServerResponse, response: Response): Promis
 export class PluginHttpRegistry {
   private readonly routes = new Map<string, PluginRouteHandler>();
 
+  /** issue#86 #6 ingress 单例语义:同 (method, path)=同路由替换注册——每键恒一条,不重复注册、不双投递(热重载重挂即换句柄)。 */
   register(method: "GET" | "POST", path: string, handler: PluginRouteHandler): void {
-    const key = `${method} ${path}`;
-    if (this.routes.has(key)) throw new Error(`ext http route "${key}" already registered`);
-    this.routes.set(key, handler);
+    this.routes.set(`${method} ${path}`, handler);
   }
 
   unregister(method: string, path: string): void {
@@ -460,8 +460,15 @@ export interface PluginApi {
   channel(def: {
     name: string;
     send(target: string, text: string): Promise<void>;
-    /** 富卡片(可选):实现则 notify 发卡,未实现降级纯文本零回归;载荷型 ChannelCard 由 @cospi/plugin 再导出。 */
+    /** 富卡片(可选):实现则 notify 发卡,未实现降级纯文本零回归;载荷型 ChannelCard 由 @cospi/plugin 再导出。
+     *  仅整卡、无流式传输面(issue#86 #1):同 (target, sessionKey) 的后续卡=同一张 live 卡的更新帧(upsert/整卡替换)。 */
     sendCard?(target: string, card: ChannelCard): Promise<void>;
+    /**
+     * worker 报告事件面(issue#86 #2):报告也是 Event——引擎报告回流处在单一事件总线发 `worker-report`
+     * (与 api.onEvent 同一条总线),宿主按 sessionKey 归属 `<name>:` 前缀派给本渠道,把报告并入对应会话
+     * live 卡(upsert,见 ChannelCard 更新协议);无归属不派发=退回独立卡(既有 notify 行为不回归)。
+     */
+    onWorkerReport?(ev: ChannelWorkerReport): void | Promise<void>;
     /** 无状态翻译(§33.4):入站事件 → 渠道身份;映射归中心 identity 表。返回 null=本事件无人称(系统消息)。 */
     resolveSender?(e: { target: string; user: string; text: string; raw?: unknown }): { provider: string; external_id: string } | null;
     /** target 形态翻译:dm=私聊、group=群(输出侧隔离 33.5 的输入)。 */
@@ -476,6 +483,15 @@ export interface PluginApi {
    * open and still return true immediately.
    */
   http(def: { method: "GET" | "POST"; path: string; handler: PluginRouteHandler }): void;
+  /**
+   * permission "log_sink"(issue#87 A7②,不进默认组,必须显式声明;词表演进走 manifest_version
+   * 同款纪律:只增不改,旧插件不声明即不受影响)。daemon 运行日志流(<stateDir>/daemon.log 行流)
+   * 可插拔出库:注册的 sink 经 core LogSinkHub 统一 fan-out——多 sink 并存、失败统一指数退避
+   * (超上限丢弃并计数)、单 sink 失败绝不拖垮 daemon/其他 sink;行出进程前统一过脱敏收口
+   * (vault.redact/redactSecrets 同口径),凭据不出去。sink 名自动命名空间 `<插件名>:<name>`
+   * (与 effect kind 同款防跨插件劫持);插件重载/拆卸自动注销。
+   */
+  logSink(sink: LogSink): void;
   /**
    * permission "pi_extension"(issue#49,不进默认组,必须显式声明)。
    * 声明本插件自带的 pi 执行期扩展:落位名强制 `<插件段>__<name>.ts` 命名空间(防跨插件覆盖),
@@ -509,8 +525,18 @@ export interface PluginApi {
 export type PluginSetup = (api: PluginApi, config: any) => void | Promise<void>;
 export type PluginProvides = () => unknown | Promise<unknown>;
 
-/**
- * Kernel surface the host needs for api.channel — @cospi/channel's ChannelManager
+/** worker 报告合并面(issue#86 #2):事件体带 ticketId/body/sessionKey 归属;error 形 {kind,message} 已脱敏。 */
+export interface ChannelWorkerReport {
+  ticketId: string;
+  assignmentId: string | null;
+  body: string;
+  sessionKey: string;
+  ok: boolean;
+  error?: { kind: string; message: string };
+}
+export type ChannelReportHook = (ev: ChannelWorkerReport) => void | Promise<void>;
+
+/** Kernel surface the host needs for api.channel — @cospi/channel's ChannelManager
  * satisfies it structurally; typing it narrowly keeps ext free of a channel dependency.
  */
 export interface PluginChannelBus {
@@ -539,6 +565,8 @@ export class PluginHost {
   readonly node: NodeIdentity;
   /** issue#52:同步原语(导出脱敏/幂等导入,收口 core SyncStore;api.sync 经权限闸转发)。 */
   readonly syncStore: SyncStore;
+  /** issue#87 A7②:daemon 日志流 fan-out 管线(api.logSink 注册口;daemon 装配注入共享实例)。 */
+  readonly logSinks: LogSinkHub;
   private readonly services = new Map<string, unknown>();
   private readonly piExtDecls: PiExtensionDeclInput[] = []; // issue#49:api.piExtension 运行期注册的 pi 扩展
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
@@ -551,6 +579,11 @@ export class PluginHost {
   // issue#68 开发期热重载:每插件副作用拆卸清单 + 模块句柄(失败回滚用)。
   private readonly pluginCleanup = new Map<string, (() => void | Promise<void>)[]>();
   private readonly pluginModule = new Map<string, { file?: string; mod: unknown; entry: PluginEntry }>();
+  /** issue#86 #6:同名 reload 串行链(旧实例收尾未完绝不进新实例;watch 自动重载与手动重载并发也零交错)。 */
+  private readonly reloadQueue = new Map<string, Promise<unknown>>();
+  /** issue#86 #2:渠道侧 worker 报告合并钩子(键=渠道名)与总线订阅句柄(stop 回收;钩子随 teardown 摘除)。 */
+  private readonly reportHooks = new Map<string, ChannelReportHook>();
+  private reportBusOff: (() => void) | undefined;
   private watchTimer: NodeJS.Timeout | undefined;
 
   private trackCleanup(name: string, fn: () => void | Promise<void>): void {
@@ -566,11 +599,20 @@ export class PluginHost {
       unsub();
     };
   }
+  /** issue#86 #6:同名 reload 串行——排队执行,并发调用不交错拆装(否则旧实例句柄与新实例并存=双投递/端口占用)。 */
+  async reload(name: string): Promise<boolean> {
+    const prev = this.reloadQueue.get(name) ?? Promise.resolve();
+    const task = prev.then(() => this.reloadOnce(name));
+    this.reloadQueue.set(name, task.catch(() => undefined));
+    return task;
+  }
+
   /**
-   * issue#68:单插件热重载(cache-busting ?v)。语义:先拆旧副作用 → 新模块 import+setup 成功才替换;
+   * issue#68:单插件热重载(cache-busting ?v)。语义:先拆旧副作用(含 onStop 钩子:server close 等收尾
+   * **await 完成**之后才继续,issue#86 #6)→ 新模块 import+setup 成功才替换;
    * 任一步失败 → 用旧模块实例重新 setup 回滚并告警;同版本不自动重试(等文件再变或手动 reload)。
    */
-  async reload(name: string): Promise<boolean> {
+  private async reloadOnce(name: string): Promise<boolean> {
     const rec = this.pluginModule.get(name);
     if (!rec) throw new Error(`ext ${name}: 未装载,无可重载`);
     await this.teardown(name);
@@ -632,6 +674,39 @@ export class PluginHost {
     this.pluginCleanup.set(name, []);
   }
 
+  /**
+   * issue#86 #2:worker 报告 → 渠道 live 卡合并面。单一事件总线订阅(api.onEvent 同源,不开第二条总线),
+   * 按事件体 sessionKey 归属的 `<渠道名>:` 前缀派给对应渠道钩子;无归属不派发=退回独立卡(既有 notify 行为不回归)。
+   */
+  private setReportHook(adapterName: string, hook: ChannelReportHook | undefined): void {
+    if (hook) this.reportHooks.set(adapterName, hook);
+    else this.reportHooks.delete(adapterName);
+    if (this.reportHooks.size === 0 || this.reportBusOff) return;
+    this.reportBusOff = this.bus.subscribe((e) => {
+      if (e.type !== "cospi" || e.action !== "worker-report") return;
+      const c = e.context;
+      const key = typeof c.sessionKey === "string" ? c.sessionKey : "";
+      const sep = key.indexOf(":");
+      if (sep <= 0) return;
+      const target = this.reportHooks.get(key.slice(0, sep));
+      if (!target) return;
+      const rawErr = c.error;
+      let error: { kind: string; message: string } | undefined;
+      if (rawErr && typeof rawErr === "object" && "message" in rawErr && typeof rawErr.message === "string" && rawErr.message) {
+        error = { kind: "kind" in rawErr && typeof rawErr.kind === "string" && rawErr.kind ? rawErr.kind : "turn_error", message: rawErr.message };
+      }
+      const ev: ChannelWorkerReport = {
+        ticketId: typeof c.ticketId === "string" ? c.ticketId : "",
+        assignmentId: typeof c.assignmentId === "string" ? c.assignmentId : null,
+        body: typeof c.body === "string" ? c.body : "",
+        sessionKey: key,
+        ok: c.ok !== false,
+        ...(error ? { error } : {}),
+      };
+      void Promise.resolve(target(ev)).catch((err) => console.error("ext onWorkerReport:", String(err).slice(0, 120)));
+    });
+  }
+
   private readonly cronNames = new Set<string>(); // api.every 注册进共享 Scheduler 的调度名(stop 逐个摘除)
   private readonly journal: OccurrenceJournal | undefined; // api.every 的 occurrence 流水(CLI 落 trigger_queue)
 
@@ -653,11 +728,14 @@ export class PluginHost {
     http?: PluginHttpRegistry;
     journal?: OccurrenceJournal;
     node?: NodeIdentity;
+    /** issue#87 A7②:日志流 fan-out 管线(缺省=引擎 vault 脱敏口径的独立 hub;daemon 注入共享实例接日志流)。 */
+    logSinks?: LogSinkHub;
   }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
     this.node = opts.node ?? { id: "local", role: "primary" };
     this.syncStore = new SyncStore(opts.engine.db, opts.engine.vault, this.node.id);
+    this.logSinks = opts.logSinks ?? new LogSinkHub({ redact: (text) => this.engine.vault.redact(text).text });
     this.bus = opts.bus ?? opts.engine.bus; // 缺省随 engine 的总线:engine.emit 恒可达订阅方(daemon 注入共享实例)
     this.scheduler = opts.scheduler ?? new Scheduler();
     this.loader = opts.loader;
@@ -685,6 +763,8 @@ export class PluginHost {
     http?: PluginHttpRegistry;
     journal?: OccurrenceJournal;
     node?: NodeIdentity;
+    /** issue#87 A7②:日志流 fan-out 管线(缺省按引擎 vault 口径自建;daemon 注入共享实例)。 */
+    logSinks?: LogSinkHub;
     /** issue#65:仅装载声明了指定权限的已启用插件(fn/runner CLI 避让 daemon 长连接面)。 */
     only?: Permission[];
     /** issue#75:装配侧覆写宿主能力面/core 版本(缺省=运行时检测)。 */
@@ -820,6 +900,9 @@ export class PluginHost {
     this.effectKinds.clear();
     for (const unsub of this.eventUnsubs) unsub();
     this.eventUnsubs.clear();
+    this.reportBusOff?.(); // issue#86 #2:worker 报告订阅句柄一并回收
+    this.reportBusOff = undefined;
+    this.reportHooks.clear();
   }
 
   /** issue#49:已注册 pi 扩展(诊断/派单共用)——来源、目标 alias、readOnlySafe、required 与解析后源路径。 */
@@ -997,6 +1080,10 @@ export class PluginHost {
         if (!bus) throw new Error(`ext ${name}: channel bus unavailable (daemon bug)`);
         bus.register(def);
         host.trackCleanup(name, () => bus.unregister?.(def.name));
+        if (def.onWorkerReport) {
+          host.setReportHook(def.name, def.onWorkerReport);
+          host.trackCleanup(name, () => host.setReportHook(def.name, undefined)); // issue#86 #6:重载零双投递
+        }
         return (e) => bus.ingest(def.name, e.target, e.user, e.text, def.resolveSender ? def.resolveSender(e) ?? undefined : undefined);
       },
       exec(provider) {
@@ -1013,6 +1100,18 @@ export class PluginHost {
         host.http.register(def.method, path, def.handler);
         console.log(`ext ${name}: http ${def.method} ${path} mounted`);
         host.trackCleanup(name, () => host.http?.unregister(def.method, path));
+      },
+      logSink(sink) {
+        // issue#87 A7②:未声明 "log_sink" 直接 fail-closed(不进默认组);sink 名命名空间防跨插件劫持。
+        if (!granted.has("log_sink")) deny("log_sink");
+        const qualified = `${name}:${sink.name}`;
+        const off = host.logSinks.register({
+          name: qualified,
+          append: (batch) => sink.append(batch),
+          flush: () => sink.flush(),
+        });
+        console.log(`ext ${name}: log sink "${qualified}" registered`);
+        host.trackCleanup(name, off); // 注销句柄幂等,随插件拆卸/重载摘除
       },
       piExtension(def) {
         // issue#49:未声明 "pi_extension" 直接 fail-closed(不进默认组);声明面校验全在装载期抛。
@@ -1041,7 +1140,13 @@ export class PluginHost {
       },
       onStop(fn) {
         host.stopHooks.push(fn);
-        host.trackCleanup(name, () => fn());
+        // issue#86 #6:teardown 摘出全局表并 await 完成(含 server close)——旧实例收尾完成之后才装载新实例;
+        // 全局 stop() 不再重跑已拆实例的钩子(零双收尾)。
+        host.trackCleanup(name, async () => {
+          const i = host.stopHooks.indexOf(fn);
+          if (i >= 0) host.stopHooks.splice(i, 1);
+          await fn();
+        });
       },
       log(msg) {
         console.log(`[ext:${name}] ${msg}`);

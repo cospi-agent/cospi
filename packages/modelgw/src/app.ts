@@ -77,7 +77,8 @@ export function createGwFetch(deps: GwAppDeps): (req: Request) => Promise<Respon
     // 鉴权闸覆盖除 health 与入口页零数据静态面外的一切(含 /v1/chat/completions——模型端点漏闸=白嫖烧钱)。
     const exempt =
       url.pathname === "/admin/health" ||
-      (req.method === "GET" && (isPanelShell(url.pathname) || url.pathname === "/favicon.ico"));
+      // /openapi.json:零数据静态契约文档(#84 §2),与入口页零数据静态面同类豁免。
+      (req.method === "GET" && (isPanelShell(url.pathname) || url.pathname === "/favicon.ico" || url.pathname === "/openapi.json"));
     if (!exempt && deps.auth) {
       const challenge = await deps.auth.check(req, url);
       if (challenge) return challenge;

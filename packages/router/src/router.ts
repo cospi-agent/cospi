@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Agent } from "@mastra/core/agent";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ModelMessage } from "ai";
@@ -24,6 +25,8 @@ export interface ChatContext {
   channel: string;
   /** M14 委托人(identity 表解析命中时才有;派生票落 ticket.person)。同时是会话/工具面的隔离主体(§33.5)。 */
   person?: string;
+  /** issue#87 A2 关联键:本回合归属的回合或触发 ID(可信调用方给,如 triage 给源队列 ID);缺省自动生成回合 ID。 */
+  ref?: string;
 }
 
 export interface ChatReply {
@@ -31,6 +34,8 @@ export interface ChatReply {
   reply: string;
   tickets: string[];
   toolCalls: ToolAuditEntry[];
+  /** issue#87 A2:本回合关联键——每笔网关调用按它入 usage_ledger.turn_ref,对账「调用↔回合」。 */
+  turn: string;
 }
 
 export interface RouterOptions {
@@ -75,6 +80,15 @@ export class Router {
 
   async chat(ctx: ChatContext, text: string, signal?: AbortSignal): Promise<ChatReply> {
     const alias = this.opts.alias ?? "router";
+    const turn = ctx.ref ?? `trn_${randomUUID().slice(0, 8)}`;
+    // issue#87 A2:可信路径自证归属——每笔网关调用的回包带 x-gw-request-id,当场把
+    // 「回合/触发 ↔ 网关请求 ID」映射落账(不借自报 header;无票调用同样入键,查无账行=未关联)。
+    const linkFetch: typeof fetch = async (input, init) => {
+      const res = await fetch(input, init);
+      const gw = res.headers.get("x-gw-request-id");
+      if (gw) this.opts.engine.linkTurnRef(gw, turn);
+      return res;
+    };
     const provider = createOpenAICompatible({
       name: "cospi-gw",
       baseURL: this.opts.gwBaseUrl,
@@ -82,6 +96,7 @@ export class Router {
       headers: {
         "x-mastrap-attribution": JSON.stringify({ user: ctx.user, channel: ctx.channel, purpose: "router" }),
       },
+      fetch: linkFetch,
     });
     const audit: ToolAuditEntry[] = [];
     // wiki 目录盘点直接进 instructions:"有哪些托管项目"零 token 直答,也省掉盘点型 wiki_search。
@@ -111,8 +126,12 @@ export class Router {
       reply: res.text,
       tickets: audit
         .filter((a) => a.tool === "submit_task")
-        .map((a) => (a.result as { ticket_id?: string }).ticket_id ?? ""),
+        .map((a) => {
+          const r: unknown = a.result;
+          return r && typeof r === "object" && "ticket_id" in r && typeof r.ticket_id === "string" ? r.ticket_id : "";
+        }),
       toolCalls: audit,
+      turn,
     };
   }
 }

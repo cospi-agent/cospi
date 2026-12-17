@@ -128,6 +128,8 @@ export const usageLedger = sqliteTable(
     cost: real().notNull().default(0),
     // 两本账口径:settled / reported_external / unreported——汇总不得把 unreported 当 0
     basis: text().notNull().default("settled"),
+    // issue#87 A2 调用↔回合关联键:回合或触发 ID ↔ gw_request_id 的映射(可信调用路径写入);null=未关联(历史缺失)。
+    turn_ref: text(),
   },
   (t) => [index("idx_ledger_ticket").on(t.ticket), index("idx_ledger_user_day").on(t.user, t.ts)],
 );

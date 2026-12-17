@@ -1,6 +1,9 @@
 // issue#34 工程目录运行期零变更守卫 + 被忽略文件面板管理:
 // ① 运行期漂移巡检:周期检测工程目录(git 跟踪区变脏 + 未被忽略的新增文件),发域事件 asset.drift,
 //    携带变更文件清单 + diff 摘要(截断限长)。
+//    清单/摘要严格吃 .gitignore(issue#88:嵌套 .gitignore、.git/info/exclude 与全局排除一处不漏,
+//    命中忽略规则的变更 git 跟踪了也不算漂移)——被忽略文件永不进漂移卡片与 asset.drift 事件数据。
+//    巡检面只扫 git 跟踪区(工程目录=git 仓根):外置 runtime(git 看不见的目录)不做 readdir 补扫,保守口径。
 // ② 三态边界(issue#38 起,按「会不会动开发者正在写的代码」切分):
 //    - prompt(默认):只检测 + 发事件 + 导出可恢复 patch 归档,**绝不动工作树**(不 reset/不删未跟踪文件);
 //      归档成功后调 onPropose 出「转为 MR」提案,由人决定合入还是 `discard` 确认清理。
@@ -82,7 +85,7 @@ export interface DriftGuardOptions {
   maxDiffChars?: number;
 }
 
-/** 变更文件清单一项:path 相对工程目录("/" 分隔);status=git 状态字母,`??`=未被忽略的新增。 */
+/** 变更文件清单一项:path 相对工程目录("/" 分隔);status=git 状态字母,`??`=未被忽略的新增。命中忽略规则的变更不入清单(issue#88)。 */
 export interface DriftFileChange {
   path: string;
   status: string;
@@ -149,10 +152,13 @@ function git(dir: string, args: string[], env?: NodeJS.ProcessEnv): string {
 }
 
 interface DriftCapture {
+  /** 漂移清单(严格吃 .gitignore,issue#88):只含跟踪区变脏 + 未忽略新增。 */
   changes: DriftFileChange[];
+  /** diff 摘要(截断限长;与清单同口径,不含被忽略变更的噪音)。 */
   summary: string;
   truncated: boolean;
-  /** 全量可恢复补丁(git apply 即还原:跟踪区改动 + 未被忽略的新增/删除,二进制照收)。 */
+  /** 全量可恢复补丁(git apply 即还原:跟踪区改动 + 未被忽略的新增/删除,二进制照收)。
+   *  含命中忽略规则的跟踪变更——还原 clean 是全量动作,保底口径必须覆盖它动过的一切,清单口径不减保底面。 */
   patch: string;
   /**
    * issue#46 凭据面命中清单:敏感文件名 + 命中的凭据规则名(不含原值)。
@@ -178,12 +184,46 @@ function suppressed(leaks: string[]): string {
 }
 
 /**
- * 全量补丁:借用临时索引(GIT_INDEX_FILE)把工作区状态一次性对 HEAD 出 diff——
- * 不碰真索引,零变更原则贯彻到取样本身;未跟踪非忽略文件经 add -A 进补丁(可恢复)。
+ * 忽略判定(issue#88:巡检面严格吃 .gitignore):走 git 自己的排除引擎批量判命中——
+ * 嵌套 .gitignore、.git/info/exclude 与全局排除一处不漏;--no-index 让「被跟踪但命中忽略规则」也算命中
+ * (git status 照旧把跟踪区变脏列出来,巡检清单按严格吃 .gitignore 口径剔除)。
+ * 回命中的路径;一条都没命中(退出码 1)= 空集;其余 git 失败照旧抛(取样失败口径)。
  */
-function fullPatch(dir: string): string {
+function ignoredHits(dir: string, paths: string[]): Set<string> {
+  const hits = new Set<string>();
+  if (paths.length === 0) return hits;
+  let raw: string;
+  try {
+    raw = execFileSync("git", ["-C", dir, "check-ignore", "--no-index", "--stdin", "-z"], {
+      encoding: "utf8",
+      maxBuffer: MAX_GIT_OUTPUT,
+      stdio: ["pipe", "pipe", "pipe"],
+      input: paths.map((p) => `${p}\0`).join(""),
+    });
+  } catch (e) {
+    if (typeof e === "object" && e !== null && "status" in e && e.status === 1) return hits; // 无命中:没有被忽略的变更
+    throw e;
+  }
+  for (const p of raw.split("\0")) if (p) hits.add(p);
+  return hits;
+}
+
+/**
+ * 取样补丁(共用一次临时索引(GIT_INDEX_FILE)把工作区状态对 HEAD 出 diff——不碰真索引,
+ * 零变更原则贯彻到取样本身;未跟踪非忽略文件经 add -A 进补丁):
+ * - full=全量(跟踪区改动 + 未被忽略的新增/删除,二进制照收):归档/导出/转 MR 恒为全量,还原逐字可恢复;
+ * - clean=只含漂移清单内路径(issue#88 摘要口径,下游不收被忽略变更的噪音;路径数与事件清单同上限)。
+ */
+function driftPatches(dir: string, scopePaths: string[]): { full: string; clean: string } {
   const idx = join(tmpdir(), `cospi-drift-idx-${randomBytes(6).toString("hex")}`);
   const env = { ...process.env, GIT_INDEX_FILE: idx };
+  const diff = (spec: string[]): string => {
+    try {
+      return git(dir, ["diff", "HEAD", "--binary", ...spec], env);
+    } catch {
+      return git(dir, ["diff", "--cached", "--binary", ...spec], env);
+    }
+  };
   try {
     try {
       git(dir, ["read-tree", "HEAD"], env);
@@ -191,37 +231,48 @@ function fullPatch(dir: string): string {
       /* HEAD 未诞生:空索引起步,下面对照空树出全量 */
     }
     git(dir, ["add", "-A"], env);
-    try {
-      return git(dir, ["diff", "HEAD", "--binary"], env);
-    } catch {
-      return git(dir, ["diff", "--cached", "--binary"], env);
-    }
+    const spec = scopePaths.length ? ["--", ...scopePaths.map((p) => `:(literal)${p}`)] : [];
+    return { full: diff([]), clean: spec.length ? diff(spec) : "" };
   } finally {
     rmSync(idx, { force: true });
   }
 }
 
-/** 漂移取样:git 跟踪区变脏 + 未被忽略的新增(`??`);diff 摘要截断限长。 */
+/** 漂移取样:git 跟踪区变脏 + 未被忽略的新增(`??`),清单严格吃 .gitignore(issue#88);diff 摘要截断限长。 */
 function captureDrift(dir: string, maxDiffChars: number, vault?: SecretVault): DriftCapture {
   const raw = git(dir, ["status", "--porcelain", "-z", "--untracked-files=all"]);
-  const changes: DriftFileChange[] = [];
+  const seen: { path: string; orig?: string; status: string }[] = [];
   const parts = raw.split("\0");
   for (let i = 0; i < parts.length; i++) {
     const e = parts[i];
     if (e.length < 4) continue;
     const x = e[0];
     const y = e[1];
-    let path = e.slice(3);
-    if (x === "R" || x === "C" || y === "R" || y === "C") i++; // 下一段是原路径,记录新路径
+    const path = e.slice(3);
+    let orig: string | undefined;
+    if (x === "R" || x === "C" || y === "R" || y === "C") orig = parts[++i]; // 下一段是原路径,记录新路径
     const status = x === "?" && y === "?" ? "??" : `${x === " " ? "" : x}${y === " " ? "" : y}` || "M";
-    changes.push({ path, status });
+    seen.push(orig === undefined ? { path, status } : { path, orig, status });
+  }
+  // issue#88 两面边界:巡检面与被忽略文件管理面(enumerateIgnored,列被忽略文件是它的本职)不共用清单口径。
+  // 这里严格吃 .gitignore:命中忽略规则的变更(git 跟踪了也一样)永不进清单/摘要/事件。
+  const ignored = ignoredHits(dir, seen.flatMap((e) => (e.orig === undefined ? [e.path] : [e.path, e.orig])));
+  const changes: DriftFileChange[] = [];
+  for (const e of seen) {
+    const newIgn = ignored.has(e.path);
+    const oldIgn = e.orig === undefined || ignored.has(e.orig);
+    if (newIgn && oldIgn) continue; // 两侧都命中忽略规则:纯噪音
+    if (newIgn) changes.push({ path: e.orig!, status: "D" }); // 改名收进忽略目录:可见面是旧路径被删
+    else changes.push({ path: e.path, status: e.status });
   }
   changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const patch = fullPatch(dir);
-  const leaks = secretFaces(changes, patch, vault);
-  const truncated = patch.length > maxDiffChars;
+  if (changes.length === 0) return { changes, summary: "", truncated: false, patch: "", leaks: [] };
+  const { full: patch, clean: cleanDiff } = driftPatches(dir, changes.slice(0, EVENT_FILES_CAP).map((c) => c.path));
+  // issue#46 闸门看全量面(归档/导出/转 MR 走的是全量补丁):敏感件命中忽略规则也照样拦出口,安全口径不因清单过滤让步。
+  const leaks = secretFaces(seen.map(({ path, status }) => ({ path, status })), patch, vault);
+  const truncated = cleanDiff.length > maxDiffChars;
   // 命中凭据面 = 摘要整段抑制(不给原文,连截断片段都不给);无命中时与改动前逐字一致。
-  const summary = leaks.length ? suppressed(leaks) : truncated ? `${patch.slice(0, maxDiffChars)}\n…(diff 摘要截断:全文 ${patch.length} 字)` : patch;
+  const summary = leaks.length ? suppressed(leaks) : truncated ? `${cleanDiff.slice(0, maxDiffChars)}\n…(diff 摘要截断:全文 ${cleanDiff.length} 字)` : cleanDiff;
   return { changes, summary, truncated, patch, leaks };
 }
 
@@ -329,7 +380,7 @@ function buildProposal(ticket: string, cap: DriftCapture, opts: { branch: string
 
 // ---------- 巡检守卫 ----------
 
-const EVENT_FILES_CAP = 500; // 域事件清单上限(超限截断标记,防事件行膨胀)
+const EVENT_FILES_CAP = 500; // 域事件清单上限(超限截断标记,防事件行膨胀);摘要口径补丁的路径数与之同上限
 
 export function createDriftGuard(engine: DriftEngine, opts: DriftGuardOptions): DriftGuard {
   const dir = resolve(opts.dir ?? engine.stateDir);
@@ -659,7 +710,9 @@ export function resolveIgnoredPath(rt: Pick<RuntimeContext, "home" | "runtime">,
   const atHome = join(rt.home, logical);
   return existsSync(atHome) ? atHome : join(rt.runtime, logical.slice("runtime/".length));
 }
-/** 枚举被忽略文件:git status --ignored + RuntimeContext 运行树(外置 runtime git 看不见,补走这里)。 */
+/** 枚举被忽略文件:git status --ignored + RuntimeContext 运行树(外置 runtime git 看不见,补走这里)。
+ *  issue#88 两面边界:列被忽略文件是本面本职(node_modules 等正该列在这);漂移巡检面(captureDrift)
+ *  另有严格吃 .gitignore 的清单口径,两面不共用输出/判定。 */
 export function enumerateIgnored(rt: RuntimeContext, opts: IgnoredOptions = {}): IgnoredListing {
   const maxFiles = opts.maxFiles ?? 5000;
   const seen = new Set<string>();

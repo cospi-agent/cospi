@@ -5,7 +5,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { openEngine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { openEngine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
@@ -13,7 +13,7 @@ import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type PluginEntry } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type MarketplacePlugin, type PluginEntry } from "@cospi/plugin";
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo } from "./scaffold.ts";
 import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
@@ -21,10 +21,10 @@ import { probeNode } from "./nodehealth.ts";
 import { apiHostOf, apiUrlHost, assertExposureAllowed, isLoopback, resolveListenHost } from "./listen.ts";
 import { cmdAcp } from "./acp.ts";
 import { cmdTui } from "./tui.ts";
-import { askComma, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
+import { askComma, askGrouped, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
 import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
 import { createHash } from "node:crypto";
-import { setPluginReloader, adminRouter } from "./routes.ts";
+import { setPluginReloader, adminRouter, recordOtlpFlush } from "./routes.ts";
 import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
 import { skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
@@ -141,6 +141,35 @@ function panelBudgets(engine: Engine, principals: () => Record<string, Principal
   return rows;
 }
 
+/** issue#87 A7②:daemon 日志流 fan-out——tee stdout/stderr 行流进 LogSinkHub(<stateDir>/daemon.log 同一条行流);
+ *  口内递归写(如 sink 侧日志)只落原流不进 hub,防自环;fan-out 任何异常绝不拖垮主链。 */
+function logFanout(hub: LogSinkHub): void {
+  const rest: Record<"out" | "err", string> = { out: "", err: "" };
+  let inguard = false;
+  for (const key of ["out", "err"] as const) {
+    const stream: unknown = key === "out" ? process.stdout : process.stderr;
+    const w = stream as { write: (...args: unknown[]) => boolean };
+    const orig = w.write.bind(stream);
+    w.write = (...args: unknown[]): boolean => {
+      const chunk = args[0];
+      if (!inguard && (typeof chunk === "string" || chunk instanceof Uint8Array)) {
+        inguard = true;
+        try {
+          rest[key] += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+          const lines = rest[key].split("\n");
+          rest[key] = lines.pop() ?? "";
+          if (lines.length > 0) hub.emit(lines);
+        } catch {
+          /* fan-out 绝不拖垮主链 */
+        } finally {
+          inguard = false;
+        }
+      }
+      return orig(...args);
+    };
+  }
+}
+
 async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // ONE event plane:进程内唯一 EventBus + 唯一 Scheduler(5s tick)——hooks 订阅、插件 onEvent/every 共用。
   const bus = new EventBus();
@@ -155,6 +184,10 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     process.exit(1);
   }
   const engine = openEngine(stateDir, { bus });
+  // issue#87 A7②:daemon 运行日志流(<stateDir>/daemon.log 行流)fan-out 到各 LogSink;
+  // 出进程前统一过脱敏收口(vault.redact 同口径),失败退避/丢弃计数归管线,单 sink 绝不拖垮 daemon。
+  const logSinks = new LogSinkHub({ redact: (text) => engine.vault.redact(text).text });
+  logFanout(logSinks);
   // issue#17(a) env 先于配置:密钥只存 env_kv 时冷启动必须先注入,ensureGwConfig 才解析得了 env:KEY。
   const envCount = engine.envApply();
   if (envCount > 0) console.log(`env: ${envCount} 个库内变量已注入(先于 gw 配置解析)`);
@@ -322,7 +355,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   };
   // issue#52:节点身份(cospi.json node_id/role,首启补生成)——only_on 门、api.node 与跨节点信封同源。
   const node = ensureNodeIdentity(stateDir);
-  const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler, journal: scheduleStore, node });
+  const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler, journal: scheduleStore, node, logSinks });
 
   if (pluginHost) setPluginReloader((n) => pluginHost.reload(n)); // issue#68:热重载口接线
   engine.onReport = async (t, assignmentId) => {
@@ -443,9 +476,15 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       const otlpCfg = JSON.parse(readFileSync(otlpCfgPath, "utf8")) as OtlpConfig;
       if (otlpCfg.enabled !== false && otlpCfg.endpoint) {
         const otlp = new OtlpExporter(engine, stateDir, otlpCfg);
+        // issue#87 A7②:OTLP logs 兼容为内置 LogSink 之一(daemon 日志流行 → /v1/logs),与外部 sink 并存互不干扰。
+        if (otlpCfg.logs !== false) {
+          logSinks.register(otlpLogsSink(otlpCfg));
+          console.log(`otlp: logs sink → ${otlpCfg.endpoint}/v1/logs(daemon 日志流经 LogSink 出库)`);
+        }
         const interval = Math.max(10, otlpCfg.interval_s ?? 60) * 1000;
         const tick = (): void => {
           void otlp.flush().then((r) => {
+            recordOtlpFlush(stateDir, r); // issue#87 A5:三流发送状态(失败计数/最近成功)落侧车,面板读出(best-effort,不改 flush 语义)
             const bad = [r.traces, r.metrics, r.logs].filter((s) => s.startsWith("error"));
             if (bad.length) console.error("otlp:", bad.join("; "));
           }).catch((e) => console.error("otlp:", String(e).slice(0, 120)));
@@ -1763,15 +1802,15 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
         for (const s of all.sources) console.log(`  ${s.ok ? "[ok ]" : "[err]"} ${s.name.padEnd(12)} ${s.url}${s.ok ? "" : ` — ${s.error ?? ""}`}`);
         console.log(`共 ${all.plugins.length} 件(同名默认源优先):`);
         const installed = new Set(listPlugins(stateDir).map((p) => p.name));
-        for (const p of all.plugins) console.log(`  ${installed.has(p.name) ? "[已装]" : "[   ]"} ${(p.name ?? "").padEnd(16)} ${(p.version ?? "-").padEnd(8)} @${p.source} ${p.description ?? ""}`);
+        // issue#97:按分类分组 + --category/--search 过滤(缺 category=未分类兜底)。
+        printMarketGroups(marketRows(all.plugins as (MarketPluginRow & { source: string })[], flags), (p) => `${installed.has(p.name) ? "[已装]" : "[   ]"} ${(p.name ?? "").padEnd(16)} ${(p.version ?? "-").padEnd(8)} @${p.source} ${p.description ?? ""}`);
         return;
       }
       const m = await listMarketplace({ stateDir, from });
       console.log(`market: ${m.url}${m.isDefault ? " (内置官方市场)" : " (state/market.json 切换)"}`);
       const installed = new Set(listPlugins(stateDir).map((p) => p.name));
-      for (const p of m.plugins) {
-        console.log(`  ${installed.has(p.name) ? "[已装]" : "[   ]"} ${(p.name ?? "").padEnd(16)} ${(p.version ?? "-").padEnd(8)} ${p.description ?? ""}`);
-      }
+      // issue#97:按分类分组 + --category/--search 过滤(缺 category=未分类兜底)。
+      printMarketGroups(marketRows(m.plugins as MarketPluginRow[], flags), (p) => `${installed.has(p.name) ? "[已装]" : "[   ]"} ${(p.name ?? "").padEnd(16)} ${(p.version ?? "-").padEnd(8)} ${p.description ?? ""}`);
       return;
     }
     if (sub === "source") {
@@ -1874,7 +1913,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       }
       return;
     }
-    console.log("usage: cospi plugin <list|market [url|--reset]|install <spec> [--from url]|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");
+    console.log("usage: cospi plugin <list|market [url|--reset] [--category <词>] [--search <词>]|install <spec> [--from url]|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");
     process.exitCode = sub ? 1 : 0;
   } catch (e) {
     console.error("plugin:", String((e as Error)?.message ?? e));
@@ -2092,8 +2131,44 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdSkill(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
+}
+
+// issue#97 浏览/安装面分类化(技能/插件市场共用;词表单一真源 @cospi/core CATEGORY_IDS):
+// --category 词表外拒(可行动报错)、--search 名称/描述匹配、输出按词表分组(缺 category=未分类兜底)。
+type Categorized = { name: string; description?: string; category?: string };
+/** marketplace 条目 category(JSON 透传;@cospi/plugin 公开类型未声明,这里窄化读取)。 */
+type MarketPluginRow = MarketplacePlugin & { category?: string };
+/** --category / category: 值归一:uncategorized/未分类=缺 category 兜底桶;其余按词表。 */
+function categoryTokenOf(raw: string): string {
+  const t = raw.trim();
+  return (t.toLowerCase() === "uncategorized" || t === "未分类" ? UNCATEGORIZED : t);
+}
+function categoryFilterOf(flags: Record<string, string>): string | undefined {
+  const raw = flags.category?.trim();
+  if (!raw) return undefined;
+  const key = categoryTokenOf(raw);
+  if (isCategory(key) || key === UNCATEGORIZED) return key;
+  throw new Error(`--category 词表外: ${raw}(词表:${CATEGORY_IDS.join("/")};缺 category 兜底桶: uncategorized/未分类)`);
+}
+function marketRows<T extends Categorized>(rows: readonly T[], flags: Record<string, string>): T[] {
+  const cat = categoryFilterOf(flags);
+  const q = flags.search?.trim().toLowerCase();
+  return rows.filter((r) => {
+    if (cat && categoryOf(r.category) !== cat) return false;
+    return !q || `${r.name} ${r.description ?? ""}`.toLowerCase().includes(q);
+  });
+}
+function printMarketGroups<T extends Categorized>(rows: readonly T[], line: (r: T) => string): void {
+  if (!rows.length) {
+    console.log("(无匹配)");
+    return;
+  }
+  for (const [cat, list] of groupByCategory(rows, (r) => r.category)) {
+    console.log(`${cat === UNCATEGORIZED ? "未分类(uncategorized)" : cat}(${list.length}):`);
+    for (const r of list) console.log(`  ${line(r)}`);
+  }
 }
 
 /** issue#59:skill 商店(一个 Git 仓=一个市场;只落盘由 Agent 按 SKILL.md 使用,绝不执行脚本)。 */
@@ -2153,7 +2228,8 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
     return;
   }
   if (sub === "market") {
-    for (const s of idx.skills) console.log(`${s.name}  ${s.version}  ${s.description ?? ""}`);
+    // issue#97:按分类分组 + --category/--search 过滤(缺 category=未分类兜底;安装闸另有必填硬闸)。
+    printMarketGroups(marketRows(idx.skills, flags), (s) => `${s.name}  ${s.version}  ${s.description ?? ""}`);
     return;
   }
   if (sub === "inspect") {
@@ -2179,7 +2255,7 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
     console.log(`${sub} → skills/${entry!.name}(${r.installed.length} 个文件,lock 已写;SHA ${String(dirHash(files)).slice(0, 12)}…)`);
     return;
   }
-  console.error("用法: cospi skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use] [--from 源]");
+  console.error("用法: cospi skill market [--category <词>] [--search <词>]|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use] [--from 源]");
   process.exitCode = 1;
 }
 
@@ -2323,6 +2399,52 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   // 非 TTY 全参数确定性落盘(--template/--channels/--market-plugins/--pi-ext)。
   const splitList = (v: string): string[] => v.split(",").map((s) => s.trim()).filter(Boolean);
   const parseSel = (v: string): TemplateSelection => (v === "none" ? "none" : splitList(v));
+  // issue#97 生成期分类面:条目分类元数据取市场索引(技能=skills.json,插件=marketplace.json;词表单一真源 @cospi/core)。
+  // 仅在 category: 过滤或交互翻页需要时拉取;拉不到且带 category: 过滤=可行动报错(fail-closed),交互展示降级未分类单页。
+  const catCache = new Map<"skills" | "plugins", Map<string, string>>();
+  const catMap = async (kind: "skills" | "plugins", required: boolean): Promise<Map<string, string>> => {
+    const hit = catCache.get(kind);
+    if (hit) return hit;
+    let map = new Map<string, string>();
+    try {
+      if (kind === "skills") {
+        const idx = await loadSkillIndex(process.env.COSPI_SKILLS_URL ?? DEFAULT_SKILLS_URL, 5000);
+        map = new Map(idx.skills.map((s) => [s.name, categoryOf(s.category)]));
+      } else {
+        const m = await listMarketplace({ stateDir, from: process.env.COSPI_MARKETPLACE_URL, limits: { timeoutMs: 5000 } });
+        map = new Map((m.plugins as MarketPluginRow[]).map((p) => [p.name, categoryOf(p.category)]));
+      }
+    } catch (e) {
+      if (required) throw new Error(`市场索引拉取失败,无法解析 category: 过滤(拉到索引才能按分类选)——${String((e as Error)?.message ?? e).slice(0, 120)}`);
+    }
+    catCache.set(kind, map);
+    return map;
+  };
+  // category:<词> 展开=契约可选项中同分类者(词表外拒;选项总数不变,只提可达性)。
+  const expandSel = async (v: string, kind: "skills" | "plugins", choices: readonly { name: string }[], label: string): Promise<TemplateSelection> => {
+    if (v === "none") return "none";
+    const toks = splitList(v);
+    const cats = toks.some((t) => t.startsWith("category:")) ? await catMap(kind, true) : new Map<string, string>();
+    const out: string[] = [];
+    for (const tok of toks) {
+      const m = /^category:(.+)$/.exec(tok);
+      if (!m) {
+        out.push(tok);
+        continue;
+      }
+      const want = categoryTokenOf(m[1]);
+      if (!isCategory(want) && want !== UNCATEGORIZED) throw new Error(`--${label} category: 词表外: ${m[1]}(词表:${CATEGORY_IDS.join("/")})`);
+      const names = choices.filter((c) => (cats.get(c.name) ?? UNCATEGORIZED) === want).map((c) => c.name);
+      if (!names.length) throw new Error(`--${label} category:${m[1]} 未命中契约可选项(可选:${choices.map((c) => c.name).join(", ") || "无"})`);
+      out.push(...names);
+    }
+    return out;
+  };
+  // 交互按分类翻页:非 TTY/无选项不问;分类元数据拉不到=未分类单页降级(展示面不 fail)。
+  const askGroupedCats = async (label: string, kind: "skills" | "plugins", choices: readonly { name: string; default?: boolean }[]): Promise<TemplateSelection | undefined> => {
+    if (!process.stdin.isTTY || !process.stdout.isTTY || choices.length === 0) return undefined;
+    return askGrouped(label, groupByCategory(choices, (c) => catCache.get(kind)?.get(c.name)).map(([title, items]) => ({ title, items })));
+  };
   const templateSpec = flags.template ?? (await askTemplate()) ?? "plain";
   const src = await resolveTemplate(templateSpec);
   let plan: TemplatePlan;
@@ -2330,11 +2452,13 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
     const loaded = loadTemplate(src.root);
     const pickNames = (xs?: readonly (string | { name: string })[]): string => (xs ?? []).map((x) => (typeof x === "string" ? x : x.name)).join(",");
     const chAns = flags.channels !== undefined ? splitList(flags.channels) : await askComma("渠道", pickNames(loaded.contract.channelChoices));
+    const marketChoices = loaded.contract.marketPlugins ?? [];
+    const skillChoices = loaded.contract.skillChoices ?? [];
     plan = planTemplate(loaded, {
       channels: chAns === "none" ? [] : chAns ?? [],
-      marketPlugins: flags["market-plugins"] !== undefined ? parseSel(flags["market-plugins"]) : await askComma("推荐市场插件", pickNames(loaded.contract.marketPlugins)),
+      marketPlugins: flags["market-plugins"] !== undefined ? await expandSel(flags["market-plugins"], "plugins", marketChoices, "market-plugins") : await askGroupedCats("推荐市场插件", "plugins", marketChoices),
       piExt: flags["pi-ext"] !== undefined ? parseSel(flags["pi-ext"]) : await askComma("pi 扩展", pickNames(loaded.contract.piExtensions)),
-      skills: flags.skills !== undefined ? parseSel(flags.skills) : await askComma("skill(拉市场安装)", pickNames(loaded.contract.skillChoices)),
+      skills: flags.skills !== undefined ? await expandSel(flags.skills, "skills", skillChoices, "skills") : await askGroupedCats("skill(拉市场安装)", "skills", skillChoices),
     });
   } finally {
     src.cleanup?.();

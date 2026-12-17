@@ -113,7 +113,7 @@ export class Triage {
         continue;
       }
       if (this.opts.filterAlias) {
-        const v = await this.modelFilter(t.text);
+        const v = await this.modelFilter(t);
         if (v === null) {
           // 网关抖动:退回 pending 30s 后再来,事件不丢
           this.engine.retryTrigger(t.id, 30_000);
@@ -137,17 +137,19 @@ export class Triage {
     }
     try {
       const r = await this.router.chat(
-        { session: "triggers", user: "system", channel: `trigger:${t.source}` },
+        // ref=源队列 ID(issue#87 A2):送审调用与派生票一样追得到触发。
+        { session: "triggers", user: "system", channel: `trigger:${t.source}`, ref: t.id },
         `[事件·${t.source}/${t.kind}] ${t.text}`,
       );
-      this.engine.triageTrigger(t.id, "routed", r.reply, by, r.tickets[0]);
+      // issue#87 A1:首票写 trigger_queue.ticket_id(字段兼容),全部派生票逐票留 ticket.sourced 追源。
+      this.engine.triageTrigger(t.id, "routed", r.reply, by, r.tickets);
     } catch (e) {
-      this.engine.triageTrigger(t.id, "failed", `送审失败:${String((e as Error)?.message ?? e)}`, by);
+      this.engine.triageTrigger(t.id, "failed", `送审失败:${e instanceof Error ? e.message : String(e)}`, by);
     }
   }
 
   /** YES=值得注意;NO=吞掉;null=调用失败(可重试)。极小 max_tokens,省到极致。 */
-  private async modelFilter(text: string): Promise<boolean | null> {
+  private async modelFilter(t: TriggerQueueRow): Promise<boolean | null> {
     try {
       const res = await fetch(`${this.opts.gwBaseUrl}/chat/completions`, {
         method: "POST",
@@ -162,11 +164,13 @@ export class Triage {
           temperature: 0,
           messages: [
             { role: "system", content: "你是个人数字员工的注意力过滤器。仅凭事件文本判断是否值得 Router 注意(可能有动作可做或需要通知人)。只输出一个词:YES 或 NO。" },
-            { role: "user", content: text.slice(0, 600) },
+            { role: "user", content: t.text.slice(0, 600) },
           ],
         }),
         signal: AbortSignal.timeout(30_000),
       });
+      const gw = res.headers.get("x-gw-request-id");
+      if (gw) this.engine.linkTurnRef(gw, t.id); // issue#87 A2:过滤调用归到本触发
       if (!res.ok) return null;
       const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
       const c = String(j?.choices?.[0]?.message?.content ?? "");

@@ -6,13 +6,17 @@ export { Engine, BusyError } from "./engine.ts";
 export type { EngineOpts } from "./engine.ts";
 export { WikiIndex } from "./wiki.ts";
 export type { WikiHit, WikiPageRef, WikiPage } from "./wiki.ts";
-export type { SubmitInput, LedgerRecord, Stage, TicketRow, AssignmentRow, TriggerQueueRow, RecordEventInput } from "./engine.ts";
+export type { SubmitInput, InlineExecResult, LedgerRecord, Stage, TicketRow, AssignmentRow, TriggerQueueRow, RecordEventInput } from "./engine.ts";
+export { assembleAnalysis, analysisPrompt, renderAnalysisData } from "./analysis.ts";
+export type { AnalysisScope, AnalysisAgg, AnalysisGroup, AnalysisData, AnalysisRefusal, AnalysisResult } from "./analysis.ts";
 export { principalOf, setPrincipal, type Principal } from "./principal.ts";
 export { decideNext, confidenceOf, sanitizeReport, type TriageState, type TriageBudget, type TriageDecision, type TriageAction } from "./triage.ts";
 export { resolveEvidence, redactPii, type ResolveResult, type EvidenceRefLike } from "./l3.ts";
 export { replayCompare, replayStats, candidateDue, checkPatchPaths, decaySkills, capSkills, DENY_PATHS, type ReplayOutcome, type ReplayCompareResult } from "./selfdev.ts";
 export { proposeEvolution } from "./evolve.ts";
-export { OtlpExporter, type OtlpConfig, type CursorStore, type Cursor } from "./otlp.ts";
+export { OtlpExporter, otlpLogsSink, type OtlpConfig, type CursorStore, type Cursor } from "./otlp.ts";
+// issue#87 A7②:daemon 运行日志流可插拔出库(LogSink 契约 + fan-out 管线:统一脱敏/失败退避/丢弃计数)
+export { LogSinkHub, type LogSink, type LogSinkHubOptions, type SinkStats } from "./logsink.ts";
 export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, payloadLeaks, SecretVault, TEMPLATE_CONFIG_NAMES, type RedactResult } from "./secrets.ts";
 // issue#52 受控 sync 插件面数据原语(导出脱敏/幂等导入;网络协议归 marketplace 插件)
 export { SyncStore, type SyncRecord, type SyncCursor, type SyncDelta, type SyncImportResult } from "./sync.ts";
@@ -32,6 +36,9 @@ export { Subscriptions } from "./subscription.ts";
 export type { SubHandler, SubCtx, SubEngine, SubConfig, Subscription, ChannelCard } from "./subscription.ts";
 export { loadResources, resourceId, fileVersion } from "./catalog.ts";
 export type { Resource } from "./catalog.ts";
+// issue#97 分类词表单一真源(webview/插件/CLI/生成期共用;镜像对账见 marketplace/skills 仓 tools/validate.mjs)
+export { CATEGORY_IDS, UNCATEGORIZED, isCategory, categoryOf, groupByCategory } from "./categories.ts";
+export type { Category } from "./categories.ts";
 export { Grants, ResourceResolver, importGrantsText } from "./grants.ts";
 export type { GrantLevel, GrantRow, DanglingGrant, DefaultPolicy, ResourceInput, ResourceAction, GrantsTruth, GrantsFile, GrantsFileEntry } from "./grants.ts";
 export { resolveRuntime, DURABILITY } from "./runtime.ts";
