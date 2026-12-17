@@ -6,7 +6,8 @@ import { gzipSync } from "node:zlib";
 import type { Engine } from "@cospi/core";
 import { principalOf } from "@cospi/core";
 import { openEventStream } from "./events.ts";
-import { buildState, type PiExtensionView } from "./state.ts";
+import { askQuestion } from "./ask.ts";
+import { archivePreview, buildState, driftSnapshot, eventsPage, historyIndex, registryView, type ArchivePreview, type DriftSnapshotView, type HistoryResult, type PiExtensionView, type RegistryView } from "./state.ts";
 
 export type PanelRouter = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 
@@ -64,6 +65,15 @@ function acceptsGzip(req: IncomingMessage): boolean {
   return /\bgzip\b/i.test(v);
 }
 
+/** issue#96 问一问:模型网关=面板同进程端口(回环自调,socket 实际落点最准;IPv6 加括号)。 */
+function gatewayBase(req: IncomingMessage): string {
+  const port = req.socket?.localPort ?? 0;
+  const addr = req.socket?.localAddress ?? "127.0.0.1";
+  if (!port) throw new Error("无法定位模型网关(请求无本地端口)");
+  const host = addr.startsWith("::ffff:") ? addr.slice(7) : addr.includes(":") ? `[${addr}]` : addr;
+  return `http://${host}:${port}`;
+}
+
 /** 发一个 dist/ 文件;不存在返回 false(调用方决定回退 index 还是 503)。 */
 function serveAsset(req: IncomingMessage, res: ServerResponse, file: string): boolean {
   const asset = loadAsset(file);
@@ -103,7 +113,73 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     const isState = path === "/panel/state";
     const isEvents = path === "/panel/events";
     const isAudit = path === "/panel/audit";
-    if (!isPanel && !isState && !isEvents && !isAudit) return false;
+    // issue#84 只读查看器端点(report 全文 / drift 全量 diff)+ 事件游标页(/panel/events?since=「加载更多」)
+    // + §6 终态回溯(/panel/history)与 §7 注册盘点(/panel/registry)。
+    const isReport = path === "/panel/report";
+    const isDrift = path === "/panel/drift";
+    const isHistory = path === "/panel/history";
+    const isRegistry = path === "/panel/registry";
+    const isAsk = path === "/panel/ask";
+    const isEventsPage = isEvents && url.searchParams.has("since");
+    if (!isPanel && !isState && !isEvents && !isAudit && !isReport && !isDrift && !isHistory && !isRegistry) return false;
+
+    if (isAsk) {
+      // issue#96 问一问:建票(purpose=analysis,归属提问者)→ 按提问者可见面组装数据面 → 结论回贴票报告。
+      // 派单是写面:panel(只读观察)/worker(任务面)票面不给问,chat/admin/legacy 可问;闸未开(无票面)=local。
+      const p = principalOf(req);
+      if (req.method !== "POST") {
+        res.writeHead(405, { "content-type": "application/json", allow: "POST" });
+        res.end(JSON.stringify({ error: "POST {text} required" }));
+        return true;
+      }
+      if (p && p.legacy !== true && p.scope !== "chat" && p.scope !== "admin") {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "当前票面只读/任务面,不能派单问一问;请用 chat/admin 票面发起" }));
+        return true;
+      }
+      // 异步当轮执行(模型调用秒级);同步面已认领本请求,回包落点在下面的任务里。
+      void (async () => {
+        try {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const c of req) {
+            size += (c as Buffer).length;
+            if (size > 16_384) {
+              res.writeHead(413, { "content-type": "application/json" });
+              res.end(JSON.stringify({ error: "body too large" }));
+              return;
+            }
+            chunks.push(c as Buffer);
+          }
+          let text = "";
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { text?: unknown };
+            text = typeof body.text === "string" ? body.text.trim() : "";
+          } catch { /* 坏体落到缺 text 400 */ }
+          if (!text) {
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "text required" }));
+            return;
+          }
+          const result = await askQuestion(engine, {
+            text,
+            scope: { user: p?.user ?? "local", full: !p || p.scope === "admin" || p.legacy === true },
+            gateway: gatewayBase(req),
+            credentials: {
+              ...(typeof req.headers.authorization === "string" ? { authorization: req.headers.authorization } : {}),
+              ...(typeof req.headers.cookie === "string" ? { cookie: req.headers.cookie } : {}),
+            },
+          });
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: String((err as Error)?.message ?? err).slice(0, 300) }));
+        }
+      })();
+      return true;
+    }
+
     if (req.method !== "GET" && req.method !== "HEAD") return false;
 
     const p = principalOf(req);
@@ -156,6 +232,161 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       return true;
     }
 
+    if (isReport) {
+      // issue#84:report 全文(截断预览的查看器数据源)。鉴权与 /panel/audit 同口径:
+      // admin/panel/legacy 全量;普通票仅本人(user/person 对得上),foreign 403(#77)。
+      const ticket = url.searchParams.get("ticket");
+      if (!ticket) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "ticket=<id> required" }));
+        return true;
+      }
+      let text: string | null = null;
+      let owner: { user: string; person: string | null } | null = null;
+      try {
+        const t = engine.ticketShow(ticket).ticket;
+        if (t) {
+          text = t.report ?? "";
+          owner = { user: t.user, person: t.person };
+        }
+      } catch (err) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: String((err as Error)?.message ?? err) }));
+        return true;
+      }
+      if (!owner || text === null) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
+        return true;
+      }
+      if (!full && owner.user !== scope.user && owner.person !== scope.user) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "report of foreign ticket" }));
+        return true;
+      }
+      const body = JSON.stringify({ ticket, text });
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : body);
+      return true;
+    }
+
+    if (isDrift) {
+      // issue#84:drift 全量 diff(SSE 快照里 truncated 的查看器数据源)。漂移无属主,
+      // 按 #77 foreign 语义收口:admin/panel/legacy 全量;普通票 403。
+      const ticket = url.searchParams.get("ticket");
+      if (!ticket) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "ticket=<id> required" }));
+        return true;
+      }
+      if (!full) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "drift of foreign ticket" }));
+        return true;
+      }
+      let snap: DriftSnapshotView | null = null;
+      try {
+        snap = driftSnapshot(engine, ticket);
+      } catch (err) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: String((err as Error)?.message ?? err) }));
+        return true;
+      }
+      if (!snap) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: `no drift snapshot: ${ticket}` }));
+        return true;
+      }
+      const body = JSON.stringify(snap);
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : body);
+      return true;
+    }
+
+    if (isHistory) {
+      // issue#84 §6 终态回溯:库内票行 ∪ GC 归档,按票 id/时间/状态检索。
+      // ?archive=<id> 取归档补丁全文;检索模式按 §33.6:非 full 主体只看本人票,归档面归 full。
+      const archiveId = url.searchParams.get("archive");
+      if (archiveId) {
+        if (!full) {
+          res.writeHead(403, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "archive of foreign ticket" }));
+          return true;
+        }
+        let preview: ArchivePreview | null = null;
+        try {
+          preview = archivePreview(engine, archiveId);
+        } catch (err) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: String((err as Error)?.message ?? err) }));
+          return true;
+        }
+        if (!preview) {
+          res.writeHead(404, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: `no archived capture: ${archiveId}` }));
+          return true;
+        }
+        const body = JSON.stringify(preview);
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(req.method === "HEAD" ? undefined : body);
+        return true;
+      }
+      const q = {
+        ...(url.searchParams.get("ticket") ? { ticket: url.searchParams.get("ticket")! } : {}),
+        ...(url.searchParams.get("stage") ? { stage: url.searchParams.get("stage")! } : {}),
+        ...(url.searchParams.get("since") ? { since: url.searchParams.get("since")! } : {}),
+        ...(url.searchParams.get("until") ? { until: url.searchParams.get("until")! } : {}),
+        limit: Math.min(Math.max(Number(url.searchParams.get("limit") ?? 200) || 200, 1), 1000),
+      };
+      let result: HistoryResult;
+      try {
+        result = historyIndex(engine, q, scope);
+      } catch (err) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: String((err as Error)?.message ?? err) }));
+        return true;
+      }
+      const body = JSON.stringify(result);
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : body);
+      return true;
+    }
+
+    if (isRegistry) {
+      // issue#84 §7 注册面盘点:cron/trigger/hook/channel 四类只读聚合。配置面归 full(panel/admin/legacy)。
+      if (!full) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "registry requires panel/admin scope" }));
+        return true;
+      }
+      let view: RegistryView;
+      try {
+        view = registryView(engine);
+      } catch (err) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: String((err as Error)?.message ?? err) }));
+        return true;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify(view));
+      return true;
+    }
+
+    if (isEventsPage) {
+      // issue#84 事件表「加载更多」游标页:since=已加载最早一条 id(不含),向更旧翻页。
+      // SSE 形制不动;仅 ?since= 且非 event-stream Accept 才走 JSON 页。
+      if (req.headers.accept !== undefined && req.headers.accept.includes("text/event-stream")) {
+        openEventStream(engine, req, res);
+        return true;
+      }
+      const since = Number.parseInt(url.searchParams.get("since") ?? "", 10);
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 100) || 100, 1), 500);
+      const page = eventsPage(engine, Number.isFinite(since) ? since : Number.MAX_SAFE_INTEGER, limit, scope);
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify(page));
+      return true;
+    }
+
     if (path === "/panel/state") {
       const ticket = url.searchParams.get("ticket") ?? undefined;
       let body: string;
@@ -204,3 +435,5 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 
 export type { EventRow, RawEventRow } from "./events.ts";
 export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView, BudgetRow, BudgetTrendRow, PiExtensionView, ResourceSummary } from "./state.ts";
+export { archivePreview, driftSnapshot, eventsPage, historyIndex, registryView } from "./state.ts";
+export type { ArchivePreview, DriftSnapshotView, EventsPage, HistoryEntry, HistoryResult, RegistryView } from "./state.ts";

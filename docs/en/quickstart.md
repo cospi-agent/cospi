@@ -133,6 +133,35 @@ These are separate integrations; neither requires the other.
 
 **Receive a magpie resource bundle in cospi** by installing and explicitly registering `@cospi/magpie-plugin`. It reads a local drop directory containing an agreed `bundle.json`; it does not expose the MCP facade or automatically discover magpie configuration. Installation alone does not enable it. See [magpie plugin](./magpie) for package loading, Windows paths, and output locations. cospi does not operate an MCP store.
 
+## Observability quick hookup (OTLP, optional)
+
+cospi exports OTLP/HTTP JSON with zero dependencies: drop one `otlp.json` into `<stateDir>/` and traces / metrics / logs start flowing — no engine changes, no extra packages. Recommended backend: **SkyWalking** (self-hosted open source, native OTLP, minutes to run); Jaeger / Tempo / commercial SaaS (e.g. Grafana Cloud) work the same way.
+
+① Start an OTLP backend (skip if you have one; SkyWalking OAP as example — adjust ports to your backend):
+
+```bash
+docker run -d --name sw-oap -p 4318:4318 -p 12800:12800 apache/skywalking-oap-server
+```
+
+② Copy this into `<stateDir>/otlp.json` (change `endpoint`; field reference in [Configuration](../config)):
+
+```json
+{
+  "enabled": true,
+  "endpoint": "http://127.0.0.1:4318",
+  "service_name": "cospi",
+  "interval_s": 60,
+  "traces": true,
+  "metrics": true,
+  "logs": true,
+  "headers": {}
+}
+```
+
+③ Run `npx @cospi/cli service restart` (`otlp.json` is read at daemon start), then `npx @cospi/cli service logs -n 100` should show the three export streams. For authenticated backends put credentials in `headers` (use `env:` references for secrets).
+
+Invariants: the three streams succeed or fail independently with their own cursors (a failure never advances its cursor and retries next round); export never takes down the daemon. Framework-level model-call spans are enabled separately via the `OTEL_EXPORTER_OTLP_ENDPOINT` environment variable.
+
 ## 8. Operations and TUI
 
 ```bash

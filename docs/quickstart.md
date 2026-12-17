@@ -150,6 +150,35 @@ npx @cospi/cli plugin list
 | MCP / 飞书 / GitHub / 多人隔离 | [接入测试指南](./integration) |
 | 多机同步与主从协同 | [多机同步与主从协同](./multi-node) |
 
+## 观测快速接入（OTLP，可选）
+
+cospi 自带 OTLP/HTTP JSON 零依赖直发：一份 `otlp.json` 放进 `<stateDir>/` 即出库 traces / metrics / logs 三流，不改引擎、不加依赖。推荐后端 **SkyWalking**（开源自托管、OTLP 原生，分钟级起）；Jaeger / Tempo / 商业 SaaS（如 Grafana Cloud）同样适用。
+
+① 起一个 OTLP 后端（已有可跳过；以 SkyWalking OAP 为例，端口按后端实际调整）：
+
+```bash
+docker run -d --name sw-oap -p 4318:4318 -p 12800:12800 apache/skywalking-oap-server
+```
+
+② 照抄写入 `<stateDir>/otlp.json`（改 `endpoint` 即可，字段含义见[配置参考](./config)）：
+
+```json
+{
+  "enabled": true,
+  "endpoint": "http://127.0.0.1:4318",
+  "service_name": "cospi",
+  "interval_s": 60,
+  "traces": true,
+  "metrics": true,
+  "logs": true,
+  "headers": {}
+}
+```
+
+③ `npx @cospi/cli service restart`（`otlp.json` 在 daemon 启动时读取）后 `npx @cospi/cli service logs -n 100` 应见三流出库记录。带鉴权的后端把凭证写进 `headers`（密钥用 `env:` 引用）。
+
+红线：三流独立成败、各自游标（失败游标不前进、下轮重试），导出永不拖垮 daemon。框架级 model 调用 span 另设 `OTEL_EXPORTER_OTLP_ENDPOINT` 环境变量。
+
 ## 9. 终端 TUI
 
 ```bash

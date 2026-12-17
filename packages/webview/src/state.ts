@@ -1,4 +1,6 @@
-import { Grants, loadResources, schema, sql, desc, isNotNull, type AssignmentRow, type Engine, type Stage, type TicketRow } from "@cospi/core";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { Grants, LocalAssetStore, loadResources, categoryOf, schema, sql, desc, isNotNull, lt, eq, gte, or, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type Stage, type TicketRow } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
 
 export interface StageStep {
@@ -11,6 +13,19 @@ export interface TicketUsage {
   tokens_in: number;
   tokens_out: number;
   cost: number;
+}
+
+/** issue#87 B2 修(#31 分账语义):票面用量两本账分列不混算——settled=网关实测、reported_external=外部自报;
+ *  未报(done 却零账行的派遣)显式计 UNKNOWN 不并 0;三态(未报/明确零/未执行)在卡片可辨,不再一律「0 调用 0 tok」。 */
+export interface TicketUsageView {
+  /** settled 本账(网关实测;预算执法只认这本) */
+  settled: TicketUsage | null;
+  /** reported_external 本账(外部执行体自报;未经对账,单列不并入 settled) */
+  reported_external: TicketUsage | null;
+  /** 未报账的已交付派遣数(UNKNOWN:done 却零账行,保守按每派遣 ≥1 call,绝不并 0) */
+  unreported_calls: number;
+  /** reported=有账行且有量;zero=明确零(账行已报 0);unreported=有派遣无账行(未报);none=未执行(无派遣无账) */
+  state: "reported" | "zero" | "unreported" | "none";
 }
 
 export interface TicketView {
@@ -28,7 +43,7 @@ export interface TicketView {
   report_length: number;
   total_ms: number | null;
   steps: StageStep[];
-  usage: TicketUsage;
+  usage: TicketUsageView;
 }
 
 export interface StageDurationRow {
@@ -56,13 +71,31 @@ export interface TimelineEntry {
   note: string | null;
 }
 
+/** issue#94 报告渲染面:排障票取宿主证据校验后的 report_json(有证据结论/待验证假设分列),原文单列供独立复核。 */
+export interface ReportFindingView {
+  claim: string;
+  status: string | null;
+  evidence: { type: string; ref: string }[];
+}
+
+export interface ReportView {
+  /** verified=排障票结构化;plain=普通票原文;unstructured=排障票但报告非结构化 JSON(显示未结构化+原文)。 */
+  mode: "verified" | "plain" | "unstructured";
+  findings: ReportFindingView[];
+  pending: { claim: string; missing: string | null }[];
+  /** 原文(校验前模型输出),恒为票面 report。 */
+  raw: string;
+}
+
 /** Wire shape of one ticket's detail (`Engine.ticketShow`) as the panel renders it. */
 export interface TicketDetail {
   ticket: TicketRow | null;
   assignments: AssignmentRow[];
   timeline: TimelineEntry[];
-  usage: TicketUsage;
+  usage: TicketUsageView;
   by_basis: { basis: string; calls: number; tokens_in: number; tokens_out: number; cache_read: number; cost: number }[];
+  /** issue#94:报告正文按校验后结果渲染,不得按原文把已降级结论显示为 confirmed。 */
+  report_view: ReportView;
 }
 
 export interface PanelStats {
@@ -70,6 +103,8 @@ export interface PanelStats {
   active: number;
   done_today: number;
   failed: number;
+  /** issue#93:全期失败数(焦点区「失败」灯用;failed=今日失败)。 */
+  failed_total: number;
   calls: number;
   tokens_in: number;
   tokens_out: number;
@@ -97,11 +132,20 @@ export interface PiExtensionView {
   present: boolean;
 }
 
+/** issue#97:资源目录行(资源 Tab 分类归组用;category 经 categoryOf 归一,声明面缺/词表外 = uncategorized 兜底)。 */
+export interface ResourceEntry {
+  id: string;
+  type: string;
+  category: string;
+}
+
 /** issue#15 资源面:catalog 覆盖状况,面板「资源」页消费。 */
 export interface ResourceSummary {
   total: number;
   assigned: number;
   unassigned: string[];
+  /** issue#97:catalog 资源目录行带分类(与三视图同一分类词表 @cospi/core categories)。 */
+  resources: ResourceEntry[];
   dangling: DanglingGrant[];
   /** issue#49:pi 扩展声明面(手工/插件来源,派单物化与授权闸同一真源)。 */
   piExtensions: PiExtensionView[];
@@ -163,7 +207,6 @@ export interface TriggerView {
   ticket_id: string | null;
 }
 
-const ACTIVE_STAGES: Stage[] = ["open", "queued", "working"];
 const REPORT_PREVIEW = 240;
 
 /** Local calendar day boundary (ms since epoch) for "today" counters. */
@@ -172,9 +215,477 @@ function startOfToday(): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
-function isSameDay(iso: string, sinceMs: number): boolean {
-  const t = Date.parse(iso);
-  return Number.isFinite(t) && t >= sinceMs;
+/** issue#94:报告渲染面取宿主证据校验后的 report_json(排障票);缺证据结论已被降级 pending,不按原文显示 confirmed。 */
+export function reportView(t: { kind?: string | null; report: string | null; report_json: string | null }): ReportView {
+  const raw = t.report ?? "";
+  if (t.kind !== "triage") return { mode: "plain", findings: [], pending: [], raw };
+  let obj: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(t.report_json ?? "");
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) obj = parsed as Record<string, unknown>;
+  } catch {
+    obj = null;
+  }
+  if (!obj) return { mode: "unstructured", findings: [], pending: [], raw };
+  const findings: ReportFindingView[] = (Array.isArray(obj.findings) ? (obj.findings as Record<string, unknown>[]) : []).map((f) => ({
+    claim: String(f.claim ?? ""),
+    status: typeof f.status === "string" ? f.status : null,
+    evidence: (Array.isArray(f.evidence) ? (f.evidence as Record<string, unknown>[]) : [])
+      .filter((e) => typeof e?.type === "string" && typeof e?.ref === "string")
+      .map((e) => ({ type: String(e.type), ref: String(e.ref) })),
+  }));
+  const pending = (Array.isArray(obj.pending_hypotheses) ? (obj.pending_hypotheses as Record<string, unknown>[]) : []).map((p) => ({
+    claim: String(p.claim ?? ""),
+    missing: typeof p.missing === "string" ? p.missing : null,
+  }));
+  return { mode: "verified", findings, pending, raw };
+}
+
+/** issue#94:票卡预览同样取校验后结论(降级项显示为待验证),不回显原文的 confirmed。 */
+function reportPreviewOf(t: { kind?: string | null; report: string | null; report_json: string | null }): string {
+  const rv = reportView(t);
+  const text =
+    rv.mode === "verified"
+      ? [...rv.findings.map((f) => `结论:${f.claim}`), ...rv.pending.map((p) => `待验证:${p.claim}`)].join("\n") || rv.raw
+      : rv.raw;
+  return text.length > REPORT_PREVIEW ? `${text.slice(0, REPORT_PREVIEW)}…` : text;
+}
+
+/** issue#95:台账 day 口径=本地自然日(与 dayCost/预算水位同一日界);ts 存 UTC ISO,按本地日历日归组。 */
+function localDayOf(ts: string): string | null {
+  const t = Date.parse(ts);
+  if (!Number.isFinite(t)) return null;
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** /panel/drift 的线格式(契约 {ticket,diff,files};files 与 asset.drift 域事件清单同形)。 */
+export interface DriftSnapshotView {
+  ticket: string;
+  diff: string;
+  files: { path: string; status: string }[];
+}
+
+/** /panel/events?since= 游标页的线格式。 */
+export interface EventsPage {
+  events: EventRow[];
+  /** 下一页游标(向更旧):已加载最早一条的 id;无更多时原样回带。 */
+  nextSince: number;
+  eof: boolean;
+}
+
+/** issue#84 查看器数据源:/panel/drift 全量 diff。
+ *  ① 归档补丁(自校验单文件格式,readArchive 读回校验)= 全量真源;
+ *  ② asset.drift 域事件给文件清单与摘要兜底(与 SSE 快照同源;截断/抑制语义在摘要文本里)。
+ *  命中凭据面的漂移根本不落档(脱敏红线:归档/导出/转 MR 一律拒),事件摘要即抑制说明,原文无处可出。
+ *  两者都没有 → null(调用方 404)。 */
+export function driftSnapshot(engine: Engine, ticket: string): DriftSnapshotView | null {
+  let files: { path: string; status: string }[] = [];
+  let summary: string | null = null;
+  const rows = engine.db
+    .select({ data: schema.domainEvents.data })
+    .from(schema.domainEvents)
+    .where(eq(schema.domainEvents.type, "asset.drift"))
+    .orderBy(desc(schema.domainEvents.id))
+    .limit(500)
+    .all() as unknown as { data: string | null }[];
+  for (const r of rows) {
+    if (r.data === null) continue;
+    let d: { ticket?: string; files?: { path: string; status: string }[]; diff?: string };
+    try {
+      d = JSON.parse(r.data) as typeof d;
+    } catch {
+      continue;
+    }
+    if (d.ticket !== ticket) continue;
+    if (files.length === 0 && Array.isArray(d.files)) files = d.files;
+    if (summary === null && typeof d.diff === "string") summary = d.diff;
+    if (files.length > 0 && summary !== null) break;
+  }
+  let diff = summary;
+  if (isFlatName(ticket)) {
+    const p = join(resolveRuntime(engine.stateDir).runtime, "archive", `${ticket}.archive`);
+    try {
+      diff = readArchive(readFileSync(p, "utf8")).diff;
+    } catch {
+      /* 归档缺失/坏档:退回事件摘要(可能截断,但绝不出伪造全文) */
+    }
+  }
+  if (diff === null && files.length === 0) return null;
+  return { ticket, diff: diff ?? "", files };
+}
+
+/** issue#84 事件表「加载更多」:/panel/events?since= 游标页。
+ *  since = 已加载最早一条的 id(不含),自游标向更旧翻页(desc);缺省从最新起。
+ *  非 full 主体与 buildState 同口径(§33.6):只留本人票的事件。 */
+export function eventsPage(engine: Engine, since: number, limit: number, scope?: { user: string; full: boolean }): EventsPage {
+  const full = scope?.full ?? true;
+  const rows = engine.db
+    .select({ id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
+    .from(schema.domainEvents)
+    .where(lt(schema.domainEvents.id, since))
+    .orderBy(desc(schema.domainEvents.id))
+    .limit(limit)
+    .all() as unknown as RawEventRow[];
+  const visible = full
+    ? rows
+    : rows.filter((r) => {
+        const listed = new Set(engine.listTickets(undefined, scope!.user).map((t) => t.id));
+        return r.subject !== null && r.subject.startsWith("ticket:") && listed.has(r.subject.slice(7));
+      });
+  const events = visible.map(toEvent);
+  return { events, nextSince: events.length ? events[events.length - 1].id : since, eof: rows.length < limit };
+}
+
+// ---------- issue#84 §6 终态回溯:历史检索(库内票行 + GC 归档,只读聚合,不改引擎/GC) ----------
+
+export interface HistoryEntry {
+  id: string;
+  title: string | null;
+  stage: string | null;
+  user: string | null;
+  channel: string | null;
+  created_ts: string | null;
+  updated_ts: string | null;
+  /** db=库内票行;archive=票行不在(或已回收)但 GC 归档仍可回溯。 */
+  source: "db" | "archive";
+  archived: boolean;
+  report_length: number;
+}
+
+export interface HistoryResult {
+  entries: HistoryEntry[];
+  total: number;
+}
+
+/** GC 归档补丁预览(finalizeTicket 导出的自校验归档,readArchive 读回)。 */
+export interface ArchivePreview {
+  ticket: string;
+  diff: string;
+  files: { path: string; size: number; sha256: string }[];
+}
+
+export interface HistoryQuery {
+  ticket?: string;
+  stage?: string;
+  since?: string;
+  until?: string;
+  limit?: number;
+}
+
+/** 终态回溯检索:库内票行(含活跃)∪ GC 归档(gc/<id>.archive),按票 id/时间/状态过滤。
+ *  归档来自 finalizeTicket 的导出(读回校验格式);不改 GC 行为,只读可读面。 */
+export function historyIndex(engine: Engine, q: HistoryQuery = {}, scope?: { user: string; full: boolean }): HistoryResult {
+  const full = scope?.full ?? true;
+  const rows = engine.db
+    .select({
+      id: schema.ticket.id, title: schema.ticket.title, stage: schema.ticket.stage, user: schema.ticket.user, person: schema.ticket.person,
+      channel: schema.ticket.channel, created_ts: schema.ticket.created_ts, updated_ts: schema.ticket.updated_ts, report: schema.ticket.report,
+    })
+    .from(schema.ticket)
+    .orderBy(desc(schema.ticket.created_ts))
+    .limit(2000)
+    .all() as unknown as { id: string; title: string; stage: string; user: string; person: string | null; channel: string; created_ts: string; updated_ts: string; report: string | null }[];
+
+  // GC 归档面:<stateDir>/assets 里 gc/<id>.archive(finalizeTicket 导出)。
+  const archivedIds = new Map<string, string>(); // ticket id → 归档 created_ts
+  try {
+    for (const m of new LocalAssetStore(join(engine.stateDir, "assets")).list("gc/")) {
+      if (m.ticket) archivedIds.set(m.ticket, m.created_ts);
+    }
+  } catch {
+    /* 归档面不可读:回退纯库内检索,不出错 */
+  }
+
+  const ownerOk = new Map(rows.filter((t) => t.user === scope?.user || t.person === scope?.user).map((t) => [t.id, true]));
+  const entries: HistoryEntry[] = rows.map((t) => ({
+    id: t.id,
+    title: t.title,
+    stage: t.stage,
+    user: t.user,
+    channel: t.channel,
+    created_ts: t.created_ts,
+    updated_ts: t.updated_ts,
+    source: "db",
+    archived: archivedIds.has(t.id),
+    report_length: (t.report ?? "").length,
+  }));
+  const seen = new Set(rows.map((t) => t.id));
+  if (full) {
+    for (const [id, ts] of archivedIds) {
+      if (seen.has(id)) continue;
+      entries.push({ id, title: null, stage: null, user: null, channel: null, created_ts: ts, updated_ts: ts, source: "archive", archived: true, report_length: 0 });
+    }
+  }
+
+  const needle = (q.ticket ?? "").trim().toLowerCase();
+  const filtered = entries.filter((e) => {
+    if (!full && !(e.source === "db" && ownerOk.has(e.id))) return false;
+    if (needle && !e.id.toLowerCase().includes(needle)) return false;
+    if (q.stage && e.stage !== q.stage) return false;
+    const ts = e.updated_ts ?? e.created_ts ?? "";
+    if (q.since && ts < q.since) return false;
+    if (q.until && ts > q.until) return false;
+    return true;
+  });
+  filtered.sort((a, b) => ((b.updated_ts ?? b.created_ts ?? "") < (a.updated_ts ?? a.created_ts ?? "") ? -1 : 1));
+  return { entries: filtered.slice(0, q.limit ?? 200), total: filtered.length };
+}
+
+/** GC 归档补丁全文(按票 id 取;readArchive 自校验读回)。 */
+export function archivePreview(engine: Engine, ticket: string): ArchivePreview | null {
+  if (!isFlatName(ticket)) return null;
+  try {
+    const hit = new LocalAssetStore(join(engine.stateDir, "assets")).get(`gc/${ticket}.archive`);
+    if (!hit) return null;
+    const a = readArchive(hit.data.toString("utf8"));
+    return {
+      ticket: a.ticket || ticket,
+      diff: a.diff,
+      files: a.files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256 })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ---------- issue#84 §7 注册面盘点:cron / trigger / hook / channel(只读聚合,运行时登记面的持久与声明侧) ----------
+
+export interface CronEntry {
+  /** plugin_cron 的 schedule id(api.every 为 `<插件>#every-<秒>-<序号>`;hook schedule 为订阅名)。 */
+  name: string;
+  plugin: string | null;
+  every_s: number | null;
+  /** hook 声明的 schedule 文本(`@every 30s` 或 cron 五段);api.every 档由 every_s 表达。 */
+  schedule: string | null;
+  next_ts: string | null;
+  source: "plugin" | "hook" | "scheduler";
+  /** issue#97 分类归属 = 来源插件/资源的 category(categoryOf 归一;缺/词表外 = uncategorized 兜底,下同)。 */
+  category: string;
+}
+
+export interface TriggerEntry {
+  source: string;
+  kind: string;
+  /** 入队计数按裁决状态分列(pending/routed/ignored/failed…)。 */
+  counts: Record<string, number>;
+  last_ts: string | null;
+  last_verdict_by: string | null;
+  last_verdict: string | null;
+  /** issue#97:触发来源按名归属到来源插件/资源;对不上声明面 = uncategorized(不硬猜)。 */
+  category: string;
+}
+
+export interface HookEntry {
+  name: string;
+  /** 听什么事件(`*` = 共享总线全量订阅,运行期按 type 过滤)。 */
+  events: string[];
+  schedule: string | null;
+  permissions: string[];
+  /** 声明在场且 handler 文件存在(hook)/插件启用(plugin)。 */
+  active: boolean;
+  source: "hook" | "plugin";
+  /** issue#97 分类归属:plugin 行 = 来源插件 category;hook 行 = HOOK.md 声明 category。 */
+  category: string;
+}
+
+export interface ChannelEntry {
+  name: string;
+  module: string;
+  /** transport 派生值:模块/来源是 http(s)/git 远端 → remote,否则 local(本地适配器)。 */
+  transport: "local" | "remote";
+  enabled: boolean;
+  permissions: string[];
+  /** issue#97 分类归属 = 来源插件的 category。 */
+  category: string;
+}
+
+export interface RegistryView {
+  cron: CronEntry[];
+  triggers: TriggerEntry[];
+  hooks: HookEntry[];
+  channels: ChannelEntry[];
+}
+
+const HANDLER_FILES = ["handler.ts", "handler.js", "index.ts", "index.js"];
+
+/** md frontmatter `category:` 值(issue#97 声明面分类;词表判定/兜底归一交 categoryOf,这里只读声明)。 */
+function mdCategory(text: string): string | undefined {
+  const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+  return fm.match(/^category:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
+}
+
+/** HOOK.md frontmatter 解析(与 core/subscription.ts parseSubMd 同口径的声明面字段)。 */
+function hookMeta(text: string): { name?: string; events: string[]; schedule?: string; permissions: string[]; category?: string } {
+  const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+  const name = fm.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
+  let events: string[] = [];
+  const meta = fm.match(/"events"\s*:\s*\[([\s\S]*?)\]/)?.[1];
+  if (meta) events = [...meta.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  if (!events.length) {
+    const line = fm.match(/^events:\s*(.+)$/m)?.[1] ?? "";
+    events = line.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+  }
+  const schedule = fm.match(/^schedule:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
+  const permLine = fm.match(/^permissions:\s*(.+)$/m)?.[1] ?? "";
+  return { name, events, schedule, category: mdCategory(text), permissions: permLine.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean) };
+}
+
+/** json 顶层 `category` 字段(声明面;缺字段/坏形状 = undefined,归一交 categoryOf)。 */
+function jsonCategory(text: string): unknown {
+  const j = JSON.parse(text) as { category?: unknown };
+  return j.category;
+}
+
+/** issue#97 资源声明面 category:skill=SKILL.md frontmatter;workflow=WORKFLOW.md frontmatter 或 workflow.json 顶层;mcp=mcpServers 条目下;其余(fn 等)=json 顶层。
+ *  读不出/坏文件 = undefined,展示归一交 categoryOf 兜底(webview 聚合面补 category,不改 core catalog)。 */
+function declCategory(type: string, path: string, scanId: string, stateDir: string): unknown {
+  const p = isAbsolute(path) ? path : join(stateDir, path);
+  try {
+    if (type === "skill") return mdCategory(readFileSync(p, "utf8"));
+    if (type === "workflow") {
+      const md = join(p, "WORKFLOW.md");
+      return existsSync(md) ? mdCategory(readFileSync(md, "utf8")) : jsonCategory(readFileSync(join(p, "workflow.json"), "utf8"));
+    }
+    if (type === "mcp") {
+      const cfg = JSON.parse(readFileSync(p, "utf8")) as { mcpServers?: Record<string, { category?: unknown }> };
+      return cfg.mcpServers?.[scanId]?.category;
+    }
+    return jsonCategory(readFileSync(p, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+interface PluginDecl {
+  name?: string;
+  module: string;
+  enabled?: boolean;
+  permissions?: string[];
+  /** issue#97:声明面分类(市场条目 category 同词表;清单缺/词表外落 uncategorized 兜底)。 */
+  category?: string;
+  source?: { kind: string; ref: string; version?: string };
+}
+
+function pluginDecls(stateDir: string): PluginDecl[] {
+  const p = join(stateDir, "plugins.json");
+  if (!existsSync(p)) return [];
+  try {
+    const j = JSON.parse(readFileSync(p, "utf8")) as unknown;
+    return Array.isArray(j) ? (j as PluginDecl[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 注册盘点(只读):cron=plugin_cron 持久面 + hook schedule;trigger=trigger_queue 按(来源,类型)聚合;
+ *  hook=hooks/<名>/HOOK.md 声明 + 插件 events 权限;channel=插件 channel 权限(transport 由模块引用派生)。 */
+export function registryView(engine: Engine): RegistryView {
+  const stateDir = engine.stateDir;
+
+  // hook 声明面
+  const hooks: HookEntry[] = [];
+  const hookSchedule = new Map<string, string>();
+  const hookCat = new Map<string, unknown>();
+  const hooksRoot = join(stateDir, "hooks");
+  if (existsSync(hooksRoot)) {
+    for (const e of readdirSync(hooksRoot, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (!e.isDirectory()) continue;
+      const dir = join(hooksRoot, e.name);
+      const md = join(dir, "HOOK.md");
+      if (!existsSync(md)) continue;
+      const meta = hookMeta(readFileSync(md, "utf8"));
+      const name = meta.name ?? e.name;
+      const active = HANDLER_FILES.some((f) => existsSync(join(dir, f)));
+      hookCat.set(name, meta.category);
+      hooks.push({ name, events: meta.events, schedule: meta.schedule ?? null, permissions: meta.permissions, active, source: "hook", category: categoryOf(meta.category) });
+      if (meta.schedule) hookSchedule.set(name, meta.schedule);
+    }
+  }
+  const plugins = pluginDecls(stateDir);
+  // issue#97:注册条目分类归属 = 来源插件/资源的 category(声明面单一来源;cron/trigger/hook/channel 同此归类)。
+  const pluginCat = new Map<string, unknown>(plugins.map((p) => [p.name ?? p.module, p.category]));
+  for (const p of plugins) {
+    const perms = p.permissions ?? [];
+    if (!perms.includes("events")) continue;
+    hooks.push({ name: p.name ?? p.module, events: ["*"], schedule: null, permissions: perms, active: p.enabled !== false, source: "plugin", category: categoryOf(pluginCat.get(p.name ?? p.module)) });
+  }
+
+  // cron:plugin_cron 持久面(api.every 的 <插件>#every-<秒>-<序号> + hook schedule 同一调度器)。
+  // 该表由插件宿主懒建(没有任何调度登记过就是空表缺席):空清单是真话,不当错误。
+  const cron: CronEntry[] = [];
+  let cronRows: { name: string; next_ts: string }[] = [];
+  try {
+    cronRows = engine.db.select({ name: schema.extCron.name, next_ts: schema.extCron.next_ts }).from(schema.extCron).all() as unknown as { name: string; next_ts: string }[];
+  } catch {
+    cronRows = [];
+  }
+  for (const r of cronRows.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const m = /^([^#]+)#every-(\d+)-(\d+)$/.exec(r.name);
+    cron.push({
+      name: r.name,
+      plugin: m ? m[1] : null,
+      every_s: m ? Number(m[2]) : null,
+      schedule: m ? `@every ${m[2]}s` : (hookSchedule.get(r.name) ?? null),
+      next_ts: r.next_ts,
+      source: m ? "plugin" : hookSchedule.has(r.name) ? "hook" : "scheduler",
+      category: categoryOf(m ? pluginCat.get(m[1]) : hookCat.get(r.name)),
+    });
+  }
+
+  // trigger:trigger_queue 按(来源,类型)聚合(入队规则看裁决分布)
+  const grouped = engine.db
+    .select({ source: schema.triggerQueue.source, kind: schema.triggerQueue.kind, status: schema.triggerQueue.status, n: sql<number>`COUNT(*)`, last: sql<string>`MAX(${schema.triggerQueue.ts})` })
+    .from(schema.triggerQueue)
+    .groupBy(schema.triggerQueue.source, schema.triggerQueue.kind, schema.triggerQueue.status)
+    .all() as unknown as { source: string; kind: string; status: string; n: number; last: string }[];
+  const byKind = new Map<string, TriggerEntry>();
+  for (const g of grouped) {
+    const key = `${g.source}\u0000${g.kind}`;
+    let e = byKind.get(key);
+    if (!e) {
+      e = { source: g.source, kind: g.kind, counts: {}, last_ts: null, last_verdict_by: null, last_verdict: null, category: categoryOf(pluginCat.get(g.source) ?? hookCat.get(g.source)) };
+      byKind.set(key, e);
+    }
+    e.counts[g.status] = (e.counts[g.status] ?? 0) + g.n;
+    if (g.last && (!e.last_ts || g.last > e.last_ts)) e.last_ts = g.last;
+  }
+  // 每(来源,类型)取最近一条的裁决(过滤结果)
+  const recent = engine.db
+    .select({ source: schema.triggerQueue.source, kind: schema.triggerQueue.kind, ts: schema.triggerQueue.ts, verdict: schema.triggerQueue.verdict, verdict_by: schema.triggerQueue.verdict_by })
+    .from(schema.triggerQueue)
+    .orderBy(desc(schema.triggerQueue.ts))
+    .limit(200)
+    .all() as unknown as { source: string; kind: string; ts: string; verdict: string | null; verdict_by: string | null }[];
+  for (const r of recent) {
+    const e = byKind.get(`${r.source}\u0000${r.kind}`);
+    if (e && e.last_verdict === null && e.last_verdict_by === null) {
+      e.last_verdict_by = r.verdict_by;
+      e.last_verdict = r.verdict;
+    }
+  }
+
+  // channel:插件 channel 权限持有者(transport 由模块/来源引用派生:远端引用=remote)
+  const channels: ChannelEntry[] = plugins
+    .filter((p) => (p.permissions ?? []).includes("channel"))
+    .map((p) => {
+      const ref = p.source?.ref ?? p.module;
+      return {
+        name: p.name ?? p.module,
+        module: p.module,
+        transport: /^(https?:|git@|ssh:)/.test(ref) ? ("remote" as const) : ("local" as const),
+        enabled: p.enabled !== false,
+        permissions: p.permissions ?? [],
+        category: categoryOf(pluginCat.get(p.name ?? p.module)),
+      };
+    });
+
+  return {
+    cron,
+    triggers: [...byKind.values()].sort((a, b) => (a.source === b.source ? (a.kind < b.kind ? -1 : 1) : a.source < b.source ? -1 : 1)),
+    hooks,
+    channels,
+  };
 }
 
 export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = [], scope?: { user: string; full: boolean }, piExtensions: PiExtensionView[] = []): PanelState {
@@ -195,10 +706,13 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     else stepsByTicket.set(r.ticket_id, [{ stage: r.stage, ms: r.ms }]);
   }
 
-  const usageByTicket = new Map<string, TicketUsage>();
+  // issue#87 B2 修:票卡用量按 (ticket,basis) 分账聚合——两本账不混算(#31),不再返回跨账合计;
+  // 未报(done 却零账行的派遣)显式计 UNKNOWN,三态(未报/明确零/未执行)可辨。
+  const figByTicket = new Map<string, Map<string, TicketUsage>>();
   const usageRows = engine.db
     .select({
       ticket: schema.usageLedger.ticket,
+      basis: sql<string>`COALESCE(${schema.usageLedger.basis},'settled')`,
       calls: sql<number>`COUNT(*)`,
       tokens_in: sql<number>`COALESCE(SUM(${schema.usageLedger.tokens_in}), 0)`,
       tokens_out: sql<number>`COALESCE(SUM(${schema.usageLedger.tokens_out}), 0)`,
@@ -206,11 +720,46 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     })
     .from(schema.usageLedger)
     .where(isNotNull(schema.usageLedger.ticket))
-    .groupBy(schema.usageLedger.ticket)
-    .all() as unknown as (TicketUsage & { ticket: string })[];
+    .groupBy(schema.usageLedger.ticket, sql`2`)
+    .all() as unknown as (TicketUsage & { ticket: string; basis: string })[];
   for (const r of usageRows) {
-    usageByTicket.set(r.ticket, { calls: r.calls, tokens_in: r.tokens_in, tokens_out: r.tokens_out, cost: r.cost });
+    let m = figByTicket.get(r.ticket);
+    if (!m) {
+      m = new Map();
+      figByTicket.set(r.ticket, m);
+    }
+    m.set(r.basis, { calls: r.calls, tokens_in: r.tokens_in, tokens_out: r.tokens_out, cost: r.cost });
   }
+  // 派遣面(#31 UNKNOWN 口径):已交付却零账行的派遣=未报,保守 ≥1 call/派遣,绝不并 0。
+  const asgByTicket = new Map<string, { total: number; unreported: number }>();
+  const asgRows = engine.db
+    .select({
+      ticket_id: schema.assignment.ticket_id,
+      total: sql<number>`COUNT(*)`,
+      unreported: sql<number>`COALESCE(SUM(CASE WHEN ${schema.assignment.status} = 'done' AND NOT EXISTS (SELECT 1 FROM usage_ledger u WHERE u.assignment = ${schema.assignment.id}) THEN 1 ELSE 0 END), 0)`,
+    })
+    .from(schema.assignment)
+    .groupBy(schema.assignment.ticket_id)
+    .all() as unknown as { ticket_id: string; total: number; unreported: number }[];
+  for (const r of asgRows) asgByTicket.set(r.ticket_id, { total: r.total, unreported: r.unreported });
+  /** 两本账分列 + 三态(#31 同口径:reported_external 单列,其余口径并 settled 本账)。 */
+  const usageViewOf = (ticket: string): TicketUsageView => {
+    const asg = asgByTicket.get(ticket) ?? { total: 0, unreported: 0 };
+    const m = figByTicket.get(ticket);
+    if (!m) return { settled: null, reported_external: null, unreported_calls: asg.unreported, state: asg.total > 0 ? "unreported" : "none" };
+    let settled: TicketUsage | null = null;
+    let external: TicketUsage | null = null;
+    for (const [basis, f] of m) {
+      const target = basis === "reported_external" ? (external ??= { calls: 0, tokens_in: 0, tokens_out: 0, cost: 0 }) : (settled ??= { calls: 0, tokens_in: 0, tokens_out: 0, cost: 0 });
+      target.calls += f.calls;
+      target.tokens_in += f.tokens_in;
+      target.tokens_out += f.tokens_out;
+      target.cost += f.cost;
+    }
+    // 明确零=账行把 0 报出来了(tokens/cost 全零);与「未报」「未执行」不同义,卡片分开显示。
+    const figZero = (f: TicketUsage | null): boolean => f === null || (f.tokens_in === 0 && f.tokens_out === 0 && f.cost === 0);
+    return { settled, reported_external: external, unreported_calls: asg.unreported, state: figZero(settled) && figZero(external) ? "zero" : "reported" };
+  };
 
   const views: TicketView[] = tickets.map((t) => {
     const steps = stepsByTicket.get(t.id) ?? [];
@@ -234,17 +783,31 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
       exec_hint: t.exec_hint,
       created_ts: t.created_ts,
       updated_ts: t.updated_ts,
-      report_preview: report.length > REPORT_PREVIEW ? `${report.slice(0, REPORT_PREVIEW)}…` : report,
+      report_preview: reportPreviewOf(t),
       report_length: report.length,
       total_ms: sawSpan ? total : null,
       steps,
-      usage: usageByTicket.get(t.id) ?? { calls: 0, tokens_in: 0, tokens_out: 0, cost: 0 },
+      usage: usageViewOf(t.id),
     };
   });
 
   const usageSummary0 = engine.usageSummary();
   const usageSummary = full ? usageSummary0 : usageSummary0.filter((g) => g.user === scope!.user);
   const today = startOfToday();
+  const todayIso = new Date(today).toISOString();
+  // issue#93:统计独立聚合(可见性条件与 listTickets 同下推),不随列表 100 行窗口缩水——
+  // 总量/进行中/今日完成/失败按全表口径计数,被挤出列表的旧 queued/failed 仍计。
+  const statsRow = engine.db
+    .select({
+      tickets: sql<number>`COUNT(*)`,
+      active: sql<number>`COALESCE(SUM(CASE WHEN stage IN ('open','queued','working') THEN 1 ELSE 0 END), 0)`,
+      doneToday: sql<number>`COALESCE(SUM(CASE WHEN stage IN ('ready','ended') AND updated_ts >= ${todayIso} THEN 1 ELSE 0 END), 0)`,
+      failedToday: sql<number>`COALESCE(SUM(CASE WHEN stage = 'failed' AND updated_ts >= ${todayIso} THEN 1 ELSE 0 END), 0)`,
+      failedTotal: sql<number>`COALESCE(SUM(CASE WHEN stage = 'failed' THEN 1 ELSE 0 END), 0)`,
+    })
+    .from(schema.ticket)
+    .where(full ? undefined : or(eq(schema.ticket.user, scope!.user), eq(schema.ticket.person, scope!.user)))
+    .get() as unknown as { tickets: number; active: number; doneToday: number; failedToday: number; failedTotal: number };
   let calls = 0;
   let tokensIn = 0;
   let tokensOut = 0;
@@ -269,26 +832,58 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   if (ticketId !== undefined && ticketId !== "") {
     const show = engine.ticketShow(ticketId);
     const ownerOk = full || (show.ticket !== null && show.ticket !== undefined && (show.ticket.user === scope!.user || show.ticket.person === scope!.user));
-    if (show.ticket && ownerOk) detail = { ...show, ticket: show.ticket };
+    // issue#87 B2 修:详情同口径——usage 用分账视图覆盖 ticketShow 的跨账合计,卡片/详情不再两副说法。
+    if (show.ticket && ownerOk) detail = { ...show, ticket: show.ticket, usage: usageViewOf(ticketId), report_view: reportView(show.ticket) };
   }
 
-  // 近 7 日(含今日)逐日成本;本地日界,与水位同一时间语义
-  const trendAll = engine.budgetTrend(new Date(today - 6 * 86_400_000).toISOString());
+  // 近 7 日(含今日)逐日成本;issue#95:按本地自然日分日(与 dayCost/预算水位同一本地日界)。
+  // 不按 substr(ts,1,10) 的 UTC 日切:本地 00:30 的账会落到前一 UTC 日,7 天出 8 格且今日偏低。
+  const d0 = new Date(today);
+  const trendStart = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() - 6).toISOString();
+  const trendBy = new Map<string, BudgetTrendRow>();
+  const trendRows = engine.db
+    .select({ user: schema.usageLedger.user, ts: schema.usageLedger.ts, cost: schema.usageLedger.cost })
+    .from(schema.usageLedger)
+    .where(gte(schema.usageLedger.ts, trendStart))
+    .all() as unknown as { user: string | null; ts: string; cost: number }[];
+  for (const r of trendRows) {
+    const day = localDayOf(r.ts);
+    if (day === null) continue;
+    const user = r.user ?? "(none)";
+    const key = `${user} ${day}`;
+    const cell = trendBy.get(key);
+    if (cell) {
+      cell.cost += r.cost;
+      cell.calls += 1;
+    } else trendBy.set(key, { user, day, cost: r.cost, calls: 1 });
+  }
+  const trendAll = [...trendBy.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
   const trend = full ? trendAll : trendAll.filter((r) => r.user === scope!.user);
 
   // issue#15 资源面:懒登记(同 wiki 检索的惰性重扫)——扫描结果进 catalog,授权行不动;双向检测随取随算。
   const grants = new Grants(engine.db);
   grants.syncCatalog(loadResources(engine.stateDir).all);
-  const catalogIds = grants.resources().map((r) => r.id);
+  const catalogRows = grants.resources();
+  const catalogIds = catalogRows.map((r) => r.id);
   const unassigned = grants.unassigned().map((r) => r.id);
+  // issue#97:资源目录行带分类(声明面 category 聚合补齐;缺/词表外 categoryOf 归一 uncategorized 兜底)。
+  // 降权口径不动(§33.6 最小可见面):非 full 只回它今天就看得到的未分配 id 集,分组可见但不加新 id 类。
+  const visibleIds = new Set(unassigned);
+  const resources: ResourceEntry[] = catalogRows
+    .map((r) => {
+      const scanId = r.id.startsWith(`${r.type}:`) ? r.id.slice(r.type.length + 1) : r.id;
+      return { id: r.id, type: r.type, category: categoryOf(declCategory(r.type, r.path, scanId, engine.stateDir)) };
+    })
+    .filter((r) => full || visibleIds.has(r.id));
 
   return {
     generated_ts: new Date().toISOString(),
     stats: {
-      tickets: views.length,
-      active: views.filter((t) => ACTIVE_STAGES.includes(t.stage)).length,
-      done_today: views.filter((t) => (t.stage === "ready" || t.stage === "ended") && isSameDay(t.updated_ts, today)).length,
-      failed: views.filter((t) => t.stage === "failed" && isSameDay(t.updated_ts, today)).length,
+      tickets: statsRow.tickets,
+      active: statsRow.active,
+      done_today: statsRow.doneToday,
+      failed: statsRow.failedToday,
+      failed_total: statsRow.failedTotal,
       calls,
       tokens_in: tokensIn,
       tokens_out: tokensOut,
@@ -302,7 +897,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     budgets: full ? budgets : budgets.filter((b) => b.user === scope!.user),
     budgetTrend: trend,
     // issue#51:piExtensions 与 dangling/triggers 同口径按 full 降权裁剪(§33.6 最小可见面)。
-    resources: { total: catalogIds.length, assigned: catalogIds.length - unassigned.length, unassigned, dangling: full ? grants.dangling() : [], piExtensions: full ? piExtensions : [] },
+    resources: { total: catalogIds.length, assigned: catalogIds.length - unassigned.length, unassigned, resources, dangling: full ? grants.dangling() : [], piExtensions: full ? piExtensions : [] },
     ...(full ? { triggers: engine.listTriggers(20).map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })) } : { triggers: [] }),
     ...(detail ? { detail } : {}),
   };

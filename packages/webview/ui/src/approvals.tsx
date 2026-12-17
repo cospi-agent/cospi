@@ -9,9 +9,10 @@ import { fmtTime, reviewPending, type ApprovalRow } from "./api";
 
 export function ApprovalsPanel({ pending, stuck, onDone }: { pending: ApprovalRow[]; stuck: ApprovalRow[]; onDone: () => void }): React.ReactElement {
   const [msg, setMsg] = React.useState("");
+  // issue#91:待审才允许批准/拒绝,卡壳(approved/applying/failed)只允许重试;动作后 onDone 重拉状态,条目随真实状态出列。
   const act = (id: string, decision: "approve" | "reject"): void => {
     void reviewPending(id, decision).then((ok) => {
-      setMsg(ok ? `${id} ${decision === "approve" ? "批准,已落地" : "拒绝,不落地"}` : `${id} 被拒(权限不足或状态机不允许)`);
+      setMsg(ok ? `${id} ${decision === "approve" ? "批准,已落地" : "拒绝,不落地"}` : `${id} 未生效:决定已生效或状态机不允许(已刷新)`);
       onDone();
     });
   };
@@ -49,11 +50,13 @@ export function ApprovalsPanel({ pending, stuck, onDone }: { pending: ApprovalRo
                   <TableCell className="text-xs text-muted-foreground">{fmtTime(r.created_ts).slice(-8)}</TableCell>
                   <TableCell className="space-x-2 text-right">
                     <Button size="sm" onClick={() => act(r.id, "approve")}>
-                      批准
+                      {r.status === "pending" ? "批准" : "重试"}
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => act(r.id, "reject")}>
-                      拒绝
-                    </Button>
+                    {r.status === "pending" ? (
+                      <Button size="sm" variant="outline" onClick={() => act(r.id, "reject")}>
+                        拒绝
+                      </Button>
+                    ) : null}
                   </TableCell>
                 </TableRow>
               ))}

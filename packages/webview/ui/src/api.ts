@@ -26,6 +26,15 @@ export interface TicketUsage {
   cost: number;
 }
 
+/** issue#87 B2 修镜像(与 @cospi/webview/src/state.ts 的 TicketUsageView 同名同形;改一侧两处同步):
+ *  两本账分列不混算(#31),未报显式计数不并 0,三态(未报/明确零/未执行)可辨。 */
+export interface TicketUsageView {
+  settled: TicketUsage | null;
+  reported_external: TicketUsage | null;
+  unreported_calls: number;
+  state: "reported" | "zero" | "unreported" | "none";
+}
+
 export interface TicketView {
   id: string;
   stage: Stage;
@@ -41,7 +50,7 @@ export interface TicketView {
   report_length: number;
   total_ms: number | null;
   steps: StageStep[];
-  usage: TicketUsage;
+  usage: TicketUsageView;
 }
 
 export interface UsageGroup {
@@ -63,12 +72,27 @@ export interface TimelineEntry {
   note: string | null;
 }
 
+/** issue#94 报告渲染面镜像(与 @cospi/webview/src/state.ts 的 ReportView 同名同形;改一侧两处同步)。 */
+export interface ReportFindingView {
+  claim: string;
+  status: string | null;
+  evidence: { type: string; ref: string }[];
+}
+
+export interface ReportView {
+  mode: "verified" | "plain" | "unstructured";
+  findings: ReportFindingView[];
+  pending: { claim: string; missing: string | null }[];
+  raw: string;
+}
+
 export interface TicketDetail {
   ticket: { id: string; stage: Stage; title: string; brief: string; report: string | null; user: string; channel: string; created_ts: string; updated_ts: string } | null;
   assignments: { id: string; status: string; created_ts: string; ended_ts: string | null; error: string | null; tokens_in: number; tokens_out: number; cost: number }[];
   timeline: TimelineEntry[];
-  usage: TicketUsage;
+  usage: TicketUsageView;
   by_basis: { basis: string; calls: number; tokens_in: number; tokens_out: number; cache_read: number; cost: number }[];
+  report_view: ReportView;
 }
 
 export interface PanelStats {
@@ -76,6 +100,7 @@ export interface PanelStats {
   active: number;
   done_today: number;
   failed: number;
+  failed_total: number;
   calls: number;
   tokens_in: number;
   tokens_out: number;
@@ -126,11 +151,21 @@ export interface PiExtensionView {
   present: boolean;
 }
 
+/** issue#97:资源目录行镜像(与 @cospi/webview/src/state.ts 的 ResourceEntry 同名同形;改一侧两处同步)。 */
+export interface ResourceEntry {
+  id: string;
+  type: string;
+  /** categoryOf 归一后的分类(声明缺/词表外 = uncategorized 兜底)。 */
+  category: string;
+}
+
 /** issue#15 资源面:catalog 覆盖状况,「资源」页消费。 */
 export interface ResourceSummary {
   total: number;
   assigned: number;
   unassigned: string[];
+  /** issue#97:catalog 资源目录行带分类(资源 Tab 按分类分组)。 */
+  resources: ResourceEntry[];
   dangling: DanglingGrant[];
   piExtensions: PiExtensionView[];
 }
@@ -189,6 +224,161 @@ export function auditUrl(ticket: string, format: "json" | "jsonl"): string {
   return `/panel/audit?ticket=${encodeURIComponent(ticket)}&format=${format}`;
 }
 
+/** issue#84:审计包 jsonl 文本地址(查看器渲染「审计行」用;导出深链另走 auditUrl)。 */
+export function auditTextUrl(ticket: string): string {
+  return `/panel/audit?ticket=${encodeURIComponent(ticket)}&format=jsonl`;
+}
+
+/** issue#84:report 全文线格式(GET /panel/report 契约 {ticket,text};查无票 404 {error})。 */
+export interface ReportText {
+  ticket: string;
+  text: string;
+}
+
+/** issue#84:drift 全量 diff 线格式(GET /panel/drift 契约 {ticket,diff,files};镜像 @cospi/webview/src/state.ts DriftSnapshotView,改一侧两处同步)。 */
+export interface DriftSnapshotView {
+  ticket: string;
+  diff: string;
+  files: { path: string; status: string }[];
+}
+
+/** issue#84:事件表「加载更多」游标页线格式(镜像 state.ts EventsPage;since=已加载最早一条 id,向更旧翻页)。 */
+export interface EventsPage {
+  events: EventRow[];
+  nextSince: number;
+  eof: boolean;
+}
+
+/** issue#84:report 全文查看器数据源(截断预览点开取全文)。 */
+export async function fetchReport(ticket: string): Promise<ReportText> {
+  const r = await fetch(`/panel/report?ticket=${encodeURIComponent(ticket)}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/report ${r.status}`);
+  return (await r.json()) as ReportText;
+}
+
+/** issue#84:drift 全量 diff 查看器数据源(SSE 快照里 truncated 的走这里)。 */
+export async function fetchDrift(ticket: string): Promise<DriftSnapshotView> {
+  const r = await fetch(`/panel/drift?ticket=${encodeURIComponent(ticket)}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/drift ${r.status}`);
+  return (await r.json()) as DriftSnapshotView;
+}
+
+/** issue#84:事件表「加载更多」(GET /panel/events?since=&limit=;since=游标(不含)向更旧翻页)。 */
+export async function fetchEventsPage(since: number, limit = 100): Promise<EventsPage> {
+  const r = await fetch(`/panel/events?since=${since}&limit=${limit}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/events ${r.status}`);
+  return (await r.json()) as EventsPage;
+}
+
+// ---------- issue#84 §6 终态回溯 / §7 注册盘点(线格式镜像 @cospi/webview/src/state.ts,改一侧两处同步) ----------
+
+export interface HistoryEntry {
+  id: string;
+  title: string | null;
+  stage: string | null;
+  user: string | null;
+  channel: string | null;
+  created_ts: string | null;
+  updated_ts: string | null;
+  source: "db" | "archive";
+  archived: boolean;
+  report_length: number;
+}
+
+export interface HistoryResult {
+  entries: HistoryEntry[];
+  total: number;
+}
+
+export interface ArchivePreview {
+  ticket: string;
+  diff: string;
+  files: { path: string; size: number; sha256: string }[];
+}
+
+export interface CronEntry {
+  name: string;
+  plugin: string | null;
+  every_s: number | null;
+  schedule: string | null;
+  next_ts: string | null;
+  source: "plugin" | "hook" | "scheduler";
+  /** issue#97 分类归属 = 来源插件/资源的 category(categoryOf 归一;缺/词表外 = uncategorized 兜底,下同)。 */
+  category: string;
+}
+
+export interface TriggerEntry {
+  source: string;
+  kind: string;
+  counts: Record<string, number>;
+  last_ts: string | null;
+  last_verdict_by: string | null;
+  last_verdict: string | null;
+  /** issue#97:触发来源按名归属到来源插件/资源;对不上声明面 = uncategorized(不硬猜)。 */
+  category: string;
+}
+
+export interface HookEntry {
+  name: string;
+  events: string[];
+  schedule: string | null;
+  permissions: string[];
+  active: boolean;
+  source: "hook" | "plugin";
+  /** issue#97 分类归属:plugin 行 = 来源插件 category;hook 行 = HOOK.md 声明 category。 */
+  category: string;
+}
+
+export interface ChannelEntry {
+  name: string;
+  module: string;
+  transport: "local" | "remote";
+  enabled: boolean;
+  permissions: string[];
+  /** issue#97 分类归属 = 来源插件的 category。 */
+  category: string;
+}
+
+export interface RegistryView {
+  cron: CronEntry[];
+  triggers: TriggerEntry[];
+  hooks: HookEntry[];
+  channels: ChannelEntry[];
+}
+
+/** issue#84 §6:终态回溯检索(GET /panel/history?ticket=&stage=&since=&until=&limit=)。 */
+export async function fetchHistory(q: { ticket?: string; stage?: string; since?: string; until?: string; limit?: number } = {}): Promise<HistoryResult> {
+  const p = new URLSearchParams();
+  if (q.ticket) p.set("ticket", q.ticket);
+  if (q.stage) p.set("stage", q.stage);
+  if (q.since) p.set("since", q.since);
+  if (q.until) p.set("until", q.until);
+  if (q.limit) p.set("limit", String(q.limit));
+  const r = await fetch(`/panel/history?${p.toString()}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/history ${r.status}`);
+  return (await r.json()) as HistoryResult;
+}
+
+/** issue#84 §6:GC 归档补丁全文(GET /panel/history?archive=<id>;查无 404 {error})。 */
+export async function fetchArchivePreview(ticket: string): Promise<ArchivePreview> {
+  const r = await fetch(`/panel/history?archive=${encodeURIComponent(ticket)}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/history archive ${r.status}`);
+  return (await r.json()) as ArchivePreview;
+}
+
+/** issue#84 §7:注册盘点(GET /panel/registry;cron/trigger/hook/channel 四类只读聚合)。 */
+export async function fetchRegistry(): Promise<RegistryView> {
+  const r = await fetch("/panel/registry");
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/registry ${r.status}`);
+  return (await r.json()) as RegistryView;
+}
+
 /** issue#77 审批面:curate→review 的批准/拒绝(破坏性四档同通道;admin 视角)。 */
 export async function reviewPending(id: string, decision: "approve" | "reject", by = "panel"): Promise<boolean> {
   const r = await fetch("/v1/admin/workspace/review", {
@@ -197,6 +387,28 @@ export async function reviewPending(id: string, decision: "approve" | "reject", 
     body: JSON.stringify({ id, decision, by }),
   });
   return r.ok;
+}
+
+/** issue#96 问一问回包线格式(镜像 @cospi/webview/src/ask.ts 的 AskResult,改一侧两处同步)。 */
+export interface AskResult {
+  ticket_id: string;
+  stage: Stage;
+  refused: boolean;
+  /** 结论全文(=票报告同文;拒绝=结构化拒绝+可行动原因;失败=错误态一行)。 */
+  conclusion: string;
+}
+
+/** issue#96 问一问:POST /panel/ask {text}——建票(purpose=analysis,归属提问者)当轮执行,结论挂票下回贴。 */
+export async function submit(text: string): Promise<AskResult> {
+  const r = await fetch("/panel/ask", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  if (r.status === 401) throw new UnauthorizedError();
+  const body = (await r.json()) as AskResult & { error?: string };
+  if (!r.ok) throw new Error(body.error ?? `panel/ask ${r.status}`);
+  return body;
 }
 
 export async function login(token: string): Promise<boolean> { const r = await fetch("/v1/auth", {
@@ -212,6 +424,52 @@ export async function fetchState(ticket?: string): Promise<PanelState> {
   if (r.status === 401) throw new UnauthorizedError();
   if (!r.ok) throw new Error(`panel/state ${r.status}`);
   return (await r.json()) as PanelState;
+}
+
+/**
+ * issue#92 票详情取数编排:详情恒属当前选中票——切票/关闭立即清旧值(加载态,不留上一票),
+ * 迟到响应按序号作废(A/B 逆序返回不得覆盖),整板刷新带当前票重拉(抽屉打开中
+ * 执行中→就绪 要同步出报告)。纯编排不绑 React,回归测试可直接驱动延迟响应。
+ */
+export interface DetailLoader {
+  select(ticket: string | null): void;
+  /** 整板刷新完成:快照已带当前选中票详情则直接采信,否则按票重拉。 */
+  refreshed(snapshot: PanelState): void;
+}
+
+export function createDetailLoader(load: (ticket: string) => Promise<PanelState>, emit: (detail: PanelState | null) => void): DetailLoader {
+  let seq = 0;
+  let selected: string | null = null;
+  const pull = (): void => {
+    const ticket = selected;
+    if (!ticket) return;
+    const mine = ++seq;
+    load(ticket).then(
+      (s) => {
+        if (mine === seq && selected === ticket) emit(s);
+      },
+      () => {
+        if (mine === seq && selected === ticket) emit(null);
+      },
+    );
+  };
+  return {
+    select(ticket) {
+      selected = ticket;
+      seq++;
+      emit(null);
+      pull();
+    },
+    refreshed(snapshot) {
+      if (!selected) return;
+      if (snapshot.detail?.ticket?.id === selected) {
+        seq++;
+        emit(snapshot);
+      } else {
+        pull();
+      }
+    },
+  };
 }
 
 /**
@@ -351,6 +609,15 @@ export async function fetchLogTail(path: string, limit = 200, offset = 0): Promi
   return (await r.json()) as LogTail;
 }
 
+/** issue#84 日志 Tab:daemon.log 只读尾窗(GET /v1/admin/logs/tail?limit=&offset=;
+ *  契约与 ignored-files/tail 的 tailText 同形 {path,lines,totalLines,nextOffset,eof,windowed};
+ *  offset=从尾部跳过的行数,「上翻更旧」用 nextOffset 续页;行已过出口脱敏;admin 门 403。 */
+export async function fetchDaemonLogTail(limit = 200, offset = 0): Promise<LogTail> {
+  const r = await fetch(`/v1/admin/logs/tail?limit=${limit}&offset=${offset}`);
+  if (!r.ok) throw new Error(`logs tail ${r.status}`);
+  return (await r.json()) as LogTail;
+}
+
 export async function cleanIgnored(paths: string[]): Promise<CleanResult> {
   const r = await fetch("/v1/admin/ignored-files/clean", {
     method: "POST",
@@ -374,6 +641,146 @@ export async function driftScan(): Promise<DriftScanView> {
   const r = await fetch("/v1/admin/drift/scan", { method: "POST" });
   if (!r.ok) throw new Error(`drift scan ${r.status}`);
   return (await r.json()) as DriftScanView;
+}
+
+// ---------- issue#87 观测收尾(A5 OTLP 配置面 / B1 用量对比 / B2 两本账对账 / C3 全局搜索) ----------
+
+/** A5 配置回显线格式(GET/PUT /v1/admin/otlp/config;headers 只回键名,凭据值不出进程)。 */
+export interface OtlpConfigView {
+  configured: boolean;
+  config: { enabled: boolean; endpoint: string; service_name: string; interval_s: number; traces: boolean; metrics: boolean; logs: boolean } | null;
+  header_keys: string[];
+  parse_error: string | null;
+  /** 生效语义:restart=保存后重启 daemon 生效(daemon 启动时载入 otlp.json,不静默假装已生效)。 */
+  effective: "restart";
+  note: string;
+}
+
+/** A5 单流发送状态(GET /v1/admin/otlp/status;游标=core 出库水位,失败计数/最近成功=daemon flush 侧车)。 */
+export interface OtlpStreamStatus {
+  enabled: boolean;
+  /** 出库游标水位(logs=事件行 id;traces=stage_history id;metrics 累计口径无游标=null) */
+  cursor: number | null;
+  /** 待出库积压(metrics 累计重算无积压=null,不是 0) */
+  pending: number | null;
+  result: string | null;
+  failures: number;
+  last_success: string | null;
+  last_error: string | null;
+  last_ts: string | null;
+}
+
+export interface OtlpStatusView {
+  configured: boolean;
+  cursor: { ev: number; tkt: number; v: number };
+  streams: { traces: OtlpStreamStatus; metrics: OtlpStreamStatus; logs: OtlpStreamStatus };
+}
+
+export async function fetchOtlpConfig(): Promise<OtlpConfigView> {
+  const r = await fetch("/v1/admin/otlp/config");
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`otlp config ${r.status}`);
+  return (await r.json()) as OtlpConfigView;
+}
+
+export interface OtlpConfigDraft {
+  endpoint: string;
+  enabled?: boolean;
+  traces?: boolean;
+  metrics?: boolean;
+  logs?: boolean;
+  interval_s?: number;
+  service_name?: string;
+}
+
+export async function saveOtlpConfig(draft: OtlpConfigDraft): Promise<OtlpConfigView> {
+  const r = await fetch("/v1/admin/otlp/config", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(draft),
+  });
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`otlp config ${r.status}:${await r.text()}`);
+  return (await r.json()) as OtlpConfigView;
+}
+
+export async function fetchOtlpStatus(): Promise<OtlpStatusView> {
+  const r = await fetch("/v1/admin/otlp/status");
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`otlp status ${r.status}`);
+  return (await r.json()) as OtlpStatusView;
+}
+
+/** B1/B2 用量聚合值(两本账口径分列,任何汇总禁止并账)。 */
+export interface UsageFig {
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost: number;
+}
+
+export interface ComparePeriod {
+  start: string;
+  end: string;
+  byDay: ({ day: string; basis: string } & UsageFig)[];
+  total: ({ basis: string } & UsageFig)[];
+}
+
+/** B1 周期对比线格式(GET /v1/admin/usage/compare;本地自然日界,近 N 日对前 N 日)。 */
+export interface UsageCompareView {
+  days: number;
+  cur: ComparePeriod;
+  prev: ComparePeriod;
+  delta: ({ basis: string } & UsageFig)[];
+  dims: Record<string, { key: string; basis: string; cur: UsageFig; prev: UsageFig; delta: UsageFig }[]>;
+}
+
+export async function fetchUsageCompare(days = 7): Promise<UsageCompareView> {
+  const r = await fetch(`/v1/admin/usage/compare?days=${days}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`usage compare ${r.status}`);
+  return (await r.json()) as UsageCompareView;
+}
+
+/** B2 逐日对账行:settled 与 reported_external 分列对照,差额只展示不并账。 */
+export interface ReconRow {
+  day: string;
+  settled: UsageFig | null;
+  reported_external: UsageFig | null;
+  other: ({ basis: string } & UsageFig)[];
+  diff: number;
+}
+
+export interface ReconView {
+  days: number;
+  start: string;
+  end: string;
+  rows: ReconRow[];
+  totals: { settled: UsageFig | null; reported_external: UsageFig | null; other: ({ basis: string } & UsageFig)[]; diff: number };
+  recon_diffs: { id: number; ts: string; type: string; subject: string | null; data: unknown }[];
+}
+
+export async function fetchUsageRecon(days = 7): Promise<ReconView> {
+  const r = await fetch(`/v1/admin/usage/recon?days=${days}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`usage recon ${r.status}`);
+  return (await r.json()) as ReconView;
+}
+
+/** C3 全局搜索线格式(GET /v1/admin/search;票/事件/日志跨面,direct=搜 id 直达)。 */
+export interface SearchView {
+  q: string;
+  tickets: { id: string; title: string; stage: string; user: string | null; updated_ts: string }[];
+  events: { id: number; ts: string; type: string; subject: string | null; data: unknown }[];
+  logs: { lines: { line: number; text: string }[]; windowed: boolean };
+  direct: { kind: "ticket" | "event"; id: string } | null;
+}
+
+export async function fetchSearch(q: string, limit = 20): Promise<SearchView> {
+  const r = await fetch(`/v1/admin/search?q=${encodeURIComponent(q)}&limit=${limit}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`search ${r.status}`);
+  return (await r.json()) as SearchView;
 }
 
 /** 域事件订阅(drift 提示条事件驱动):具名 `domain` 帧逐条回调,坏帧吞掉不外溢。 */
