@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { PluginApi } from "@cospi/plugin";
 
@@ -21,7 +21,7 @@ import type { PluginApi } from "@cospi/plugin";
 interface Bundle {
   version: string;
   providers?: Record<string, unknown>;
-  skills?: { name: string; file: string }[];
+  skills?: { name: string; file?: string; content?: string }[]; // issue#82:HTTP 主路径内联 content,drop_dir 降级用 file
   mcp?: { mcpServers?: Record<string, unknown> };
 }
 
@@ -46,9 +46,13 @@ const writeJsonAtomic = (p: string, obj: unknown): void => {
   renameSync(tmp, p);
 };
 
-function applyOne(api: PluginApi, cfg: { drop_dir: string; tier?: string; providers_path?: string; skills_dir?: string; mcp_path?: string }): string {
-  const bundlePath = join(cfg.drop_dir, "bundle.json");
-  const bundle = readJson<Bundle>(bundlePath);
+/** drop_dir 降级(离线/跨机):目录备好 bundle.json+引用文件 → 施加。 */
+function applyOne(api: PluginApi, cfg: { drop_dir?: string; endpoint?: string; tier?: string; providers_path?: string; skills_dir?: string; mcp_path?: string }): string {
+  if (!cfg.drop_dir) return "no-drop-dir";
+  return applyBundle(api, cfg, readJson<Bundle>(join(cfg.drop_dir, "bundle.json")));
+}
+
+function applyBundle(api: PluginApi, cfg: { drop_dir?: string; endpoint?: string; tier?: string; providers_path?: string; skills_dir?: string; mcp_path?: string }, bundle?: Bundle | null): string {
   if (!bundle?.version) return "no-bundle";
   const appliedPath = join(api.stateDir, "magpie", "applied.json");
   const applied = readJson<Applied>(appliedPath);
@@ -70,19 +74,24 @@ function applyOne(api: PluginApi, cfg: { drop_dir: string; tier?: string; provid
   }
 
   for (const s of bundle.skills ?? []) {
-    const src = join(cfg.drop_dir, s.file);
-    if (!existsSync(src)) {
-      api.log(`skill ${s.name}: 源文件缺失 ${s.file},跳过`);
+    // issue#82 双形:HTTP 主路径内联 content,drop_dir 降级读文件。
+    let srcBuf: Buffer | null = null;
+    if (s.content) srcBuf = Buffer.from(s.content, "utf8");
+    else if (s.file && cfg.drop_dir) {
+      const src = join(cfg.drop_dir, s.file);
+      if (existsSync(src)) srcBuf = readFileSync(src);
+    }
+    if (!srcBuf) {
+      api.log(`skill ${s.name}: 无 content 且缺 ${s.file ?? "-"},跳过`);
       continue;
     }
-    const srcBuf = readFileSync(src);
     skillHashes[s.name] = sha(srcBuf);
     const prev = applied?.skillHashes?.[s.name];
     const dest = join(skillsDir, s.name, "SKILL.md");
     if (prev === skillHashes[s.name] && existsSync(dest)) continue; // magpie 侧没更新:不动(保住自进化改写)
     mkdirSync(dirname(dest), { recursive: true });
     const tmp = `${dest}.tmp`;
-    copyFileSync(src, tmp); // 复制:断开 magpie 可能下的硬链
+    writeFileSync(tmp, srcBuf); // 双形:内联 content / 文件字节同口径落盘
     renameSync(tmp, dest);
   }
 
@@ -98,11 +107,39 @@ function applyOne(api: PluginApi, cfg: { drop_dir: string; tier?: string; provid
 
 let last = "init";
 
-export default function setup(api: PluginApi, cfg: { drop_dir: string; interval_s?: number; tier?: string; providers_path?: string; skills_dir?: string; mcp_path?: string }): void {
-  if (!cfg?.drop_dir) throw new Error("magpie-plugin: drop_dir required");
+export default function setup(api: PluginApi, cfg: { drop_dir?: string; endpoint?: string; interval_s?: number; tier?: string; providers_path?: string; skills_dir?: string; mcp_path?: string }): void {
+  // issue#82:缺配置=跳过+告警(对齐 #75 装载语义:跳过≠失败),不再 setup throw。
+  if (!cfg?.drop_dir && !cfg?.endpoint) {
+    api.log("magpie: skipped(缺 drop_dir 与 endpoint:配置 drop_dir 收件箱,或安装 magpie 侧导出插件直推 /bundle)");
+    last = "skipped: no drop_dir/endpoint";
+    return;
+  }
+  // issue#82 主路径:与 magpie 侧导出插件对账(HTTP 接收面,直推 bundle;内联 content 形)。
+  api.http({ method: "POST", path: "/bundle", handler: async (req: Request) => {
+    // Web 形(#75 一等形):Request → Response,与 magpie 侧直推对接;行数不多(发信面只记进度/状态,凭据不入日志)。
+    let r: string;
+    try {
+      r = applyBundle(api, cfg, JSON.parse(await req.text()) as Bundle);
+    } catch (e) {
+      return new Response(JSON.stringify({ ok: false, error: String(e).slice(0, 120) }), { status: 400 });
+    }
+    return new Response(JSON.stringify({ ok: true, result: r }), { status: 200 });
+  } });
   last = applyOne(api, cfg); // 启动即追平(cron 首拍语义);失败不炸装载
   api.log(last);
   api.every(cfg.interval_s ?? 300, async () => {
+    // issue#82 对账式拉取(主路径):endpoint 在场拉 magpie 侧导出面;drop_dir 轮询=降级(离线/跨机)。
+    if (cfg.endpoint) {
+      try {
+        const res = await fetch(cfg.endpoint, { signal: AbortSignal.timeout(15_000) });
+        if (res.ok) {
+          const r0 = applyBundle(api, cfg, (await res.json()) as Bundle);
+          if (r0 !== "noop" && r0 !== "no-bundle") { last = r0; api.log(r0); }
+        }
+      } catch (e) {
+        api.log(`magpie 对账拉取失败(不炸):${String((e as Error).message ?? e).slice(0, 80)}`);
+      }
+    }
     const r = applyOne(api, cfg);
     if (r !== "noop") {
       last = r;

@@ -1,36 +1,30 @@
 {
   "name": "@cospi/magpie-plugin",
   "version": "0.5.1",
-  "description": "cospi plugin: magpie resource distribution — apply provider tiers, skills and MCP config from a magpie bundle",
+  "description": "cospi/magpie 双侧资源分发单包:cospi 侧插件(providers 档位配置/skill 复制断硬链/mcp 合并)+ magpie 侧导出入口(exports ./server:读本地资源备 bundle,直推接收面,drop_dir 降级)",
   "type": "module",
-  "exports": "./index.ts",
-  "files": [
-    "index.ts",
-    "README.md"
-  ],
-  "engines": {
-    "node": ">=23.6"
+  "exports": {
+    ".": "./index.ts",
+    "./server": "./magpie.ts"
   },
+  "files": ["index.ts", "magpie.ts", "README.md"],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cospi-agent/cospi.git",
-    "directory": "packages/magpie-plugin"
+    "url": "git+https://github.com/cospi-agent/cospi.git"
   },
-  "homepage": "https://github.com/cospi-agent/cospi/tree/main/packages/magpie-plugin#readme",
-  "bugs": {
-    "url": "https://github.com/cospi-agent/cospi/issues"
-  },
-  "keywords": [
-    "cospi",
-    "plugin",
-    "magpie",
-    "agent"
-  ],
+  "keywords": ["cospi", "plugin", "magpie", "agent", "opencode", "opencode-plugin"],
+  "author": "Edward Mizuka",
   "license": "MIT",
+  "homepage": "https://github.com/cospi-agent/cospi#readme",
+  "engines": { "node": ">=23.6" },
+  "magpie": {
+    "name": "cospi 导出",
+    "summary": {
+      "en": "Export magpie providers/skills/mcp into cospi (bundle contract #82)",
+      "zh": "把 magpie 的 providers/skills/mcp 导出进 cospi(契约 #82)"
+    }
+  },
   "devDependencies": {
     "@cospi/plugin": "workspace:*"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }

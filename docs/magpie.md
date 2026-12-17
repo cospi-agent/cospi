@@ -42,6 +42,25 @@ npx @cospi/cli service logs -n 100
 
 已有 daemon 需重启后加载新登记的包。首次启动用 `npx @cospi/cli service start`。当前插件会在 setup 时同步一次，然后按 `interval_s` 轮询；正常应用记录为 `applied <version>`，无可读 bundle 时返回 `no-bundle`。`plugin list` 只确认登记状态，仍需结合 daemon 日志确认实际装载。
 
+## magpie 侧导出入口（单包双入口）
+
+`@cospi/magpie-plugin` 同时提供 magpie 侧资源导出入口（`exports["./server"]`，OpenCode v1 插件形），`magpie plugin add @cospi/magpie-plugin` 装进 magpie 后即自动采集本地资源（`config.yaml` 的 provider/mcp 面、`agents/`、`skills/`）备成 bundle 并直推上面的接收面：
+
+```bash
+magpie plugin add @cospi/magpie-plugin
+```
+
+`options` 配目标（magpie `plugins.json` 该条目的 `options` 字段）：
+
+| 选项 | 说明 |
+| --- | --- |
+| `cospi_url` | cospi 接收面基址；推 `POST /v1/plugin/magpie-plugin/bundle` |
+| `token` | cospi 票面（普通票只推本人面；admin/panel 视角全量） |
+| `drop_dir` | 降级收件箱：写 `bundle.json` + `files/`（缺 `cospi_url` 时用） |
+| `magpie_home` | 资源根（缺省 `~/.config/magpie`；测试可指沙箱） |
+
+装载即推一次（host 启动追平）；`version` 为内容摘要，内容不变不重推。导出失败只记日志不崩 magpie host（跳过≠失败）。下文的 `drop_dir` 降级路径由此入口自动写入，手工准备 bundle 仍然受支持。
+
 ## Bundle 契约
 
 外部流程需准备 `<drop_dir>/bundle.json` 以及它引用的文件，例如 `files/greet.md`：

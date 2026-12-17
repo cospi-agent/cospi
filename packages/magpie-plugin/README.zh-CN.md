@@ -44,6 +44,16 @@ npx @cospi/cli service logs -n 100
 
 首次启动改用 `service start`。插件 setup 时同步一次，此后按 `interval_s` 轮询。日志应显示装载成功及 `applied <version>`；`no-bundle` 表示没有可读且带版本的 bundle。`plugin list` 只确认登记，仍要检查实际 daemon 日志。
 
+## magpie 侧导出入口（单包双入口）
+
+本包同时提供 magpie 侧导出入口（`exports["./server"]`，OpenCode v1 插件形）。装进 magpie 后自动采集本地资源（`config.yaml` 的 provider/mcp 面、`agents/`、`skills/`）并直推：
+
+```bash
+magpie plugin add @cospi/magpie-plugin
+```
+
+目标由该入口的 `options` 配置：`cospi_url`（接收面基址，推 `POST /v1/plugin/magpie-plugin/bundle`）、`token`（cospi 票面）、`drop_dir`（降级收件箱，缺 `cospi_url` 时用）、`magpie_home`（资源根，缺省 `~/.config/magpie`）。装载即推一次；`version` 为内容摘要，内容不变不重推；导出失败只记日志、不崩 magpie host（跳过≠失败）。
+
 ## Bundle 契约
 
 外部流程先准备 `<drop_dir>/bundle.json` 与引用文件：

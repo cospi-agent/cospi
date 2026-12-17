@@ -4,6 +4,25 @@
 
 This is not the `@cospi/mcp` facade. The facade lets an MCP client call cospi's four tools; this plugin copies files from a prepared drop directory into cospi. It does not discover a magpie installation, call a remote magpie API, or guarantee that a running gateway reloads the configuration snapshots it writes.
 
+## magpie-side export entry (one package, two entries)
+
+`@cospi/magpie-plugin` also ships the magpie-side resource export entry (`exports["./server"]`, OpenCode v1 plugin form). After `magpie plugin add @cospi/magpie-plugin`, it collects local resources (`config.yaml` provider/mcp sections, `agents/`, `skills/`) into a bundle and pushes it straight to the receiving end described above:
+
+```bash
+magpie plugin add @cospi/magpie-plugin
+```
+
+Configure the target through `options` (the `options` field of that entry in magpie's `plugins.json`):
+
+| Option | Meaning |
+| --- | --- |
+| `cospi_url` | cospi receiving base URL; pushes `POST /v1/plugin/magpie-plugin/bundle` |
+| `token` | cospi ticket (normal tickets push only their own surface; admin/panel views are full) |
+| `drop_dir` | Fallback inbox: writes `bundle.json` + `files/` (used when `cospi_url` is absent) |
+| `magpie_home` | Resource root (defaults to `~/.config/magpie`; point it at a sandbox in tests) |
+
+It pushes once at plugin load (catches up on host start); `version` is a content digest, so unchanged content is not re-pushed. Export failures are logged only and never crash the magpie host (skip ≠ fail). The `drop_dir` fallback below is written automatically by this entry; hand-prepared bundles remain supported.
+
 ## Install and register
 
 Inside the workspace created by `cospi create`:

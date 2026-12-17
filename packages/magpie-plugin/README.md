@@ -44,6 +44,16 @@ npx @cospi/cli service logs -n 100
 
 Use `service start` on the first launch. The plugin applies once during setup and then polls. Look for the plugin-loaded message and `applied <version>` in daemon logs. A `no-bundle` status means no readable, versioned bundle was found; a registration listing alone does not prove successful loading.
 
+## magpie-side export entry (one package, two entries)
+
+The package also ships the magpie-side export entry (`exports["./server"]`, OpenCode v1 plugin form). Install it into magpie to push local resources (`config.yaml` provider/mcp sections, `agents/`, `skills/`) automatically:
+
+```bash
+magpie plugin add @cospi/magpie-plugin
+```
+
+Configure the target through that entry's `options`: `cospi_url` (receiving base, pushes `POST /v1/plugin/magpie-plugin/bundle`), `token` (cospi ticket), `drop_dir` (fallback inbox, used when `cospi_url` is absent), `magpie_home` (resource root, defaults to `~/.config/magpie`). It pushes once at load; `version` is a content digest (unchanged content is not re-pushed); export failures are logged only and never crash the magpie host.
+
 ## Bundle contract
 
 Prepare `<drop_dir>/bundle.json` and its referenced files:

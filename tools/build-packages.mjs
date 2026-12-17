@@ -77,7 +77,10 @@ for (const pkg of packages) {
     };
   }
   if (pkg === "magpie-plugin") {
-    manifest.exports = { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } };
+    manifest.exports = {
+      ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
+      "./server": { types: "./dist/magpie.d.ts", default: "./dist/magpie.js" },
+    };
     manifest.files = ["dist", "README.md", "LICENSE"];
     cpSync(join(src, "LICENSE"), join(dest, "LICENSE"));
   }
