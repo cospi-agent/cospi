@@ -19,8 +19,8 @@ import {
   SyncStore,
   Engine,
   PURE_HOST,
+  archiveToManifest,
   contentDigest,
-  entriesFromArchive,
   verifyContent,
 } from "../packages/core/src/index.ts";
 import { DirVersionStore, GitObjectProvider, materialize } from "../packages/core/src/localstores.ts";
@@ -71,14 +71,15 @@ const dm1 = dirStore.putManifest({ author: "carol", reason: "落盘版", entries
 ok(dirStore.getManifest(dm1)?.author === "carol" && dirStore.latest() === dm1, "本地目录 provider 同契约(落盘可回看)");
 ok(new TextDecoder().decode(dirStore.getBlob(contentDigest("px"))) === "px", "目录 blob 按摘要回看");
 
-// ---------- ③ 契约回填:自校验归档 → 版本条目清单(repofs/evolve 产出对接) ----------
+// ---------- ③ 契约回填:自校验归档 → 版本对象(repofs/evolve 产出对接,真 helper archiveToManifest) ----------
 const archived = [
-  { path: "src/a.ts", size: 8, sha256: contentDigest("hello v1") },
-  { path: "src/b.ts", size: 8, sha256: contentDigest("world v1") },
+  { path: "src/a.ts", size: 8, sha256: contentDigest("hello v1"), data: Buffer.from("hello v1") },
+  { path: "src/b.ts", size: 8, sha256: contentDigest("world v1"), data: Buffer.from("world v1") },
 ];
-const entries = entriesFromArchive(archived);
-ok(entries.length === 2 && entries[0].path === "src/a.ts" && entries[0].digest === contentDigest("hello v1"), "归档条目(sha256/size)直入版本清单");
-ok(mem.putManifest({ author: "carol", reason: "评审合入", entries, ts: new Date().toISOString() }).length === 64, "基线版本 → 产出 → 评审合入可入 manifest");
+const archDigest = archiveToManifest(mem, { diff: "+a +b", files: archived }, { author: "carol", reason: "评审合入" });
+const archManifest = mem.getManifest(archDigest);
+ok(archManifest.entries.length === 2 && archManifest.entries[0].digest === contentDigest("hello v1"), "归档条目(sha256/size)直入版本清单(blobs 同步入库)");
+ok(verifyContent(archManifest.entries[0].digest, mem.getBlob(archManifest.entries[0].digest)), "归档内容可回看(fetch→verify 同口径,基线→产出→评审合入可入版)");
 
 // ---------- ② 部署回滚(Deployer:validate → prepare → activate;回滚=re-activate 旧版) ----------
 let live = "v1";

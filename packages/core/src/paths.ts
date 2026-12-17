@@ -10,6 +10,8 @@ import { execFileSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { findSecretText, isSensitivePath } from "./secrets.ts"; // issue#42:密钥面判定不在这里另立清单
+import { entriesFromArchive } from "./stores.ts";
+import type { VersionStore } from "./stores.ts";
 
 export class PathEscapeError extends Error {
   readonly rel: string;
@@ -397,6 +399,24 @@ function serializeArchive(ticket: string, diff: string, files: ArchiveFile[]): s
 }
 
 /** 读回并校验归档(可读 + 各段 sha256/size 全对才算可恢复);坏档抛 ArchiveError。 */
+/** issue#76 契约回填:自校验归档 → 版本层(blobs 内容寻址 + manifest 父链)——基线版本与产出提交同口径。
+ *  内容可回看:每段 data 入 store(同 digest 恒同内容,sha256 与归档自校验同口径);父链给版本追溯。 */
+export function archiveToManifest(
+  store: VersionStore,
+  archive: { diff?: string; files: Pick<ArchiveFile, "path" | "size" | "sha256" | "data">[] },
+  meta: { author: string; reason: string; parent?: string },
+): string {
+  for (const f of archive.files) store.putBlob(f.data);
+  return store.putManifest({
+    ...(meta.parent ? { parent: meta.parent } : {}),
+    author: meta.author,
+    reason: meta.reason,
+    entries: entriesFromArchive(archive.files),
+    ...(archive.diff ? { diff: archive.diff } : {}),
+    ts: new Date().toISOString(),
+  });
+}
+
 export function readArchive(text: string): { ticket: string; diff: string; files: ArchiveFile[] } {
   const buf = Buffer.from(text, "utf8");
   const headerEnd = buf.indexOf("\n[diff]\n");

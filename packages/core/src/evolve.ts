@@ -19,7 +19,9 @@ import type { Engine, TicketRow } from "./engine.ts";
 import * as schema from "./schema.ts";
 import { checkPatchPaths } from "./selfdev.ts";
 import { findSecretText, isSensitivePath } from "./secrets.ts";
-import { PathGuard, assetVersion, checkDirtyGate } from "./paths.ts";
+import { PathGuard, archiveToManifest, assetVersion, checkDirtyGate } from "./paths.ts";
+import { contentDigest } from "./stores.ts";
+import type { VersionStore } from "./stores.ts";
 
 /**
  * issue#61:把隔离分支推到托管仓 origin(非强推;token 走 env:/credential helper,绝不进命令行/日志)。
@@ -157,7 +159,7 @@ function readReviewPolicy(stateDir: string): { write: string[]; review: string[]
   return { write, review };
 }
 
-export function proposeEvolution(engine: Engine, opts: { ticket: string; title: string; patch: string; summary: string; risk: string; rollback: string }): { ok: true; branch: string } | { ok: false; reason: string } {
+export function proposeEvolution(engine: Engine, opts: { ticket: string; title: string; patch: string; summary: string; risk: string; rollback: string; versions?: VersionStore; baseline?: string }): { ok: true; branch: string; assets?: string } | { ok: false; reason: string } {
   const ticketId = opts.ticket;
   const branch = `cospi/evolve/${ticketId}`;
   const fail = (reason: string): { ok: false; reason: string } => ({ ok: false, reason });
@@ -296,6 +298,17 @@ export function proposeEvolution(engine: Engine, opts: { ticket: string; title: 
     if (ahead !== "1") return failAndClean(`硬闸④单票单变更:分支提交数 ${ahead}≠1(一票一分支一提交)`);
     const shortSha = git(repoDir, "rev-parse", "--short", branch);
 
+    // issue#76 契约回填:产出补丁 → 版本层(blobs + manifest,父=基线版本)——「基线版本 → 产出提交/补丁 → 评审合入」
+    // 的版本追溯面;MR/评审合入侧拿 assets digest 即可 fetch(digest) → verify(hash) → materialize 复核内容。
+    let assets: string | undefined;
+    if (opts.versions) {
+      const files = changed.map((p) => {
+        const buf = readFileSync(join(wt, ...p.split("/")));
+        return { path: p, size: buf.byteLength, sha256: contentDigest(buf), data: buf };
+      });
+      assets = archiveToManifest(opts.versions, { diff: opts.patch, files }, { author: t.model_alias, reason: opts.title, ...(opts.baseline ? { parent: opts.baseline } : {}) });
+    }
+
     // MR 描述固定五段:需求来源/变更摘要/自动验收结果/风险与回滚/互审意见(如有)。
     const reviewLines = reviews.length
       ? reviews.map((r) => `- ${r.id}(${r.model_alias}):${r.report?.trim() || "意见待回"}`).join("\n")
@@ -322,8 +335,9 @@ export function proposeEvolution(engine: Engine, opts: { ticket: string; title: 
       ticketId, title: opts.title, branch, repo: repoName, base,
       description, request, user: t.user, channel: t.channel, ts: new Date().toISOString(),
       push_state: pushState,
+      ...(assets ? { assets } : {}),
     }, onceKey);
-    return { ok: true, branch };
+    return { ok: true, branch, ...(assets ? { assets } : {}) };
   } catch (e) {
     return failAndClean(`进化流执行异常:${errText(e)}`);
   }

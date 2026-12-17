@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
-import { PathGuard } from "../packages/core/src/paths.ts";
+import { PathGuard, archiveToManifest } from "../packages/core/src/paths.ts";
+import { MemVersionStore, contentDigest } from "../packages/core/src/stores.ts";
 import { proposeEvolution } from "../packages/core/src/evolve.ts";
 import { ChannelManager } from "../packages/channel/src/index.ts";
 import githubMr from "./fixtures/github-mr-stub.ts"; // issue#63:git-mr 已迁 marketplace,核心测试走 tools/ 专用桩
@@ -295,7 +296,24 @@ const effectRows = (once) => engine.db.$client.prepare("SELECT * FROM effects WH
   ok(mr.head === branchOf(t.ticketId) && mr.base === "main", "变更单指向隔离分支×基线");
 }
 
+// issue#76 契约回填:产出补丁 → 版本层(「基线版本 → 产出提交/补丁 → 评审合入」的版本追溯面)
+{
+  const vs = new MemVersionStore();
+  const base = archiveToManifest(vs, { files: [{ path: "app.txt", size: 7, sha256: contentDigest("line-a\n"), data: Buffer.from("line-a\n") }] }, { author: "writer", reason: "基线" });
+  const t = mkTicket("版本层回填:产出进版本层");
+  const r = propose(t.ticketId, mkPatch({ "app.txt": "line-a\nline-b\n" }), { versions: vs, baseline: base });
+  ok(r.ok === true, `带 versions 的 propose 照常过四道闸:${r.ok ? r.branch : r.reason}`);
+  const m = r.ok && r.assets ? vs.getManifest(r.assets) : null;
+  ok(!!m && m.parent === base, "产出 manifest 父=基线版本(父链可追溯)");
+  const entry = m?.entries.find((e) => e.path === "app.txt") ?? null;
+  const blob = entry ? vs.getBlob(entry.digest) : null;
+  ok(!!blob && Buffer.from(blob).toString().includes("line-b"), "内容可回看(任一版本 manifest + blob 复核产出)");
+  const rows = engine.db.$client.prepare("SELECT payload FROM effects WHERE kind='create_mr'").all();
+  const last = rows[rows.length - 1];
+  ok(!!last && JSON.parse(last.payload).assets === r.assets, "MR 消费面带 assets digest(评审合入可 fetch→verify→materialize 复核)");
+}
 engine.db.$client.close();
+
 rmSync(T, { recursive: true, force: true });
 if (fails) {
   console.error(`\n${fails} FAILURES`);
