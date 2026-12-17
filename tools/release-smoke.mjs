@@ -154,14 +154,24 @@ async function main() {
   const gwPort = await freePort();
   const alias = { provider: "openai-compatible", base: `http://127.0.0.1:${upstream.port}/v1`, key: "any-string", model: "smoke-model", class: "l", transport: "gateway", label: "release-smoke" };
   writeFileSync(join(plain, "gw.json"), JSON.stringify({ port: gwPort, default_alias: "worker", aliases: { worker: { ...alias }, router: { ...alias, label: "release-smoke-router" } } }, null, 2) + "\n");
+  // 包名插件夹具(issue#69):走 npm 声明装进 node_modules(真实用法经 `npm i <pkg>`,声明面齐,
+  // #73 依赖树不误报 extraneous;裸写 node_modules 会被 doctor 判树漂移——那是对的,不作夹具)。
+  const fixturePkg = join(smoke, "fixtures", "pkg-p");
+  mkdirSync(fixturePkg, { recursive: true });
+  writeFileSync(join(fixturePkg, "package.json"), JSON.stringify({ name: "pkg-p", version: "1.0.0", main: "index.js", type: "module" }));
+  writeFileSync(join(fixturePkg, "index.js"), "export default function() {}\n");
+  // tarball 形安装(`npm i ./pkg.tgz` 同款;目录型 file: 依赖的 lockfile 解析另有缺口,见 issue#103)。
+  const pk = sh("npm", ["pack", "--silent", "--pack-destination", join(smoke, "fixtures")], { cwd: fixturePkg });
+  const pkgpTgz = join(smoke, "fixtures", (pk.stdout || "").trim().split("\n").pop() ?? "");
+  ok(pkgpTgz.endsWith(".tgz"), `pkg-p 夹具 pack(${pkgpTgz})`);
+  pkg.dependencies = { ...pkg.dependencies, "pkg-p": `file:${pkgpTgz}` };
+  writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
   const inst = sh("npm", ["install", "--prefer-offline", "--no-audit", "--no-fund"], { cwd: plain, timeout: 600_000 });
   ok(inst.status === 0, `demo-plain npm install(overrides 指本地 tarball,${tail(inst.stderr)})`);
 
   // issue#69 发布态装载面:本地 .ts 插件 + 包名(node_modules)插件,在装机产物上真装载。
   writeFileSync(join(plain, "plugins", "local-p.ts"), "export default function() {}\n");
-  mkdirSync(join(plain, "node_modules", "pkg-p"), { recursive: true });
-  writeFileSync(join(plain, "node_modules", "pkg-p", "package.json"), JSON.stringify({ name: "pkg-p", version: "1.0.0", main: "index.js", type: "module" }));
-  writeFileSync(join(plain, "node_modules", "pkg-p", "index.js"), "export default function() {}\n");
+  ok(existsSync(join(plain, "node_modules", "pkg-p", "package.json")), "pkg-p 夹具经 npm 声明装入 node_modules");
   const pp = existsSync(join(plain, "plugins.json")) ? JSON.parse(readFileSync(join(plain, "plugins.json"), "utf8")) : [];
   pp.push({ module: "plugins/local-p.ts", name: "local-p", enabled: true, permissions: [] }, { module: "pkg-p", name: "pkg-p", enabled: true, permissions: [] });
   writeFileSync(join(plain, "plugins.json"), JSON.stringify(pp, null, 2));
@@ -267,8 +277,13 @@ async function main() {
   const gmr = tPlugins.find((p) => p.name === "github-sync");
   ok(ct.status === 0 && gmr?.config?.bot_login, "team:github-sync 占位配置齐(不炸 bot_login)");
   const teamEnv = { ...process.env, GITHUB_TOKEN: "smoke", OIDC_CLIENT_SECRET: "smoke", COSPI_TOKEN: "release-smoke-token" };
+  // team demo 是 --no-install 产物:未安装态 doctor 按 #73 fail-closed 报「未安装+可行动」而非 0 退出——
+  // 断言「不崩 + 给可行动指引 + fail-closed 语义」,不把未安装工程的 0 退出当成功(那是 #73 之前的旧行为)。
   const teamDoctor = sh(cospiBin, ["doctor"], { cwd: team, env: teamEnv });
-  ok(teamDoctor.status === 0, `team cospi doctor 无崩溃(${tail(teamDoctor.stdout, 160)})`);
+  ok(
+    teamDoctor.status === 1 && teamDoctor.stdout.includes("未安装") && teamDoctor.stdout.includes("就绪判据") && !teamDoctor.stdout.includes("at Object."),
+    `team cospi doctor 未安装态 fail-closed 不崩(报未安装+可行动,${tail(teamDoctor.stdout, 160)})`,
+  );
   const teamAudit = sh(cospiBin, ["audit"], { cwd: team, env: teamEnv });
   ok(teamAudit.status === 0, `team cospi audit(${tail(teamAudit.stdout, 160)})`);
 
