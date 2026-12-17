@@ -19,7 +19,8 @@ import type { Engine, TicketRow } from "./engine.ts";
 import * as schema from "./schema.ts";
 import { checkPatchPaths } from "./selfdev.ts";
 import { findSecretText, isSensitivePath } from "./secrets.ts";
-import { PathGuard, archiveToManifest, assetVersion, checkDirtyGate } from "./paths.ts";
+import { PathGuard, archiveToManifest, assetManifestStamp } from "./paths.ts";
+import { checkAssetStamp } from "./host.ts";
 import { contentDigest } from "./stores.ts";
 import type { VersionStore } from "./stores.ts";
 
@@ -166,7 +167,8 @@ export function proposeEvolution(engine: Engine, opts: { ticket: string; title: 
 
   // 票面资产版本闸(issue#13):自进化只接受可核验的 clean——dirty/unknown 一律 fail-closed。
   try {
-    checkDirtyGate(assetVersion(engine.stateDir), "selfdev");
+    // issue#76 新口径:自进化档要求票面版本戳可核验(manifest digest;读不出 fail-closed)。
+    checkAssetStamp("selfdev", assetManifestStamp(engine.stateDir));
   } catch (e) {
     return fail(`资产版本闸:${errText(e)}`);
   }

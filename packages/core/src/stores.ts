@@ -40,6 +40,13 @@ export function verifyContent(digest: string, content: Uint8Array | string): boo
   return contentDigest(content) === digest;
 }
 
+/** manifest 内容身份(issue#76):摘要只认内容识别字段(parent/author/reason/entries/diff),ts 是元数据不入摘要——
+ *  同内容恒同 digest(票面版本戳「touch 不改版」的前提);条目按 path 排序后确定性派生。 */
+export function manifestDigest(m: Omit<AssetVersionManifest, "digest">): string {
+  const entries = [...m.entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return contentDigest(JSON.stringify({ parent: m.parent ?? null, author: m.author, reason: m.reason, diff: m.diff ?? null, entries }));
+}
+
 /** issue#76 契约回填:自校验归档(captureWorktree/readArchive 形 {path,size,sha256})→ 版本条目清单——
  *  repofs 工单分支与 evolve 补丁的产出经此对接 manifest(基线版本 → 产出 → 评审合入)。 */
 export function entriesFromArchive(files: { path: string; size: number; sha256: string }[]): AssetEntry[] {
@@ -85,7 +92,7 @@ export class MemVersionStore implements VersionStore, ContentProvider {
 
   putManifest(m: Omit<AssetVersionManifest, "digest">): string {
     const entries = [...m.entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const digest = contentDigest(JSON.stringify({ parent: m.parent ?? null, author: m.author, reason: m.reason, entries, diff: m.diff ?? null }));
+    const digest = manifestDigest({ ...m, entries });
     this.manifests.set(digest, { ...m, entries, digest });
     this.head = digest;
     return digest;

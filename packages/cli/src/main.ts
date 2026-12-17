@@ -5,7 +5,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { openEngine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, assetVersion, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { openEngine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
@@ -13,7 +13,7 @@ import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, type ExecProvider, type PluginEntry } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type PluginEntry } from "@cospi/plugin";
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo } from "./scaffold.ts";
 import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
@@ -1475,7 +1475,7 @@ function cmdDoctor(): void {
     const provides = detectHostCapabilities();
     row("  provides_host", `${provides.join(",") || "无"}(检测得出;core ${detectCoreVersion()})`);
     for (const e of extEntries.filter((x) => x.enabled)) {
-      const reason = hostGateReason(e, provides, detectCoreVersion());
+      const reason = hostGateReason(e, provides, detectCoreVersion()) ?? manifestGateReason(e);
       if (reason) row(`  ${e.name ?? e.module}`, `✗ 装载将跳过(${reason})`);
     }
     // issue#48/#49:pi 执行期扩展诊断——手工清单 + 插件声明合并展示(坏条目只告警,不炸体检)。
@@ -1747,7 +1747,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       if (m.description) console.log(`  description ${m.description}`);
       console.log(`  permissions ${m.permissions.join(",") || "-"}(授予清单;装载时硬闸执法)`);
       console.log(`  source      ${m.source}`);
-      // issue#75 宿主需求声明与能力面:声明(requires_host/min_core)+ 检测结果一起展示(对齐 Chrome 装载时的权限展示)。
+      // issue#75 宿主需求声明与能力面:声明(requires_host/min_core_version)+ 检测结果一起展示(对齐 Chrome 装载时的权限展示)。
       console.log(`  provides_host ${detectHostCapabilities().join(",") || "无"}(检测得出);core ${detectCoreVersion()}`);
       let declared: PluginEntry | undefined;
       try {
@@ -1756,9 +1756,9 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
         /* 无清单 */
       }
       // 声明优先取本地登记(已安装);未安装时取市场/文件元数据(inspectPlugin 同一口径)。
-      const decl = { module: spec, name: m.name, requires_host: declared?.requires_host ?? m.requires_host, min_core: declared?.min_core ?? m.min_core };
-      const gate = hostGateReason(decl, detectHostCapabilities(), detectCoreVersion());
-      console.log(`  requires_host ${decl.requires_host?.join(",") ?? "-"}   min_core ${decl.min_core ?? "-"}   transport ${m.transport ?? "-"}`);
+      const decl = { module: spec, name: m.name, requires_host: declared?.requires_host ?? m.requires_host, min_core_version: declared?.min_core_version ?? m.min_core_version, manifest_version: declared?.manifest_version ?? m.manifest_version };
+      const gate = hostGateReason(decl, detectHostCapabilities(), detectCoreVersion()) ?? manifestGateReason(decl);
+      console.log(`  requires_host ${decl.requires_host?.join(",") ?? "-"}   min_core_version ${decl.min_core_version ?? "-"}   manifest_version ${decl.manifest_version ?? 0}   transport ${m.transport ?? "-"}`);
       console.log(`  host gate     ${gate ? `✗ 装载将跳过:${gate}` : "✓ 放行"}`);
       // issue#49:安装前展示该插件会注入哪些 pi 扩展(落位 stateDir/pi-extensions/<插件段>/,随启用/卸载联动)。
       if (m.pi_extensions.length) {

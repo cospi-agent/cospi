@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { findSecretText, hasInlineSecrets, isSensitivePath, isTemplateConfigPath } from "@cospi/core";
-import { detectCoreVersion, detectHostCapabilities, hostGateReason } from "@cospi/plugin";
+import { detectCoreVersion, detectHostCapabilities, hostGateReason, manifestGateReason } from "@cospi/plugin";
 import { TOP_LEVEL_WHITELIST } from "./manifest.ts";
 import { builtinPluginNames, templateRoot } from "./scaffold.ts";
 
@@ -56,7 +56,9 @@ export interface TemplatePiExtension {
 /** issue#75 宿主能力声明(与 marketplace manifest 同名同词表;装载闸 hostGateReason 直读)。 */
 export interface TemplateHostDecl {
   requires_host?: string[];
-  min_core?: string;
+  min_core_version?: string;
+  /** 清单格式版本(生成登记随声明透传;装载闸 manifestGateReason 判定)。 */
+  manifest_version?: number;
   /** channel 派生字段(展示/过滤;⇔ requires_host 含 long-connection,不入词表)。 */
   transport?: "webhook" | "long-connection";
 }
@@ -427,7 +429,8 @@ function pluginEntry(p: { name: string; module?: string; permissions: string[]; 
     ...(p.requires ? { requires: p.requires } : {}),
     // issue#75 宿主能力声明随生成登记(装载闸 hostGateReason 直读同名字段)。
     ...(p.requires_host?.length ? { requires_host: p.requires_host } : {}),
-    ...(p.min_core ? { min_core: p.min_core } : {}),
+    ...(p.min_core_version ? { min_core_version: p.min_core_version } : {}),
+    ...(p.manifest_version !== undefined ? { manifest_version: p.manifest_version } : {}),
     ...(source ? { source } : {}),
   };
 }
@@ -455,7 +458,7 @@ export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = 
   const providesHost = opts.providesHost ?? (contract.target === "cf-workers" ? [] : detectHostCapabilities());
   const skipped: { name: string; reason: string }[] = [];
   const gateOf = (name: string, d: TemplateHostDecl): boolean => {
-    const reason = hostGateReason({ module: name, requires_host: d.requires_host, min_core: d.min_core }, providesHost, detectCoreVersion());
+    const reason = hostGateReason({ module: name, requires_host: d.requires_host, min_core_version: d.min_core_version }, providesHost, detectCoreVersion()) ?? manifestGateReason({ module: name, manifest_version: d.manifest_version });
     if (reason) {
       skipped.push({ name, reason: d.requires_host?.includes("long-connection") && !providesHost.includes("long-connection") ? `${reason}——长连接型:经 RemoteChannelAdapter 外部桥接接入` : reason });
       return true;
@@ -505,7 +508,7 @@ export function planTemplate(loaded: LoadedTemplate, opts: TemplateSelectOpts = 
   }
   for (const m of market) {
     if (gateOf(m.name, m)) continue;
-    entries.push({ ...pluginEntry({ name: m.name, module: `@cospi/${m.name}`, permissions: m.permissions ?? ["submit"], ...(m.config !== undefined ? { config: m.config } : {}), ...(m.requires ? { requires: m.requires } : {}), ...(m.requires_host?.length ? { requires_host: m.requires_host } : {}), ...(m.min_core ? { min_core: m.min_core } : {}) }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
+    entries.push({ ...pluginEntry({ name: m.name, module: `@cospi/${m.name}`, permissions: m.permissions ?? ["submit"], ...(m.config !== undefined ? { config: m.config } : {}), ...(m.requires ? { requires: m.requires } : {}), ...(m.requires_host?.length ? { requires_host: m.requires_host } : {}), ...(m.min_core_version ? { min_core_version: m.min_core_version } : {}) }, { kind: "marketplace", ref: "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json" }), enabled: false });
   }
   if (entries.length > 0) writes.set("plugins.json", Buffer.from(JSON.stringify(entries, null, 2) + "\n"));
 

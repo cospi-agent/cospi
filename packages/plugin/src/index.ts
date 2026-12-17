@@ -47,7 +47,7 @@ export function detectHostCapabilities(): HostCapability[] {
   return out;
 }
 
-/** core 版本(min_core 闸):解析 @cospi/core 包根 package.json(源码树/安装态同法);解析不到=0.0.0(闸按不满足算并告警)。 */
+/** core 版本(min_core_version 闸):解析 @cospi/core 包根 package.json(源码树/安装态同法);解析不到=0.0.0(闸按不满足算并告警)。 */
 export function detectCoreVersion(): string {
   try {
     const req = createRequire(import.meta.url);
@@ -66,7 +66,7 @@ export function detectCoreVersion(): string {
   return "0.0.0";
 }
 
-/** min_core 闸:数字三段比较(声明面用纯 x.y.z;预发布后缀不参与)。 */
+/** min_core_version 闸:数字三段比较(声明面用纯 x.y.z;预发布后缀不参与)。 */
 export function coreAtLeast(current: string, min: string): boolean {
   const a = current.split(".").map((x) => Number(x) || 0);
   const b = min.split(".").map((x) => Number(x) || 0);
@@ -74,12 +74,24 @@ export function coreAtLeast(current: string, min: string): boolean {
   return true;
 }
 
-/** 装载闸(issue#75):requires_host ⊄ provides_host 或 core 低于 min_core → 拒因(null=放行)。
+/** 装载闸(issue#75):requires_host ⊄ provides_host 或 core 低于 min_core_version → 拒因(null=放行)。
  *  fail-closed 于能力,宽容于进程:不满足=显式跳过+告警(跳过≠失败,daemon 不崩),绝不静默降级放行。 */
 export function hostGateReason(entry: PluginEntry, provides: readonly string[], coreVersion: string): string | null {
   const missing = (entry.requires_host ?? []).filter((c) => !provides.includes(c));
   if (missing.length) return `缺宿主能力 ${missing.join("/")}(${entry.requires_host?.join(",")} ⊄ provides_host=${provides.join(",") || "无"})`;
-  if (entry.min_core && !coreAtLeast(coreVersion, entry.min_core)) return `需 core>=${entry.min_core},当前 ${coreVersion}`;
+  if (entry.min_core_version && !coreAtLeast(coreVersion, entry.min_core_version)) return `需 core>=${entry.min_core_version},当前 ${coreVersion}`;
+  return null;
+}
+
+// ---- issue#75 §3 五类声明之五:清单格式版本(manifest_version;对齐 Chrome manifest_version 语义) ----
+export const MANIFEST_VERSION = 1;
+/** 可读面 N/N-1:0=未声明的旧清单(废弃面,照读),1=当前格式;未知/更高=显式跳过+告警(绝不静默降级)。 */
+export const MANIFEST_VERSION_MIN = MANIFEST_VERSION - 1;
+
+export function manifestGateReason(entry: PluginEntry): string | null {
+  const v = entry.manifest_version ?? 0;
+  if (v > MANIFEST_VERSION) return `清单格式版本 ${v} 高于本 core 支持的 ${MANIFEST_VERSION}:显式跳过(未知/更高版本不读)`;
+  if (v < MANIFEST_VERSION_MIN) return `清单格式版本 ${v} 低于可读面 ${MANIFEST_VERSION_MIN}:显式跳过(废弃迁移未提供)`;
   return null;
 }
 
@@ -632,7 +644,7 @@ export class PluginHost {
     only?: Permission[];
     /** issue#75 宿主能力面(缺省=detectHostCapabilities();装配侧可覆写,绝不静默降级)。 */
     providesHost?: readonly string[];
-    /** issue#75 core 版本(缺省=detectCoreVersion(),min_core 闸用)。 */
+    /** issue#75 core 版本(缺省=detectCoreVersion(),min_core_version 闸用)。 */
     coreVersion?: string;
     channels?: PluginChannelBus;
     execs?: ExecRegistry;
@@ -767,8 +779,8 @@ export class PluginHost {
       console.log(`ext ${name}: skipped(only_on=${entry.only_on},本节点 role=${this.node.role};issue#52 防多机脑裂)`);
       return;
     }
-    // issue#75 宿主能力/min_core 闸:不满足=显式跳过+告警(跳过≠失败,daemon 不崩,绝不静默降级放行)。
-    const gateReason = hostGateReason(entry, this.providesHost, this.coreVersion);
+    // issue#75 宿主能力/min_core_version/manifest_version 闸:不满足=显式跳过+告警(跳过≠失败,daemon 不崩,绝不静默降级放行)。
+    const gateReason = hostGateReason(entry, this.providesHost, this.coreVersion) ?? manifestGateReason(entry);
     if (gateReason) {
       console.warn(`ext ${name}: skipped(${gateReason})`);
       this.skipped.set(name, gateReason);

@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileVersion, loadResources } from "../packages/core/src/catalog.ts";
-import { assetVersion, checkDirtyGate, ticketAssetStamp, writeAtomic, writeCas, CasConflictError, DirtyGateError } from "../packages/core/src/paths.ts";
+import { assetManifestStamp, writeAtomic, writeCas, CasConflictError } from "../packages/core/src/paths.ts";
+import { checkAssetStamp, AssetStampError } from "../packages/core/src/host.ts";
+import { MemVersionStore } from "../packages/core/src/stores.ts";
 
 const sandbox = mkdtempSync(join(tmpdir(), "cospi-version-"));
 const workspaceRoot = resolve(".");
@@ -49,51 +51,51 @@ git(repo, "commit", "-q", "-m", "base");
 execFileSync("git", ["-C", repo, "pack-refs", "--all", "--prune"]); // loose refs 清光,只留 packed-refs
 const head = git(repo, "rev-parse", "HEAD").trim().slice(0, 12);
 
-// ② assetVersion SHA:packed-refs、linked worktree(gitdir:/commondir 间接)、git 缺失手读 .git
+// ② 票面版本戳 = manifest digest(issue#76 新口径;旧 assetVersion() HEAD sha + dirty 三态已废弃不并存):
+//    内容寻址——同内容恒同 digest(touch 不改版)、同大小改正文必改版;store 在场 blobs+manifest 可回看;零 git 进程
 {
-  const vRepo = assetVersion(repo);
-  assert.equal(vRepo.sha, head, "packed-refs 下 SHA 正确");
-  assert.deepEqual([vRepo.state, vRepo.dirty], ["clean", false], "干净树可验证 clean");
-  const wt = join(sandbox, "wt");
-  git(repo, "worktree", "add", "-q", "-b", "topic", wt); // .git 是文件(gitdir: 间接)
-  const headWt = git(wt, "rev-parse", "HEAD").trim().slice(0, 12);
-  const vWt = assetVersion(wt);
-  assert.equal(vWt.sha, headWt, "linked worktree SHA 正确");
-  assert.equal(vWt.state, "clean");
-  writeFileSync(join(wt, "f.txt"), "v2\n");
-  assert.equal(assetVersion(wt).state, "dirty", "worktree 改动可核验为 dirty");
-  // git 缺失:手读 .git 仍得 SHA,但状态必须 unknown(不可核验,绝不当干净)
-  const savedPath = process.env.PATH;
-  process.env.PATH = "";
-  const vNoGitRepo = assetVersion(repo);
-  const vNoGitWt = assetVersion(wt);
-  process.env.PATH = savedPath;
-  assert.equal(vNoGitRepo.sha, head, "git 缺失时手读 packed-refs 仍得 SHA");
-  assert.equal(vNoGitWt.sha, headWt, "git 缺失时手读 gitdir:/commondir 间接仍得 SHA");
-  assert.equal(vNoGitRepo.state, "unknown", "git 缺失 → unknown");
-  console.log("② assetVersion SHA(packed-refs / linked worktree / git 缺失手读)✓");
+  const stampDir = join(sandbox, "stamp");
+  mkdirSync(join(stampDir, "skills"), { recursive: true });
+  writeFileSync(join(stampDir, "skills", "a.md"), "v1");
+  const s1 = assetManifestStamp(stampDir);
+  assert.deepEqual(s1.unverified, [], "可读面全可核验");
+  assert.equal(assetManifestStamp(stampDir).digest, s1.digest, "同内容恒同 digest");
+  const t0 = statSync(join(stampDir, "skills", "a.md")).mtimeMs;
+  utimesSync(join(stampDir, "skills", "a.md"), new Date(t0 + 10_000), new Date(t0 + 10_000));
+  assert.equal(assetManifestStamp(stampDir).digest, s1.digest, "touch 不改版(内容寻址,不看 mtime)");
+  writeFileSync(join(stampDir, "skills", "a.md"), "v2"); // 同大小改正文
+  assert.notEqual(assetManifestStamp(stampDir).digest, s1.digest, "同大小改正文必改版");
+  // 范围=声明面+执行面(§13):知识/记忆等易变态不入版本层
+  mkdirSync(join(stampDir, "wiki"), { recursive: true });
+  writeFileSync(join(stampDir, "wiki", "note.md"), "hi");
+  assert.equal(assetManifestStamp(stampDir).digest, assetManifestStamp(stampDir).digest, "wiki 不入版(易变态)");
+  // store 在场 → 内容可回看(任一版本 manifest + blob)
+  const vs = new MemVersionStore();
+  const s4 = assetManifestStamp(stampDir, vs);
+  const m = vs.getManifest(s4.digest);
+  const entry = m.entries.find((e) => e.path === "skills/a.md");
+  assert.ok(entry && new TextDecoder().decode(vs.getBlob(entry.digest)) === "v2", "manifest + blob 内容可回看");
+  console.log("② 票面版本戳=manifest digest(同内容同 digest / touch 不改版 / 改正文必改版 / 内容可回看)✓");
 }
 
-// ③ dirty 闸三态:normal 打标跑;irreversible/selfdev 只收可验证 clean;unknown 拒(T06 回归)
+// ③ 票面资产门(旧脏门的接任者,issue#13 不变量的新口径):普通票 unverified 打标继续;
+//    不可逆/自进化要求全部内容可核验——读不出/版本戳缺失一律 fail-closed(AssetStampError)
 {
-  const cleanVer = { sha: "abc", dirty: false, state: "clean" };
-  const dirtyVer = { sha: "abc", dirty: true, state: "dirty" };
-  const unknownVer = { sha: "(no-git)", dirty: false, state: "unknown" };
-  assert.deepEqual(checkDirtyGate(cleanVer, "irreversible"), { runnable: true, flagged: false }, "可验证 clean 各档放行");
-  assert.deepEqual(checkDirtyGate(dirtyVer, "normal"), { runnable: true, flagged: true }, "dirty 普通票打标跑");
-  assert.throws(() => checkDirtyGate(dirtyVer, "irreversible"), DirtyGateError, "dirty 不可逆档拒(既有不变量)");
-  assert.throws(() => checkDirtyGate(dirtyVer, "selfdev"), DirtyGateError);
-  assert.deepEqual(checkDirtyGate(unknownVer, "normal"), { runnable: true, flagged: true }, "unknown 普通票打标跑");
-  assert.throws(() => checkDirtyGate(unknownVer, "irreversible"), DirtyGateError, "unknown 不可逆档拒(只接受可验证 clean)");
-  assert.throws(() => checkDirtyGate(unknownVer, "selfdev"), DirtyGateError);
-  assert.deepEqual(checkDirtyGate({ sha: "x", dirty: false }, "irreversible"), { runnable: true, flagged: false }, "旧形态(无 state)对象按 dirty 兼容");
-  const plain = join(sandbox, "plain");
-  mkdirSync(plain);
-  const vPlain = assetVersion(plain);
-  assert.equal(vPlain.state, "unknown", "无 git 目录 → unknown");
-  assert.throws(() => checkDirtyGate(vPlain, "irreversible"), DirtyGateError, "T06:无 git 时不可逆档仍获准 → 必须拒");
-  assert.deepEqual(ticketAssetStamp(unknownVer), { assetSha: "(no-git)", assetDirty: false, assetState: "unknown" }, "票面带三态");
-  console.log("③ dirty 闸三态(normal 打标跑 / 高风险只收 clean / unknown 拒)✓");
+  assert.deepEqual(checkAssetStamp("normal", { digest: "abc", unverified: [] }), { runnable: true, flagged: false }, "可核验各档放行");
+  assert.deepEqual(checkAssetStamp("normal", { digest: "abc", unverified: ["skills/a.md"] }), { runnable: true, flagged: true }, "unverified 普通票打标跑");
+  assert.throws(() => checkAssetStamp("irreversible", { digest: "abc", unverified: ["skills/a.md"] }), AssetStampError, "unverified 不可逆档拒(旧 dirty 不变量的接任)");
+  assert.throws(() => checkAssetStamp("selfdev", { digest: "abc", unverified: ["skills/a.md"] }), AssetStampError);
+  assert.throws(() => checkAssetStamp("irreversible", { digest: "", unverified: [] }), AssetStampError, "版本戳缺失=不可核验,高风险档拒");
+  // 真实读不出 → unverified 显式(绝不静默当干净;旧三态 unknown 的接任者)
+  const locked = join(sandbox, "locked");
+  mkdirSync(join(locked, "skills"), { recursive: true });
+  writeFileSync(join(locked, "skills", "x.md"), "secret");
+  chmodSync(join(locked, "skills", "x.md"), 0o000);
+  const s = assetManifestStamp(locked);
+  assert.deepEqual(s.unverified, ["skills/x.md"], "读不出显式进 unverified(不静默)");
+  assert.throws(() => checkAssetStamp("irreversible", s), AssetStampError, "T06 新口径:读不出时不可逆档仍获准 → 必须拒");
+  chmodSync(join(locked, "skills", "x.md"), 0o644);
+  console.log("③ 票面资产门(普通票打标 / 高风险要求全可核验 / 读不出 fail-closed)✓");
 }
 
 // ④ writeCas:expected-SHA 校验、冲突绝不落盘、崩溃残留锁回收

@@ -50,9 +50,8 @@ export interface SubmitInput {
   destructive?: "readonly" | "artifact" | "reversible" | "irreversible";
   /** M18 review 换执行体(§46):被审票 id。硬闸:alias 不得与被审票相同(写的人不能审自己的活,fail-closed)。 */
   reviewOf?: string;
-  /** issue#13 票面资产版本:提交时资产 commit SHA + dirty 标记(普通票打标跑;不可逆/自进化 dirty fail-closed)。 */
+  /** issue#76 票面版本戳:manifest digest(内容可核验,声明面+执行面;普通票打标跑,不可逆/自进化档要求全可核验)。 */
   assetSha?: string;
-  assetDirty?: boolean;
   /** issue#52 跨节点委派防环:信封 hop_count(缺省 0;超上限 fail-closed 拒建单 + ticket.hop_limit_exceeded)。 */
   hop_count?: number;
   /** issue#52 来源节点 id(信封 from;审计与防环定位用)。 */
@@ -497,12 +496,11 @@ export class Engine {
       this.emit("ticket.hop_limit_exceeded", `node:${input.origin_node ?? "unknown"}`, { hop_count: hops, max: maxHops, origin_node: input.origin_node ?? null, text: input.text.slice(0, 120) });
       throw new Error(`hop_count ${hops} 超上限 ${maxHops}(跨节点委派防环,fail-closed 拒建单)`);
     }
-    // issue#13 dirty 闸:票面记资产 SHA + dirty;普通票打标跑,不可逆/自进化 dirty fail-closed。
-    // issue#74:资产闸走宿主注入(纯域模式无本地 Git 脏门,票面记 `(pure)`)。
+    // issue#76 新口径:票面版本戳=manifest digest(内容可核验 → 永远可回滚;旧 assetVersion() 三态已废弃)。
+    // 不可逆/自进化档要求全部内容可核验(读不出显式进 unverified → fail-closed)。issue#74:打点走宿主注入(纯域记 `(pure)`)。
     const stamp = this.host.asset.stamp();
     this.host.asset.check(input.destructive === "irreversible" ? "irreversible" : "normal", stamp);
-    input.assetSha ??= stamp.assetSha;
-    input.assetDirty ??= stamp.assetDirty;
+    input.assetSha ??= stamp.digest;
     const user = input.user ?? "local";
     const channel = input.channel ?? "cli";
     const alias = input.alias ?? "worker";
@@ -532,7 +530,6 @@ export class Engine {
         person: input.person ?? null, visibility: input.public ? "public" : "owner",
         origin: input.origin ?? null, destructive: input.destructive ?? "readonly", review_of: input.reviewOf ?? null,
         dryrun: input.destructive === "irreversible" ? "plan" : null, asset_sha: input.assetSha ?? null,
-        asset_dirty: input.assetDirty ? 1 : 0,
         hop_count: hops, origin_node: input.origin_node ?? null,
       }).run();
       this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage: "open", ts: now(), note: null }).run();

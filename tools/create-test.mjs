@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import assert from "node:assert";
-import { PathGuard, PathEscapeError, DirtyGateError, assertLogicalPath, finalizeTicket, assetVersion, checkDirtyGate, ensureRuntime, RESIDENT_DIRS, Grants, openDb } from "../packages/core/src/index.ts";
+import { PathGuard, PathEscapeError, AssetStampError, assertLogicalPath, finalizeTicket, assetManifestStamp, checkAssetStamp, ensureRuntime, RESIDENT_DIRS, Grants, openDb } from "../packages/core/src/index.ts";
 import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "../packages/cli/src/manifest.ts";
 import { RepoFs } from "../packages/repofs/src/index.ts";
 import { applyManagedFiles } from "../packages/cli/src/scaffold.ts";
@@ -125,28 +125,23 @@ const home = join(sandbox, "workspace");
   console.log("③ repofs worktree GC(patch 导出/回收/重入重建)✓");
 }
 
-// ④ dirty 闸分层:普通票打标跑;不可逆 / 自进化 fail-closed
+// ④ 票面版本戳(manifest digest 新口径,旧 dirty 三态已废弃)+ 高风险档门
 {
-  const ver0 = assetVersion(home);
-  assert.equal(ver0.dirty, false, "干净树不打标");
-  assert.deepEqual(checkDirtyGate(ver0, "normal"), { runnable: true, flagged: false });
-  assert.deepEqual(checkDirtyGate(ver0, "irreversible"), { runnable: true, flagged: false }, "干净树各档都放行");
-  writeFileSync(join(home, "skills", "new-skill.md"), "dirty!");
-  const ver1 = assetVersion(home);
-  assert.equal(ver1.dirty, true, "改动后 dirty");
-  assert.deepEqual(checkDirtyGate(ver1, "normal"), { runnable: true, flagged: true }, "普通票打标继续");
-  assert.throws(() => checkDirtyGate(ver1, "irreversible"), DirtyGateError, "不可逆 dirty 必须拒");
-  assert.throws(() => checkDirtyGate(ver1, "selfdev"), DirtyGateError, "自进化 dirty 必须拒");
+  const ver0 = assetManifestStamp(home);
+  assert.deepEqual(ver0.unverified, [], "create 后声明面全可核验");
+  assert.equal(assetManifestStamp(home).digest, ver0.digest, "同内容恒同 digest(建仓即版本)");
+  writeFileSync(join(home, "skills", "new-skill.md"), "changed!");
+  assert.notEqual(assetManifestStamp(home).digest, ver0.digest, "改内容必改版(不等 git commit,dirty 概念已废)");
+  assert.deepEqual(checkAssetStamp("normal", { digest: ver0.digest, unverified: ["skills/x.md"] }), { runnable: true, flagged: true }, "普通票 unverified 打标继续");
+  assert.throws(() => checkAssetStamp("irreversible", { digest: ver0.digest, unverified: ["skills/x.md"] }), AssetStampError, "不可逆要求全可核验(旧 dirty 不变量的接任)");
+  assert.throws(() => checkAssetStamp("selfdev", { digest: ver0.digest, unverified: ["skills/x.md"] }), AssetStampError, "自进化要求全可核验");
   // issue#21(c) create 装审计 hook 并启用 hooksPath;工具未装(未 pm install)=引导态跳过但出声,不误伤提交
   assert.ok(existsSync(join(home, ".githooks", "pre-commit")), "create 装 .githooks/pre-commit");
   assert.equal(execFileSync("git", ["config", "core.hooksPath"], { cwd: home, encoding: "utf8" }).trim(), ".githooks", "create 启用 core.hooksPath(初始提交后配置,不自锁)");
   const hookSrc = readFileSync(join(home, ".githooks", "pre-commit"), "utf8");
   assert.ok(hookSrc.includes("cospi audit") && hookSrc.includes("SKIPPED"), "hook=cospi audit 主体 + 引导态跳过出声(审计跑起来后缺清单照样报错)");
   assert.ok(existsSync(join(home, "config", "grants.json")) && existsSync(join(home, "config", "repos.json")), "真源文件(config/grants.json、config/repos.json)随 create 入树");
-  execFileSync("git", ["add", "-A"], { cwd: home });
-  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "clean"], { cwd: home });
-  assert.equal(assetVersion(home).dirty, false, "commit 后恢复干净");
-  console.log("④ dirty 闸分层(normal 打标 / irreversible·selfdev fail-closed)✓");
+  console.log("④ 票面版本戳 manifest digest(改内容必改版)+ 高风险档全可核验门 ✓");
 }
 
 // ⑤ P0-1/P0-4:运行根对齐 + create 种子放行基线

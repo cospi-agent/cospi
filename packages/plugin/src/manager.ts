@@ -43,7 +43,9 @@ export interface PluginEntry {
   /** issue#75 宿主能力需求(封闭词表 long-connection/local-process/stdio):装载前检测,不满足=显式跳过+告警。 */
   requires_host?: string[];
   /** issue#75 core 最小版本(对齐 Chrome minimum_chrome_version):低于=显式跳过+告警。 */
-  min_core?: string;
+  min_core_version?: string;
+  /** issue#75 §3 五类声明之五:清单格式版本(N/N-1 读取与废弃迁移;未知/更高=显式跳过+告警)。 */
+  manifest_version?: number;
   /** issue#49:安装时落位到 stateDir/pi-extensions/<插件段>/ 的配套 pi 扩展(与运行期 api.piExtension 声明合并去重)。 */
   pi_extensions?: PiExtensionMeta[];
   /** 管理器附加的溯源字段(PluginHost 忽略) */
@@ -53,7 +55,9 @@ export interface PluginEntry {
 /** issue#75:宿主能力声明随元数据透传(市场条目 → 安装登记 → 装载闸 hostGateReason 同名字段)。 */
 export interface HostDecl {
   requires_host?: string[];
-  min_core?: string;
+  min_core_version?: string;
+  /** 清单格式版本(声明面随元数据透传)。 */
+  manifest_version?: number;
   /** channel 派生字段(展示/过滤用;⇔ requires_host 含 long-connection,不入词表)。 */
   transport?: "webhook" | "long-connection";
 }
@@ -303,12 +307,17 @@ function upsertEntry(stateDir: string, entry: PluginEntry): void {
   writeEntries(stateDir, entries);
 }
 
-/** issue#75:本地文件里的宿主能力声明(requires_host/min_core)随安装登记——与 inspectPlugin 同一口径。 */
+/** issue#75:本地文件里的宿主能力声明(requires_host/min_core_version/manifest_version)随安装登记——与 inspectPlugin 同一口径。 */
 function parseHostDecl(text: string): HostDecl {
   const raw = /requires_host\s*:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? "";
   const host = raw.split(",").map((s) => s.trim().replace(/['"]/g, "")).filter(Boolean);
-  const min = /min_core\s*:\s*["']([^"']+)["']/.exec(text)?.[1];
-  return { ...(host.length ? { requires_host: host } : {}), ...(min ? { min_core: min } : {}) };
+  const min = /min_core_version\s*:\s*["']([^"']+)["']/.exec(text)?.[1];
+  const manifest = Number(/manifest_version\s*:\s*(\d+)/.exec(text)?.[1] ?? NaN);
+  return {
+    ...(host.length ? { requires_host: host } : {}),
+    ...(min ? { min_core_version: min } : {}),
+    ...(Number.isFinite(manifest) ? { manifest_version: manifest } : {}),
+  };
 }
 
 function installFile(stateDir: string, name: string, srcPath: string, content: Buffer, permissions: string[], source: PluginSource, piExts?: PiExtensionMeta[], decl: HostDecl = {}): PluginEntry {
@@ -335,7 +344,8 @@ function installFile(stateDir: string, name: string, srcPath: string, content: B
     permissions: [...permissions],
     ...(piExts && piExts.length > 0 ? { pi_extensions: piExts } : {}),
     ...(decl.requires_host?.length ? { requires_host: decl.requires_host } : {}),
-    ...(decl.min_core ? { min_core: decl.min_core } : {}),
+    ...(decl.min_core_version ? { min_core_version: decl.min_core_version } : {}),
+    ...(decl.manifest_version !== undefined ? { manifest_version: decl.manifest_version } : {}),
     source: { ...source, ref: source.ref || srcPath },
   };
   upsertEntry(stateDir, entry);
@@ -507,7 +517,7 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     kind: "marketplace",
     ref: market,
     version: hit.version,
-  }, piMeta, { requires_host: hit.requires_host, min_core: hit.min_core });
+  }, piMeta, { requires_host: hit.requires_host, min_core_version: hit.min_core_version, manifest_version: hit.manifest_version });
   const extDir = pluginExtDir(stateDir, hit.name);
   rmSync(extDir, { recursive: true, force: true }); // 升级清理:旧版本落位(含已移除扩展)整体作废
   if (pending.length > 0) {
@@ -558,7 +568,8 @@ export async function inspectPlugin(opts: { spec: string; from?: string; stateDi
     source: `marketplace: ${market}`,
     pi_extensions: (hit.pi_extensions ?? []).map((m) => ({ name: m.name, file: m.file, ...(m.sha256 ? { sha256: m.sha256 } : {}) })),
     ...(hit.requires_host?.length ? { requires_host: hit.requires_host } : {}),
-    ...(hit.min_core ? { min_core: hit.min_core } : {}),
+    ...(hit.min_core_version ? { min_core_version: hit.min_core_version } : {}),
+    ...(hit.manifest_version !== undefined ? { manifest_version: hit.manifest_version } : {}),
     ...(hit.transport ? { transport: hit.transport } : {}),
   };
 }

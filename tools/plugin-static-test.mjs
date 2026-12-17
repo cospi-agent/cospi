@@ -1,14 +1,14 @@
 // issue#75 验收:PluginHost 注入 StaticPluginLoader —— 无 node:fs 环境(清单/模块全走构建期注册表):
 //   ① 权限白名单硬闸(未声明即抛)+ 拓扑装载(requires/provides 服务注入);
 //   ② onEvent/onEffect 命名空间(跨插件劫持拒、保留字拒)+ stop() 退订清理(重复注册不撞);
-//   ③ requires_host / min_core 能力闸:不满足=显式跳过 + 原因(skippedPlugins 可查),跳过≠失败、daemon 不崩。
+//   ③ requires_host / min_core_version 能力闸:不满足=显式跳过 + 原因(skippedPlugins 可查),跳过≠失败、daemon 不崩。
 // 用法: node tools/plugin-static-test.mjs
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventBus, PURE_HOST, Engine } from "../packages/core/src/index.ts";
 import { openDb } from "../packages/core/src/sqlite-node.ts";
-import { StaticPluginLoader, PluginHost, PluginHttpRegistry, detectHostCapabilities, detectCoreVersion, hostGateReason } from "../packages/plugin/src/index.ts";
+import { StaticPluginLoader, PluginHost, PluginHttpRegistry, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason } from "../packages/plugin/src/index.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -56,14 +56,18 @@ const modB = {
 const manifest = [
   { module: "beta", name: "beta", enabled: true, permissions: ["events", "effect"], requires: ["alpha"] },
   { module: "alpha", name: "alpha", enabled: true, permissions: ["http", "events", "effect"] },
-  { module: "gamma", name: "gamma", enabled: true, permissions: ["events"], min_core: "99.0.0" },
+  { module: "gamma", name: "gamma", enabled: true, permissions: ["events"], min_core_version: "99.0.0" },
   { module: "delta", name: "delta", enabled: true, permissions: ["events"], requires_host: ["telepathy"] },
+  { module: "epsilon", name: "epsilon", enabled: true, permissions: ["events"], manifest_version: 2 },
+  { module: "zeta", name: "zeta", enabled: true, permissions: ["events"], manifest_version: 1 },
 ];
 const loader = new StaticPluginLoader(manifest, {
   alpha: modA,
   beta: modB,
   gamma: { default: () => seen.push("gamma-loaded") },
   delta: { default: () => seen.push("delta-loaded") },
+  epsilon: { default: () => seen.push("epsilon-loaded") },
+  zeta: { default: () => seen.push("zeta-loaded") },
 });
 const host = PluginHost.fromLoader(loader, { stateDir, engine, bus: engine.bus, http: new PluginHttpRegistry(), coreVersion: detectCoreVersion() });
 ok(host !== undefined, "静态注册表装载器注入成立");
@@ -73,15 +77,19 @@ await new Promise((r) => setTimeout(r, 50));
 ok(seen.some((s) => s.startsWith("b-got-")), "拓扑装载:依赖方经 api.deps 拿到服务(provides)");
 ok(seen.includes("reserved-reject"), "保留字 launch_worker 拒(launch_worker/deliver_report 内核面)");
 ok(seen.includes("perm-reject:ok"), "权限白名单硬闸:未声明 http 即抛(装载不带病放行)");
-ok(!seen.includes("gamma-loaded") && !seen.includes("delta-loaded"), "min_core/能力不满足 → 显式跳过(不装载)");
+ok(!seen.includes("gamma-loaded") && !seen.includes("delta-loaded"), "min_core_version/能力不满足 → 显式跳过(不装载)");
 ok(seen.filter((s) => s === "alpha-setup").length === 1, "alpha 装载一次(命名空间/保留字闸在 setup 内逐条验证)");
 
 // ---- ③ 能力闸账(inspect/doctor 展示面) ----
 const skipped = host.skippedPlugins();
 ok(skipped.some((s) => s.name === "delta" && /缺宿主能力/.test(s.reason)), `requires_host 不满足=跳过+原因(${skipped.map((s) => s.name).join(",")})`);
 ok(!skipped.some((s) => s.name === "beta"), "beta 无能力声明=装载(跳过≠失败的对照)");
-ok(skipped.some((s) => s.name === "gamma" && /core/.test(s.reason)), "min_core 不满足=跳过+原因");
+ok(skipped.some((s) => s.name === "gamma" && /core/.test(s.reason)), "min_core_version 不满足=跳过+原因");
 ok(hostGateReason({ module: "x" }, detectHostCapabilities(), detectCoreVersion()) === null, "无声明=放行(词表封闭,默认 edge-ok)");
+// issue#75 §3 之五:清单格式版本(N/N-1 读取;未知/更高=显式跳过+告警)
+ok(!seen.includes("epsilon-loaded") && seen.includes("zeta-loaded"), "manifest_version 2=跳过(N/N-1 读取),1=装载");
+ok(skipped.some((s) => s.name === "epsilon" && /清单格式版本/.test(s.reason)), "manifest_version 更高=跳过+原因(未知版本不读)");
+ok(manifestGateReason({ module: "x", manifest_version: 1 }) === null && manifestGateReason({ module: "x" }) === null, "manifest_version 1 与未声明(旧清单按 N-1=0 废弃面读)=放行");
 ok(hostGateReason({ module: "x", requires_host: ["local-process"] }, detectHostCapabilities(), detectCoreVersion()) === null, "Node 宿主检测出 local-process(能力检测非手写)");
 ok(hostGateReason({ module: "x", requires_host: ["local-process"] }, [], "0.0.0") !== null, "空 provides_host(Workers 形)=跳过,fail-closed 于能力");
 

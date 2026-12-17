@@ -5,13 +5,14 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync, rmSync } from "node:fs";
 import { TEMPLATE_CONFIG_NAMES } from "./secrets.ts";
 import { resolveRuntime } from "./runtime.ts";
-import type { AssetStamp, EngineHost } from "./host.ts";
+import { checkAssetStamp, type AssetStamp, type EngineHost } from "./host.ts";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { findSecretText, isSensitivePath } from "./secrets.ts"; // issue#42:密钥面判定不在这里另立清单
-import { entriesFromArchive } from "./stores.ts";
+import { contentDigest, entriesFromArchive, manifestDigest } from "./stores.ts";
 import type { VersionStore } from "./stores.ts";
+import { DirVersionStore } from "./localstores.ts";
 
 export class PathEscapeError extends Error {
   readonly rel: string;
@@ -19,21 +20,6 @@ export class PathEscapeError extends Error {
     super(`路径越界:${rel}(${reason})`);
     this.name = "PathEscapeError";
     this.rel = rel;
-  }
-}
-
-export class DirtyGateError extends Error {
-  readonly tier: string;
-  readonly state: AssetState;
-  constructor(tier: string, state: AssetState = "dirty") {
-    super(
-      state === "dirty"
-        ? `资产目录 dirty,${tier} 档 fail-closed(普通票打标可跑;先 commit 或恢复干净树)`
-        : `资产状态不可核验(unknown),${tier} 档 fail-closed(只接受可验证的 clean;装好 git 或修好资产仓)`,
-    );
-    this.name = "DirtyGateError";
-    this.tier = tier;
-    this.state = state;
   }
 }
 
@@ -570,93 +556,49 @@ export function finalizeTicket(guard: PathGuard, ticketId: string, opts: Finaliz
   return result;
 }
 
-// ---------- dirty 闸 ----------
-
-export type AssetState = "clean" | "dirty" | "unknown";
-
-export interface AssetVersion {
-  sha: string;
-  /** 已确认有未提交改动(state=dirty);unknown 不可核验不算 dirty,由 state 表达。 */
-  dirty: boolean;
-  /** 三态:clean/dirty 可验证;unknown=git 缺失或失败,不可核验(绝不当干净放行)。 */
-  state: AssetState;
-}
-
-/** HEAD sha:先 git rev-parse(packed-refs、linked worktree 都认);git 缺失退回手读 .git(含 gitdir:/commondir 间接与 packed-refs)。 */
-function headSha(assetsRoot: string): string {
-  try {
-    return execFileSync("git", ["rev-parse", "HEAD"], { cwd: assetsRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().slice(0, 12);
-  } catch {
-    /* git 缺失或坏仓:手读 */
-  }
-  return headShaFromGitDir(assetsRoot).slice(0, 12);
-}
-
-function headShaFromGitDir(assetsRoot: string): string {
-  try {
-    let gitDir = join(assetsRoot, ".git");
-    if (!statSync(gitDir).isDirectory()) {
-      // linked worktree 的 .git 是文件:gitdir: 间接
-      const m = readFileSync(gitDir, "utf8").match(/^gitdir:\s*(.+)$/m);
-      if (!m) return "";
-      gitDir = isAbsolute(m[1].trim()) ? m[1].trim() : resolve(assetsRoot, m[1].trim());
-    }
-    let common = gitDir;
-    const cf = join(gitDir, "commondir");
-    if (existsSync(cf)) common = resolve(gitDir, readFileSync(cf, "utf8").trim());
-    const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
-    if (!head.startsWith("ref:")) return head; // 游离 HEAD:HEAD 即 sha
-    const ref = head.slice(4).trim();
-    for (const d of [gitDir, common]) {
-      const loose = join(d, ref);
-      if (existsSync(loose)) return readFileSync(loose, "utf8").trim();
-    }
-    for (const d of [gitDir, common]) {
-      const pf = join(d, "packed-refs");
-      if (!existsSync(pf)) continue;
-      for (const line of readFileSync(pf, "utf8").split(/\r?\n/)) {
-        if (!line || line.startsWith("#") || line.startsWith("^")) continue;
-        const sp = line.indexOf(" ");
-        if (sp > 0 && line.slice(sp + 1).trim() === ref) return line.slice(0, sp).trim();
-      }
-    }
-  } catch {
-    /* 读不出 = 解析失败 */
-  }
-  return "";
-}
-
-/** 资产版本 = git HEAD sha + dirty 三态(commit 即配置版本 CAS)。 */
-export function assetVersion(assetsRoot: string): AssetVersion {
-  const sha = headSha(assetsRoot);
-  let state: AssetState = "unknown";
-  try {
-    // porcelain 非空 = 工作区 dirty;git 缺失/失败 = unknown(不可核验,绝不当干净)。
-    state = execFileSync("git", ["status", "--porcelain"], { cwd: assetsRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().length > 0 ? "dirty" : "clean";
-  } catch {
-    state = "unknown";
-  }
-  return { sha: sha || (existsSync(join(assetsRoot, ".git")) ? "(unknown)" : "(no-git)"), dirty: state === "dirty", state };
-}
+// ---------- 票面版本戳(issue#76 新口径:manifest digest;旧 assetVersion() HEAD sha + dirty 三态已废弃,不并存) ----------
 
 export type TicketTier = "normal" | "irreversible" | "selfdev";
 
-/**
- * dirty 闸分层(不变量):普通票在 clean 之外打标继续(dirty/unknown 都标);
- * 不可逆档 / 自进化只接受可验证的 clean —— dirty 与 unknown(不可核验)一律 fail-closed。
- */
-export function checkDirtyGate(version: AssetVersion, tier: TicketTier): { runnable: boolean; flagged: boolean } {
-  const state: AssetState = version.state ?? (version.dirty ? "dirty" : "clean"); // 无 state 的旧形态对象按 dirty 兼容
-  if (state === "clean") return { runnable: true, flagged: false };
-  if (tier === "normal") return { runnable: true, flagged: true };
-  throw new DirtyGateError(tier, state);
-}
+/** 版本层范围(DESIGN §13):声明面 + 执行面;知识/记忆等易变态不入版本层(与其他三个存储面明确分离)。 */
+const VERSIONED_DIRS = ["config", "skills", "workflows", "plugins", "functions"];
+const VERSIONED_FILES = ["plugins.json"];
+/** 密钥/易变三件:不入版本层(票面只记 digest,摘要不含密钥正文;状态面归 Session/记忆层)。 */
+const NON_VERSIONED: Record<string, true> = { "credentials.json": true, "session_maps.json": true, "values.json": true };
 
-/** 票面记录:资产 commit SHA + dirty 标记 + 资产状态三态。 */
-export function ticketAssetStamp(version: AssetVersion): { assetSha: string; assetDirty: boolean; assetState: AssetState } {
-  return { assetSha: version.sha, assetDirty: version.dirty, assetState: version.state ?? (version.dirty ? "dirty" : "clean") };
+/** 票面版本戳 = manifest digest(issue#76 新口径,取代已废弃的 assetVersion() HEAD sha + dirty 三态,不并存):
+ *  声明面+执行面 content-addressed —— 版本永远可核验(dirty 也能出版本,不等 HEAD、不等干净树)→ 永远可回滚;
+ *  读不出的条目显式进 unverified(绝不静默当干净),高风险档据此 fail-closed(checkAssetStamp,旧脏门的接任者)。
+ *  store 在场则 blobs + manifest 入库(内容可回看);否则只算摘要(票面打点用,同一内容恒同一 digest)。 */
+export function assetManifestStamp(stateDir: string, store?: VersionStore): AssetStamp {
+  const entries: { path: string; digest: string; size: number }[] = [];
+  const unverified: string[] = [];
+  const put = (rel: string, abs: string): void => {
+    try {
+      const buf = readFileSync(abs);
+      entries.push({ path: rel, digest: contentDigest(buf), size: buf.byteLength });
+      store?.putBlob(buf);
+    } catch {
+      unverified.push(rel); // 读不出=显式标记(旧三态 unknown 的接任者),高风险档 fail-closed
+    }
+  };
+  const walk = (dir: string, rel: string): void => {
+    let names: string[];
+    try {
+      names = readdirSync(dir, { withFileTypes: true }).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)).sort();
+    } catch {
+      return; // 目录不存在=空面(不是读错:无面 ≠ 不可核验)
+    }
+    for (const name of names) {
+      if (name.endsWith("/")) walk(join(dir, name.slice(0, -1)), `${rel}${name}`);
+      else if (!NON_VERSIONED[name]) put(`${rel}${name}`, join(dir, name));
+    }
+  };
+  for (const top of VERSIONED_DIRS) walk(join(stateDir, top), `${top}/`);
+  for (const f of VERSIONED_FILES) if (existsSync(join(stateDir, f))) put(f, join(stateDir, f));
+  const base = { author: "system", reason: "ticket-stamp", entries: entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)), ts: new Date().toISOString() };
+  return { digest: store ? store.putManifest(base) : manifestDigest(base), unverified };
 }
-
 function readTextOrNull(path: string): string | null {
   try {
     return readFileSync(path, "utf8");
@@ -683,10 +625,9 @@ function localRepoDirs(stateDir: string): string[] {
 export function createLocalFace(stateDir: string): EngineHost {
   return {
     asset: {
-      stamp: () => ticketAssetStamp(assetVersion(stateDir)),
-      check: (tier: "normal" | "irreversible" | "selfdev", stamp: AssetStamp): void => {
-        checkDirtyGate({ sha: stamp.assetSha, dirty: stamp.assetDirty, state: stamp.assetState }, tier);
-      },
+      // issue#76 新口径:票面版本戳=manifest digest(blobs + manifest 入本地版本库,内容可回看)。
+      stamp: () => assetManifestStamp(stateDir, new DirVersionStore(join(resolveRuntime(stateDir).runtime, "versions"))),
+      check: checkAssetStamp,
     },
     ensureDirs: (root) => {
       mkdirSync(root, { recursive: true });

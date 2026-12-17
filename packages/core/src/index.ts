@@ -2,8 +2,6 @@ export { drizzleFrom, migrate } from "./db.ts";
 export type { SqliteDriver, SqliteStmt, SqlParam } from "./db.ts";
 export { openDb } from "./sqlite-node.ts";
 export { openEngine } from "./local.ts";
-export { PURE_HOST } from "./host.ts";
-export type { EngineHost, AssetGate, AssetStamp } from "./host.ts";
 export { Engine, BusyError } from "./engine.ts";
 export type { EngineOpts } from "./engine.ts";
 export { WikiIndex } from "./wiki.ts";
@@ -60,9 +58,10 @@ export { DirVersionStore, GitObjectProvider, materialize } from "./localstores.t
 export type { RuntimeContext, NodeIdentity } from "./runtime.ts";
 export { WorkView, lowerResourcePath } from "./workview.ts";
 export type { LowerEntry, UpperView, WorkspaceView } from "./workview.ts";
-export { PathGuard, TicketPaths, PathEscapeError, DirtyGateError, CasConflictError, ArchiveError, assertLogicalPath, isFlatName, FLAT_NAME_RE, writeAtomic, writeCas, runtimeLayout, ensureRuntime, finalizeTicket, readArchive, archiveToManifest, assetVersion, checkDirtyGate, ticketAssetStamp, RESIDENT_DIRS } from "./paths.ts";
-export type { Violation, PathGuardOptions, RuntimeLayout, FinalizeResult, FinalizeOptions, AssetVersion, AssetState, TicketTier, ArchiveFile } from "./paths.ts";
+export { PathGuard, TicketPaths, PathEscapeError, CasConflictError, ArchiveError, assertLogicalPath, isFlatName, FLAT_NAME_RE, writeAtomic, writeCas, runtimeLayout, ensureRuntime, finalizeTicket, readArchive, archiveToManifest, assetManifestStamp, RESIDENT_DIRS } from "./paths.ts";
+export type { Violation, PathGuardOptions, RuntimeLayout, FinalizeResult, FinalizeOptions, TicketTier, ArchiveFile } from "./paths.ts";
 export { PERMISSIONS, DEFAULT_PLUGIN_PERMISSIONS, validatePermissions, type Permission } from "./perms.ts";
+export { checkAssetStamp, PURE_HOST, AssetStampError, type AssetStamp, type AssetGate, type EngineHost } from "./host.ts";
 
 // ---- issue#34 运行期零变更守卫 + 被忽略文件面板 ----
 export { createDriftGuard, enumerateIgnored, classifyIgnored, resolveIgnoredPath, IGNORED_CATEGORIES } from "./drift.ts";

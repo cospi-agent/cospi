@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { contentDigest, verifyContent, type AssetVersionManifest, type ContentProvider, type VersionStore } from "./stores.ts";
+import { contentDigest, manifestDigest, verifyContent, type AssetVersionManifest, type ContentProvider, type VersionStore } from "./stores.ts";
 
 /** 本地目录实现:blobs/<digest> + manifests/<digest>.json,内容寻址(同 digest 恒同内容)。 */
 export class DirVersionStore implements VersionStore, ContentProvider {
@@ -37,7 +37,7 @@ export class DirVersionStore implements VersionStore, ContentProvider {
 
   putManifest(m: Omit<AssetVersionManifest, "digest">): string {
     const entries = [...m.entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const digest = contentDigest(JSON.stringify({ parent: m.parent ?? null, author: m.author, reason: m.reason, entries, diff: m.diff ?? null }));
+    const digest = manifestDigest({ ...m, entries });
     mkdirSync(join(this.root, "manifests"), { recursive: true });
     writeFileSync(join(this.root, "manifests", `${digest}.json`), JSON.stringify({ ...m, entries, digest }, null, 2));
     writeFileSync(join(this.root, "HEAD"), digest);
