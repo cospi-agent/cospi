@@ -7,14 +7,21 @@ import { join } from "node:path";
 
 let fails = 0;
 const ok = (c, m) => { console.log(`${c ? "ok  " : "FAIL"} ${m}`); if (!c) fails++; };
-const sh = (cmd) => spawnSync("bash", ["-c", cmd], { encoding: "utf8", timeout: 120_000 });
+// issue#83 缺陷B:冷缓存 docker build 实测 2-3min,120s 必假红;构建步独立 300s,失败打全量构建尾部(管道不许吃错)。
+const sh = (cmd, timeout = 120_000) => spawnSync("bash", ["-c", cmd], { encoding: "utf8", timeout });
 if (sh("docker info >/dev/null 2>&1").status !== 0) {
   console.log("docker-test: docker daemon 不可用,SKIP(本地/CI 可选)");
   process.exit(0);
 }
 const tag = "cospi-test-" + Date.now();
 const name = "cospi-docker-test-" + Date.now();
-const build = sh(`docker build -t ${tag} . 2>&1 | tail -3; exit \${PIPESTATUS[0]}`);
+const build = sh(`docker build -t ${tag} . 2>&1`, 300_000);
+if (build.status !== 0) {
+  // 失败=打构建全量尾部(冷缓存超时/语法错/DNS 假红一目了然),不只留光杆 FAIL。
+  console.error("docker build 失败尾部:\n" + String(build.stdout ?? build.stderr).split("\n").slice(-40).join("\n"));
+} else {
+  console.log(String(build.stdout).split("\n").slice(-3).join("\n"));
+}
 ok(build.status === 0, `镜像构建 ${build.status === 0 ? "OK" : build.stdout.slice(-120)}`);
 if (build.status !== 0) process.exit(1);
 const run = sh(`docker run -d --name ${name} -e COSPI_TEMPLATE=personal ${tag}`);

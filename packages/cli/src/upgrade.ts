@@ -180,53 +180,87 @@ export function lockfileOf(home: string, pm: PackageManager): string | null {
   return existsSync(join(home, "package-lock.json")) ? "package-lock.json" : null;
 }
 
-/** 从 lockfile 读指定包的解析版本(按格式分支;读不出返回 null=显式告警,绝不猜)。 */
+/** 从 lockfile 读指定包的解析版本(按格式分支;读不出返回 null=显式告警,绝不猜)。issue#83:严格键行配对——
+ *  任意依赖键行(不限 @cospi)都切换游标,version 行只归属其键行;四格式按真实语法解析,不靠缩进猜。 */
 export function lockedVersions(lockPath: string, names: string[]): Record<string, string | null> | null {
   const out: Record<string, string | null> = Object.fromEntries(names.map((n) => [n, null]));
   const raw = readFileSync(lockPath, "utf8");
   if (lockPath.endsWith(".lockb")) return null; // 二进制 bun 锁:解析留白,调用方显式告警
   if (lockPath.endsWith("package-lock.json")) {
+    // npm v1-v3:v3=`packages["node_modules/<n>"].version`;v1=`dependencies["<n>"].version`。
     const doc = JSON.parse(raw) as { packages?: Record<string, { version?: string }>; dependencies?: Record<string, { version?: string }> };
-    for (const name of names) {
-      out[name] = doc.packages?.[`node_modules/${name}`]?.version ?? doc.dependencies?.[name]?.version ?? null;
-    }
+    for (const name of names) out[name] = doc.packages?.[`node_modules/${name}`]?.version ?? doc.dependencies?.[name]?.version ?? null;
     return out;
   }
-  if (lockPath.endsWith("pnpm-lock.yaml")) {
-    // pnpm v9:`'name':\n  specifier: x\n  version: y`;pnpm v6:`name: y`(importers 段内)。两式都认。
-    let scope = 0; // 0=外层 1=importers 2=importers/. 3=deps 块
-    let current: string | null = null;
-    for (const line of raw.split("\n")) {
-      if (/^importers:/.test(line)) scope = 1;
-      else if (scope === 1 && /^ {2}\.:\s*$/.test(line)) scope = 2;
-      else if (scope >= 2 && /^ {4}(devDependencies|dependencies|optionalDependencies):\s*$/.test(line)) scope = 3;
-      else if (scope === 3 && /^ {4}\S/.test(line)) scope = 2;
-      if (scope !== 3) continue;
-      const entry = line.match(/^ {6}['"]?(@cospi\/[a-z0-9-]+)['"]?:\s*(\S+)?\s*$/);
-      if (entry) {
-        current = entry[1];
-        if (entry[2]) out[entry[2] === current ? current : current] = entry[2];
-        if (entry[2] && names.includes(current)) out[current] = entry[2];
-        continue;
-      }
-      const ver = line.match(/^ {8}version:\s*(\S+)/);
-      if (ver && current && names.includes(current)) out[current] = ver[1];
-    }
-    return out;
-  }
-  // yarn.lock / bun.lock(文本):`"@cospi/x@spec":` 或 `"@cospi/x@spec": [...]` 后跟 version/"@cospi/x@ver"。
-  let current: string | null = null;
+  if (lockPath.endsWith("pnpm-lock.yaml")) return parsePnpmVersions(raw, names, out);
+  if (lockPath.endsWith("bun.lock")) return parseBunVersions(raw, names, out);
+  return parseYarnVersions(raw, names, out);
+}
+
+const DEP_SECTIONS = new Set(["dependencies", "devDependencies", "optionalDependencies"]);
+const ENTRY_CHILD_KEYS = new Set(["specifier", "version", "peer", "dev", "optional", "engines", "peerDependenciesMeta", "resolution", "requiresBuild", "bundledDependencies", "hasBin"]);
+
+/** pnpm-lock.yaml(v5/v6/v9 同构 importers):键行=包名(任意依赖),version 子行/内联值=解析版本。
+ *  游标随键行切换;specifier/其他子行绝不冒领;specifiers: 段是声明范围不是版本,整体跳过。 */
+function parsePnpmVersions(raw: string, names: string[], out: Record<string, string | null>): Record<string, string | null> {
+  let inImporters = false;
+  let sectionIndent = -1;
+  let entry: { name: string; indent: number } | null = null;
   for (const line of raw.split("\n")) {
-    const key = line.match(/^\s*['"]?(@cospi\/[a-z0-9-]+)@/);
-    if (key) {
-      current = key[1];
-      const inline = line.match(/@cospi\/[a-z0-9-]+@(?:npm:)?(\d[^'"\s,\])]*)/g);
-      const last = inline?.at(-1)?.match(/@(\d[^'"\s,\])]*)$/);
-      if (last && names.includes(current)) out[current] = last[1];
+    if (/^\S/.test(line)) {
+      inImporters = line === "importers:";
+      sectionIndent = -1;
+      entry = null;
       continue;
     }
-    const ver = line.match(/^\s*version\s*['"]?(\d[^'"\s]*)['"]?/);
-    if (ver && current && names.includes(current)) out[current] = ver[1];
+    if (!inImporters) continue;
+    const m = line.match(/^(\s+)(?:'([^']+)'|"([^"]+)"|([^:'"\s]+)):\s*(\S*)\s*$/);
+    if (!m) continue;
+    const indent = m[1].length;
+    const key = m[2] ?? m[3] ?? m[4];
+    const value = m[5]?.replace(/^['"]|['"]$/g, "") ?? "";
+    if (DEP_SECTIONS.has(key)) {
+      sectionIndent = indent;
+      entry = null;
+      continue;
+    }
+    if (sectionIndent < 0 || indent <= sectionIndent) {
+      sectionIndent = -1;
+      entry = null;
+      continue;
+    }
+    if (key === "version" && entry) {
+      if (names.includes(entry.name)) out[entry.name] = value || null;
+      continue;
+    }
+    if (ENTRY_CHILD_KEYS.has(key)) continue; // 子行不动游标
+    // 依赖键行:切换游标(任意依赖名——issue#83 串行误报病根即此处漏切)
+    entry = { name: key, indent };
+    if (value && names.includes(key)) out[key] = value;
+  }
+  return out;
+}
+
+/** yarn.lock(v1 顶格多 spec 逗号表 / berry `name@npm:ver`)与 bun.lock(文本 `"name@ver": [..]`)。 */
+function parseYarnVersions(raw: string, names: string[], out: Record<string, string | null>): Record<string, string | null> {
+  let pending: string[] = [];
+  for (const line of raw.split("\n")) {
+    if (/^\S/.test(line)) {
+      // 键行:可能逗号拼多 spec(`"a@x", "a@^y":`),任一 spec 命中即归属该名
+      pending = names.filter((n) => new RegExp(`["']?${n.replace("/", "\\/")}@`).test(line));
+      continue;
+    }
+    const ver = line.match(/^\s+version[:=]?\s*["']?([0-9][^"'\s,\])]*)/);
+    if (ver && pending.length) for (const n of pending) out[n] = ver[1];
+  }
+  return out;
+}
+
+/** bun.lock(文本 JSONC):`"name@version": [...]` 键行内联版本,无 version 子行。 */
+function parseBunVersions(raw: string, names: string[], out: Record<string, string | null>): Record<string, string | null> {
+  for (const line of raw.split("\n")) {
+    const m = line.match(/^\s*['"]((?:@[^/'"\s]+\/)?[^@'"\s]+)@([^'"\s]+)['"]:/);
+    if (m && names.includes(m[1])) out[m[1]] = m[2];
   }
   return out;
 }
