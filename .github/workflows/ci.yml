@@ -166,6 +166,34 @@ jobs:
         run: node tools/token-test.mjs
       - name: "node 解析真相与版本锚(#79:叠罗汉/幽灵 stub/版本不足三病态 + .node-version)"
         run: node tools/node-resolution-test.mjs
+      - name: "magpie 侧导出插件(#82/#20:采集四类资源/直推接收面/降级/幂等/跳过不炸)"
+        run: node tools/magpie-export-test.mjs
+      - name: "magpie 双侧对接(#82:跳过+告警 / HTTP 主路径 / drop_dir 降级 / 脱敏)"
+        run: node tools/magpie-plugin-test.mjs
+      - name: "日志只读 tail(#84:六件套游标形/脱敏收口/缺文件空窗/分权)"
+        run: node tools/logs-tail-test.mjs
+      - name: "OpenAPI 3.1 契约面(#84:漂移比对/结构合法/路由覆盖/分权行为)"
+        run: node tools/openapi-test.mjs
+      - name: "面板 UX(#84/#85/#88:术语双向覆盖/查看器六接线/日志游标/终态回溯/注册盘点/焦点区)"
+        run: node tools/panel-ux-test.mjs
+      - name: "面板实测 bug(#91-#95:卡壳分类/切票重拉/全表计数/降级渲染/日界口径)"
+        run: node tools/panel-bugs-test.mjs
+      - name: "channel 契约收口(#86:turn 错误态/toolTrace 结构化/worker-report 并卡/reload 单例压测)"
+        run: node tools/channel-contract-test.mjs
+      - name: "channel 送达审计(#89:delivered 确认后落/once_key 幂等/失败留痕不冒充)"
+        run: node tools/channel-audit-test.mjs
+      - name: "观测面 P0(#87:全链 trace/usage 归因/effect 队列/分权/脱敏)"
+        run: node tools/observability-test.mjs
+      - name: "LogSink 出库契约(#87:多 sink 并存/退避不拖垮/脱敏/OTLP 兼容)"
+        run: node tools/logsink-test.mjs
+      - name: "观测收尾三件+分账(#87:OTLP 配置面/趋势对比/两本账对账/全局搜索/票卡三态)"
+        run: node tools/obs-features-test.mjs
+      - name: "技能/插件分类(#97:词表单一真源/安装闸/分组过滤/create 分类面/跨仓对账)"
+        run: node tools/skill-category-test.mjs
+      - name: "问一问与分权随行(#96:分析建票/裁剪先于 prompt/越权结构化拒绝/零泄漏)"
+        run: node tools/ask-panel-test.mjs
+      - name: "面板三视图分类分组(#97:词表同源/跨视图一致/兜底)"
+        run: node tools/panel-category-test.mjs
       - name: "实测剧本(#77:普通/破坏性/自进化 × 有单据/有账/有闸/可回放)"
         run: node tools/playbook-test.mjs
       - name: "docker 启动面(镜像构建/首启自举/探活;可选,不阻塞默认 CI)"
