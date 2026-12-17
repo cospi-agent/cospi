@@ -61,6 +61,10 @@ const manifest = [
   { module: "epsilon", name: "epsilon", enabled: true, permissions: ["events"], manifest_version: 2 },
   { module: "zeta", name: "zeta", enabled: true, permissions: ["events"], manifest_version: 1 },
 ];
+// 跳过必带显式告警(文档口径=跳过+告警,不静默降级):捕获 console.warn 证「告警」实发。
+const warns = [];
+const realWarn = console.warn;
+console.warn = (...a) => warns.push(a.join(" "));
 const loader = new StaticPluginLoader(manifest, {
   alpha: modA,
   beta: modB,
@@ -85,6 +89,8 @@ const skipped = host.skippedPlugins();
 ok(skipped.some((s) => s.name === "delta" && /缺宿主能力/.test(s.reason)), `requires_host 不满足=跳过+原因(${skipped.map((s) => s.name).join(",")})`);
 ok(!skipped.some((s) => s.name === "beta"), "beta 无能力声明=装载(跳过≠失败的对照)");
 ok(skipped.some((s) => s.name === "gamma" && /core/.test(s.reason)), "min_core_version 不满足=跳过+原因");
+console.warn = realWarn;
+ok(warns.some((w) => /skipped/.test(w) && /宿主能力|清单格式/.test(w)), `跳过必带显式告警(文档口径=跳过+告警,不静默降级;实录 ${warns.length} 条)`);
 ok(hostGateReason({ module: "x" }, detectHostCapabilities(), detectCoreVersion()) === null, "无声明=放行(词表封闭,默认 edge-ok)");
 // issue#75 §3 之五:清单格式版本(N/N-1 读取;未知/更高=显式跳过+告警)
 ok(!seen.includes("epsilon-loaded") && seen.includes("zeta-loaded"), "manifest_version 2=跳过(N/N-1 读取),1=装载");

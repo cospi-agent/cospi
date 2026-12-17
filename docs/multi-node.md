@@ -10,7 +10,7 @@
 ## 三条设计原则（不变量）
 
 1. **数据同步与任务协同解耦**：数据面（对话/工单/知识事实）走增量导出+幂等导入；任务面（委派/审批/反查）走信封协议。两者各自失败不互相拖垮。
-2. **永不同步 SQLite 数据库文件**：`cospi.db`（及其 `-wal/-shm`）不是同步单元。声明面（skills/hooks/workflows/config）走 Git 分支同步；事实面走**按节点分片的只追加 JSONL**（或 `api.sync.importRecords` 导入的 `sync_record` 行）；凭据（`.env`/`env_kv`/`daemon.secret`）严格本地隔离，任何导出面都要过 `vault.redact`。
+2. **永不同步 SQLite 数据库文件**：`cospi.db`（及其 `-wal/-shm`）不是同步单元。声明面（skills/hooks/workflows/config）走**版本对象传输**（`AssetVersionManifest` + blob，digest 校验，不传整仓；见下「同步语义」）；事实面走**按节点分片的只追加 JSONL**（或 `api.sync.importRecords` 导入的 `sync_record` 行）；凭据（`.env`/`env_kv`/`daemon.secret`）严格本地隔离，任何导出面都要过 `vault.redact`。
 3. **NAT 友好异步信封协议**：子节点主动出站长连（无公网入站）；任务委派走持久化 `api.effect` 而非同步 RPC；每封信带 `hop_count`/`origin_node`，防死循环与二次验权。
 
 **红线（非目标）**：永不直接同步 `cospi.db` 或 `.env`/`env_kv`/`daemon.secret`/`workers/`；`packages/core` 不实现任何具体 Git 远端拉推逻辑与主从网络协议（归插件）。
@@ -36,11 +36,17 @@
   - `exportDelta(cursor)`：按游标（各实体表 rowid 高水位）增量导出脱敏后的工单、消息、Router 对话历史（`router_message`，`entity_id = <session_id>:<seq>`）与台账摘要——离线期间 `cospi chat` 的对话随增量回归。出口脱敏单一收口 `vault.redact`——已知凭据（含派生形式）与特征密钥绝不流出。
   - `importRecords(records)`：按 `(origin_node, entity_type, entity_id, seq)` **幂等**导入远端只读事实/知识摘要到独立 `sync_record` 表。入口对 payload 再过 `vault.redact` 兜底（旧节点/外部源塞入的未脱敏文本也不落明文）；重放计重复不重写；**永不覆盖本地主状态机**（工单/消息/事件/台账只出不进）。
 
+### 同步语义（issue #76：分账、防双写、版本对象）
+
+- **received ≠ deployed**：`sync_record` 只记「已收到」；「已部署」由独立的 `sync_deploy` 表分账（`SyncStore.markDeployed`，行带 `generation`）。两表**只增不改**——对账拿两本对，别把「收到」当「生效」。
+- **执行代次防双写**：会话写入携带 **generation（执行代次号）**：`SessionStore.open` 开新代次并返回代号，`append`/`checkpoint` 写入带代次、**过期即拒**（抛「执行代次过期」）；`restore` 恢复检查点续跑、不重发副作用。`open/append/checkpoint/restore` 同一口径；单机 assignment 租约语义不变。
+- **声明面同步 = 版本对象传输**（node-sync 已改）：分发 skills/hooks/workflows/config **不传整仓**——传 `AssetVersionManifest`（条目清单 path→blob digest + 差异摘要）+ blob（sha256 内容寻址），接收方 fetch→verify（digest 校验）→materialize；版本对象可存 Git 对象库（`GitObjectProvider` 按摘要取），但同步单元是版本对象，不是仓库。
+
 ## 插件分工（后置，`cospi-agent/marketplace`）
 
 | 插件 | 职责 | 用到的原语 |
 | --- | --- | --- |
-| `node-sync`（marketplace#4） | 多机 Git 分支同步、公共工具/skill/MCP 清单分发、离线事实合回 | `api.node`、`api.sync.*`、Git 面（插件自带） |
+| `node-sync`（marketplace#4） | 多机声明面同步（版本对象传输 `AssetVersionManifest`+blob，不传整仓）、公共工具/skill/MCP 清单分发、离线事实合回 | `api.node`、`api.sync.*`、版本对象面（插件自带） |
 | `agent-mesh`（marketplace#5） | 主从节点注册、SSE 下行指令流、任务委派、反向沟通（遇阻/审批/跨团队知识） | `api.node`、`api.submit(hop_count/origin_node)`、`api.effect`、`api.sync.*` |
 
 ## 上手示意
@@ -61,4 +67,4 @@
 COSPI_MAX_HOPS=3 cospi start   # 委派链上限(缺省 3);超限建单被拒并落 ticket.hop_limit_exceeded
 ```
 
-验收覆盖：`tools/multi-node-primitives-test.mjs`（only_on 门 / hop 防环 / sync 权限闸 / 导出脱敏与幂等导入）。
+验收覆盖：`tools/multi-node-primitives-test.mjs`（only_on 门 / hop 防环 / sync 权限闸 / 导出脱敏与幂等导入）、`tools/four-layer-test.mjs`（`sync_deploy` received≠deployed 分账 / 执行代次防双写 / 会话恢复）。

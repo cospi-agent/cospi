@@ -17,6 +17,7 @@ import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gate
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo } from "./scaffold.ts";
 import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
+import { probeNode } from "./nodehealth.ts";
 import { cmdAcp } from "./acp.ts";
 import { cmdTui } from "./tui.ts";
 import { askComma, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
@@ -1501,6 +1502,16 @@ function cmdHooks(args: string[]): void {
 
 /** 接入/升级自检:只读报告 state 目录/配置/进程/库状态——迁移与接入的第一道验证。 */
 function cmdDoctor(): void {
+  // issue#79 node 解析真相(只读,零修复,先于 state 闸——新机排 PATH 正是没库时):
+  // 多命中/幽灵 stub/版本不足三病态逐条给病症与修法。
+  const nh = probeNode();
+  console.log(`cospi doctor — node: ${nh.version} @ ${nh.execPath}`);
+  console.log(`  engines        ${nh.enginesOk ? `✓ ${nh.engines}` : `✗ 低于 ${nh.engines}`}`);
+  if (nh.hits.length > 1) console.log(`  多命中         ⚠ ${nh.hits.length} 个(首个=赢家): ${nh.hits.join(" → ")}`);
+  for (const g of nh.ghost) console.log(`  幽灵 stub      ✗ ${g} —— WindowsApps 应用执行别名 stub`);
+  for (const i of nh.issues) console.log(`  ⚠ ${i}`);
+  if (!nh.issues.length) console.log("  解析面         ✓ 单一命中/无幽灵 stub");
+  if (!nh.enginesOk) process.exitCode = 1;
   if (!existsSync(join(stateDir, "cospi.db"))) {
     console.log(`doctor: ${join(stateDir, "cospi.db")} 不存在——先 \`cospi start\` 建库(迁移在 daemon 启动时执行),再回来体检。`);
     process.exit(1);
@@ -1510,6 +1521,14 @@ function cmdDoctor(): void {
     const alive = daemonAlive();
     const row = (label: string, v: string) => console.log(`  ${label.padEnd(13)} ${v}`);
     console.log(`cospi doctor — root: ${stateDir}`);
+    // issue#79 node 解析真相(只读,零修复):多命中/幽灵 stub/版本不足三病态逐条给病症与修法
+    const nh = probeNode();
+    row("node", `${nh.version} @ ${nh.execPath}`);
+    row("  engines", nh.enginesOk ? `✓ ${nh.engines}` : `✗ 低于 ${nh.engines}(issue#79)`);
+    if (nh.hits.length > 1) row("  多命中", `⚠ ${nh.hits.length} 个: ${nh.hits.join(" → ")}`);
+    for (const g of nh.ghost) row("  幽灵 stub", `✗ ${g}(WindowsApps 应用执行别名)`);
+    for (const i of nh.issues) console.log(`  ⚠ ${i}`);
+    if (!nh.enginesOk) process.exitCode = 1;
     row("schema", "只读可查 ✓(迁移归 daemon 启动,doctor 不动库)");
     row("daemon", alive ? `running (pid ${alive}, port ${readGwPort()})` : "stopped");
     let gwNote = "";

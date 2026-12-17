@@ -28,6 +28,45 @@ export default function setup(api: PluginApi, config: unknown): void {
 
 重启 daemon（`cospi stop && cospi start`）→ 日志出现 `ext my-plugin: loaded` 即装载成功。装载失败只影响该插件，其余照跑。
 
+### manifest 五类声明（issue #75）
+
+`plugins.json` 条目就是插件清单（manifest），五类声明全走它；市场条目的同名字段随安装登记透传到装载闸（同一口径）：
+
+| 字段 | 语义 |
+| --- | --- |
+| `permissions` | 能力白名单（宿主装载时硬闸执法；未声明的 `api.*` 调用抛错） |
+| `requires_host` | 宿主能力需求，**词表封闭仅三项**：`long-connection` / `local-process` / `stdio` |
+| `min_core_version` | core 最小版本（数字三段比较，预发布后缀不参与；对齐 Chrome `minimum_chrome_version`） |
+| `manifest_version` | 清单格式版本（对齐 Chrome `manifest_version`）：当前 `1`；`0`=未声明的旧清单按废弃面照读（**N/N-1 读取**）；未知/更高=显式跳过+告警 |
+| `requires` / `provides` | 服务拓扑（`requires` 依赖插件的 `provides()` 导出，经 `api.deps` 注入；effect kind 自动命名 `<插件名>:<kind>`，跨插件劫持不可能） |
+
+另有一个**派生字段** `transport`（`webhook` | `long-connection`，展示/过滤用）：⇔ `requires_host` 含 `long-connection`，由声明推导——**不入词表、不要手写**。
+
+```json
+{
+  "name": "my-plugin",
+  "requires_host": ["long-connection"],
+  "min_core_version": "0.4.0",
+  "manifest_version": 1
+}
+```
+
+### 装载语义：三闸 → 显式跳过 + 告警
+
+装载前过三道闸，任一不过 = **显式跳过 + 告警**（日志 `ext <名>: skipped(<原因>)`）：
+
+1. **宿主能力闸**：`requires_host` ⊄ `provides_host` → 跳过（`缺宿主能力 …`）；
+2. **core 版本闸**：core 低于 `min_core_version` → 跳过（`需 core>=…`）；
+3. **清单格式闸**：`manifest_version` 无法解析（未知/更高版本不读，低于可读面）→ 跳过（`清单格式版本 …`）。
+
+三条铁律：
+
+- **跳过 ≠ 失败**：daemon 不崩、其余插件照跑；`requires` 的提供方被跳过时，缺依赖方看到的是「无服务」。
+- **绝不静默降级放行**：能力不满足就明着跳，不降级硬装（对齐 Chrome 装载时的权限展示逻辑）。
+- **`provides_host` 是运行时检测出来的，不是手写配置**：Node 常驻宿主 = `long-connection`/`local-process`/`stdio` 全量；非 Node（Workers/edge）= 空——能力差异是部署形态自带（装配侧可覆写，绝不静默降级）。core 版本同样现读 `@cospi/core` 的 `package.json`，解析不到按 `0.0.0` 算（闸按不满足处理并告警）。
+
+装前预检：`cospi plugin inspect <名>` 逐条列出五类声明 + 检测结果（`host gate ✓/✗`）；`cospi doctor` 同口径点名「装载将跳过」的插件——不满足的插件在体检里就能看见。
+
 ## 1. PluginApi 能力面（按权限声明）
 
 | 方法 | 权限 | 作用 |
@@ -127,6 +166,8 @@ host.stop();
 | 日志没出现 `ext X: loaded` | `enabled:false` 或 module 路径不对（相对 daemon cwd 或绝对路径） |
 | cron 不触发 | `every` 的 `permissions` 有没有 `cron`；`plugin_cron` 表看 next_ts |
 | webhook 404 | 路径是 `/v1/plugin/<name>/<path>`（name 是注册名） |
+| `ext X: skipped(缺宿主能力 …)` | `requires_host` 要的宿主能力当前宿主给不出（非 Node 宿主常见）；装前 `cospi plugin inspect` 看 `host gate` |
+| `ext X: skipped(需 core>=…)` / `skipped(清单格式版本 …)` | `min_core_version` / `manifest_version` 闸拦下——跳过≠失败，其余插件照跑 |
 
 相关：[配置手册 · plugins.json](./config#extensionsjson-——-插件装载清单) · [接入测试指南](./integration) · 内置插件源码 `plugins/*.ts`（最好的文档）。
 
@@ -177,6 +218,7 @@ cospi plugin source use mine | remove mine                 # 设默认源 / 移�
 - `file` 相对 marketplace.json 的 URL 解析；也可用绝对 `entry` URL。
 - **sha256 建议带上**：不匹配=拒绝安装（fail-closed）；不带则安装时提示"未做完整性校验"。
 - 信任模型：插件=受信代码（宿主进程内无沙箱）；市场解决**分发**，`permissions` 是授予清单（装载时硬闸执法）。装前用 `inspect` 看清楚。
+- `requires_host` / `min_core_version` / `manifest_version` 声明随元数据透传（市场条目 → 安装登记 → 装载闸同名字段）；`transport` 是派生字段（⇔ `requires_host` 含 `long-connection`），只作展示/过滤，别手写。
 
 样例：[docs/marketplace.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/marketplace.example.json)。
 

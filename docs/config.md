@@ -25,13 +25,15 @@
 
 ```jsonc
 {
-  "<随机令牌>": { "user": "bob", "scope": "chat", "hard_cny": 0.5, "soft_cny": 0.3 }
+  "<tk_…票面>": { "user": "bob", "scope": "chat", "hard_cny": 0.5, "soft_cny": 0.3 }
 }
 ```
 
-- `scope`：`admin`（全量）/ `panel`（面板面）/ `chat`（对话面，只见本人）。
-- `hard_cny`/`soft_cny`：日预算硬顶（达顶网关 429）/ 软顶（提醒一次）。
-- 生效：**每次请求现读，改文件即生效**（不重启）。模板 `docs/principals.example.json`。
+- 条目一般由 `cospi token issue --user <名> [--scope …] [--hard N --soft N]` 写入：票面 `tk_` + 48hex（24B 随机），**key 即访问令牌**，文件 0600，展示恒脱敏 `tk_...****后4位`（也可手工编辑）。
+- `scope`：`admin`（管理员：全量读他人票/审计包/台账 + 审批与管理）/ `panel`（看板全量视图）/ `chat`（仅本人，foreign 审计包 403，默认）/ `worker`（执行体）。
+- `hard_cny`/`soft_cny`：日预算硬顶（达顶下一笔网关 429）/ 软线（越过发一条 `budget.soft` 域事件）。
+- 生效：**每次请求现读，改文件即生效**（不重启）。轮换/作废走 `cospi token rotate|revoke`（发新→作废旧、旧票即刻拒 fail-closed；daemon 在跑时同语义走 `/v1/admin/tokens`，admin 专属）；动作入 `domain_events`。
+- 与 legacy 共存：`daemon.secret` / `COSPI_TOKEN` / 兼容 token（CLI token scope=admin）照旧全量读。模板 `docs/principals.example.json`。
 
 ## oauth.json —— OAuth 资源服务器（可选）
 

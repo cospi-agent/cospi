@@ -252,6 +252,8 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
     version: "0.0.0",
     private: true,
     type: "module",
+    // issue#79:node 下限与 .node-version 锚同源(>=23.6;锚=engines 所在大版本)。
+    engines: { node: ">=23.6" },
     scripts: {
       start: "cospi start",
       "start:bg": "cospi service start",
@@ -356,6 +358,10 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
     ].join("\n") + "\n",
   );
   push(".gitignore");
+  // issue#79 版本锚:内容=engines(>=23.6)所在大版本——fnm/mise/Volta 全认,零新概念;
+  // mise 用户 `mise use node` 直接读锚。不自造 node 路径配置项(PATH 收口哲学)。
+  writeAtomic(join(home, ".node-version"), "23\n");
+  push(".node-version");
 
   // ⑤ 内置开发基座落盘(issue#32:AGENTS.md + skills/×3 + config/mcp.json)+ 内置插件(随包携带)→ 标准树。
   //    受管文件内容 hash 记账(config/managed.json):升级/重复落盘不覆盖用户改过的受管文件(同 M16 语义)。

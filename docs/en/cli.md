@@ -1,0 +1,193 @@
+# CLI Reference
+
+Single entry: `cospi <command>` (run from the workspace root; this page writes `cospi` for `node packages/cli/src/main.ts` in the source repo — `pnpm cospi <command>` or an alias works too). Global environment variables: `COSPI_HOME` (state directory, default `.cospi`), `COSPI_TOKEN` (enables authentication when set). Full Chinese reference: [CLI 参考](/cli).
+
+## Workspace creation
+
+| Command | Notes |
+| --- | --- |
+| `cospi create [dir] [--template plain\|personal\|team\|<spec>] [--channels a,b] [--market-plugins a,b\|none] [--pi-ext a,b\|none] [--skills a,b] [--pm npm\|pnpm\|yarn\|bun] [--install]` | Scaffold a digital-employee workspace (`cospi init` is a legacy alias; `create` is the only creation entry). Generates `package.json`, `cospi.json`, the directory tree, `config/grants.json`, the pre-commit audit hook, and the initial commit; see [Quick Start](/en/quickstart) |
+
+## Processes and diagnostics
+
+| Command | Notes |
+| --- | --- |
+| `cospi start` | Start the daemon (gateway + panel + worker scheduling + plugin loading). Idempotent: refuses a second instance |
+| `cospi stop` | Stop the daemon (clears the pid) |
+| `cospi service start\|stop\|restart\|status\|logs [-n N]\|install\|uninstall` | Service management: daemon lifecycle/status/logs; `install`/`uninstall` register/unregister autostart (platform support per command output) |
+| `cospi doctor` | **Post-install/upgrade self-check**: schema, daemon, gateway, principals, oauth, approval templates, plugins, four-layer dependency consistency, ledger/ticket/wiki stats; lockstep or lockfile drift is an error |
+| `cospi upgrade [target] [--dry-run\|--yes\|--no-restart\|--no-backup\|--skip-plugins\|--json]` | One-shot upgrade: lockstep packages → stop + snapshot → replay managed files → zero-model smoke run; auto-rollback on failure (still exits non-zero). See [Upgrade & Rollback](/en/upgrade) |
+| `cospi upgrade status` | Read-only health: declared/installed/latest versions, lockstep, lockfile consistency, managed-file drift, migration ledger |
+| `cospi managed-replay` | Upgrade replay surface (internal contract: `cospi upgrade` invokes it with the **newly installed CLI**): managed files + version migrations, single-line JSON output |
+| `cospi hooks doctor` | Hook check: dangling subscriptions (events subscribed to but never fired — typos / retired names); non-zero exit when any exist |
+| `cospi backup [file]` | Pack the state directory (default `cospi-backup-<date>.tar.gz`). Refused while the daemon runs |
+| `cospi restore <file> [--force]` | Restore a backup into the state directory; existing data needs `--force`. Refused while the daemon runs |
+
+## Tasks
+
+| Command | Notes |
+| --- | --- |
+| `cospi submit "<task>"` | Dispatch. Flags: `--user`, `--channel`, `--alias`, `--repo`, `--sandbox`, `--exec external\|human`, `--caps a,b`, `--triage`, `--max-calls N` / `--max-tokens N`, `--public`, `--destructive readonly\|artifact\|reversible\|irreversible`, `--review-of <ticket>` |
+| `cospi chat "<message>"` | Talk to the Router (may dispatch); `--user` / `--channel` |
+| `cospi ls [--stage s]` | Ticket list + stages |
+| `cospi show <ticket>` | Single ticket: timeline, ownership, ledger, report, human turns |
+| `cospi usage` | Five-dimension ledger (user×channel×purpose×class×transport) + recent stage durations |
+| `cospi trigger "<event>"` | External event into the proactive queue; `--kind`, `--source`, `--key` (dedupe) |
+
+## Triage
+
+| Command | Notes |
+| --- | --- |
+| `cospi triage decide --ticket <id> --json '<state>'` | Turn adjudication (continue/conclude/escalate; the host decides, not the model) |
+| `cospi triage ask --ticket <id> --question q --options a,b [--default a]` | Candidate question (options required) |
+| `cospi triage reply --ticket <id> --choice x` | Human reply (includes approval turns: "批准执行" / reject) |
+
+## Approval chain (curate → review)
+
+| Command | Notes |
+| --- | --- |
+| `cospi curate --kind memory\|knowledge --path <logical path> (--file <file> \| --content <text>) [--person <id>]` | Submit a workspace file for review (audit hook writes evidence), into the pending queue; `cospi curate list` = `cospi pending` |
+| `cospi review <pendingId> approve\|reject [--by <who>]` | **Approve = land** (only the exact approved paths are staged, never `git add -A`; a moved HEAD rejects, retryable) / reject = no landing; both recorded |
+| `cospi pending` | Stuck list: pending rows + landing-stuck rows (state machine is retryable: `cospi review <id> approve`) |
+
+With a running daemon the write goes through the command surface (single writer); truly offline takes the write lock and writes the state store directly (WAL, multi-process safe). The panel **Approvals** tab is the same queue as UI (admin/panel principals only).
+
+### Destructive tiers (`submit --destructive`)
+
+| Tier | Behavior |
+| --- | --- |
+| `readonly` / `artifact` | Light tiers: tagged, runs directly |
+| `reversible` | Executor self-checks + patch snapshot |
+| `irreversible` | Dry-run plan first (plan mode, PLAN_BLOCKED_TOOLS blocked, worker may only produce the plan) → after delivery `dryrun=awaiting` + `waiting_human` approval stack (role=approval) → `cospi triage reply --ticket <id> --choice "批准执行"` (or the panel) → an execution assignment re-runs (prompt carries the approved plan) |
+
+- **Approval binds to `plan_hash`**: if the plan changes (different digest) the old approval is void; re-plan and re-approve.
+- Reject closes the ticket (`ended`); approval timeout is fail-closed as rejection — irreversible work is never auto-approved on timeout.
+
+## Runtime environment variables (set-only, never readable)
+
+```bash
+cospi env ls                                  # keys + remnant (last 4 chars + length) only
+cospi env set <KEY> <value>                   # write, effective immediately (env:KEY refs, workers, plugins all see it)
+cospi env rm <KEY>
+```
+
+The panel Env tab has the same semantics (writes need an admin ticket); `env:KEY` config references read from here (missing = fail-closed).
+
+## Assets
+
+```bash
+cospi assets ls [prefix]                                 # list (leading A = archived)
+cospi assets put <key> <file> [--ticket tkt_x] [--type mime] [--expires ISO]
+cospi assets get <key> [out]                             # no out = stdout
+cospi assets rm <key>
+cospi assets sweep [--archive-days N] [--delete-days N]  # archive/delete; the daemon runs this daily
+```
+
+Keys are logical paths (S3 semantics; `../` and absolute paths rejected); locally an object and its child prefix are mutually exclusive.
+
+## Knowledge and repositories
+
+| Command | Notes |
+| --- | --- |
+| `cospi wiki "<query>" [--repo r] [--source s]` | Search (fused index, source filter) |
+| `cospi wiki --page <repo>/<path.md>` | Read a page (ACL-gated; 403 without permission) |
+| `cospi wiki --acl <repo>/<path> <persons\|public>` | Manage page ACL |
+| `cospi repo add/list …` | Register managed repositories |
+| `cospi integrate [--but] [--push]` | In-repo ticket integration (git stack or GitButler) |
+
+## Executors and compute
+
+| Command | Notes |
+| --- | --- |
+| `cospi submit --exec external "<task>"` | Dispatch to an external executor (pull surface `/v1/exec/*`) |
+| `cospi submit --exec human "<task>"` | Human executor (submit = `waiting_human`; the reply delivers) |
+| `cospi acp` | ACP v1 stdio thin adapter for local IDE/agent access (loopback only) |
+| `cospi tui [--once\|--send text]` | Full-screen TUI (tickets/usage/chat views; `--once` for non-TTY single frame) |
+| `cospi runner health\|list` / `cospi fn list\|run\|deploy\|invoke\|remove` | L2 lightweight compute and frozen functions (platform-neutral; backends are marketplace plugins) |
+
+## Plugin management
+
+| Command | Notes |
+| --- | --- |
+| `cospi plugin list` | Installed plugins (state/permissions/source/version) |
+| `cospi plugin install <spec> [--from <source\|url>]` | Install: local `.ts`/local directory/marketplace name; reinstalling the same name upgrades |
+| `cospi plugin market [--all]` | Marketplace catalog; `--all` merges every source (each item tagged `@source`) |
+| `cospi plugin source [add\|remove\|use]` | Multi-source management |
+| `cospi plugin inspect <spec> [--from <source\|url>]` | Inspect without installing (permissions/version/source) |
+| `cospi plugin enable\|disable <name>` | Enable/disable (takes effect on daemon restart) |
+| `cospi plugin reload <name>` | Hot-reload one plugin (daemon required; failure restores the old instance) |
+| `cospi plugin remove <name>` | Uninstall (registry + files) |
+
+Plugins live in `<stateDir>/plugins/` and migrate with state. Default store: the built-in [official marketplace](https://github.com/cospi-agent/marketplace).
+
+## Skill store
+
+| Command | Notes |
+| --- | --- |
+| `cospi skill market [--all]` | Store catalog (one Git repo = one market) |
+| `cospi skill inspect <name> [--from <source\|url>]` | Inspect without installing (SKILL.md metadata) |
+| `cospi skill install <name> [--from <source\|url>]` | Drop into `skills/` and write `config/skills.lock.json`; reinstalling the same name updates |
+| `cospi skill update <name>` / `cospi skill remove <name>` / `cospi skill list` | Update / remove / list |
+| `cospi skill source [add\|remove\|use]` | Multi-source management (same semantics as `plugin source`) |
+
+Skills are **only written to disk** (the agent follows SKILL.md; scripts are never executed). Source resolution: explicit `--from` > `COSPI_SKILLS_URL` > registered sources; official default: [cospi-agent/skills](https://github.com/cospi-agent/skills).
+
+## Identity and metering
+
+**A credential is the identity — no account system.** Access tokens (tickets) define identity and permissions directly and are registered in `<stateDir>/principals.json` (0600, token→{user,scope,hard_cny,soft_cny}).
+
+| Command | Notes |
+| --- | --- |
+| `cospi token list` | Ticket list (always masked: `tk_...****last4`) |
+| `cospi token issue --user <name> [--scope admin\|panel\|chat\|worker] [--hard N --soft N]` | Issue a named ticket: `tk_` + 48 hex (24 random bytes); `--hard`/`--soft` set daily budgets (CNY) |
+| `cospi token rotate <user\|old ticket>` | Rotate: issue new, void old (point-in-time switch, zero downtime); the old ticket is rejected immediately (fail-closed, no grace window) |
+| `cospi token revoke <user\|old ticket>` | Revoke (recorded) |
+| `cospi identity list` | Identity↔person mapping |
+| `cospi identity issue <provider> <external_id>` | Issue a one-time claim code |
+| `cospi identity bind <code>` | Bind a claim |
+| `cospi identity revoke <provider> <external_id>` | Unbind (recorded) |
+| `cospi reconcile --settlement <file> --rate <credits/CNY> [--day YYYY-MM-DD] [--tol CNY]` | Daily reconciliation (EXCEED over threshold + exit 1) |
+
+**Authorization (scope, defined by the ticket):**
+
+| scope | Surface |
+| --- | --- |
+| `admin` | Administrator: full read (others' tickets / audit bundles / ledger) + approvals and management |
+| `panel` | Full board view (read-only observer) |
+| `chat` | Self only (foreign audit bundles 403); default |
+| `worker` | Executor |
+
+- Tickets live in `<stateDir>/principals.json` (0600): **read on every request, edits take effect without restart**; every token action lands in `domain_events` (`token.issued|rotated|revoked`, including the voided ticket and the operator).
+- Two paths, same semantics: daemon running → `GET /v1/admin/tokens` (masked list) / `POST` issue|rotate|revoke (admin-only, fail-closed); truly offline → direct write under the write lock + `engine.emit` for the same record.
+- Legacy full read unchanged: `daemon.secret` / `COSPI_TOKEN` / compatibility tokens (CLI token scope=admin).
+- The panel serves one SPA scoped by principal: admin/panel = full + Approvals tab; chat = self only, no approval surface (not rendered by the UI).
+- Budgets: `hard_cny` daily hard cap (next call over cap is 429), `soft_cny` soft line (crossing emits one `budget.soft` domain event); effects are `once_key` idempotent (same once = one row; repeats dedupe).
+
+## Audit bundle (the full record of one ticket)
+
+| Command | Notes |
+| --- | --- |
+| `cospi audit` | **Grant audit** (the pre-commit hook body, read-only): cross-checks manifests (`config/grants.json` / `config/repos.json` / `cospi.json`) against the staged resource inventory — dangling grants / staged deletions of resources / missing manifests / secret-like content block the commit (non-zero exit); never writes the DB or catalog |
+
+The full record of one ticket (**audit bundle**) comes from the panel ticket-row "audit bundle / jsonl" export links (also inside the ticket detail), or straight from the endpoint:
+
+- `GET /panel/audit?ticket=<id>&format=json|jsonl` (Bearer ticket; panel port 3470 by default)
+- `json` = whole bundle (`{exported_ts, ticket, assignments, timeline, ledger, events}`); `jsonl` = one record per line, six `kind` values: `export / ticket / assignment / stage / ledger / event` (M10 contract)
+- Access: owner / admin / panel may pull; a `chat` ticket pulling a **foreign** bundle gets 403 (the whole execution history — there is no "just a peek")
+
+## Typical inspection flow
+
+```bash
+cospi doctor          # self-check
+cospi ls              # are all tickets there
+cospi usage          # does the ledger add up
+cospi wiki "architecture"   # search works
+cospi token list      # tickets present (masked)
+```
+
+Pull the full record of one ticket (audit bundle jsonl, one record per line — pipe to grep/jq):
+
+```bash
+curl -s "http://127.0.0.1:3470/panel/audit?ticket=tkt_x&format=jsonl" \
+  -H "Authorization: Bearer $TOKEN" | grep '"kind":"stage"'
+```

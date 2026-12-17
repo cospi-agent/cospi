@@ -1,0 +1,258 @@
+# Plugin Development Guide
+
+Every cospi capability is a plugin: there is not a single privileged code path in the kernel, and plugins you write yourself go through exactly the same surface as the built-in ones (webapp / qqbot / knowledge-sync / github-sync …). This page explains **how to write your own plugin**.
+
+## 0. The model in one page
+
+A plugin = one TS file + one default export:
+
+```ts
+import type { PluginApi } from "@cospi/plugin";
+
+export default function setup(api: PluginApi, config: unknown): void {
+  // setup runs at load time; using an undeclared capability throws (fail-closed)
+}
+```
+
+Register it in `<stateDir>/plugins.json`:
+
+```json
+{
+  "module": "@cospi/my-plugin",
+  "name": "my-plugin",
+  "enabled": true,
+  "permissions": ["submit", "cron"],
+  "config": { "greeting": "hi" }
+}
+```
+
+Restart the daemon (`cospi stop && cospi start`) → the log line `ext my-plugin: loaded` means it loaded. A load failure only affects that plugin; everything else keeps running.
+
+### The five manifest declarations (issue #75)
+
+A `plugins.json` entry *is* the plugin manifest; all five declaration kinds live there. Marketplace entries carry the same fields, which are carried over into the load gate at install time (one single reading):
+
+| Field | Semantics |
+| --- | --- |
+| `permissions` | Capability allowlist (hard gate at load; calling an undeclared `api.*` throws) |
+| `requires_host` | Host capability needs — **closed vocabulary of exactly three**: `long-connection` / `local-process` / `stdio` |
+| `min_core_version` | Minimum core version (numeric three-segment compare, pre-release suffixes ignored; mirrors Chrome `minimum_chrome_version`) |
+| `manifest_version` | Manifest format version (mirrors Chrome `manifest_version`): currently `1`; `0` = undeclared legacy manifest, still read on the deprecated surface (**N/N-1 reading**); unknown/higher = explicit skip + warning |
+| `requires` / `provides` | Service topology (`requires` consumes a dependency plugin's `provides()` export via `api.deps`; effect kinds are auto-namespaced as `<plugin>:<kind>`, so cross-plugin hijacking is impossible) |
+
+There is also one **derived field**, `transport` (`webhook` | `long-connection`, for display/filtering): ⇔ `requires_host` contains `long-connection`, derived from the declaration — **not in the vocabulary, never hand-write it**.
+
+```json
+{
+  "name": "my-plugin",
+  "requires_host": ["long-connection"],
+  "min_core_version": "0.4.0",
+  "manifest_version": 1
+}
+```
+
+### Load semantics: three gates → explicit skip + warning
+
+Before loading, every plugin passes three gates; failing any one = **explicit skip + warning** (log line `ext <name>: skipped(<reason>)`):
+
+1. **Host capability gate**: `requires_host` ⊄ `provides_host` → skip (reason `缺宿主能力 …`, missing host capability);
+2. **Core version gate**: core below `min_core_version` → skip (reason `需 core>=…`);
+3. **Manifest format gate**: `manifest_version` cannot be parsed (an unknown/higher version is never read; below the readable floor) → skip (reason `清单格式版本 …`).
+
+Three iron rules:
+
+- **Skip ≠ failure**: the daemon does not crash and other plugins keep running; when a `requires` provider is skipped, dependents simply see "no service".
+- **Never silently degrade**: an unsatisfied capability is skipped out loud, never downgraded and loaded anyway (mirrors Chrome's permission display at install).
+- **`provides_host` comes from runtime detection, not hand-written config**: a resident Node host provides all of `long-connection`/`local-process`/`stdio`; a non-Node runtime (Workers/edge) provides none — the capability difference is inherent to the deployment shape (the assembly side may override; never silently degrade). The core version is likewise read live from `@cospi/core`'s `package.json`; unresolvable counts as `0.0.0` (the gate treats it as unsatisfied and warns).
+
+Pre-flight check: `cospi plugin inspect <name>` lists all five declarations plus the detection result (`host gate ✓/✗`); `cospi doctor` names every plugin that "will be skipped at load" with the same verdicts — a plugin that cannot load is visible in the health check.
+
+## 1. PluginApi surface (by declared permission)
+
+| Method | Permission | What it does |
+| --- | --- | --- |
+| `submit({text, user?, channel?, alias?, origin?, public?})` | `submit` | Dispatch work (returns ticketId) |
+| `findTicket(origin)` / `getTicket(id)` / `closeTicket(id, note)` | `submit` | Merge external sources, locate for write-back, close in concert (only undecided tickets can be closed) |
+| `trigger({kind, text, source?, key?, sameSince?})` | `trigger` | Push an event into the proactive queue (two-level filtering), `key` dedupes |
+| `every(seconds, job)` | `cron` | Scheduled job; next-run time is persisted (no double fire after restart, overdue jobs run once) |
+| `channel({name, send, resolveSender?, resolveTarget?, capabilities?})` | `channel` | Register an IM channel; returns the ingest function that pushes inbound messages into the conversation |
+| `exec(provider)` | `exec` | Register remote compute (a `remote_exec` tool appears in the Router) |
+| `http({method, path, handler})` | `http` | Mount a route at `/v1/plugin/<name>/<path>` (webhook inbound surface) |
+| `effect({kind, payload, once?})` / `onEffect(kind, handler)` | `effect` | Idempotent outbound queue (`once` key = at most one row per logical effect; failures retry with backoff) |
+| `onEvent(fn)` | `events` | Subscribe to domain events (`ticket.created` / `stage.changed` / …, called after the write lands); **returns an unsubscribe function** (idempotent, `PluginHost.stop()` cleans up as a backstop, safe to call manually) |
+| `knowledge.upsert/remove/cursor/setCursor/resolvePerson` | `knowledge` | Write external knowledge into the same index (source + acl dimensions) |
+| `api.deps` | — | `provides()` exports of `requires` dependency plugins |
+| `onStop(fn)` / `log(msg)` / `api.stateDir` | — | Ungated: shutdown hook, logging, state directory path |
+| `redact(text)` | — | Ungated: outbound redaction, returns `{text, hits}`. Uses the engine's known-credential list (env_kv + project `.env`) plus pattern rules; **rewrites text only — the original can never be read back** |
+
+**For a minimal sample see the bundled `plugins/console.ts`** (a complete channel plugin in a few dozen lines); other capability samples live in the [marketplace](https://github.com/cospi-agent/marketplace) — install on demand with `cospi plugin install <name>` and read the source (since #63 the main repo only keeps console/webapp, which share the kernel's lifecycle).
+
+**Iron rule**: `permissions` is an allowlist; using an undeclared one throws `permission "x" not declared` — declare first, use second.
+
+## Hot reload during development (issue #68)
+
+- **Switch**: active only with `COSPI_PLUGIN_WATCH=1` (zero change in production by default); manual surface: `cospi plugin reload <name>` / `host.reload(name)`.
+- **Semantics**: tear down the old side effects (cron / http routes / channel / exec / events / effects / stop hooks) → replace only after the new module's setup succeeds; any failure **rolls back the old instance** and warns; the same version is not retried automatically (wait for another file change or reload manually); `requires` dependents cascade reload.
+- **Limits**: module-level state is lost across reloads; the watch only tracks local plugin mtimes (`node_modules` changes still need a restart); when cron jobs are in flight, reload does not disturb their timers (the Scheduler keeps the armed slot for same-name declarations).
+
+## 2. Five typical patterns (copy from the built-ins)
+
+1. **Channel** (like `plugins/webapp.ts` / `qqbot.ts`): register `send` with `api.channel` plus stateless identity translation (`resolveSender`/`resolveTarget`), optionally mount a webhook via `api.http`.
+2. **Observation source** (like the trigger surface): external event → `api.trigger` into the filtering queue (rules → cheap model → Router; never burn the big model directly); `key` makes "report each progress point once".
+3. **Outbound integration** (like marketplace `github-sync`; `cospi plugin install github-sync`, then read the source): `api.onEvent` on `stage.changed` → `api.effect` idempotent enqueue → `api.onEffect` sends HTTP; failures retry with backoff without double effect.
+4. **Resource sync** (like marketplace `knowledge-sync` / `magpie-plugin`): `api.every` pulls the source on a timer (MCP stdio / HTTP) → `api.knowledge.upsert` into the index / write skills; `cursor/setCursor` for increments.
+5. **Compute** (Runner protocol, #64): `api.exec` registers `{name, capabilities, health, run, deploy?, invoke?, remove?}`; the Router consumes `remote_exec` directly (cheap computation without dispatching a worker); the `deployed` tier backs `cospi fn deploy/invoke` for pinned functions. Vendor backends (OpenCompute / CF / internal FaaS) land as marketplace plugins.
+
+## 3. Complete minimal example: a daily-brief plugin
+
+```ts
+// plugins/daily-brief.ts — send yesterday's ledger digest to a channel every day at 09:00
+import type { PluginApi } from "@cospi/plugin";
+
+export default function setup(api: PluginApi, config: { target: string; at_hour?: number }): void {
+  const hour = config.at_hour ?? 9;
+  api.every(3600, async () => {
+    if (new Date().getHours() !== hour) return; // wake hourly, work only on the hour
+    // read the ledger / send a message here: if another plugin registered the channel send,
+    // reach it via api.deps or an HTTP loopback
+    api.log(`daily brief tick at hour ${hour} → ${config.target}`);
+  });
+}
+```
+
+Advanced notes:
+
+- **Idempotency**: anything that may run twice (cron restarts, webhook replays) should dedupe with `effect(once)` or `trigger(key)`.
+- **Attribution**: give `user`/`channel` on `submit`; the ledger splits by `user×channel` automatically — don't keep your own books.
+- **Secrets**: put tokens/secrets in `config` (inside the state dir) or env, never hard-code them into plugin files.
+
+## 4. Dependencies and service injection
+
+```json
+{ "name": "consumer", "requires": ["provider"], "permissions": ["submit"] }
+```
+
+The dependency exports `export function provides() { return { fetchThing: ... }; }`, and the consumer calls `api.deps.provider.fetchThing()`. Loading is topologically sorted; a missing dependency or a cycle only fails the affected subtree.
+
+## 5. Testing your plugin
+
+Load in-process, no network (follow the skeleton of `tools/knowledge-test.mjs`):
+
+```js
+import { Engine } from "../packages/core/src/engine.ts";
+import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const state = mkdtempSync(join(tmpdir(), "myplugin-"));
+const engine = new Engine(state);
+writeFileSync(join(state, "plugins.json"), JSON.stringify([
+  { module: join(process.cwd(), "plugins/my-plugin.ts"), name: "my-plugin",
+    enabled: true, permissions: ["submit", "cron"], config: { /* … */ } },
+]));
+const host = PluginHost.fromConfig({ stateDir: state, engine, http: new PluginHttpRegistry() });
+await host.start();
+await sleep(300);            // wait for the first cron tick / async loading to settle
+// assert engine-side effects (tickets / ledger / domain events / wiki rows)…
+host.stop();
+```
+
+For `api.http` routes, send requests straight at the `PluginHttpRegistry` in tests (spin up a node http server that forwards to it, as in `tools/sync-test.mjs`).
+
+## 6. Debugging quick reference
+
+| Symptom | Cause |
+| --- | --- |
+| `ext X: load failed: permission "y" not declared` | `permissions` allowlist is missing `y` |
+| `ext X: load failed: missing dependency "z"` | the plugin named in `requires` is disabled or failed to load |
+| no `ext X: loaded` in the log | `enabled:false`, or a wrong module path (relative to the daemon cwd, or absolute) |
+| cron never fires | does `every`'s `permissions` include `cron`? Check next_ts in the `plugin_cron` table |
+| webhook 404 | the path is `/v1/plugin/<name>/<path>` (name = registered name) |
+| `ext X: skipped(缺宿主能力 …)` | `requires_host` demands a capability this host cannot provide (common on non-Node hosts); pre-check with `cospi plugin inspect` (`host gate`) |
+| `ext X: skipped(需 core>=…)` / `skipped(清单格式版本 …)` | the `min_core_version` / `manifest_version` gate blocked it — skip ≠ failure, other plugins keep running |
+
+Related: [Configuration Guide · plugins.json](/config) (ZH) · [Integration testing guide](/integration) (ZH) · built-in plugin sources `plugins/*.ts` (the best documentation).
+
+## 7. Install & distribute (local + marketplace)
+
+Plugins **stay local**: user plugins live in `<stateDir>/plugins/`, backed up / migrated together with the state dir (`cospi backup` takes the whole package); the repo's `plugins/` is the built-in reference — user plugins never enter the repo.
+
+```bash
+cospi plugin install ./my-plugin.ts                        # local single file
+cospi plugin install ./my-plugins-dir/                     # local directory = install all *.ts
+cospi plugin install greeter                               # marketplace name = resolve by name from the default source (--from optional)
+cospi plugin install greeter --from mine                   # named source (or a URL for an ad-hoc source swap)
+cospi plugin inspect greeter                               # look without installing (permissions / versions / source)
+cospi plugin list                                          # installed: on-off, permissions, source, version
+cospi plugin disable greeter | enable greeter              # toggle (takes effect on daemon restart)
+cospi plugin remove greeter                                # uninstall (registry + files)
+cospi plugin market [--all]                                # market catalog (--all merges every source, each item tagged @source)
+cospi plugin source                                        # registered sources (official built-in + your own, [default] marked)
+cospi plugin source add mine https://…/marketplace.json    # register your own source (into state/sources.json)
+cospi plugin source use mine | remove mine                 # set / remove the default source (official = reset to built-in)
+```
+
+- **Upgrade = reinstall the same name** (file overwrite + version bump, no duplicate registry entries).
+- `module` is registered as a state-relative path (`<state>/plugins/<name>.ts`) — after moving the state dir wholesale the plugin still loads (keep the directory name consistent).
+- For local installs, add `permissions` to `plugins.json` as needed (undeclared = the restricted APIs stay unusable even though it's installed, fail-closed).
+
+### Marketplace contract (marketplace.json)
+
+Any static hosting (GitHub raw / object storage / your own site) can be a marketplace:
+
+```json
+{
+  "name": "my marketplace",
+  "plugins": [
+    {
+      "name": "greeter",
+      "version": "1.2.0",
+      "description": "Daily greeting",
+      "permissions": ["cron"],
+      "file": "greeter.ts",
+      "sha256": "<hex, optional but strongly recommended>",
+      "author": "you"
+    }
+  ]
+}
+```
+
+- `file` resolves relative to marketplace.json's URL; an absolute `entry` URL works too.
+- **sha256 is strongly recommended**: mismatch = install refused (fail-closed); without it the install warns "no integrity check".
+- Trust model: a plugin is trusted code (no sandbox inside the host process); the marketplace solves **distribution**, `permissions` is the grant list (hard-gated at load). Use `inspect` before installing.
+- `requires_host` / `min_core_version` / `manifest_version` declarations are carried through metadata (marketplace entry → install registry → load gate, same fields); `transport` is a derived field (⇔ `requires_host` contains `long-connection`) for display/filtering only — don't hand-write it.
+
+Sample: [docs/marketplace.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/marketplace.example.json).
+
+Official plugin marketplace: [cospi-agent/marketplace](https://github.com/cospi-agent/marketplace) — one GitHub repo = one marketplace, the root `marketplace.json` is the plugin list, **built in as the default store**: `cospi plugin install <name>` just works; `cospi plugin market <url>` (or the panel's "Plugins" page) switches stores, `--reset` returns to the built-in; to write/ship plugins start from its [`templates/plugin`](https://github.com/cospi-agent/marketplace/tree/main/templates/plugin).
+
+## 8. pi runtime extensions (not plugins — don't mix them up)
+
+The plugins above run **inside the daemon process**, loaded via `PluginHost`, with access to `api.*`. There is another kind that runs **inside the pi subprocess**: pi's own extensions, compiled and executed by pi's loader, **never through PluginHost and without `api.*`**. If you want to act at the worker layer (for example scrubbing credentials out of tool results before they are pushed back), this is the only road.
+
+The manifest is `<stateDir>/pi-extensions.json` (an array; a missing file = install none):
+
+```json
+[
+  { "name": "secret-scrub", "file": "pi-extensions/secret-scrub.ts", "enabled": true, "aliases": ["worker"] }
+]
+```
+
+- `file` resolves relative to the state dir (same landing spot as `skills/`, backed up/migrated together with it); absolute paths are used as-is.
+- Missing `aliases` = install for every worker alias; when given, only those aliases.
+- Entries with an invalid name or an unreadable source file are **skipped, not fatal**: a manifest is a human declaration, not reality — one typo shouldn't sink a whole batch.
+- At ticket start, allowed extensions are copied into `<agentDir>/extensions/`, which pi scans and loads itself. **There is no `extensions` allowlist in `settings.json`** — that key only honors `!`/`-` (exclude) and `+` (force include) prefixes; feeding a bare relative path yields `Failed to load extension: Cannot find module`. Adding `!name` there gives you "silently disable the guard", not "block it".
+
+Sample: [docs/pi-extensions.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/pi-extensions.example.json). Note this is **not the same thing as `plugins.json`** — that file lives in the same directory, is shaped `{module, permissions, …}`, and loads daemon-process plugins; copying its shape into `pi-extensions.json` silently loads nothing.
+
+**Diagnostics**: `cospi doctor` reports a `pi-extensions` status line — total, enabled, and every missing-source entry (`present=false`) is visible item by item; bad entries only warn, they don't break the health check; the panel's "Resources" page shows the same single source of truth (source / alias / `readOnlySafe` / `required` / existence). "Configured but inactive" is visible, but think about what you want to block before writing anything.
+
+**Plugins can ship pi extensions too** (no need to hand-edit two configs): declare `"pi_extension"` in `permissions` (not in the default group — must be explicit) and call `api.piExtension({ name, file, aliases?, readOnlySafe?, required?, config? })` — the landing name is force-namespaced as `<plugin>__<extension>.ts` to prevent cross-plugin overwrite. Three declaration sources (manual manifest / marketplace install metadata `pi_extensions` / runtime registration) merge and dedupe into one pipeline:
+
+- **Per-ticket authorization**: each extension is registered as resource `pi_ext:<landing-name>`; at dispatch it passes the ticket person's `use` gate via `ResourceResolver` (same grant system as skills/MCP), and unauthorized extensions are **physically not materialized** into `.agentdir/extensions/`.
+- **Plan-phase narrowing**: when `dryrun ∈ {plan, awaiting}`, only extensions explicitly marked `readOnlySafe: true` are installed.
+- **Config injection**: non-sensitive `config` lands in `<agentDir>/cospi-ext-config.json` (0600), read via `COSPI_PI_EXT_CONFIG`; plaintext secrets are refused outright.
+- **fail-closed**: a `required: true` extension that is missing / syntactically broken / fails preflight → emits `assignment.pi_ext_failed` and aborts that ticket — never silently bare; non-required failures record `assignment.pi_ext_warning` and don't block.
+
+Write extension bodies against pi's `ExtensionFactory` (`import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"`).

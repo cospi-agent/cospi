@@ -39,7 +39,38 @@ npx @cospi/cli doctor
 
 For foreground logs use `npx @cospi/cli start`. Open the control panel at `http://127.0.0.1:3470/panel` after diagnostics pass.
 
-> The CLI authenticates using the local `daemon.secret`. For shared deployments, configure `COSPI_TOKEN`, named principals, or OIDC. Never commit or share the token publicly.
+### Authentication: personal machine / shared service
+
+**Personal machine (default, no setup):** the CLI carries the locally generated `daemon.secret` automatically; paste the same token on first panel login. The machine itself is the trust boundary — everything works without issuing named tokens.
+
+**Shared service / team use:** issue one named token per person (`principals.json`; a credential *is* the identity — no account system). Tickets are `tk_` + 48 hex:
+
+```bash
+npx @cospi/cli token issue --user bob --scope chat --hard 5   # issue: chat scope, 5 CNY hard daily budget
+npx @cospi/cli token list                                     # list tickets (masked tk_...****last4)
+npx @cospi/cli token rotate bob                               # rotate: new in, old out; old ticket rejected at once
+npx @cospi/cli token revoke bob                               # revoke
+```
+
+- Four scopes: `admin` (full read + approvals/admin), `panel` (full board read-only), `chat` (self only), `worker` (executor). External HTTP calls send `Authorization: Bearer tk_…`.
+- Tickets live in `<stateDir>/principals.json` (0600); edits take effect immediately. `COSPI_TOKEN` (shared ticket) and `oauth.json` (OIDC) are alternatives.
+- **Never commit or publish tokens.** Rotation has no grace window — leak = `token rotate`.
+
+### Panel overview
+
+Open `http://127.0.0.1:3470/panel` for the full audited view (one SPA, data scoped by ticket/principal) — 9 tabs:
+
+| Tab | One line |
+| --- | --- |
+| Board | Ticket list and ticket detail (stage timeline, ledger linkage with the two by_basis books, report); per-ticket "audit bundle / jsonl" export links = the full record of one ticket |
+| Approvals | curate→review pending/stuck lists + approve/reject buttons (all recorded); rendered only for admin/panel principals |
+| Env | Runtime environment variables: set-only, never readable (list shows a remnant: last 4 chars + length) |
+| Events | domain_events stream |
+| Triggers | External events and trigger rules |
+| Usage | Five-dimension ledger aggregation + daily cost / hard budgets |
+| Plugins | Marketplace install + enable/disable/uninstall of installed plugins |
+| Resources | Resource catalog: unassigned resources, dangling grants |
+| Run files | Ignored-file breakdown (disk usage / log tails / safe cleanup) + **drift card** (workspace drift detection) |
 
 ## 4. Chat, dispatch, and inspect usage
 
@@ -56,7 +87,32 @@ npx @cospi/cli show tkt_example
 npx @cospi/cli usage
 ```
 
-## 5. Install marketplace plugins
+## 5. Approval chain: submit → approve → land
+
+curate→review governs workspace file changes (every step recorded); destructive work has a separate pre-execution approval. Run through one cycle:
+
+```bash
+# ① Submit a workspace file for review (the audit hook writes evidence)
+npx @cospi/cli curate --kind memory --path notes/plan.md --content "plan for the week" --person me
+
+# ② List pending and stuck rows (the panel Approvals tab shows the same queue)
+npx @cospi/cli pending
+
+# ③ Approve = land (or reject; both recorded; only the exact approved paths are staged)
+npx @cospi/cli review <pendingId> approve --by me
+```
+
+Destructive tiers (`submit --destructive readonly|artifact|reversible|irreversible`): `readonly`/`artifact` run after tagging; `reversible` adds executor self-checks + a patch snapshot; **`irreversible` plans first, then a human approves** — dry-run plan (plan mode, worker may only produce the plan) → the ticket enters the `waiting_human` approval stack → after approval an execution assignment re-runs (prompt carries the approved plan), and **the approval binds to `plan_hash`** (if the plan changes, the old approval is void; re-plan and re-approve):
+
+```bash
+npx @cospi/cli submit "Clean the cache directory" --user me --channel cli --destructive irreversible
+npx @cospi/cli show tkt_x                                       # dryrun=awaiting, waiting for a human
+npx @cospi/cli triage reply --ticket tkt_x --choice "批准执行"     # or approve in the panel; reject closes it
+```
+
+Approval timeout is fail-closed as rejection (irreversible work is never auto-approved on timeout).
+
+## 6. Install marketplace plugins
 
 The [official marketplace](https://github.com/cospi-agent/marketplace) is built in:
 
@@ -69,7 +125,7 @@ npx @cospi/cli plugin list
 
 See the [plugin development guide (Chinese)](/plugin-dev) for daemon plugins and pi runtime extensions.
 
-## 6. MCP access and magpie resource distribution
+## 7. MCP access and magpie resource distribution
 
 These are separate integrations; neither requires the other.
 
@@ -77,7 +133,7 @@ These are separate integrations; neither requires the other.
 
 **Receive a magpie resource bundle in cospi** by installing and explicitly registering `@cospi/magpie-plugin`. It reads a local drop directory containing an agreed `bundle.json`; it does not expose the MCP facade or automatically discover magpie configuration. Installation alone does not enable it. See [magpie plugin](./magpie) for package loading, Windows paths, and output locations. cospi does not operate an MCP store.
 
-## 7. Operations and TUI
+## 8. Operations and TUI
 
 ```bash
 npx @cospi/cli service status
@@ -91,4 +147,4 @@ The TUI has tickets, usage, and chat views: Tab switches views, arrow keys scrol
 
 ## Next steps
 
-[Architecture](./architecture) · [Comparison](./comparison) · [magpie plugin](./magpie) · [CLI reference (Chinese)](/cli) · [Configuration (Chinese)](/config) · [Multi-node collaboration (Chinese)](/multi-node)
+[Architecture](./architecture) · [Comparison](./comparison) · [magpie plugin](./magpie) · [CLI reference](./cli) · [Configuration](./config) · [Multi-node collaboration (Chinese)](/multi-node)

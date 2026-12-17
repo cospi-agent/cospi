@@ -6,7 +6,7 @@
 
 [English](./README.md) | **简体中文**
 
-以 **Git 与本地文件为唯一真源** 的个人与团队数字员工（Super-Agent）底座。
+以 **版本契约优先、Git 为开发域工具** 的个人与团队数字员工（Super-Agent）底座。
 
 cospi 基于 **pi** 执行内核、**Mastra + Vercel AI SDK** 前台 Router、自建 **ModelGW**（统一路由、鉴权、预算与 token 计量网关）以及单写者状态机 **Engine**（SQLite + Drizzle），参考 DeepSeek Harness 的双层架构（Router / Worker + 事件驱动 + 持久化 effects + 看门狗），把领任务、干活、权限隔离、凭据保护、记账审计、沉淀复用收口成可本地运行、可团队部署的工程化体系。
 
@@ -17,7 +17,7 @@ cospi 基于 **pi** 执行内核、**Mastra + Vercel AI SDK** 前台 Router、�
 
 ## 为什么是 cospi
 
-- **Git 与本地文件是唯一真源**：技能、工作流、配置、权限清单、插件全在自己的仓库里版本化管理；`cospi create` 生成标准 Git 工程，带 pre-commit 审计与备份迁移。
+- **版本契约是真源，Git 是开发域工具**：技能、工作流、配置、权限清单、插件以内容寻址（sha256）manifest 版本化，版本层永远可核验、可回滚；Git 只是开发域来源与内容 provider 之一，不进运行时语义。`cospi create` 生成标准 Git 工程，带 pre-commit 审计与备份迁移。
 - **执行集中于内核，渠道皆薄壳**：对话回复与任务报告由 Router / Worker 产出；渠道插件只做验签、身份翻译与消息投递，不藏业务逻辑、不私调模型。
 - **凭据保护与全链路脱敏**：敏感文件不进 Git、MR 与备份；工单输出、失败分支、漂移补丁、归档与插件出口经脱敏控制。这些机制不等于对受信进程内插件提供沙箱。
 - **权限与计量内建**：模型流量经 ModelGW，按 user × channel × purpose × class × transport 五维记账；具名票、OAuth2/OIDC、日预算、资源权限闸与破坏性四档审批统一处理。
@@ -97,13 +97,22 @@ Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.m
 - L0 本机 worktree / L1 [microsoft/quicksand](https://github.com/microsoft/quicksand) 硬件隔离 VM / 平台中立 L2 Runner 与固化函数 / 外部与人类拉取执行体。
 - 破坏性四档治理（readonly / artifact / reversible / irreversible）：计划段只读工具面、审批与 review 换执行体约束。
 
+**版本契约与四层职责（DESIGN §13）**
+- **版本层**：`AssetVersionManifest` 内容寻址（sha256）版本契约是第一层真源——内容摘要、父版本、条目清单（path → blob digest）与差异摘要，dirty 工作区也能出版本，票面版本戳 = manifest digest，永远可核验、可回滚；Git 只是开发域来源与内容 provider 之一。
+- **部署层**：validate → prepare → activate 并保留上一版，回滚 = re-activate 旧 manifest（≠ 撤销已发副作用）；升级流水线是首个实现（`cospi upgrade` 全程留痕）。
+- **同步层**：`sync_record` 与 `sync_deploy` 分账（received ≠ deployed），会话写入带执行代次防双写；声明面同步 = 版本对象传输（manifest + blob digest 校验）。
+- **会话层**：Session 五件套（资产版本、模型配置引用、工具与权限快照、消息与工具调用、恢复检查点）钉住开跑版本；查看历史、从检查点续跑、从历史节点分叉分开处理。
+
 **安全、治理与可观测**
 - **凭据控制**：`.env*`、私钥、凭证不进 Git、MR 与备份；workers 和 session 临时区排除出备份，恢复拒绝清单外成员。
 - **脱敏链路**：已知凭据库与特征规则覆盖工单、失败路径、漂移补丁、归档及插件出口 `api.redact`。
 - **身份与权限**：具名票、OAuth2/OIDC、identity ↔ person 认领码、版本化 grants 与审计钩子。
-- **计量与遥测**：五维台账、日对账 reconcile、OTLP 与实时 SSE 面板。
+- **Token 分权与轮换**：`cospi token list|issue|rotate|revoke` 管理 `tk_` 票面（登记于 `<stateDir>/principals.json`，改动即生效）；admin / panel / chat / worker 分权，admin token = 全量读 + 审批与管理；轮换发新作旧、旧票即刻拒（fail-closed，无宽限窗）。
+- **审批链与审计包**：`cospi curate` 提审 → `cospi review` 批准/拒绝 → `cospi pending` 看卡壳，全程留痕（面板「审批」Tab 同链路）；审计包（一票全记录，json / jsonl 六类行：export/ticket/assignment/stage/ledger/event）走 `GET /panel/audit?ticket=<id>&format=json|jsonl`，面板票行即导出入口（`cospi audit` 是另一件事=授权审计，pre-commit 闸主体）。
+- **计量与遥测**：五维台账、日对账 reconcile、OTLP 与实时 SSE 面板；无头环境以 `cospi tui` 为备选交互面。
 
 **插件与 pi 执行期扩展**
+- **manifest 能力声明**：五类声明 `permissions` / `requires_host` / `min_core_version` / `manifest_version` / `requires`·`provides`（`transport` 为派生字段）；装载闸不满足（`requires_host ⊄ provides_host`、core 低于 `min_core_version`、清单版本无法解析）= 显式跳过 + 告警，跳过 ≠ 失败、绝不静默降级放行；`cospi plugin inspect` 逐条 ✓/✗，`cospi doctor` 同口径点名。
 - **Daemon 插件**：permissions 权限闸、requires 拓扑依赖、持久化 cron、幂等 effect、自有 HTTP/SSE 路由，以及带 sha256 校验的多源 [插件市场](https://github.com/cospi-agent/marketplace)。
 - **pi 执行期扩展**：手工清单与插件声明合并，按票授权；支持计划段收窄、0600 非敏感配置注入及 required 预检。
 - **magpie**：[资源分发插件](docs/magpie.md) 读取本地 bundle；与 MCP 客户端调用 cospi 是两条路径，写盘快照不等于运行中配置已激活。
@@ -151,8 +160,25 @@ Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.m
 6. 用 npx @cospi/cli submit "整理当前目录结构" --user me --channel cli 派单。
 7. 检查 npx @cospi/cli ls、npx @cospi/cli show TICKET_ID 和 npx @cospi/cli usage。
 8. 检查 http://127.0.0.1:3470/panel。
+9. 对外场景一律 token 鉴权：npx @cospi/cli token issue --user me --scope admin 发管理员票
+   （admin = 全量读 + 审批与管理；panel/chat/worker 逐级收窄），请求带 Authorization: Bearer tk_...；
+   轮换 npx @cospi/cli token rotate <用户>（发新作旧、旧票即刻拒），作废 npx @cospi/cli token revoke <用户>。
+   daemon 在跑时同语义走 /v1/admin/tokens（admin 专属），离线直写 <stateDir>/principals.json，均即时生效。
+10. 验证审批与审计包：npx @cospi/cli curate（提审）→ npx @cospi/cli review（批准/拒绝）→
+    npx @cospi/cli pending（卡壳清单），全程留痕；再用 审计包端点拉一票全记录（面板票行同入口）：
+    curl -s "http://127.0.0.1:3470/panel/audit?ticket=TICKET_ID&format=jsonl" -H "Authorization: Bearer $TOKEN"
+    一票拉全记录（export/ticket/assignment/stage/ledger/event 六类行）。
+11. 装插件先 npx @cospi/cli plugin inspect：读 permissions / requires_host / min_core_version /
+    manifest_version（host gate 逐条 ✓/✗）。requires_host 不被宿主满足（或 core 低于 min_core_version、
+    清单版本无法解析）会显式跳过 + 告警——跳过 ≠ 失败，属正常保护，不要绕过。
+12. 无头环境用 npx @cospi/cli tui 作为备选交互面（设 COSPI_URL 指向 daemon 或远端部署）。
+13. Windows 先读 docs/windows.md:一台机器只装一个 node 管理器(推荐 mise,winget install jdx.mise),
+    where node / Get-Command node -All 排 PATH,关 WindowsApps 应用执行别名(幽灵 stub),
+    cospi doctor 报 node 解析真相;cospi create 产物带 .node-version 锚(fnm/mise/Volta 全认)。
+
 
 不要把 scoped 包名换成 npx cospi；可选市场插件先 inspect 权限再 install。
+
 ```
 
 ## 品牌标识

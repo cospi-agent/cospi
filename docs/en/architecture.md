@@ -1,6 +1,6 @@
 # Architecture Overview
 
-> This page mirrors the Chinese [Architecture](/architecture) page. Solid edges = data/call path; dashed edges = extension registration or asset feedback. Every component below is implemented and covered by acceptance tests (see [Capabilities](/capabilities) for gaps).
+> This page mirrors the Chinese [Architecture](/architecture) page and was reconciled with `main` code on 2026-12-17 (grep-verified — not a claim of perpetual sync). Solid edges = data/call path; dashed edges = extension registration or asset feedback. Every component below is implemented and covered by acceptance tests (see [Capabilities](/en/capabilities) for gaps).
 > Vocabulary follows the [DESIGN.md concept constitution](/DESIGN): the chain is Event → Trigger → Ticket → Executor → Report (+ ledger); skill / MCP / hook / plugin / channel / workspace are modifiers; extensions attach through four seams only: EventSource / Executor / Tool / Storage.
 
 ```mermaid
@@ -65,6 +65,9 @@ In more detail: Router folds history (last 12 messages verbatim + deterministic 
 | agent-git archive | marketplace plugin (`archive`) |
 | repofs virtual branches | `packages/repofs` |
 | MCP facade | `packages/mcp` |
+| Four-layer contract stores (version / deploy / sync / session) | `packages/core/src/stores.ts` (`AssetVersionManifest` / `VersionStore` / `DeployStore` / `SessionStore`), `localstores.ts` (`DirVersionStore` / `GitObjectProvider`), `deploy.ts` (`Deployer`), `host.ts` (`EngineHost` / `AssetGate`) — acceptance `four-layer-test.mjs` |
+| Token system (issue / rotate / revoke / admin split) | `packages/cli/src/tokens.ts` (`tk_*` tickets in `principals.json`) — acceptance `token-test.mjs`, `playbook-test.mjs` |
+| Panel approval tab + audit-bundle export | `packages/webview/src` (`state.ts` approvals, `index.ts` `/panel/audit` json/jsonl) — acceptance `audit-test.mjs`, `playbook-test.mjs` |
 | Panel | `packages/webview` |
 
 **Auth**: `COSPI_TOKEN` covers everything in the diagram except the health probe and the data-free panel HTML. **Governance**: terminal GC, L1 memory-floor queueing and slot caps.

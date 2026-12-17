@@ -161,7 +161,7 @@
 | --- | --- | --- |
 | token 台账全自建 | user×channel×purpose×model_class×transport 五维归因，不依赖 magpie | 核心环断言 + 面板用量表 |
 | 鉴权面 | `COSPI_TOKEN` 一闸全路由（模型端点同闸防白嫖）；Bearer + httpOnly cookie + 面板弹层 | `auth-test.mjs` + 活体浏览器 |
-| 具名凭证 | `principals.json`：token→已验证 user；scope 三级（panel/chat/admin）卡访问面；归因以票面为准、自报 header 作废；legacy 共享票存量零变化 | `quota-test.mjs` |
+| 具名凭证 | `principals.json`：token→已验证 user；scope（admin/panel/chat/worker）卡访问面，admin=全量读+审批/管理；归因以票面为准、自报 header 作废；legacy 共享票存量零变化 | `quota-test.mjs`、`token-test.mjs` |
 | 预算执法 | hard：网关转发前预检，达顶拒下一笔 429（零模型流量）；soft：ledger 收口处每日一条 `budget.soft` 域事件；面板水位条 | `quota-test.mjs` |
 | 审计导出 | `/panel/audit?ticket=`：一票全记录（票/派遣/时间线/账/域事件）JSON 整包或 JSONL 流；无关主体事件不混入由查询收口保证 | `audit-test.mjs` |
 | OTLP 出库 | `<stateDir>/otlp.json` 存在即启用：traces=终态工单全 trace（root+stage 段+assignment，确定性 id）、metrics=累计 sum+lead_time 直方图、logs=事件增量；OTLP/HTTP JSON 零依赖直发任意 OTel 后端；失败游标不前进重试不丢 | `otlp-test.mjs`（17 断言） |
@@ -179,7 +179,7 @@
 
 ## B. 距离"数字员工"的真实差距
 
-> 结论先行（2026-12-12 三次更新）：**三大身份级差距合拢+ 面板二期落地**。机制面已齐；方向转入设计单 8 张（GitHub issues，label `design`）——执行体接入、身份权限、场景链（排障 P0）。
+> 结论先行（2026-12-17 更新）：**身份权限已合拢（admin token 分权，#77）· 场景链已有 playbook 15/15 全绿（`tools/playbook-test.mjs`：普通/破坏性/自进化 × 有单据/有账/有闸/可回放）· 四层契约已落（#76，`tools/four-layer-test.mjs`）**。#74–#77 收口后机制面全齐；判定标准不变（见页首——有代码 + 自动验收才算）。
 
 ### 高优先（数字员工身份级）
 
@@ -187,16 +187,16 @@
 | --- | --- | --- |
 | 1 | ~~主动找活闭环~~ ✅ | trigger_queue + 两级过滤 + Watchdog；残余=观察源插件按需拼装（`api.trigger` 入口已备） |
 | 2 | ~~预算与配额执行~~ ✅ | hard 预检 429 / soft 每日一条 / 面板水位。挂账：ModelQueue 优先级（交互抢占后台）——单用户下 slot+BusyError 排队已够用 |
-| 3 | ~~per-user 凭证~~ ✅ | `principals.json` 具名票=已验证归因 + scope 访问面。挂账：票的生成/吊销 CLI 助手（现在直接编辑文件） |
+| 3 | ~~per-user 凭据~~ ✅ | `principals.json` 具名票=已验证归因 + scope（admin/panel/chat/worker）访问面；票面全生命周期 CLI 已落（`cospi token issue/rotate/revoke`，admin token 分权、轮换=发新作废旧票即刻拒，`token-test.mjs`） |
 
 ### 中优先（运维与省 token 深化）
 
 | # | 差距 | 现状 vs 目标 |
 | --- | --- | --- |
-| 4 | 面板深化 | 现为单页（任务/用量/wiki/SSE）。缺：stage 时间线瀑布、Decision 理由链详情、Replay 渲染、Audit CSV 导出、p50/p95、预算水位 |
-| 5 | 常驻运维 | 缺 launchd 服务安装、备份策略、magpie 降级演练脚本（"杀进程零丢单"机制已有，缺演练自动化） |
+| 4 | 面板深化 | 现为 9 Tab（看板/审批/环境变量/事件/触发/用量/插件/资源/运行文件）：票详情 stage 流水 + 台账关联 + report、票行审计包导出（json/jsonl）、drift 漂移卡片、用量日成本/硬预算水位——面板二期已落。缺：Decision 理由链详情、Replay 渲染、Audit CSV 导出、p50/p95 |
+| 5 | 常驻运维 | `cospi service install`（macOS LaunchAgent / systemd user）与 `cospi backup`/`restore`（凭据擦除、restore 报重新供给清单）已落；缺 magpie 降级演练脚本（"杀进程零丢单"机制已有，缺演练自动化） |
 | 6 | 端点调度 | ModelGW 单 alias 单上游，**无 fallback/多端点调度/本地小模型 tier 路由**；闲置 compaction 未做；面板端 WebLLM/WebMCP（选配）未做 |
-| 7 | 审计增强 | Decisions 流（含 ignore 与 "would accept"）与 policy 版本史未成表；CSV/JSON 导出未做 |
+| 7 | 审计增强 | 一票全记录 JSON/JSONL 审计包导出已落（M10 契约）；缺 CSV 导出、Decisions 流（含 ignore 与 "would accept"）与 policy 版本史成表 |
 
 ### 低优先（广度与收尾）
 

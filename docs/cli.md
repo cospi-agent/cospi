@@ -2,15 +2,24 @@
 
 统一入口：`cospi <命令>`（仓库根运行；本文用 `cospi` 代称 `node packages/cli/src/main.ts`——`pnpm cospi <命令>` 或 alias 均可）。全局环境变量：`COSPI_HOME`（state 目录，默认 `.cospi`）、`COSPI_TOKEN`（设了就开鉴权）。
 
+## 工程创建
+
+| 命令 | 说明 |
+| --- | --- |
+| `cospi create [dir] [--template plain\|personal\|team\|<spec>] [--channels a,b] [--market-plugins a,b\|none] [--pi-ext a,b\|none] [--skills a,b] [--pm npm\|pnpm\|yarn\|bun] [--install]` | 脚手架建数字员工工程（`cospi init` 是旧名别名，唯一创建入口是 create）。生成 `package.json`、`cospi.json`、标准目录树、`config/grants.json`、pre-commit 审计 hook 与初始 Git 提交；端到端流程见 [快速上手](/quickstart) |
+
 ## 进程与自检
 
 | 命令 | 说明 |
 | --- | --- |
 | `cospi start` | 启动 daemon（网关+面板+worker 调度+插件装载）。幂等：已有实例时拒绝重复启动 |
 | `cospi stop` | 停止 daemon（清 pid） |
+| `cospi service start\|stop\|restart\|status\|logs [-n N]\|install\|uninstall` | 服务化管理：常驻 daemon 的启停/状态/日志；`install`/`uninstall`=开机自启登记（平台支持以命令输出为准） |
 | `cospi doctor` | **接入/升级后自检**：schema、daemon、gateway、principals、oauth、审批模板、插件、依赖四层一致（`@cospi/*` + lockfile + node_modules）、台账/工单/wiki 统计逐行报告；锁步/lockfile 不符即报错 |
 | `cospi upgrade [target] [--dry-run\|--yes\|--no-restart\|--no-backup\|--skip-plugins\|--json]` | **一键升级（发布态）**：多包锁步 → 停服快照 → 受管文件重放 → 零模型试跑验活；失败自动回滚（命令仍非零退出）。target 缺省 `latest`，给旧版本号=降级回滚。详见 [数据迁移与更新](/upgrade) |
 | `cospi upgrade status` | 只读体检：各 `@cospi/*` 声明/实装/最新版、锁步、依赖树与 lockfile 一致性、受管文件漂移、迁移账 |
+| `cospi managed-replay` | 升级重放面（内部契约：`cospi upgrade` 以**新装 CLI** 调用）：受管文件落盘 + 版本迁移，输出单行 JSON；极少手工直用 |
+| `cospi hooks doctor` | hook 体检：悬空订阅清单（订阅了但从不触发的事件——拼写错 / 已退役名），有悬空即非零退出 |
 | `cospi backup [file]` | 打包 state 目录（默认 `cospi-backup-<日期>.tar.gz`）。daemon 运行中拒绝（防撕裂快照） |
 | `cospi restore <file> [--force]` | 从备份还原到 state 目录；已有数据需 `--force`。daemon 运行中拒绝 |
 
@@ -32,6 +41,28 @@
 | `cospi triage decide --ticket <id> --json '<状态>'` | 轮次裁决（continue/conclude/escalate，宿主判定不信任模型自评） |
 | `cospi triage ask --ticket <id> --question q --options a,b [--default a]` | 候选反问（必须给候选） |
 | `cospi triage reply --ticket <id> --choice x` | 人回执（含审批回合的"批准执行/拒绝"） |
+
+## 审批链（curate → review）
+
+| 命令 | 说明 |
+| --- | --- |
+| `cospi curate --kind memory\|knowledge --path <逻辑路径> (--file <内容文件> \| --content <内容>) [--person <id>]` | 工作区文件**提审**（审计 hook 写 evidence），进 pending 队列；`cospi curate list` 同 `cospi pending` |
+| `cospi review <pendingId> approve\|reject [--by <谁>]` | **批准=落地**（只 stage 本次批准的精确路径，绝不 `git add -A`；HEAD 被移动=拒、可重试）/ 拒绝=不落地；均留痕 |
+| `cospi pending` | 卡壳清单：待审行 + 落地卡壳行（状态机可重试：`cospi review <id> approve` 重推） |
+
+daemon 在跑=写走命令面（单写者）；真离线=写锁直写 state 库（WAL 多进程安全）。面板「审批」Tab 是同一队列的 UI 面（curate→review 的 pending/卡壳列表 + 批准/拒绝按钮，仅 admin/panel 视角渲染）。
+
+### 破坏性四档（`submit --destructive`）
+
+| 档 | 行为 |
+| --- | --- |
+| `readonly` / `artifact` | 轻档：打标直接跑 |
+| `reversible` | 执行体自校验 + 补丁快照 |
+| `irreversible` | 先 dry-run plan（计划模式，PLAN_BLOCKED_TOOLS 被封，worker 只准出清单）→ 交付后 `dryrun=awaiting` + `waiting_human` 人批堆栈（role=approval）→ `cospi triage reply --ticket <id> --choice "批准执行"`（或面板）→ 建执行派遣重跑（prompt 附已批计划） |
+
+- **批准绑定 plan_hash**：计划清单变了（digest 不同）旧批准失效，须重新出计划再批（issue#20）。
+- 拒绝=收口（ended）；审批超时 fail-closed 按拒绝——不可逆不许超时自动批。
+- 候选反问与人批回合同走 `cospi triage ask` / `cospi triage reply`。
 
 
 ## 运行环境变量（只能设、不能读）
@@ -85,21 +116,67 @@ key=逻辑路径（S3 语义，拒绝 `../` 与绝对路径）；本地后端上
 | `cospi plugin source [add\|remove\|use]` | 多源管理：无参=在册源清单（`[默认]` 标记）；`add <名> <url>` 登记自建源、`remove <名>` 移除（official=重置内置）、`use <名>` 设默认源 |
 | `cospi plugin inspect <spec> [--from <源名\|url>]` | 只看不装（权限/版本/来源） |
 | `cospi plugin enable\|disable <name>` | 启停（重启 daemon 生效） |
+| `cospi plugin reload <名>` | 热重载单个插件（需 daemon 运行；失败自动回退旧实例） |
 | `cospi plugin remove <name>` | 卸载（登记+文件） |
 
 插件住 `<stateDir>/plugins/` 随 state 迁移；市场契约与写法见 [插件开发指南 §7](./plugin-dev#7-安装与分发本地-插件市场)；默认商店=内置官方市场（[cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)），面板「插件」页可安装/启停/切换商店。
 
 **多源并存**：官方内置市场与任意自建市场同挂（`state/sources.json` 持久；旧 `state/market.json` 单地址自动迁移为 `custom` 源）。安装按名寻源：默认源优先、其余在册源依次找；`cospi plugin market --all` 一次看全。
 
-## 身份与计量
+## 技能商店（skill）
 
 | 命令 | 说明 |
 | --- | --- |
+| `cospi skill market [--all]` | 商店目录（一个 Git 仓=一个市场） |
+| `cospi skill inspect <名> [--from <源\|url>]` | 只看不装（SKILL.md 元数据） |
+| `cospi skill install <名> [--from <源\|url>]` | 落盘 `skills/` 并写 `config/skills.lock.json`；重装同名=更新 |
+| `cospi skill update <名>` / `cospi skill remove <名>` / `cospi skill list` | 更新 / 移除 / 一览 |
+| `cospi skill source [add\|remove\|use]` | 多源管理（同 `plugin source` 语义） |
+
+技能**只落盘**（Agent 按 SKILL.md 使用，绝不执行脚本）。来源解析：`--from` 显式 > `COSPI_SKILLS_URL`（本地镜像/测试）> 在册源；官方默认源 [cospi-agent/skills](https://github.com/cospi-agent/skills)。
+
+## 身份与计量
+
+**凭据即身份，不建账号体系**：访问令牌（票面）直接定义身份与权限，登记在 `<stateDir>/principals.json`（0600，token→{user,scope,hard_cny,soft_cny}）。
+
+| 命令 | 说明 |
+| --- | --- |
+| `cospi token list` | 票面一览（展示恒脱敏 `tk_...****后4位`） |
+| `cospi token issue --user <名> [--scope admin\|panel\|chat\|worker] [--hard N --soft N]` | 发具名票：票面 `tk_` + 48hex（24B 随机）；`--hard`/`--soft` 记日预算（元） |
+| `cospi token rotate <用户\|旧票>` | 轮换：发新→作废旧（时点切换、零停机）；旧票即刻拒（天然 fail-closed，无宽限窗） |
+| `cospi token revoke <用户\|旧票>` | 作废（留痕） |
 | `cospi identity list` | 身份↔person 映射一览 |
 | `cospi identity issue <provider> <external_id>` | 发一次性认领码 |
 | `cospi identity bind <code>` | 认领绑定 |
 | `cospi identity revoke <provider> <external_id>` | 解绑（留痕） |
 | `cospi reconcile --settlement <file> --rate <积分/CNY> [--day YYYY-MM-DD] [--tol CNY]` | 日对账（超阈值 EXCEED + exit 1） |
+
+**分权（scope，票面定权限）**：
+
+| scope | 权限面 |
+| --- | --- |
+| `admin` | 管理员：全量读（他人票 / 审计包 / 台账）+ 审批与管理 |
+| `panel` | 看板全量视图（只读观察） |
+| `chat` | 仅本人（foreign 审计包 403），默认 |
+| `worker` | 执行体 |
+
+- 票登记 `<stateDir>/principals.json`（0600）：**每次请求现读，改文件即生效**（不重启）；token 动作一律入 `domain_events`（`token.issued|rotated|revoked`，含作废旧票与操作者）可审计。
+- 双路径同语义：daemon 在跑 → `GET /v1/admin/tokens`（脱敏列表）/ `POST` issue|rotate|revoke（admin 专属，fail-closed）；真离线 → 写锁直写 principals.json + `engine.emit` 入账。
+- legacy 全量读不变：`daemon.secret` / `COSPI_TOKEN` / 兼容 token（CLI token scope=admin）。
+- 面板同一 SPA 按 principal 出数据：admin/panel 视角=全量+审批 Tab；chat 视角=仅本人、无审批面（UI 不渲染）。
+- 预算与幂等：`hard_cny` 日硬顶（达顶下一笔 429）、`soft_cny` 日软线（越过发一条 `budget.soft` 域事件）；Effects `once_key` 幂等（同 once 只落一行，重复=dedup）。
+
+## 审计包（一票全记录）
+
+| 命令 | 说明 |
+| --- | --- |
+| `cospi audit` | **授权审计**（pre-commit hook 主体，纯读）：manifest（`config/grants.json` / `config/repos.json` / `cospi.json`）与 git 暂存资源清单交叉核对——悬空授权 / 暂存删资源 / 缺真源清单 / 密钥特征即拦提交（非零退出）；不建库不写 catalog |
+
+一票的全记录（**审计包**）从面板票行「审计包 / jsonl」导出入口（票详情内也有）拿，或直接拉端点：
+
+- `GET /panel/audit?ticket=<id>&format=json|jsonl`（Bearer 票面；面板端口默认 3470）
+- `json`=整包存档（`{exported_ts, ticket, assignments, timeline, ledger, events}`）；`jsonl`=一行一记录，六类 `kind`：`export / ticket / assignment / stage / ledger / event`（M10 契约不变）
+- 权限：本人 / admin / panel 可拉；chat 票拉**他人**审计包=403（整条执行史，不存在"看一眼"）
 
 ## 典型巡检流
 
@@ -108,4 +185,12 @@ cospi doctor          # 自检
 cospi ls              # 工单都在吗
 cospi usage           # 账对不对
 cospi wiki "架构"     # 检索通不通
+cospi token list      # 票面都在吗(脱敏)
+```
+
+一票全记录巡检（审计包 jsonl 一行一记录，直接 grep/jq 复核）：
+
+```bash
+curl -s "http://127.0.0.1:3470/panel/audit?ticket=tkt_x&format=jsonl" \
+  -H "Authorization: Bearer $TOKEN" | grep '"kind":"stage"'
 ```

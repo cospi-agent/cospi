@@ -39,7 +39,38 @@ npx @cospi/cli doctor
 
 前台调试可用 `npx @cospi/cli start`。自检通过后，打开控制面板：`http://127.0.0.1:3470/panel`。
 
-> **关于鉴权**：CLI 自动携带本机生成的 `daemon.secret`，面板首次登录粘贴该令牌。对外服务或团队共享时，可配置 `COSPI_TOKEN`、`principals.json`（具名票 + 日预算）或 `oauth.json`（OIDC）。不要公开令牌或提交到仓库。
+### 鉴权：个人单机 / 对外服务
+
+**个人单机（默认，无需配置）**：CLI 自动携带本机生成的 `daemon.secret`，面板首次登录粘贴同一令牌——本机即信任边界，不发任何具名票也完整可用。
+
+**对外服务 / 团队共享**：给每人发具名票（`principals.json`，凭据即身份，不建账号体系），票面 `tk_` + 48hex：
+
+```bash
+npx @cospi/cli token issue --user bob --scope chat --hard 5   # 发票：chat 面、日硬顶 5 元
+npx @cospi/cli token list                                     # 票面一览（脱敏 tk_...****后4位）
+npx @cospi/cli token rotate bob                               # 轮换：发新作旧，旧票即刻拒
+npx @cospi/cli token revoke bob                               # 作废
+```
+
+- scope 四档：`admin`（全量读+审批与管理）/ `panel`（看板全量）/ `chat`（仅本人）/ `worker`（执行体）；对外 HTTP 调用带 `Authorization: Bearer tk_…`。
+- 票登记 `<stateDir>/principals.json`（0600），改文件即生效；也可用 `COSPI_TOKEN`（共享票）或 `oauth.json`（OIDC）。
+- **不要公开令牌或提交到仓库**；轮换无宽限窗，泄漏就 `token rotate`。
+
+### 面板一览
+
+打开 `http://127.0.0.1:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）——9 个 Tab：
+
+| Tab | 一行 |
+| --- | --- |
+| 看板 | 工单列表与票详情（stage 流水 timeline、台账关联 by_basis 两本账分列、report）；票行「审计包 / jsonl」导出入口=一票全记录 |
+| 审批 | curate→review 待审与落地卡壳列表 + 批准/拒绝按钮（留痕）；仅 admin/panel 视角渲染 |
+| 环境变量 | 运行环境变量，只能设不能读（列表只给残影：尾 4 位 + 长度） |
+| 事件 | domain_events 流水 |
+| 触发 | 外部事件与触发规则 |
+| 用量 | 五维台账聚合 + 日成本/硬预算 |
+| 插件 | 市场插件安装 + 已装插件启停/卸载 |
+| 资源 | 资源 catalog：未分配资源、悬空 grant |
+| 运行文件 | 被忽略文件分类（磁盘占用/日志尾行/安全清理）+ **drift 漂移卡片**（工程目录漂移检测） |
 
 ## 4. 对话、派单与查看台账
 
@@ -59,7 +90,32 @@ npx @cospi/cli show tkt_example
 npx @cospi/cli usage
 ```
 
-## 5. 安装插件与配置 pi 扩展
+## 5. 审批链：提审 → 批准 → 落地
+
+curate→review 管工作区文件的变更（留痕）；破坏性任务另有执行前审批。照下面跑通一次：
+
+```bash
+# ① 提审：工作区文件进审批队列（审计 hook 写 evidence）
+npx @cospi/cli curate --kind memory --path notes/plan.md --content "本周计划" --person me
+
+# ② 看待审与卡壳清单（面板「审批」Tab 是同一队列）
+npx @cospi/cli pending
+
+# ③ 批准=落地（或 reject 拒绝，均留痕；只落地本次批准的精确路径）
+npx @cospi/cli review <pendingId> approve --by me
+```
+
+破坏性分级（`submit --destructive readonly|artifact|reversible|irreversible`）：`readonly`/`artifact` 打标直接跑；`reversible` 执行体自校验 + 补丁快照；**`irreversible` 先出计划再人批**——dry-run plan（计划模式，worker 只准出清单）→ 交付后进 `waiting_human` 人批堆栈 → 批准后建执行派遣重跑（prompt 附已批计划），且**批准绑定 plan_hash**（计划清单变了旧批准失效，须重新出计划再批）：
+
+```bash
+npx @cospi/cli submit "清理缓存目录" --user me --channel cli --destructive irreversible
+npx @cospi/cli show tkt_x                                       # dryrun=awaiting，等人批
+npx @cospi/cli triage reply --ticket tkt_x --choice "批准执行"     # 或面板批准；拒绝=收口
+```
+
+审批超时 fail-closed 按拒绝（不可逆不许超时自动批）。
+
+## 6. 安装插件与配置 pi 扩展
 
 cospi 已内置官方插件市场 [cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)，支持安装前审查权限与配套 pi 扩展：
 
@@ -72,7 +128,7 @@ npx @cospi/cli plugin list
 
 如需编写自己的插件或 pi 执行期扩展，参阅 [插件与 pi 扩展开发指南](./plugin-dev)。
 
-## 6. 接 MCP 与 magpie 资源分发
+## 7. 接 MCP 与 magpie 资源分发
 
 这两条路径用途不同，不要求同时启用。
 
@@ -80,7 +136,7 @@ npx @cospi/cli plugin list
 
 **让 cospi 接收 magpie 资源 bundle**：在 cospi 工程里安装 `@cospi/magpie-plugin`，在 `plugins.json` 显式登记后读取本地 drop 目录。它不是上面的 MCP 服务端，也不会仅因 `npm install` 就自动启用；当前代码要求该目录已有约定格式的 `bundle.json`，不等同于自动发现 magpie 本地配置。安装、Windows 路径及默认落盘说明见 [magpie 插件](./magpie)。cospi 不自建 MCP 商店。
 
-## 7. 常用运维速查
+## 8. 常用运维速查
 
 | 场景 | 命令 / 入口 |
 | --- | --- |
@@ -90,7 +146,7 @@ npx @cospi/cli plugin list
 | MCP / 飞书 / GitHub / 多人隔离 | [接入测试指南](./integration) |
 | 多机同步与主从协同 | [多机同步与主从协同](./multi-node) |
 
-## 8. 终端 TUI
+## 9. 终端 TUI
 
 ```bash
 npx @cospi/cli tui

@@ -56,6 +56,7 @@ export default defineConfig({
               { text: "magpie 资源插件", link: "/magpie" },
               { text: "接入测试指南", link: "/integration" },
               { text: "数据迁移与更新", link: "/upgrade" },
+              { text: "Windows 部署与 PATH", link: "/windows" },
             ],
           },
           {
@@ -99,7 +100,7 @@ export default defineConfig({
           { text: "Architecture", link: "/en/architecture" },
           { text: "Comparison", link: "/en/comparison" },
           { text: "Architecture (ZH)", link: "/architecture" },
-          { text: "Plugins (ZH)", link: "/plugin-dev" },
+          { text: "Plugins", link: "/en/plugin-dev" },
           { text: "Marketplace", link: "https://github.com/cospi-agent/marketplace" },
         ],
         sidebar: [
@@ -111,18 +112,25 @@ export default defineConfig({
               { text: "Architecture", link: "/en/architecture" },
               { text: "Comparison", link: "/en/comparison" },
               { text: "magpie Resource Plugin", link: "/en/magpie" },
+              { text: "CLI Reference", link: "/en/cli" },
+              { text: "Configuration Guide", link: "/en/config" },
+            ],
+          },
+          {
+            text: "Core Reference",
+            items: [
+              { text: "Plugin & pi Extension Dev", link: "/en/plugin-dev" },
+              { text: "Multi-Node & Hub-Node", link: "/en/multi-node" },
+              { text: "Capabilities & Gaps", link: "/en/capabilities" },
             ],
           },
           {
             text: "Deep Reference (Chinese)",
             items: [
               { text: "Architecture Diagram", link: "/architecture" },
-              { text: "CLI Reference", link: "/cli" },
-              { text: "Configuration Guide", link: "/config" },
-              { text: "Plugin & pi Extension Dev", link: "/plugin-dev" },
               { text: "Hooks Guide", link: "/hooks" },
-              { text: "Multi-Node & Hub-Node", link: "/multi-node" },
               { text: "Upgrade & Rollback", link: "/en/upgrade" },
+              { text: "Windows Deployment & PATH", link: "/en/windows" },
               { text: "Backup & Migration (ZH)", link: "/upgrade" },
               { text: "Design Constitution (DESIGN)", link: "/DESIGN" },
             ],
