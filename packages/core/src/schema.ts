@@ -218,6 +218,8 @@ export const envKv = sqliteTable("env_kv", {
   key: text().primaryKey(),
   value: text().notNull(),
   updated_ts: text().notNull(),
+  /** issue#101 过期时间(ISO;null=不过期):过期即失效,读取视同缺失。 */
+  expires_ts: text(),
 });
 
 export const toolHistory = sqliteTable("tool_history", {

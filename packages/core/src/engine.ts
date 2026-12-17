@@ -8,6 +8,7 @@ import { EventBus, isEventSource, type EventSource, type SysEvent } from "./even
 import type { EngineHost } from "./host.ts";
 import { createLocalFace } from "./paths.ts";
 import { WikiIndex } from "./wiki.ts";
+import { envExpired, ENV_EXPIRING_LEAD_MS, SECRET_ENV_HINT } from "./envdecl.ts";
 import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
 import { SecretVault } from "./secrets.ts";
@@ -175,6 +176,9 @@ const uid = (p: string) => `${p}_${randomUUID().slice(0, 8)}`;
 /** env 残影:只显尾 4 位+长度——「只能设不能读」的显示面。 */
 const envHint = (v: string): string => `••••${v.slice(-4)}(${v.length}字)`;
 
+/** issue#101 过期巡检节流:daemon 循环里 sweepEnvExpiry 至多这个间隔跑一次。 */
+const ENV_SWEEP_INTERVAL_MS = 15 * 60_000;
+
 /** 惰性入档入参:外部原始事件进 trigger_queue(status 'routed',永不 triage)。 */
 export interface RecordEventInput {
   source: EventSource;
@@ -213,6 +217,8 @@ export class Engine {
   /** 名单里已有过的值(含已轮换掉的旧值):重算名单时不撤,轮换 ≠ 失效。 */
   private lastEnvValues = new Set<string>();
   private timer: ReturnType<typeof setInterval> | undefined;
+  /** issue#101 过期巡检节流(sweepEnvExpiry):daemon 循环里至多 15 分钟一次。 */
+  private lastEnvSweep = 0;
   private readonly host: EngineHost;
   /** issue#96 进程内执行体在跑的派遣(execInline):tick 恢复不得把在跑当孤儿重派;进程重启即清空=照常重放。 */
   private readonly inlineRuns = new Set<string>();
@@ -747,7 +753,13 @@ export class Engine {
   }
 
   startLoop(ms = 400): void {
-    this.timer ??= setInterval(() => this.tick(), ms);
+    this.timer ??= setInterval(() => {
+      this.tick();
+      if (Date.now() - this.lastEnvSweep > ENV_SWEEP_INTERVAL_MS) {
+        this.lastEnvSweep = Date.now();
+        this.sweepEnvExpiry();
+      }
+    }, ms);
   }
 
   stopLoop(): void {
@@ -1733,31 +1745,82 @@ export class Engine {
     return { ticket, assignments, timeline, usage, by_basis: byBasis };
   }
 
-  // ------- env KV(运行环境变量:只能设不能读,列表只给残影) -------
-  private ensureEnvKv(): void {
-    this.db.$client.exec("CREATE TABLE IF NOT EXISTS env_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_ts TEXT NOT NULL)"); // ⚠ 不可移植点
+  // ------- env KV(运行环境变量:值只能设不能读,列表只给残影;issue#101 声明/scope/过期) -------
+  /** issue#101 老库增量补列状态:只读连接补不了列(migrate 也只在写面跑),缺列时读面按无过期走,写面一开即补。 */
+  private envExpiryCol: boolean | undefined;
+
+  /** 建表/补列;返回 expires_ts 列是否可用(读面据此裁剪查询,不炸老库只读体检)。 */
+  private ensureEnvKv(): boolean {
+    this.db.$client.exec("CREATE TABLE IF NOT EXISTS env_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_ts TEXT NOT NULL, expires_ts TEXT)"); // ⚠ 不可移植点
+    if (this.envExpiryCol !== undefined) return this.envExpiryCol;
+    try {
+      this.db.$client.exec("ALTER TABLE env_kv ADD COLUMN expires_ts TEXT"); // 增量补列(老库无迁移链)
+      this.envExpiryCol = true;
+    } catch {
+      // 列已存在,或只读连接补不了列——pragma 判真伪(老库只读=无过期数据,按不过期读)。
+      try {
+        const cols = this.db.select({ name: sql<string>`name` }).from(sql`pragma_table_info('env_kv')`).all();
+        this.envExpiryCol = cols.some((c) => c.name === "expires_ts");
+      } catch {
+        this.envExpiryCol = false;
+      }
+    }
+    return this.envExpiryCol;
   }
 
-  /** 设置运行环境变量:落库 + 即时进 process.env(新 worker/订阅/插件/进程内即刻生效)。 */
-  envSet(key: string, value: string): { ok: true; hint: string } {
+  /**
+   * 设置运行环境变量:落库 + 全局键即时进 process.env;`<插件名>:<KEY>` 形 scope 键不进公共环境
+   * (插件经 api.env 读自己 scope,跨插件读不到)。设置动作入域事件 `env.set`(操作者+键名,不含值)。
+   */
+  envSet(key: string, value: string, opts: { operator?: string; expires?: string; secret?: boolean } = {}): { ok: true; hint: string } {
     this.ensureEnvKv();
+    const expires = opts.expires ?? null;
     this.db.insert(schema.envKv)
-      .values({ key, value, updated_ts: now() })
-      .onConflictDoUpdate({ target: schema.envKv.key, set: { value: sql`excluded.value`, updated_ts: sql`excluded.updated_ts` } })
+      .values({ key, value, updated_ts: now(), expires_ts: expires })
+      .onConflictDoUpdate({ target: schema.envKv.key, set: { value: sql`excluded.value`, updated_ts: sql`excluded.updated_ts`, expires_ts: sql`excluded.expires_ts` } })
       .run();
-    process.env[key] = value;
+    if (!key.includes(":")) process.env[key] = value;
     this.refreshVault(); // 轮换即换名单:旧值留在名单里(仍可能出现在迟到输出里),新值同时受保
-    return { ok: true, hint: envHint(value) };
+    this.emit("env.set", `env:${key}`, { key, operator: opts.operator ?? "local", expires_ts: expires });
+    return { ok: true, hint: opts.secret ? SECRET_ENV_HINT : envHint(value) };
   }
 
   /** 列表只回残影(尾 4 位+长度)——值只能设不能读,任何出口都不得回明文。 */
   envList(): { key: string; hint: string; updated_ts: string }[] {
-    this.ensureEnvKv();
+    return this.envRows().map((r) => ({ key: r.key, hint: r.hint, updated_ts: r.updated_ts }));
+  }
+
+  /** 全量行(仍只给残影,附过期状态;值绝不回显)——面板/CLI/inspect 聚合面用。 */
+  envRows(): { key: string; hint: string; updated_ts: string; expires_ts: string | null; expired: boolean }[] {
+    const expiry = this.envExpiryMap();
     const rows = this.db.select({ key: schema.envKv.key, value: schema.envKv.value, updated_ts: schema.envKv.updated_ts })
       .from(schema.envKv)
       .orderBy(schema.envKv.key)
-      .all() as { key: string; value: string; updated_ts: string }[];
-    return rows.map((r) => ({ key: r.key, hint: envHint(r.value), updated_ts: r.updated_ts }));
+      .all();
+    return rows.map((r) => {
+      const expires = expiry.get(r.key) ?? null;
+      return { key: r.key, hint: envHint(r.value), updated_ts: r.updated_ts, expires_ts: expires, expired: envExpired(expires) };
+    });
+  }
+
+  /** 过期时刻表(键 → ISO;老库/只读缺列=空表,即全部不过期)。 */
+  private envExpiryMap(): Map<string, string | null> {
+    if (!this.ensureEnvKv()) return new Map();
+    return new Map(this.db.select({ key: schema.envKv.key, expires_ts: schema.envKv.expires_ts }).from(schema.envKv).all().map((r) => [r.key, r.expires_ts]));
+  }
+
+  /**
+   * 运行面供给唯一读口(api.env;外部出口照旧零明文):未过期才给值,
+   * 缺失/过期=undefined——过期即失效,读取视同缺失(issue#101)。
+   */
+  envValue(key: string): string | undefined {
+    const r = this.db.select({ value: schema.envKv.value }).from(schema.envKv).where(eq(schema.envKv.key, key)).get();
+    if (!r) return undefined;
+    if (this.ensureEnvKv()) {
+      const x = this.db.select({ expires_ts: schema.envKv.expires_ts }).from(schema.envKv).where(eq(schema.envKv.key, key)).get();
+      if (envExpired(x?.expires_ts)) return undefined;
+    }
+    return r.value;
   }
 
   envDelete(key: string): boolean {
@@ -1767,13 +1830,54 @@ export class Engine {
     return this.db.delete(schema.envKv).where(eq(schema.envKv.key, key)).run().changes > 0;
   }
 
-  /** 启动注入:库内变量进 process.env(store 权威);env:KEY 解析、worker、插件全部即刻生效。 */
+  /** 启动注入:库内未过期全局变量进 process.env(store 权威);scope 键(`:` 形)与过期键一律跳过。 */
   envApply(): number {
-    this.ensureEnvKv();
+    const expiry = this.envExpiryMap();
     const rows = this.db.select({ key: schema.envKv.key, value: schema.envKv.value }).from(schema.envKv).all();
-    for (const r of rows) process.env[r.key] = r.value;
+    let n = 0;
+    for (const r of rows) {
+      if (r.key.includes(":") || envExpired(expiry.get(r.key))) continue;
+      process.env[r.key] = r.value;
+      n++;
+    }
     this.refreshVault();
-    return rows.length;
+    return n;
+  }
+
+  /**
+   * issue#101 过期巡检:到期前 24h 发域事件 `env.expiring`(可接渠道推送);已过期键从 process.env
+   * 摘除(绝不带过期凭据干活)。去重=domain_events 即状态(同 (key, expires_ts) 至多一条),返回新发条数。
+   */
+  sweepEnvExpiry(): number {
+    if (!this.ensureEnvKv()) return 0; // 老库只读缺列=无过期数据可巡
+    const rows = this.db.select({ key: schema.envKv.key, value: schema.envKv.value, expires_ts: schema.envKv.expires_ts })
+      .from(schema.envKv).all() as { key: string; value: string; expires_ts: string | null }[];
+    let emitted = 0;
+    for (const r of rows) {
+      if (!r.expires_ts) continue;
+      const at = Date.parse(r.expires_ts);
+      if (Number.isNaN(at)) continue;
+      if (envExpired(r.expires_ts)) {
+        if (!r.key.includes(":") && process.env[r.key] === r.value) delete process.env[r.key];
+        continue;
+      }
+      if (at - Date.now() > ENV_EXPIRING_LEAD_MS) continue;
+      const seen = this.db.select({ data: schema.domainEvents.data }).from(schema.domainEvents)
+        .where(and(eq(schema.domainEvents.type, "env.expiring"), eq(schema.domainEvents.subject, `env:${r.key}`)))
+        .all() as { data: string | null }[];
+      const dup = seen.some((e) => {
+        try {
+          const d = JSON.parse(e.data ?? "{}") as { expires_ts?: unknown }; // 域事件 data 自有形状(与 emit 写入面对应),只读一个字段
+          return d.expires_ts === r.expires_ts;
+        } catch {
+          return false;
+        }
+      });
+      if (dup) continue;
+      this.emit("env.expiring", `env:${r.key}`, { key: r.key, expires_ts: r.expires_ts });
+      emitted++;
+    }
+    return emitted;
   }
 
   usageSummary(user?: string): { user: string; channel: string; purpose: string; model_class: string | null; transport: string; basis: string; calls: number; tokens_in: number; tokens_out: number; cost: number }[] {

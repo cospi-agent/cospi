@@ -3,11 +3,10 @@ import { readFileSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import type { Engine } from "@cospi/core";
-import { principalOf } from "@cospi/core";
+import { principalOf, parseEnvKeyName, parseEnvExpiry, envExpired, type Engine } from "@cospi/core";
 import { openEventStream } from "./events.ts";
 import { askQuestion } from "./ask.ts";
-import { archivePreview, buildState, driftSnapshot, eventsPage, historyIndex, registryView, type ArchivePreview, type DriftSnapshotView, type HistoryResult, type PiExtensionView, type RegistryView } from "./state.ts";
+import { archivePreview, buildState, driftSnapshot, envView, eventsPage, historyIndex, registryView, type ArchivePreview, type DriftSnapshotView, type EnvView, type HistoryResult, type PiExtensionView, type RegistryView } from "./state.ts";
 
 export type PanelRouter = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 
@@ -122,6 +121,70 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     const isAsk = path === "/panel/ask";
     const isEventsPage = isEvents && url.searchParams.has("since");
     if (!isPanel && !isState && !isEvents && !isAudit && !isReport && !isDrift && !isHistory && !isRegistry) return false;
+
+    if (path === "/panel/env") {
+      // issue#101 env 面板面:GET=清单/残影/作用域/必填/过期状态(secret 全打码,值零明文);
+      // POST/DELETE=admin/legacy 写(设置动作入域事件 env.set:操作者+键名,不含值)。
+      const envP = principalOf(req);
+      if (req.method === "GET" || req.method === "HEAD") {
+        const view: EnvView = envView(engine);
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify(view));
+        return true;
+      }
+      if (!envP || (envP.scope !== "admin" && envP.legacy !== true)) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "admin scope required(env 写)" }));
+        return true;
+      }
+      const operator = envP.user;
+      if (req.method === "POST") {
+        void (async () => {
+          try {
+            const chunks: Buffer[] = [];
+            for await (const c of req) {
+              chunks.push(c as Buffer);
+              if (chunks.reduce((n, b) => n + b.length, 0) > 16_384) throw new Error("body too large");
+            }
+            const raw = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { key?: unknown; value?: unknown; expires?: unknown };
+            const key = typeof raw.key === "string" ? raw.key : "";
+            const value = typeof raw.value === "string" ? raw.value : "";
+            if (!parseEnvKeyName(key)) {
+              res.writeHead(400, { "content-type": "application/json" });
+              res.end(JSON.stringify({ error: "key 须为 <插件名>:<KEY>(scope 形)或旧全局形 [A-Za-z_][A-Za-z0-9_]*" }));
+              return;
+            }
+            if (!value) {
+              res.writeHead(400, { "content-type": "application/json" });
+              res.end(JSON.stringify({ error: "value 必填(空密钥是静默故障)" }));
+              return;
+            }
+            let expires: string | undefined;
+            if (typeof raw.expires === "string" && raw.expires.trim()) {
+              expires = parseEnvExpiry(raw.expires); // 无法解析=可行动报错
+              if (envExpired(expires)) throw new Error(`--expires 已过期(${expires}),没有意义:要失效就 rm,要供给就给未来时刻`);
+            }
+            const declared = envView(engine).entries.find((e) => e.key === key);
+            const r = engine.envSet(key, value, { operator, ...(expires ? { expires } : {}), ...(declared?.secret ? { secret: true } : {}) });
+            res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ ok: true, key, hint: r.hint }));
+          } catch (err) {
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: String((err as Error)?.message ?? err).slice(0, 300) }));
+          }
+        })();
+        return true;
+      }
+      if (req.method === "DELETE") {
+        engine.envDelete(url.searchParams.get("key") ?? "");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return true;
+      }
+      res.writeHead(405, { "content-type": "application/json", allow: "GET, POST, DELETE" });
+      res.end(JSON.stringify({ error: "method not allowed" }));
+      return true;
+    }
 
     if (isAsk) {
       // issue#96 问一问:建票(purpose=analysis,归属提问者)→ 按提问者可见面组装数据面 → 结论回贴票报告。
@@ -435,5 +498,5 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 
 export type { EventRow, RawEventRow } from "./events.ts";
 export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView, BudgetRow, BudgetTrendRow, PiExtensionView, ResourceSummary } from "./state.ts";
-export { archivePreview, driftSnapshot, eventsPage, historyIndex, registryView } from "./state.ts";
-export type { ArchivePreview, DriftSnapshotView, EventsPage, HistoryEntry, HistoryResult, RegistryView } from "./state.ts";
+export { archivePreview, driftSnapshot, envView, eventsPage, historyIndex, registryView } from "./state.ts";
+export type { ArchivePreview, DriftSnapshotView, EnvView, EventsPage, HistoryEntry, HistoryResult, RegistryView } from "./state.ts";

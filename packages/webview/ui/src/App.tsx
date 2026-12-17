@@ -2,6 +2,8 @@ import * as React from "react";
 import { type AskResult,
 type BudgetRow,
 type DetailLoader,
+type EnvEntryView,
+type EnvView,
 type EventRow,
 type HistoryEntry,
 type HistoryResult,
@@ -26,6 +28,7 @@ cleanIgnored,
 createDetailLoader,
 downloadIgnored,
 driftScan,
+fetchEnvView,
 fetchEventsPage,
 fetchHistory,
 fetchIgnoredFiles,
@@ -38,6 +41,8 @@ fmtDuration,
 fmtTime,
 fmtTokens,
 login,
+rmEnv,
+setEnv,
 submit,
 subscribeDomainEvents,
 subscribeRefresh,
@@ -538,65 +543,90 @@ function ResourcePanel({ summary }: { summary: ResourceSummary }) {
 }
 
 function EnvPanel() {
-  const [rows, setRows] = React.useState<{ key: string; hint: string; updated_ts: string }[]>([]);
+  const [view, setView] = React.useState<EnvView | null>(null);
   const [key, setKey] = React.useState("");
   const [value, setValue] = React.useState("");
+  const [expires, setExpires] = React.useState("");
   const [msg, setMsg] = React.useState("");
   const refresh = React.useCallback(() => {
-    fetch("/v1/admin/env").then((r) => r.json()).then((b: { rows?: { key: string; hint: string; updated_ts: string }[] }) => setRows(b.rows ?? [])).catch(() => setRows([]));
+    fetchEnvView().then(setView).catch(() => setView(null));
   }, []);
   React.useEffect(() => {
     refresh();
   }, [refresh]);
   const write = async (): Promise<void> => {
-    const r = await fetch("/v1/admin/env", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key, value }) });
-    setMsg(r.ok ? "已写入并生效(值只设不回显)" : `失败:${r.status} ${await r.text()}`);
+    const r = await setEnv(key.trim(), value, expires.trim() || undefined);
+    setMsg(r.ok ? `已写入并生效 ${r.hint ?? ""}（值只设不回显，secret 永不回显）` : `失败：${r.error ?? ""}`);
     setValue("");
     refresh();
   };
   const rm = async (k: string): Promise<void> => {
-    await fetch(`/v1/admin/env?key=${encodeURIComponent(k)}`, { method: "DELETE" });
+    await rmEnv(k);
     refresh();
   };
+  // issue#101 按 scope 分组（排序已由聚合面给出：private 按插件 → shared → legacy），组头即作用域。
+  const groups: { label: string; rows: EnvEntryView[] }[] = [];
+  for (const e of view?.entries ?? []) {
+    const label = e.scope === "private" ? `private · ${e.plugin ?? ""}` : e.scope === "shared" ? "shared 共享（显式声明才可读）" : "legacy 全局（旧形照读，建议迁移 <插件名>:<KEY>）";
+    const last = groups.at(-1);
+    if (last && last.label === label) last.rows.push(e);
+    else groups.push({ label, rows: [e] });
+  }
+  const status = (e: EnvEntryView): string => (!e.set ? "未设置" : e.expired ? "已过期（读取视同缺失）" : e.remaining_ms != null ? `剩余 ${fmtDuration(e.remaining_ms)}` : "—");
   return (
     <Card>
       <CardHeader className="p-4 pb-2">
-        <CardTitle className="text-sm">运行环境变量（只能设、不能读——列表只给残影）</CardTitle>
+        <CardTitle className="text-sm">运行环境变量（可看可设：值只设不读，secret 全打码，其余只给残影；过期即失效）</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3 p-4 pt-0">
         <div className="flex flex-wrap items-center gap-2">
-          <input value={key} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setKey(e.target.value)} placeholder="KEY（如 GITHUB_TOKEN）" className="h-9 rounded-md border bg-background px-3 text-sm" />
-          <input value={value} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setValue(e.target.value)} type="password" placeholder="值（不回显）" className="h-9 rounded-md border bg-background px-3 text-sm" />
+          <input value={key} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setKey(e.target.value)} placeholder="KEY（scope 形 <插件名>:<KEY> 或旧全局形）" className="h-9 rounded-md border bg-background px-3 text-sm" />
+          <input value={value} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setValue(e.target.value)} type="password" placeholder="值（不回显；填新值=更新/轮换）" className="h-9 rounded-md border bg-background px-3 text-sm" />
+          <input value={expires} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setExpires(e.target.value)} placeholder="过期（TTL 7d/24h/30m 或 ISO，可空）" className="h-9 w-56 rounded-md border bg-background px-3 text-sm" />
           <Button size="sm" onClick={() => void write()}>写入并生效</Button>
           {msg ? <span className="min-w-0 truncate text-xs text-muted-foreground">{msg}</span> : null}
         </div>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>KEY</TableHead>
-              <TableHead>残影</TableHead>
-              <TableHead>更新</TableHead>
-              <TableHead className="text-right">操作</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((r) => (
-              <TableRow key={r.key}>
-                <TableCell className="max-w-64 min-w-0 truncate font-mono text-xs">{r.key}</TableCell>
-                <TableCell className="max-w-64 min-w-0 truncate font-mono text-xs text-muted-foreground">{r.hint}</TableCell>
-                <TableCell className="shrink-0 text-xs text-muted-foreground">{fmtTime(r.updated_ts)}</TableCell>
-                <TableCell className="text-right">
-                  <Button variant="ghost" size="sm" onClick={() => void rm(r.key)}>删除</Button>
-                </TableCell>
-              </TableRow>
-            ))}
-            {!rows.length && (
-              <TableRow>
-                <TableCell colSpan={4} className="text-center text-xs text-muted-foreground">（没有登记的运行环境变量）</TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
+        {groups.map((g) => (
+          <div key={g.label} className="grid gap-1">
+            <div className="text-xs font-medium text-muted-foreground">{g.label}</div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>KEY</TableHead>
+                  <TableHead>残影</TableHead>
+                  <TableHead>必填</TableHead>
+                  <TableHead>说明</TableHead>
+                  <TableHead>过期</TableHead>
+                  <TableHead>更新</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {g.rows.map((r, i) => (
+                  <TableRow key={`${r.key}#${i}`}>
+                    <TableCell className="max-w-64 min-w-0 truncate font-mono text-xs">
+                      {r.key}
+                      {!r.set ? <Badge variant="outline" className="ml-1 shrink-0">缺</Badge> : null}
+                      {r.secret ? <Badge variant="secondary" className="ml-1 shrink-0">secret</Badge> : null}
+                    </TableCell>
+                    <TableCell className="max-w-40 min-w-0 truncate font-mono text-xs text-muted-foreground">{r.hint ?? "—"}</TableCell>
+                    <TableCell className="shrink-0 text-xs text-muted-foreground">{r.required ? "必填" : "—"}</TableCell>
+                    <TableCell className="max-w-52 min-w-0 truncate text-xs text-muted-foreground">{r.desc ?? "—"}</TableCell>
+                    <TableCell className={`shrink-0 text-xs ${r.expired || (!r.set && r.required) ? "text-destructive" : "text-muted-foreground"}`}>{status(r)}</TableCell>
+                    <TableCell className="shrink-0 text-xs text-muted-foreground">{fmtTime(r.updated_ts)}</TableCell>
+                    <TableCell className="text-right">
+                      <Button variant="ghost" size="sm" onClick={() => { setKey(r.key); setValue(""); }}>设置</Button>
+                      {r.set ? <Button variant="ghost" size="sm" onClick={() => void rm(r.key)}>删除</Button> : null}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        ))}
+        {!groups.length && (
+          <div className="text-xs text-muted-foreground">（没有登记的运行环境变量，也没有插件 env 声明）</div>
+        )}
       </CardContent>
     </Card>
   );

@@ -6,7 +6,7 @@
 
 | 命令 | 说明 |
 | --- | --- |
-| `cospi create [dir] [--template plain\|personal\|team\|<spec>] [--channels a,b] [--market-plugins a,b\|none] [--pi-ext a,b\|none] [--skills a,b] [--pm npm\|pnpm\|yarn\|bun] [--install]` | 脚手架建数字员工工程（`cospi init` 是旧名别名，唯一创建入口是 create）。生成 `package.json`、`cospi.json`、标准目录树、`config/grants.json`、pre-commit 审计 hook 与初始 Git 提交；端到端流程见 [快速上手](/quickstart) |
+| `cospi create [dir] [--template plain\|personal\|team\|<spec>] [--channels a,b] [--market-plugins a,b\|none] [--pi-ext a,b\|none] [--skills a,b] [--pm npm\|pnpm\|yarn\|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]` | 脚手架建数字员工工程（`cospi init` 是旧名别名，唯一创建入口是 create）。生成 `package.json`、`cospi.json`、标准目录树、`config/grants.json`、pre-commit 审计 hook 与初始 Git 提交，外加简短底座 `soul.md`/`AGENTS.md`。安家规矩（issue#100）：personal 默认 `~/.cospi`（位置参数是名字不作落点，`--dir` 改落点；目标非空提示换名/合并/放弃，绝不覆盖）、team 默认当前目录（非空落 `./cospi-project/`）、`--port` 缺省 3470 且创建时做占用检测（被占换空闲口并写 `gw.json`，不杀进程）、默认用户名 personal=系统用户名 / team=`admin`（`--user` 可改，票面归属名）、`--remote` 挂 git remote（内容来源/备份通道）；端到端流程见 [快速上手](/quickstart) |
 
 ## 进程与自检
 
@@ -65,15 +65,16 @@ daemon 在跑=写走命令面（单写者）；真离线=写锁直写 state 库�
 - 候选反问与人批回合同走 `cospi triage ask` / `cospi triage reply`。
 
 
-## 运行环境变量（只能设、不能读）
+## 运行环境变量（值只能设不能读；scope 与过期见 issue #101）
 
 ```bash
-cospi env ls                                  # 只列 key + 残影（尾4位+长度），不回明文
-cospi env set <KEY> <value>                   # 写入并即时生效（env:KEY 解析、worker、插件全部可见）
+cospi env ls                                  # 按 scope 分组:key + 残影(secret 全打码) + 必填/过期状态/缺项,不回明文
+cospi env set <插件名>:<KEY> <value> [--expires <TTL|ISO>]  # scope 形(private 收口);TTL 30s/15m/2h/7d/1w 或 ISO
+cospi env set <KEY> <value>                   # 旧全局形照读 + 迁移提示(env:KEY 解析照旧,即时生效)
 cospi env rm <KEY>
 ```
 
-面板「环境变量」页同款语义（写需 admin 票面）；`env:KEY` 配置引用读这里（缺失仍 fail-closed）。
+面板「环境变量」页可看可设(清单/残影/作用域/必填/过期状态,写需 admin 票面;secret 永不回显明文但可设置/轮换);`env:KEY` 配置引用只解析全局形(缺失仍 fail-closed);**过期即失效**(读取视同缺失,required 过期=插件装载跳过+告警);改后重启生效。
 
 ## 资产
 

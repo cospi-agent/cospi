@@ -28,9 +28,9 @@ Register it in `<stateDir>/plugins.json`:
 
 Restart the daemon (`cospi stop && cospi start`) → the log line `ext my-plugin: loaded` means it loaded. A load failure only affects that plugin; everything else keeps running.
 
-### The five manifest declarations (issue #75)
+### The six manifest declarations (issue #75/#101)
 
-A `plugins.json` entry *is* the plugin manifest; all five declaration kinds live there. Marketplace entries carry the same fields, which are carried over into the load gate at install time (one single reading):
+A `plugins.json` entry *is* the plugin manifest; all six declaration kinds live there. Marketplace entries carry the same fields, which are carried over into the load gate at install time (one single reading):
 
 | Field | Semantics |
 | --- | --- |
@@ -38,6 +38,7 @@ A `plugins.json` entry *is* the plugin manifest; all five declaration kinds live
 | `requires_host` | Host capability needs — **closed vocabulary of exactly three**: `long-connection` / `local-process` / `stdio` |
 | `min_core_version` | Minimum core version (numeric three-segment compare, pre-release suffixes ignored; mirrors Chrome `minimum_chrome_version`) |
 | `manifest_version` | Manifest format version (mirrors Chrome `manifest_version`): currently `1`; `0` = undeclared legacy manifest, still read on the deprecated surface (**N/N-1 reading**); unknown/higher = explicit skip + warning |
+| `env` | Environment-variable requirements (issue #101): `[{name, scope?, required?, desc, secret?}]`, `desc` is **required** (the declaration is the docs); **no section = no requirements** (field-level evolution, legacy plugins stay compatible) |
 | `requires` / `provides` | Service topology (`requires` consumes a dependency plugin's `provides()` export via `api.deps`; effect kinds are auto-namespaced as `<plugin>:<kind>`, so cross-plugin hijacking is impossible) |
 
 There is also one **derived field**, `transport` (`webhook` | `long-connection`, for display/filtering): ⇔ `requires_host` contains `long-connection`, derived from the declaration — **not in the vocabulary, never hand-write it**.
@@ -51,13 +52,52 @@ There is also one **derived field**, `transport` (`webhook` | `long-connection`,
 }
 ```
 
-### Load semantics: three gates → explicit skip + warning
+### env declarations and scope management (issue #101)
 
-Before loading, every plugin passes three gates; failing any one = **explicit skip + warning** (log line `ext <name>: skipped(<reason>)`):
+The manifest `env` section declares which environment variables the plugin needs (same cadence as a Chrome extension manifest):
+
+```jsonc
+{
+  "name": "sls-shipper",
+  "env": [
+    { "name": "SLS_ENDPOINT", "scope": "private", "required": true,  "desc": "SLS endpoint" },
+    { "name": "SLS_AK",       "scope": "private", "required": true,  "secret": true, "desc": "SLS access key" },
+    { "name": "HTTP_PROXY",   "scope": "shared",  "required": false, "desc": "Generic proxy" }
+  ]
+}
+```
+
+- **`desc` is required** (the declaration is the docs): `cospi plugin inspect` / `cospi doctor` / the panel show what the variable is for; a missing desc = a non-compliant declaration, load is explicitly skipped with a warning.
+- **`scope: private` (default)**: the key is scoped as `<plugin>:<KEY>` and the plugin reads only its own scope via `api.env.get("<KEY>")` — A can never read B's `B:KEY` (namespaced key names are always denied, fail-closed).
+- **`scope: shared`**: global shared keys (proxy / public endpoint), readable **only when declared**; reading an undeclared global key is denied.
+- **`secret: true`**: credential class — the value is **never echoed** (not even the shadow hint; fully masked) but can be set / updated / rotated; panel / log / archive outlets all go through the single `vault.redact` scrub.
+- **`required: true`**: missing at load time (**expired counts as missing** — an expired credential is read as absent) → **skip + warning** (skip ≠ failure; the error names the variable plus its desc and the `cospi env set <key> <value>` command).
+
+Runtime reads (values never leak into logs; declared names only):
+
+```ts
+export default function setup(api: PluginApi) {
+  const ak = api.env.require("SLS_AK");   // missing/expired = actionable error (with desc)
+  const proxy = api.env.get("HTTP_PROXY"); // missing/expired = undefined (expired is read as missing)
+}
+```
+
+Supply and lifecycle:
+
+- `cospi env set <plugin>:<KEY> <value> [--expires <TTL|ISO>]` — TTL form `30s/15m/2h/7d/1w` or an absolute time; **expiry kills the credential** — reads see it as missing (an expired `required` env skips the plugin with a warning; we never keep working on expired credentials);
+- 24h before expiry the domain event `env.expiring` fires (hook it to channel pushes); every set emits `env.set` (operator + key name, **no value**);
+- the panel "Environment variables" tab is read/write (manifest list / shadow hint / scope / required / expiry state; secrets fully masked); `cospi env ls` groups by scope and flags expiry state;
+- the legacy global form (keys without `<plugin>:`) keeps working, with a migration hint; `env:VAR` config references resolve global keys only (scoped keys never enter `process.env`; plugins read them via `api.env`);
+- **changes take effect after a restart** (`cospi plugin reload` goes through the same env gate; no runtime env hot-swap).
+
+### Load semantics: four gates → explicit skip + warning
+
+Before loading, every plugin passes four gates; failing any one = **explicit skip + warning** (log line `ext <name>: skipped(<reason>)`):
 
 1. **Host capability gate**: `requires_host` ⊄ `provides_host` → skip (reason `缺宿主能力 …`, missing host capability);
 2. **Core version gate**: core below `min_core_version` → skip (reason `需 core>=…`);
-3. **Manifest format gate**: `manifest_version` cannot be parsed (an unknown/higher version is never read; below the readable floor) → skip (reason `清单格式版本 …`).
+3. **Manifest format gate**: `manifest_version` cannot be parsed (an unknown/higher version is never read; below the readable floor) → skip (reason `清单格式版本 …`);
+4. **env declaration gate (issue #101)**: a non-compliant env declaration (missing desc etc.) or a missing/expired `required` env → skip (reason `缺 required env:…` naming the variable, its desc and the set command).
 
 Three iron rules:
 
@@ -65,7 +105,7 @@ Three iron rules:
 - **Never silently degrade**: an unsatisfied capability is skipped out loud, never downgraded and loaded anyway (mirrors Chrome's permission display at install).
 - **`provides_host` comes from runtime detection, not hand-written config**: a resident Node host provides all of `long-connection`/`local-process`/`stdio`; a non-Node runtime (Workers/edge) provides none — the capability difference is inherent to the deployment shape (the assembly side may override; never silently degrade). The core version is likewise read live from `@cospi/core`'s `package.json`; unresolvable counts as `0.0.0` (the gate treats it as unsatisfied and warns).
 
-Pre-flight check: `cospi plugin inspect <name>` lists all five declarations plus the detection result (`host gate ✓/✗`); `cospi doctor` names every plugin that "will be skipped at load" with the same verdicts — a plugin that cannot load is visible in the health check.
+Pre-flight check: `cospi plugin inspect <name>` lists the declarations plus the env requirements list (name / scope / required / description + gaps) and the detection result (`host gate ✓/✗`); `cospi doctor` names every plugin that "will be skipped at load" and rolls up an "all-plugin env gaps" section with the same verdicts — a plugin that cannot load is visible in the health check.
 
 ## 1. PluginApi surface (by declared permission)
 
@@ -183,6 +223,7 @@ For `api.http` routes, send requests straight at the `PluginHttpRegistry` in tes
 | webhook 404 | the path is `/v1/plugin/<name>/<path>` (name = registered name) |
 | `ext X: skipped(缺宿主能力 …)` | `requires_host` demands a capability this host cannot provide (common on non-Node hosts); pre-check with `cospi plugin inspect` (`host gate`) |
 | `ext X: skipped(需 core>=…)` / `skipped(清单格式版本 …)` | the `min_core_version` / `manifest_version` gate blocked it — skip ≠ failure, other plugins keep running |
+| `ext X: skipped(缺 required env:…)` / `skipped(env 声明不合规:…)` | the issue#101 env gate: a `required` variable is missing/expired (expired is read as missing) or the declaration lacks a desc — supply it with `cospi env set <key> <value>`, then restart/reload |
 
 Related: [Configuration Guide · plugins.json](/config) (ZH) · [Integration testing guide](/integration) (ZH) · built-in plugin sources `plugins/*.ts` (the best documentation).
 

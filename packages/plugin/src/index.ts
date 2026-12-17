@@ -5,11 +5,12 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isFlatName } from "@cospi/core";
 import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
-import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink } from "@cospi/core";
+import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export type { ChannelCard } from "@cospi/core"; // 卡片载荷型(单一真源 core):渠道插件 sendCard 直接可用
 export type { NodeIdentity, SyncRecord, SyncCursor, SyncDelta, SyncImportResult } from "@cospi/core"; // issue#52:节点身份与同步原语型(单一真源 core)
 export type { LogSink } from "@cospi/core"; // issue#87 A7②:daemon 日志流出库 sink 契约(单一真源 core)
+export type { PluginEnvDecl, EnvEntryView } from "@cospi/core"; // issue#101:manifest env 声明形(单一真源 core)
 export { listPiExtensions, piExtensionsFor, collectPiExtensions, planPiExtensions, gatePiExtensionLaunch, preflightPiExtension, piExtensionCatalog, qualifyExtName, type PiExtensionEntry, type PiExtensionRef, type PiExtensionDef, type PiExtensionDecl, type PiExtensionDeclInput, type PiExtensionCollection, type PiExtensionPlan, type PiExtensionIssue, type PiExtLaunchEngine } from "./piExtension.ts";
 export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, flatPluginSegment, pluginExtDir, type MarketSource, type PluginEntry, type PluginSource, type PiExtensionMeta, type MarketplaceIndex, type MarketplacePlugin, type InstallResult, type InspectResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
@@ -93,6 +94,25 @@ export function manifestGateReason(entry: PluginEntry): string | null {
   const v = entry.manifest_version ?? 0;
   if (v > MANIFEST_VERSION) return `清单格式版本 ${v} 高于本 core 支持的 ${MANIFEST_VERSION}:显式跳过(未知/更高版本不读)`;
   if (v < MANIFEST_VERSION_MIN) return `清单格式版本 ${v} 低于可读面 ${MANIFEST_VERSION_MIN}:显式跳过(废弃迁移未提供)`;
+  return null;
+}
+
+/**
+ * issue#101 env 声明闸:声明不合规(缺 desc 等)/ required 缺失(含过期,读取视同缺失)→ 拒因(null=放行)。
+ * fail-closed 于声明,宽容于进程:不满足=显式跳过+告警(跳过≠失败),可行动报错写明缺哪个、desc 是什么。
+ * 无 env 节=无要求(老插件天然兼容);`has` 是存储供给判定(键已设且未过期)。
+ */
+export function envGateReason(entry: PluginEntry, has: (key: string) => boolean): string | null {
+  const decls = entry.env ?? [];
+  if (decls.length === 0) return null;
+  const issues = envDeclIssues(decls);
+  if (issues.length) return `env 声明不合规:${issues.join("；")}`;
+  const plugin = entry.name ?? entry.module;
+  const missing = decls.filter((d) => d.required === true && !has(envDeclKey(plugin, d)));
+  if (missing.length) {
+    const list = missing.map((d) => `${envDeclKey(plugin, d)}(${d.desc})——cospi env set ${envDeclKey(plugin, d)} <值>`).join("；");
+    return `缺 required env:${list}(过期=同样缺失)`;
+  }
   return null;
 }
 
@@ -507,6 +527,17 @@ export interface PluginApi {
     required?: boolean;
     config?: Record<string, unknown>;
   }): void;
+  /**
+   * issue#101 env 声明面读取(scope 收口):只能读自己 manifest env 节声明的变量——
+   * `private`(缺省)按 `<插件名>:<KEY>` 收口,`shared`=显式声明的全局共享键;
+   * 未声明的键名/带命名空间的跨插件键名 → 抛错(fail-closed),缺失/过期 → undefined(读取视同缺失)。
+   * 不设权限闸:manifest env 节就是声明面(声明即文档),声明了才给。
+   */
+  env: {
+    get(name: string): string | undefined;
+    /** 同 get,但缺失/过期即抛可行动报错(含变量名与 desc)。 */
+    require(name: string): string;
+  };
   /** `provides()` exports of the plugins named in this entry's `requires`, keyed by name. */
   deps: Record<string, unknown>;
   /** Daemon-shutdown hook; hooks run in reverse order of registration. */
@@ -615,6 +646,13 @@ export class PluginHost {
   private async reloadOnce(name: string): Promise<boolean> {
     const rec = this.pluginModule.get(name);
     if (!rec) throw new Error(`ext ${name}: 未装载,无可重载`);
+    // issue#101 env 闸同款:required env 缺失(含过期)=跳过+告警,旧实例保留——绝不带缺供给硬换。
+    const gate = envGateReason(rec.entry, (k) => Boolean(this.engine.envValue(k)));
+    if (gate) {
+      console.warn(`ext ${name}: reload 跳过(${gate})`);
+      this.skipped.set(name, gate);
+      return false;
+    }
     await this.teardown(name);
     const { entry, file, mod: oldMod } = rec;
     type SetupMod = { default?: (api: PluginApi, cfg: unknown) => Promise<void> | void };
@@ -868,6 +906,13 @@ export class PluginHost {
       this.skipped.set(name, gateReason);
       return;
     }
+    // issue#101 env 声明闸:required env 缺失(含过期)=跳过+告警(跳过≠失败,可行动报错含变量名与 desc)。
+    const envGate = envGateReason(entry, (k) => Boolean(this.engine.envValue(k)));
+    if (envGate) {
+      console.warn(`ext ${name}: skipped(${envGate})`);
+      this.skipped.set(name, envGate);
+      return;
+    }
     // issue#75 装载器缝:模块解析归 PluginLoader(本地=三态磁盘解析 LocalPluginLoader;Workers=StaticPluginLoader)。
     const resolved = await this.loader.resolve(entry);
     if (!resolved) throw new Error(`${entry.module} 未登记于装载器(StaticPluginLoader 缺项;或 LocalPluginLoader 解析失败)`);
@@ -944,6 +989,13 @@ export class PluginHost {
       throw new Error(`permission "${perm}" not declared`);
     };
     let everySeq = 0; // 每插件独立声明序号:job id 与其他插件的装载顺序无关
+    // issue#101 env scope 收口:声明才给(private=<插件名>:<KEY>,shared=全局键),跨插件/未声明一律 fail-closed。
+    const envLookup = (envName: string): { decl: PluginEnvDecl; value: string | undefined } => {
+      if (envName.includes(":")) throw new Error(`env "${envName}" 读拒(fail-closed):插件只能读自己 scope,键名不带命名空间(api.env.get("<KEY>"))`);
+      const decl = (entry.env ?? []).find((d) => d.name === envName);
+      if (!decl) throw new Error(`env "${envName}" 未在 manifest env 声明(fail-closed):声明即给,未声明不给`);
+      return { decl, value: host.engine.envValue(envDeclKey(name, decl)) };
+    };
     return {
       node: { ...host.node }, // issue#52:只读节点身份(无需声明权限)
       sync: {
@@ -1133,6 +1185,14 @@ export class PluginHost {
           ...(def.config !== undefined ? { config: def.config } : {}),
         });
         console.log(`ext ${name}: pi extension "${qualifiedName}" declared${def.required ? " (required)" : ""}`);
+      },
+      env: {
+        get: (envName: string): string | undefined => envLookup(envName).value,
+        require(envName: string): string {
+          const { decl, value } = envLookup(envName);
+          if (!value) throw new Error(`env "${envName}" 缺失或已过期(读取视同缺失):${decl.desc}——cospi env set ${envDeclKey(name, decl)} <值> 供给`);
+          return value;
+        },
       },
       get deps(): Record<string, unknown> {
         // requires entries are guaranteed loaded (ok status) before setup runs, so services are settled.

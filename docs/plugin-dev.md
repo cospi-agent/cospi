@@ -28,9 +28,9 @@ export default function setup(api: PluginApi, config: unknown): void {
 
 重启 daemon（`cospi stop && cospi start`）→ 日志出现 `ext my-plugin: loaded` 即装载成功。装载失败只影响该插件，其余照跑。
 
-### manifest 五类声明（issue #75）
+### manifest 六类声明（issue #75/#101）
 
-`plugins.json` 条目就是插件清单（manifest），五类声明全走它；市场条目的同名字段随安装登记透传到装载闸（同一口径）：
+`plugins.json` 条目就是插件清单（manifest），六类声明全走它；市场条目的同名字段随安装登记透传到装载闸（同一口径）：
 
 | 字段 | 语义 |
 | --- | --- |
@@ -38,6 +38,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 | `requires_host` | 宿主能力需求，**词表封闭仅三项**：`long-connection` / `local-process` / `stdio` |
 | `min_core_version` | core 最小版本（数字三段比较，预发布后缀不参与；对齐 Chrome `minimum_chrome_version`） |
 | `manifest_version` | 清单格式版本（对齐 Chrome `manifest_version`）：当前 `1`；`0`=未声明的旧清单按废弃面照读（**N/N-1 读取**）；未知/更高=显式跳过+告警 |
+| `env` | 环境变量需求声明（issue #101）：`[{name, scope?, required?, desc, secret?}]`，`desc` **必填**（声明即文档）；**无节=无要求**（字段级演进，老插件天然兼容） |
 | `requires` / `provides` | 服务拓扑（`requires` 依赖插件的 `provides()` 导出，经 `api.deps` 注入；effect kind 自动命名 `<插件名>:<kind>`，跨插件劫持不可能） |
 
 另有一个**派生字段** `transport`（`webhook` | `long-connection`，展示/过滤用）：⇔ `requires_host` 含 `long-connection`，由声明推导——**不入词表、不要手写**。
@@ -51,13 +52,52 @@ export default function setup(api: PluginApi, config: unknown): void {
 }
 ```
 
-### 装载语义：三闸 → 显式跳过 + 告警
+### env 声明与 scope 管理（issue #101）
 
-装载前过三道闸，任一不过 = **显式跳过 + 告警**（日志 `ext <名>: skipped(<原因>)`）：
+manifest `env` 节声明本插件要什么环境变量（Chrome 扩展 manifest 同款节奏）：
+
+```jsonc
+{
+  "name": "sls-shipper",
+  "env": [
+    { "name": "SLS_ENDPOINT", "scope": "private", "required": true,  "desc": "SLS 接入点" },
+    { "name": "SLS_AK",       "scope": "private", "required": true,  "secret": true, "desc": "SLS 密钥" },
+    { "name": "HTTP_PROXY",   "scope": "shared",  "required": false, "desc": "通用代理" }
+  ]
+}
+```
+
+- **`desc` 必填**（声明即文档）：`cospi plugin inspect` / `cospi doctor` / 面板直接展示「这变量是干嘛的」；缺 desc=声明不合规，装载显式跳过+告警。
+- **`scope: private`（缺省）**：键按 `<插件名>:<KEY>` 收口，插件经 `api.env.get("<KEY>")` 只读自己 scope——A 读不到 B 的 `B:KEY`（带命名空间的键名一律拒，fail-closed）。
+- **`scope: shared`**：全局共享键（代理/公共 endpoint），**显式声明才可读**；未声明的全局键读取=拒。
+- **`secret: true`**：凭据类——值**永不回显明文**（残影也不给，全打码），但可设置/更新/轮换；面板/日志/归档出口走 `vault.redact` 脱敏单一收口。
+- **`required: true`**：装载时缺失（**含过期**，读取视同缺失）→ **跳过+告警**（跳过≠失败，报错写明缺哪个 + `cospi env set <键> <值>` 指引）。
+
+运行期读取（值零明文进日志，声明才给）：
+
+```ts
+export default function setup(api: PluginApi) {
+  const ak = api.env.require("SLS_AK");   // 缺失/过期=可行动报错(含 desc)
+  const proxy = api.env.get("HTTP_PROXY"); // 缺失/过期=undefined(读取视同缺失)
+}
+```
+
+供给与生命周期：
+
+- `cospi env set <插件名>:<KEY> <值> [--expires <TTL|ISO>]`——TTL 形 `30s/15m/2h/7d/1w` 或绝对时间；**过期即失效**，读取视同缺失（required 过期=装载跳过+告警，绝不带过期凭据干活）；
+- 到期前 24h 发域事件 `env.expiring`（可接渠道推送）；设置动作入域事件 `env.set`（操作者+键名，**不含值**）；
+- 面板「环境变量」Tab 可看可设（清单/残影/作用域/必填/过期状态；secret 全打码），`cospi env ls` 按 scope 分组并标注过期状态；
+- 旧全局形（不带 `<插件名>:` 的键）照读 + 迁移提示；`env:VAR` 配置引用只解析全局形（scope 键不进 `process.env`，插件经 `api.env` 读）；
+- **改后重启生效**（`cospi plugin reload` 同样过 env 闸；不做运行时热改 env）。
+
+### 装载语义：四闸 → 显式跳过 + 告警
+
+装载前过四道闸，任一不过 = **显式跳过 + 告警**（日志 `ext <名>: skipped(<原因>)`）：
 
 1. **宿主能力闸**：`requires_host` ⊄ `provides_host` → 跳过（`缺宿主能力 …`）；
 2. **core 版本闸**：core 低于 `min_core_version` → 跳过（`需 core>=…`）；
-3. **清单格式闸**：`manifest_version` 无法解析（未知/更高版本不读，低于可读面）→ 跳过（`清单格式版本 …`）。
+3. **清单格式闸**：`manifest_version` 无法解析（未知/更高版本不读，低于可读面）→ 跳过（`清单格式版本 …`）；
+4. **env 声明闸（issue #101）**：env 声明不合规（缺 desc 等）或 `required` env 缺失/过期 → 跳过（`缺 required env:…`，含变量名与 desc + set 指引）。
 
 三条铁律：
 
@@ -65,7 +105,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 - **绝不静默降级放行**：能力不满足就明着跳，不降级硬装（对齐 Chrome 装载时的权限展示逻辑）。
 - **`provides_host` 是运行时检测出来的，不是手写配置**：Node 常驻宿主 = `long-connection`/`local-process`/`stdio` 全量；非 Node（Workers/edge）= 空——能力差异是部署形态自带（装配侧可覆写，绝不静默降级）。core 版本同样现读 `@cospi/core` 的 `package.json`，解析不到按 `0.0.0` 算（闸按不满足处理并告警）。
 
-装前预检：`cospi plugin inspect <名>` 逐条列出五类声明 + 检测结果（`host gate ✓/✗`）；`cospi doctor` 同口径点名「装载将跳过」的插件——不满足的插件在体检里就能看见。
+装前预检：`cospi plugin inspect <名>` 逐条列出声明 + env 需求清单（名字/作用域/必填/描述 + 缺项）+ 检测结果（`host gate ✓/✗`）；`cospi doctor` 同口径点名「装载将跳过」的插件并汇总「全插件 env 缺口」一节——不满足的插件在体检里就能看见。
 
 ## 1. PluginApi 能力面（按权限声明）
 
@@ -180,6 +220,7 @@ host.stop();
 | webhook 404 | 路径是 `/v1/plugin/<name>/<path>`（name 是注册名） |
 | `ext X: skipped(缺宿主能力 …)` | `requires_host` 要的宿主能力当前宿主给不出（非 Node 宿主常见）；装前 `cospi plugin inspect` 看 `host gate` |
 | `ext X: skipped(需 core>=…)` / `skipped(清单格式版本 …)` | `min_core_version` / `manifest_version` 闸拦下——跳过≠失败，其余插件照跑 |
+| `ext X: skipped(缺 required env:…)` / `skipped(env 声明不合规:…)` | issue#101 env 闸：required 变量缺失/过期（读取视同缺失）或声明缺 desc——`cospi env set <键> <值>` 供给后重启/reload |
 
 相关：[配置手册 · plugins.json](./config#extensionsjson-——-插件装载清单) · [接入测试指南](./integration) · 内置插件源码 `plugins/*.ts`（最好的文档）。
 

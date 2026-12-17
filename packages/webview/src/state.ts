@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Grants, LocalAssetStore, loadResources, categoryOf, schema, sql, desc, isNotNull, lt, eq, gte, or, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type Stage, type TicketRow } from "@cospi/core";
+import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, eq, gte, or, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type EnvEntryView, type PluginEnvDecl, type Stage, type TicketRow } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
 
 export interface StageStep {
@@ -564,6 +564,8 @@ interface PluginDecl {
   permissions?: string[];
   /** issue#97:声明面分类(市场条目 category 同词表;清单缺/词表外落 uncategorized 兜底)。 */
   category?: string;
+  /** issue#101 manifest env 节:[{name,scope?,required?,desc,secret?}];无节=无要求。 */
+  env?: PluginEnvDecl[];
   source?: { kind: string; ref: string; version?: string };
 }
 
@@ -901,4 +903,16 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     ...(full ? { triggers: engine.listTriggers(20).map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })) } : { triggers: [] }),
     ...(detail ? { detail } : {}),
   };
+}
+
+/** issue#101 面板 env 聚合面:存储行 + 插件 manifest env 声明 → 清单/残影/作用域/必填/过期状态(secret 全打码,值零明文)。 */
+export interface EnvView {
+  generated_ts: string;
+  entries: EnvEntryView[];
+}
+
+/** env 聚合(只读):声明清单与存储行并列(已设/缺项/过期一目了然);分组排序归 core envEntries 单一真源。 */
+export function envView(engine: Engine): EnvView {
+  const decls = pluginDecls(engine.stateDir).map((p) => ({ plugin: p.name ?? p.module, enabled: p.enabled, env: p.env }));
+  return { generated_ts: new Date().toISOString(), entries: envEntries(engine.envRows(), decls) };
 }

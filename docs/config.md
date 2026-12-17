@@ -155,6 +155,23 @@
 - `cospi doctor` 会探测明文密钥并提示改为 `env:VAR`。
 - 本地网关等无鉴权场景照旧可填任意串（如 `any-string`）。
 
+## 插件 env 声明与 scope（issue #101，`cospi env`）
+
+插件要什么环境变量写在 manifest `env` 节（`[{name, scope?, required?, desc, secret?}]`，`desc` 必填；无节=无要求，老插件天然兼容），装载闸/inspect/doctor/面板同一口径（详见[插件开发手册](./plugin-dev)）：
+
+```bash
+cospi env set sls-shipper:SLS_AK sk-… --expires 7d   # scope 形（private 收口：插件只能读自己 <插件名>:<KEY>）
+cospi env set HTTP_PROXY http://proxy:8080           # shared=manifest 显式声明才可读的全局键
+cospi env set OLD_KEY value                          # 旧全局形照读 + 迁移提示（建议迁 <插件名>:<KEY>）
+cospi env ls                                         # 按 scope 分组；残影（secret 全打码）+ 必填/过期状态/缺项
+cospi env rm sls-shipper:SLS_AK
+```
+
+- **`--expires`**：TTL（`30s/15m/2h/7d/1w`）或绝对时间（ISO）；**过期即失效**——读取视同缺失（required 过期=插件装载跳过+告警），到期前 24h 发域事件 `env.expiring`；设置入域事件 `env.set`（操作者+键名，不含值）。
+- **secret 永不回显明文**（残影也不给，全打码），但可设置/更新/轮换；面板/日志/归档走 `vault.redact` 脱敏单一收口。
+- 面板「环境变量」Tab 可看可设（清单/残影/作用域/必填/过期状态；按 scope 分组）。
+- 旧 `env:VAR` 配置引用只解析全局形；scope 键不进 `process.env`，插件经 `api.env` 读自己 scope。**改后重启生效**。
+
 ## env 变量总表
 
 | 变量 | 默认 | 作用 |

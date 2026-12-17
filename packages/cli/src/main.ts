@@ -5,7 +5,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { openEngine, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { openEngine, envEntries, envDeclKey, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
@@ -1622,6 +1622,19 @@ function cmdDoctor(): void {
       const reason = hostGateReason(e, provides, detectCoreVersion()) ?? manifestGateReason(e);
       if (reason) row(`  ${e.name ?? e.module}`, `✗ 装载将跳过(${reason})`);
     }
+    // issue#101 全插件 env 缺口一节:required 缺失(含过期,读取视同缺失)=装载将跳过+告警——可行动报错写明缺哪个。
+    {
+      const gaps: string[] = [];
+      for (const e of extEntries.filter((x) => x.enabled)) {
+        for (const i of envDeclIssues(e.env)) gaps.push(`${e.name ?? e.module}: ${i}`);
+        for (const d of e.env ?? []) {
+          const key = envDeclKey(e.name ?? e.module, d);
+          if (d.required === true && !engine.envValue(key)) gaps.push(`${key}(${d.desc})——cospi env set ${key} <值>`);
+        }
+      }
+      row("env 缺口", gaps.length ? `${gaps.length} 项(装载将跳过+告警,跳过≠失败)` : "✓ 无(全插件 env 需求已满足)");
+      for (const g of gaps) console.log(`      ⚠ ${g}`);
+    }
     // issue#48/#49:pi 执行期扩展诊断——手工清单 + 插件声明合并展示(坏条目只告警,不炸体检)。
     {
       const piAll = listPiExtensions(stateDir);
@@ -1900,10 +1913,31 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
         /* 无清单 */
       }
       // 声明优先取本地登记(已安装);未安装时取市场/文件元数据(inspectPlugin 同一口径)。
-      const decl = { module: spec, name: m.name, requires_host: declared?.requires_host ?? m.requires_host, min_core_version: declared?.min_core_version ?? m.min_core_version, manifest_version: declared?.manifest_version ?? m.manifest_version };
+      const decl = { module: spec, name: m.name, requires_host: declared?.requires_host ?? m.requires_host, min_core_version: declared?.min_core_version ?? m.min_core_version, manifest_version: declared?.manifest_version ?? m.manifest_version, env: declared?.env ?? m.env };
       const gate = hostGateReason(decl, detectHostCapabilities(), detectCoreVersion()) ?? manifestGateReason(decl);
       console.log(`  requires_host ${decl.requires_host?.join(",") ?? "-"}   min_core_version ${decl.min_core_version ?? "-"}   manifest_version ${decl.manifest_version ?? 0}   transport ${m.transport ?? "-"}`);
       console.log(`  host gate     ${gate ? `✗ 装载将跳过:${gate}` : "✓ 放行"}`);
+      // issue#101 env 需求清单:声明(名字/作用域/必填/secret/描述)+ 缺项与 set 指引(值零明文)。
+      const envDecls = decl.env ?? [];
+      if (envDecls.length) {
+        const tags = (d: { scope?: string; required?: boolean; secret?: boolean }): string =>
+          [d.scope ?? "private", d.required ? "必填" : "", d.secret ? "secret" : ""].filter(Boolean).join(" ");
+        console.log(`  env         ${envDecls.length} 个声明(必填 ${envDecls.filter((d) => d.required === true).length});无声明插件=无要求:`);
+        const withDb = existsSync(join(stateDir, "cospi.db"));
+        const engine = withDb ? openEngine(stateDir, { readOnly: true }) : undefined;
+        try {
+          for (const d of envDecls) {
+            const key = envDeclKey(m.name, d);
+            const state = !engine ? "(未建库,供给状态未知)" : engine.envValue(key) ? "已设置" : d.required === true ? `✗ 未设置(required,装载将跳过)——cospi env set ${key} <值>` : `✗ 未设置——cospi env set ${key} <值>`;
+            console.log(`    · ${key.padEnd(28)} ${tags(d).padEnd(18)} ${d.desc || "(缺 desc)"}  ${state}`);
+          }
+        } finally {
+          engine?.db.$client.close();
+        }
+        for (const i of envDeclIssues(envDecls)) console.log(`    ⚠ ${i}`);
+      } else {
+        console.log("  env         (无声明=无要求)");
+      }
       // issue#49:安装前展示该插件会注入哪些 pi 扩展(落位 stateDir/pi-extensions/<插件段>/,随启用/卸载联动)。
       if (m.pi_extensions.length) {
         console.log(`  pi-ext      ${m.pi_extensions.length} 个(安装时落位 pi-extensions/,需 permissions 含 pi_extension):`);
@@ -2131,7 +2165,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdSkill(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 
@@ -2313,49 +2347,101 @@ function cmdAssets(args: string[], flags: Record<string, string>): void {
 }
 
 async function cmdEnv(args: string[], flags: Record<string, string>): Promise<void> {
-  // 运行环境变量:只能设不能读(ls 只给残影)。HTTP 优先(单写者),daemon 不在才离线直写。
+  // 运行环境变量:值只能设不能读(ls 只给残影,secret 全打码)。issue#101:scope 形 `<插件名>:<KEY>`
+  // (private 收口,插件经 api.env 读自己 scope)、`--expires` 过期(过期即失效,读取视同缺失)、ls 按 scope 分组;
+  // 旧全局形照读+迁移提示。HTTP 优先(单写者),daemon 不在才离线直写。
   const sub = args[0] ?? "ls";
-  const port = gwFilePort() ?? readGwPort();
-  const token = cliToken();
-  const headers = { "content-type": "application/json", authorization: `Bearer ${token}` };
+  const headers = { "content-type": "application/json", authorization: `Bearer ${cliToken()}` };
+  let expires: string | undefined;
+  if (flags.expires) {
+    try {
+      expires = parseEnvExpiry(flags.expires); // TTL(30s/15m/2h/7d/1w)或绝对时间(ISO)
+      if (envExpired(expires)) throw new Error(`--expires 已过期(${expires}),没有意义:要失效就 cospi env rm,要供给就给未来时刻`);
+    } catch (e) {
+      console.error(String((e as Error)?.message ?? e));
+      process.exitCode = 1;
+      return;
+    }
+  }
+  const secretOf = (key: string): boolean => {
+    for (const e of listPlugins(stateDir)) {
+      for (const d of e.env ?? []) {
+        if (envDeclKey(e.name ?? e.module, d) === key) return d.secret === true;
+      }
+    }
+    return false;
+  };
+  const print = (entries: EnvEntryView[]): void => {
+    // 按 scope 分组(聚合面已排序):private 按插件 → shared → legacy(旧全局形照读,迁移提示在组头)。
+    let group = "";
+    const gaps: EnvEntryView[] = [];
+    for (const e of entries) {
+      const label = e.scope === "private" ? `[private · ${e.plugin ?? "?"}]` : e.scope === "shared" ? "[shared 共享(显式声明才可读)]" : "[legacy 全局(旧形照读,建议迁移 <插件名>:<KEY> 或声明 shared)]";
+      if (label !== group) {
+        console.log(group ? `\n${label}` : label);
+        group = label;
+      }
+      const state = !e.set ? "未设置" : e.expired ? "已过期(读取视同缺失)" : e.expires_ts ? `过期 ${e.expires_ts}` : "—";
+      console.log(`${e.key.padEnd(28)} ${(e.hint ?? "—").padEnd(16)} ${e.required ? "必填" : "    "} ${e.secret ? "secret" : "      "} ${state}${e.desc ? `  ${e.desc}` : ""}`);
+      if (e.required && (!e.set || e.expired)) gaps.push(e);
+    }
+    if (gaps.length) {
+      console.log("\n[缺项(required 缺失/过期=装载将跳过+告警)]");
+      for (const e of gaps) console.log(`  ${e.key}(${e.desc ?? ""}) → cospi env set ${e.key} <值>`);
+    }
+    if (!entries.length) console.log("(没有登记的运行环境变量,也没有插件 env 声明)");
+  };
   try {
     if (sub === "ls") {
-      const r = await fetch(`${daemonBase()}/v1/admin/env`, { headers });
-      const body = (await r.json()) as { rows: { key: string; hint: string; updated_ts: string }[] };
-      for (const row of body.rows ?? []) console.log(`${row.key.padEnd(28)} ${row.hint}  ${row.updated_ts}`);
+      const r = await fetch(`${daemonBase()}/panel/env`, { headers });
+      const body = (await r.json()) as { entries?: EnvEntryView[]; error?: string };
+      if (!r.ok) {
+        console.error(`env ls 失败:${body.error ?? r.status}`);
+        process.exitCode = 1;
+        return;
+      }
+      print(body.entries ?? []);
       return;
     }
     if (sub === "set") {
       const key = args[1] ?? "";
       const value = flags.value ?? args.slice(2).join(" ");
       if (!key || !value) {
-        console.error("用法: cospi env set <KEY> <value>  (或 --value v)");
+        console.error("用法: cospi env set <插件名>:<KEY> <value> [--expires <TTL|ISO>](或 --value v)");
         process.exitCode = 1;
         return;
       }
-      const r = await fetch(`${daemonBase()}/v1/admin/env`, { method: "POST", headers, body: JSON.stringify({ key, value }) });
+      const parsed = parseEnvKeyName(key);
+      if (!parsed) {
+        console.error(`key 须为 <插件名>:<KEY>(scope 形)或旧全局形 [A-Za-z_][A-Za-z0-9_]*:${key}`);
+        process.exitCode = 1;
+        return;
+      }
+      if (!parsed.plugin) console.log(`提示:${key} 是旧全局形,照读不误;插件 env 建议迁移到 <插件名>:<KEY>(private 收口)或在 manifest 声明 shared`);
+      const r = await fetch(`${daemonBase()}/panel/env`, { method: "POST", headers, body: JSON.stringify({ key, value, ...(expires ? { expires } : {}) }) });
       const body = (await r.json()) as { ok?: boolean; hint?: string; error?: string };
-      if (!r.ok) {
+      if (!r.ok || !body.ok) {
         console.error(`env set 失败:${body.error ?? r.status}`);
         process.exitCode = 1;
         return;
       }
-      console.log(`${key} = ${body.hint} (已生效)`);
+      console.log(`${key} = ${body.hint} (已生效${expires ? `·过期 ${expires}` : ""})`);
       return;
     }
     if (sub === "rm") {
-      const r = await fetch(`${daemonBase()}/v1/admin/env?key=${encodeURIComponent(args[1] ?? "")}`, { method: "DELETE", headers });
+      const r = await fetch(`${daemonBase()}/panel/env?key=${encodeURIComponent(args[1] ?? "")}`, { method: "DELETE", headers });
       console.log(r.ok ? `rm ${args[1]}` : `env rm 失败:${r.status}`);
       return;
     }
-    console.error("用法: cospi env <ls|set <KEY> <value>|rm <KEY>>(值只能设不能读)");
+    console.error("用法: cospi env <ls|set <插件名>:<KEY> <value> [--expires <TTL|ISO>]|rm <KEY>>(值只能设不能读)");
     process.exitCode = 1;
   } catch {
     // issue#26(a) 真离线:先取独占锁再直写(「网络失败」≠「没有其他写者」);ls 只读不锁。
     if (sub === "ls") {
       const engine = openEngine(stateDir, { readOnly: true });
       try {
-        for (const row of engine.envList()) console.log(`${row.key.padEnd(28)} ${row.hint}  ${row.updated_ts}`);
+        const decls = listPlugins(stateDir).map((p) => ({ plugin: p.name ?? p.module, enabled: p.enabled, env: p.env }));
+        print(envEntries(engine.envRows(), decls));
       } finally {
         engine.db.$client.close();
       }
@@ -2366,12 +2452,12 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
       try {
         if (sub === "set" && args[1]) {
           const value = flags.value ?? args.slice(2).join(" ");
-          console.log(`${args[1]} = ${engine.envSet(args[1], value).hint} (已生效·offline)`);
+          console.log(`${args[1]} = ${engine.envSet(args[1], value, { operator: "cli", ...(expires ? { expires } : {}), ...(secretOf(args[1]) ? { secret: true } : {}) }).hint} (已生效·offline${expires ? `·过期 ${expires}` : ""})`);
         } else if (sub === "rm" && args[1]) {
           engine.envDelete(args[1]);
           console.log(`rm ${args[1]} (offline)`);
         } else {
-          console.error("用法: cospi env <ls|set <KEY> <value>|rm <KEY>>");
+          console.error("用法: cospi env <ls|set <插件名>:<KEY> <value> [--expires <TTL|ISO>]|rm <KEY>>");
           process.exitCode = 1;
         }
       } finally {

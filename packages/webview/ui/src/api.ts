@@ -379,6 +379,53 @@ export async function fetchRegistry(): Promise<RegistryView> {
   return (await r.json()) as RegistryView;
 }
 
+/** issue#101 env 条目线格式(镜像 @cospi/core envdecl.ts 的 EnvEntryView,改一侧两处同步;值零明文)。 */
+export interface EnvEntryView {
+  key: string;
+  name: string;
+  plugin: string | null;
+  scope: "private" | "shared" | "legacy";
+  declared: boolean;
+  required: boolean;
+  secret: boolean;
+  desc: string | null;
+  set: boolean;
+  hint: string | null;
+  updated_ts: string | null;
+  expires_ts: string | null;
+  expired: boolean;
+  remaining_ms: number | null;
+}
+
+/** issue#101 面板 env 聚合(镜像 @cospi/webview/src/state.ts 的 EnvView,改一侧两处同步)。 */
+export interface EnvView {
+  generated_ts: string;
+  entries: EnvEntryView[];
+}
+
+/** issue#101 env 清单(GET /panel/env:清单/残影/作用域/必填/过期状态;secret 全打码零明文)。 */
+export async function fetchEnvView(): Promise<EnvView> {
+  const r = await fetch("/panel/env");
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/env ${r.status}`);
+  return (await r.json()) as EnvView;
+}
+
+/** issue#101 设置 env(POST /panel/env;secret 永不回显明文,响应只给残影/打码)。 */
+export async function setEnv(key: string, value: string, expires?: string): Promise<{ ok: boolean; hint?: string; error?: string }> {
+  const r = await fetch("/panel/env", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key, value, ...(expires ? { expires } : {}) }),
+  });
+  return (await r.json()) as { ok: boolean; hint?: string; error?: string };
+}
+
+/** issue#101 删除 env(DELETE /panel/env)。 */
+export async function rmEnv(key: string): Promise<void> {
+  await fetch(`/panel/env?key=${encodeURIComponent(key)}`, { method: "DELETE" });
+}
+
 /** issue#77 审批面:curate→review 的批准/拒绝(破坏性四档同通道;admin 视角)。 */
 export async function reviewPending(id: string, decision: "approve" | "reject", by = "panel"): Promise<boolean> {
   const r = await fetch("/v1/admin/workspace/review", {
@@ -505,7 +552,9 @@ export function fmtDuration(ms: number | null | undefined): string {
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m${s % 60}s`;
-  return `${Math.floor(m / 60)}h${m % 60}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h${m % 60}m`;
+  return `${Math.floor(h / 24)}d${h % 24}h`;
 }
 
 export function fmtTokens(n: number): string {

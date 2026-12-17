@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { isFlatName } from "@cospi/core";
+import { isFlatName, type PluginEnvDecl } from "@cospi/core";
 
 /**
  * 插件管理(§48):插件**留在本地**——用户插件住 `<stateDir>/plugins/`,随 state 目录一起备份/迁移;
@@ -48,6 +48,8 @@ export interface PluginEntry {
   manifest_version?: number;
   /** issue#49:安装时落位到 stateDir/pi-extensions/<插件段>/ 的配套 pi 扩展(与运行期 api.piExtension 声明合并去重)。 */
   pi_extensions?: PiExtensionMeta[];
+  /** issue#101 env 声明(manifest env 节):[{name,scope?,required?,desc,secret?}];无节=无要求(天然兼容)。 */
+  env?: PluginEnvDecl[];
   /** 管理器附加的溯源字段(PluginHost 忽略) */
   source?: PluginSource;
 }
@@ -58,6 +60,8 @@ export interface HostDecl {
   min_core_version?: string;
   /** 清单格式版本(声明面随元数据透传)。 */
   manifest_version?: number;
+  /** issue#101 env 声明随元数据透传(市场条目 → 安装登记 → 装载闸/inspect 同一口径)。 */
+  env?: PluginEnvDecl[];
   /** channel 派生字段(展示/过滤用;⇔ requires_host 含 long-connection,不入词表)。 */
   transport?: "webhook" | "long-connection";
 }
@@ -307,16 +311,36 @@ function upsertEntry(stateDir: string, entry: PluginEntry): void {
   writeEntries(stateDir, entries);
 }
 
-/** issue#75:本地文件里的宿主能力声明(requires_host/min_core_version/manifest_version)随安装登记——与 inspectPlugin 同一口径。 */
+/** issue#101:本地文件里的 env 声明(`env: [{ name, scope?, required?, desc, secret? }]`)随安装登记。 */
+function parseEnvDecl(text: string): PluginEnvDecl[] {
+  const block = /\benv\s*:\s*\[([\s\S]*?)\]/.exec(text)?.[1];
+  if (!block) return [];
+  const out: PluginEnvDecl[] = [];
+  for (const chunk of block.match(/\{[^}]*\}/g) ?? []) {
+    const name = /\bname\s*:\s*["']([^"']+)["']/.exec(chunk)?.[1];
+    if (!name) continue;
+    const decl: PluginEnvDecl = { name, desc: /\bdesc\s*:\s*["']([^"']*)["']/.exec(chunk)?.[1] ?? "" };
+    const scope = /\bscope\s*:\s*["']?(private|shared)["']?/.exec(chunk)?.[1];
+    if (scope === "shared" || scope === "private") decl.scope = scope;
+    if (/\brequired\s*:\s*true\b/.test(chunk)) decl.required = true;
+    if (/\bsecret\s*:\s*true\b/.test(chunk)) decl.secret = true;
+    out.push(decl);
+  }
+  return out;
+}
+
+/** issue#75/#101:本地文件里的声明(requires_host/min_core_version/manifest_version/env)随安装登记——与 inspectPlugin 同一口径。 */
 function parseHostDecl(text: string): HostDecl {
   const raw = /requires_host\s*:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? "";
   const host = raw.split(",").map((s) => s.trim().replace(/['"]/g, "")).filter(Boolean);
   const min = /min_core_version\s*:\s*["']([^"']+)["']/.exec(text)?.[1];
   const manifest = Number(/manifest_version\s*:\s*(\d+)/.exec(text)?.[1] ?? NaN);
+  const env = parseEnvDecl(text);
   return {
     ...(host.length ? { requires_host: host } : {}),
     ...(min ? { min_core_version: min } : {}),
     ...(Number.isFinite(manifest) ? { manifest_version: manifest } : {}),
+    ...(env.length ? { env } : {}),
   };
 }
 
@@ -346,6 +370,7 @@ function installFile(stateDir: string, name: string, srcPath: string, content: B
     ...(decl.requires_host?.length ? { requires_host: decl.requires_host } : {}),
     ...(decl.min_core_version ? { min_core_version: decl.min_core_version } : {}),
     ...(decl.manifest_version !== undefined ? { manifest_version: decl.manifest_version } : {}),
+    ...(decl.env?.length ? { env: decl.env } : {}),
     source: { ...source, ref: source.ref || srcPath },
   };
   upsertEntry(stateDir, entry);
@@ -517,7 +542,7 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     kind: "marketplace",
     ref: market,
     version: hit.version,
-  }, piMeta, { requires_host: hit.requires_host, min_core_version: hit.min_core_version, manifest_version: hit.manifest_version });
+  }, piMeta, { requires_host: hit.requires_host, min_core_version: hit.min_core_version, manifest_version: hit.manifest_version, env: hit.env });
   const extDir = pluginExtDir(stateDir, hit.name);
   rmSync(extDir, { recursive: true, force: true }); // 升级清理:旧版本落位(含已移除扩展)整体作废
   if (pending.length > 0) {
@@ -571,5 +596,6 @@ export async function inspectPlugin(opts: { spec: string; from?: string; stateDi
     ...(hit.min_core_version ? { min_core_version: hit.min_core_version } : {}),
     ...(hit.manifest_version !== undefined ? { manifest_version: hit.manifest_version } : {}),
     ...(hit.transport ? { transport: hit.transport } : {}),
+    ...(hit.env?.length ? { env: hit.env } : {}),
   };
 }

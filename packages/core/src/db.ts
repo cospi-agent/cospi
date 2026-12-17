@@ -128,7 +128,7 @@ export function migrate(db: Db): void {
     code TEXT PRIMARY KEY, provider TEXT NOT NULL, external_id TEXT NOT NULL,
     created_ts TEXT NOT NULL, expires_ts TEXT NOT NULL, used_ts TEXT
   );
-  CREATE TABLE IF NOT EXISTS env_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_ts TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS env_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_ts TEXT NOT NULL, expires_ts TEXT);
   -- issue#12 个人工作区:memory 按人入库;curate 审批队列。
   CREATE TABLE IF NOT EXISTS vfs_node (
     person_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL,
@@ -189,6 +189,7 @@ export function migrate(db: Db): void {
     "ALTER TABLE worker_token ADD COLUMN assignment_id TEXT",
     "ALTER TABLE workspace_pending ADD COLUMN apply_error TEXT",
     "ALTER TABLE usage_ledger ADD COLUMN turn_ref TEXT",
+    "ALTER TABLE env_kv ADD COLUMN expires_ts TEXT",
   ]) {
     try {
       db.$client.exec(alter);
