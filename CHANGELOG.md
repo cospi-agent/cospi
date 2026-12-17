@@ -152,3 +152,8 @@
 - #70 [fix] publish.yml 实际发布循环仍是 glob 字母序：拓扑序只应用在 dry-run 预检
 - #69 [fix] 发布包环境插件装载：`@cospi/<name>` 与包名引用的 module 解析不应依赖仓库源码
 - #68 [feat] 插件开发期热重载：对齐 DeepSeek Harness（Cordis）的插件生命周期，PluginHost 支持单插件 reload 与失败回滚
+
+## [0.5.1] - 2026-12-17
+
+### 变更(issues)
+ 无关联 issue
