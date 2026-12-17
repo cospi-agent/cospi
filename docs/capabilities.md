@@ -113,6 +113,14 @@
 
 > 身份边界：认证与登记已齐，**隔离面见下节**——wiki `acl` 检索期过滤与跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤。owner 硬闸现按 `@` 前段 person 匹配，identity 表就绪后可切 person id 直连。
 
+### 跨形态能力位登记（cospi#111）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 能力位登记口径 | 周期任务类 = 外部调度 Event 源（标注「由外部调度触发」，不立新概念）/ agent 发现 = `requires_host`（CLI 扫描、Workers 只认 ACP 网络注册）/ Mastra 处理器 = runtime 能力位（装载期警告不硬拦）/ Inbox 全文搜索 = 可选能力位（FTS5→LIKE 降级）——零新机制，全按 `requires_host`/`provides_host`/装载期过滤表达，词表零新增 | `capability-registration-test.mjs`（词面三处一致 + 合成装载验收）；裁决真源 Discussion #102 v1.2/v1.2.1 |
+
+> 挂起项：Inbox 全文搜索面本身（LIKE/应用层先行，FTS5 全文搜索后置另行）；巡检/双轨批量窗口/决策定期归档落地时按登记口径写 `note`。
+
 ### 排障链 P0
 
 | 能力 | 说明 | 证据 |

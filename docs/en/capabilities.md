@@ -177,6 +177,14 @@
 | repofs virtual branches | GitButler-isomorphic headless integration surface | `repofs-test.mjs` |
 | Panel | Task flow / usage roll-up / wiki search / SSE live events / token popover / budget water level / cost trend / stage waterfall / audit-bundle export | browser-verified |
 
+### Cross-form capability registration (cospi#111)
+
+| Capability | Description | Evidence |
+| --- | --- | --- |
+| Capability-position registration | periodic task classes = externally scheduled Event source (annotated 「由外部调度触发」, no new concept) / agent discovery = `requires_host` (CLI scans, Workers accept only ACP network registration) / Mastra processor = runtime capability position (load-time warning never hard-blocks) / Inbox full-text search = optional capability position (FTS5→LIKE fallback) — zero new mechanisms, all expressed via `requires_host`/`provides_host`/load-time filtering, no vocabulary additions | `capability-registration-test.mjs` (three-surface vocabulary consistency + synthetic load verdicts); ruling source Discussion #102 v1.2/v1.2.1 |
+
+> Deferred: the Inbox full-text search surface itself (LIKE/application layer first; FTS5 full-text search later, tracked separately); credential inspection / dual-track batch windows / periodic decision archiving declare `note` per the registration table when they land.
+
 ## B. Real gaps to a "digital employee"
 
 > Conclusion (updated 2026-12-17): **identity & permissions have closed (admin-token split, #77) · the scenario chain has playbook 15/15 green (`tools/playbook-test.mjs`: ordinary/destructive/self-evolving × has-ticket/has-books/has-gates/replayable) · the four-layer contract has landed (#76, `tools/four-layer-test.mjs`)**. After #74–#77 the mechanism surface is complete; the judgment standard is unchanged (see the top of this page — code + automated acceptance only).

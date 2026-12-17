@@ -107,6 +107,17 @@ Three iron rules:
 
 Pre-flight check: `cospi plugin inspect <name>` lists the declarations plus the env requirements list (name / scope / required / description + gaps) and the detection result (`host gate ✓/✗`); `cospi doctor` names every plugin that "will be skipped at load" and rolls up an "all-plugin env gaps" section with the same verdicts — a plugin that cannot load is visible in the health check.
 
+**Cross-form capability registration (cospi#111; ruling source Discussion #102 v1.2/v1.2.1)** — zero new mechanisms: all four object classes are expressed through the existing `requires_host`/`provides_host`/load-time filter, kept consistent with the template repo's `filter.mjs` and marketplace manifests (the #78 discipline):
+
+| Registered object | Capability position | Behavior on non-Node hosts (Workers/edge) |
+| --- | --- | --- |
+| Periodic task classes (credential inspection / dual-track batch windows / periodic decision archiving) | **= externally scheduled Event source** (no "periodic task" concept is introduced): the host daemon's own scheduler — or an external timer such as CF Cron Triggers — both deliver Events | No resident scheduler → degrade to awaiting external schedules: annotate the manifest `note` with 「由外部调度触发」, same wording in generation-time filtering |
+| agent discovery (scanning the local CLI) | declared via `requires_host` (discovery = plugins declare scan rules, the CLI runs scans and registers results; core/daemon never scans) | skip + actionable warning: the Workers form accepts only ACP network registration |
+| Mastra workflow processor | **runtime capability position**: `requires_host`/`provides_host` apply as-is; base-compatibility risk gets a load-time **warning that never hard-blocks** | Node-framework bundle risk → skipped by the existing gate when host bits are missing; when satisfied, the warning still prints and loading proceeds |
+| Inbox full-text search | **optional capability position**: local FTS5 / LIKE (application layer) fallback on non-Node; the search surface itself is deferred separately | LIKE fallback never blocks; FTS5 is not portable and must not be a hard dependency |
+
+No vocabulary additions; new entries declare `requires_host`/`note` per the table above (a periodic-class `note` must contain 「由外部调度触发」).
+
 ## 1. PluginApi surface (by declared permission)
 
 | Method | Permission | What it does |

@@ -107,6 +107,17 @@ export default function setup(api: PluginApi) {
 
 装前预检：`cospi plugin inspect <名>` 逐条列出声明 + env 需求清单（名字/作用域/必填/描述 + 缺项）+ 检测结果（`host gate ✓/✗`）；`cospi doctor` 同口径点名「装载将跳过」的插件并汇总「全插件 env 缺口」一节——不满足的插件在体检里就能看见。
 
+**跨形态能力位登记（cospi#111；裁决真源 Discussion #102 v1.2/v1.2.1）**——零新机制，四类对象全部按既有 `requires_host`/`provides_host`/装载期过滤表达，与模板仓 `filter.mjs`、市场声明三处一致（#78 纪律）：
+
+| 登记对象 | 能力位口径 | 非 Node 形态（Workers/edge）表现 |
+| --- | --- | --- |
+| 周期任务类（凭据巡检/双轨批量窗口/决策定期归档） | **= 外部调度 Event 源**（不立「周期任务」新概念）：宿主 daemon 自带调度，或外部定时器（如 CF Cron Triggers）打进来的都是 Event | 无常驻调度 → 降级为等外部调度：manifest `note` 标注「由外部调度触发」，生成期过滤同口径 |
+| agent 发现（扫本机 CLI） | `requires_host` 声明（发现 = 插件声明扫描规则、CLI 执行扫描并登记注册表；core/daemon 永不扫描） | 跳过 + 可行动告警：Workers 形态只认 ACP 网络注册 |
+| Mastra workflow 处理器 | **runtime 能力位**：`requires_host`/`provides_host` 原样套用；基座兼容风险给装载期**警告不硬拦** | Node 框架 bundle 风险 → host 位不满足按既有闸跳过；满足时警告照出、照常装载 |
+| Inbox 全文搜索 | **可选能力位**：本地 FTS5 / 非 Node 降级 LIKE（应用层）；搜索面本身挂起另行 | 降级 LIKE 不拦；FTS5 不可移植，不得硬依赖 |
+
+词表零新增；新条目按上表口径写 `requires_host`/`note`（周期类 `note` 必含「由外部调度触发」）。
+
 ## 1. PluginApi 能力面（按权限声明）
 
 | 方法 | 权限 | 作用 |
