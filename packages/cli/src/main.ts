@@ -28,6 +28,7 @@ import { skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
+import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken } from "./tokens.ts";
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
@@ -212,6 +213,18 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // issue#49:面板「资源」页展示已注册 pi 扩展(来源/alias/readOnlySafe/required/present,与派单物化同一真源)。
   const panelRouter = mountPanel(engine, {
     budgets: () => panelBudgets(engine, principals),
+    // issue#77 审批面上板(curate→review + 破坏性四档):admin/panel 视角给数据,普通 principal 缺席=UI 不渲染。
+    approvals: () => {
+      const { store, close } = workspaceStore();
+      try {
+        return {
+          pending: store.pending().map((r) => ({ id: r.id, kind: r.kind, person_id: r.person_id, path: r.path, status: r.status, created_ts: r.created_ts })),
+          stuck: store.stuck().map((r) => ({ id: r.id, kind: r.kind, person_id: r.person_id, path: r.path, status: r.status, created_ts: r.created_ts })),
+        };
+      } finally {
+        close();
+      }
+    },
     piExtensions: () =>
       collectPiExtensions(stateDir, { runtime: pluginHost?.piExtensions() ?? [] }).decls.map((d) => ({
         name: d.qualifiedName,
@@ -1406,18 +1419,67 @@ async function cmdReview(args: string[], flags: Record<string, string>): Promise
   if (!ok) process.exitCode = 1;
 }
 
-function cmdPending(): void {
-  const { store, close } = workspaceStore();
-  try {
-    const rows = store.pending();
-    const stuck = store.stuck();
-    if (!rows.length && !stuck.length) return void console.log("pending: 空");
-    for (const r of rows) console.log(`  ${r.id}  ${r.kind.padEnd(9)} ${r.person_id}  ${r.path}  (${r.created_ts})`);
-    for (const r of stuck) console.log(`  ${r.id}  ${r.status.padEnd(9)} ${r.person_id}  ${r.path}  [落地卡壳(issue#26 状态机可重试):cospi review ${r.id} approve]`);
-  } finally {
-    close();
+/** issue#77 凭据即身份:cospi token list|issue|rotate|revoke —— 票面发新/轮换/作废(principals.json)。
+ *  轮换=发新→作废旧(时点切换零停机,旧票即刻拒=fail-closed);动作入 domain_events 可审计。
+ *  写走 daemon 命令面(单写者);真离线先取独占锁再直写并入账(同 curate 纪律)。 */
+async function cmdToken(args: string[], flags: Record<string, string>): Promise<void> {
+  const [sub, who] = args;
+  if (sub === "list") {
+    const rows = Object.entries(readPrincipals(stateDir));
+    if (!rows.length) return void console.log("token: 空(principals.json 无票)");
+    for (const [t, d] of rows) console.log(`  ${maskToken(t)}  ${(d.scope ?? "chat").padEnd(7)} ${d.user}${d.hard_cny !== undefined ? `  hard=${d.hard_cny}` : ""}`);
+    return;
   }
+  const scope = (flags.scope ?? "chat") as "admin" | "panel" | "chat" | "worker";
+  if (sub === "issue" || sub === "rotate" || sub === "revoke") {
+    const target = who ?? flags.user ?? "";
+    if (!target) {
+      console.log("usage: cospi token list | issue --user <名> [--scope admin|panel|chat|worker] [--hard <N>] | rotate <用户|旧票> | revoke <用户|旧票>");
+      process.exitCode = 1;
+      return;
+    }
+    const body = { action: sub, who: target, scope, ...(flags.hard !== undefined ? { hard_cny: Number(flags.hard) } : {}), ...(flags.soft !== undefined ? { soft_cny: Number(flags.soft) } : {}) };
+    const via = await daemonWrite("/v1/admin/tokens", body);
+    if (via) {
+      const out = via.body as { token?: string; revoked?: string; user?: string; event?: string };
+      console.log(via.ok ? `${out.event ?? sub}: ${out.user ?? target} 新票 ${out.token ? maskToken(out.token) : "-"}${out.revoked ? `(作废 ${maskToken(out.revoked)})` : ""}` : "token 动作被拒");
+      if (!via.ok) process.exitCode = 1;
+      return;
+    }
+    const action = withWriteLock(join(stateDir, "write.lock"), () => {
+      const out =
+        sub === "issue"
+          ? issueToken(stateDir, { user: target, scope, ...(flags.hard !== undefined ? { hard_cny: Number(flags.hard) } : {}), ...(flags.soft !== undefined ? { soft_cny: Number(flags.soft) } : {}) })
+          : sub === "rotate"
+            ? rotateToken(stateDir, target)
+            : revokeToken(stateDir, target);
+      if (!out) return null;
+      const engine = openEngine(stateDir);
+      try {
+        engine.emit(out.event, `user:${out.user}`, { scope: out.scope, revoked: out.revoked ?? null, by: "cli" });
+      } finally {
+        engine.db.$client.close();
+      }
+      return out;
+    });
+    if (!action) return void (console.log(`token ${sub}: 无匹配凭据(${target})`), (process.exitCode = 1));
+    console.log(`${action.event}: ${action.user} 新票 ${action.token ? maskToken(action.token) : "-"}${action.revoked ? `(作废 ${maskToken(action.revoked)})` : ""}(offline)——旧票即刻拒(fail-closed)`);
+    return;
+  }
+  console.log("usage: cospi token list | issue --user <名> [--scope ...] | rotate <用户|旧票> | revoke <用户|旧票>");
+  process.exitCode = 1;
 }
+
+function cmdPending(): void { const { store, close } = workspaceStore();
+try {
+  const rows = store.pending();
+  const stuck = store.stuck();
+  if (!rows.length && !stuck.length) return void console.log("pending: 空");
+  for (const r of rows) console.log(`  ${r.id}  ${r.kind.padEnd(9)} ${r.person_id}  ${r.path}  (${r.created_ts})`);
+  for (const r of stuck) console.log(`  ${r.id}  ${r.status.padEnd(9)} ${r.person_id}  ${r.path}  [落地卡壳(issue#26 状态机可重试):cospi review ${r.id} approve]`);
+} finally {
+  close();
+} }
 
 /** hooks 体检(issue#11):悬空订阅清单——订阅了但从不触发的事件(拼写错 / 已退役名)。 */
 function cmdHooks(args: string[]): void {
@@ -1880,6 +1942,9 @@ function printUpgradeReport(r: UpgradeReport): void {
 
 // 裸 cospi = 交互默认命令(TTY 进 TUI;非 TTY 保持用法输出,管道语义不变)。
 switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
+  case "token":
+    await cmdToken(positional, flags);
+    break;
   case "create":
   case "init": // 旧名兼容:唯一创建入口是 create(收窄),init 只是别名。
     await cmdCreate(flags, positional);
@@ -1984,7 +2049,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdSkill(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|none] [--pi-ext a,b|none] [--skills a,b] [--pm npm|pnpm|yarn|bun] [--install]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 

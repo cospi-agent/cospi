@@ -119,6 +119,18 @@ export interface PanelState {
   budgetTrend: BudgetTrendRow[];
   resources: ResourceSummary;
   detail?: TicketDetail;
+  /** issue#77 审批面(curate→review + 破坏性四档):admin 视角才有数据,普通 principal 缺席=UI 不渲染。 */
+  approvals?: { pending: ApprovalRow[]; stuck: ApprovalRow[] };
+}
+
+/** 审批行(curate 提审 / 落地卡壳可重试)。 */
+export interface ApprovalRow {
+  id: string;
+  kind: string;
+  person_id: string;
+  path: string;
+  status: string;
+  created_ts: string;
 }
 
 /** M9: per-user daily budget water level (from principals.json). */

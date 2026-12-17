@@ -149,7 +149,19 @@ export interface StageDurationRow {
   ms: number | null;
 }
 
+/** 审批行镜像(与 @cospi/webview/src/state.ts 的 ApprovalRow 同名同形;改一侧两处同步)。 */
+export interface ApprovalRow {
+  id: string;
+  kind: string;
+  person_id: string;
+  path: string;
+  status: string;
+  created_ts: string;
+}
+
 export interface PanelState {
+  /** issue#77 审批面:admin/panel 视角才有数据(服务端按 principal 出面)。 */
+  approvals?: { pending: ApprovalRow[]; stuck: ApprovalRow[] };
   generated_ts: string;
   stats: PanelStats;
   tickets: TicketView[];
@@ -170,14 +182,27 @@ export class UnauthorizedError extends Error {
   }
 }
 
-export async function login(token: string): Promise<boolean> {
-  const r = await fetch("/v1/auth", {
+/** issue#77:审计包导出 URL(M10 契约不动,面板票行/详情直接给入口,不再手拼 URL)。 */
+export function auditUrl(ticket: string, format: "json" | "jsonl"): string {
+  return `/panel/audit?ticket=${encodeURIComponent(ticket)}&format=${format}`;
+}
+
+/** issue#77 审批面:curate→review 的批准/拒绝(破坏性四档同通道;admin 视角)。 */
+export async function reviewPending(id: string, decision: "approve" | "reject", by = "panel"): Promise<boolean> {
+  const r = await fetch("/v1/admin/workspace/review", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token }),
+    body: JSON.stringify({ id, decision, by }),
   });
   return r.ok;
 }
+
+export async function login(token: string): Promise<boolean> { const r = await fetch("/v1/auth", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ token }),
+});
+return r.ok; }
 
 export async function fetchState(ticket?: string): Promise<PanelState> {
   const url = ticket ? `/panel/state?ticket=${encodeURIComponent(ticket)}` : "/panel/state";

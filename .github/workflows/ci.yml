@@ -158,6 +158,10 @@ jobs:
         run: node tools/plugin-static-test.mjs
       - name: "四层契约(#76:零 git 四件事/部署回滚/同步对账/会话恢复 + Git 同契约)"
         run: node tools/four-layer-test.mjs
+      - name: "身份分权与票面轮换(#77:admin/普通 scope、foreign 403、轮换 fail-closed、域事件)"
+        run: node tools/token-test.mjs
+      - name: "实测剧本(#77:普通/破坏性/自进化 × 有单据/有账/有闸/可回放)"
+        run: node tools/playbook-test.mjs
       - name: "docker 启动面(镜像构建/首启自举/探活;可选,不阻塞默认 CI)"
         continue-on-error: true
         run: node tools/docker-test.mjs

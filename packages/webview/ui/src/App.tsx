@@ -1,33 +1,32 @@
 import * as React from "react";
-import {
-  type BudgetRow,
-  type EventRow,
-  type IgnoredListing,
-  type LogTail,
-  type PanelState,
-  type ResourceSummary,
-  type TicketView,
-  type TriggerView,
-  type UsageGroup,
-  IGNORED_CATEGORY_LABEL,
-  STAGES,
-  STAGE_LABEL,
-  cleanIgnored,
-  downloadIgnored,
-  driftScan,
-  fetchIgnoredFiles,
-  fetchLogTail,
-  fetchState,
-  fmtBytes,
-  fmtCost,
-  fmtDuration,
-  fmtTime,
-  fmtTokens,
-  login,
-  subscribeDomainEvents,
-  subscribeRefresh,
-  UnauthorizedError,
-} from "@/api";
+import { type BudgetRow,
+type EventRow,
+type IgnoredListing,
+type LogTail,
+type PanelState,
+type ResourceSummary,
+type TicketView,
+type TriggerView,
+type UsageGroup,
+IGNORED_CATEGORY_LABEL,
+STAGES,
+STAGE_LABEL,
+cleanIgnored,
+downloadIgnored,
+driftScan,
+fetchIgnoredFiles,
+fetchLogTail,
+fetchState,
+fmtBytes,
+fmtCost,
+fmtDuration,
+fmtTime,
+fmtTokens,
+login,
+subscribeDomainEvents,
+subscribeRefresh,
+UnauthorizedError, auditUrl } from "@/api";
+import { ApprovalsPanel } from "./approvals";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -87,11 +86,9 @@ function TicketCard({ t, onOpen }: { t: TicketView; onOpen: (id: string) => void
         </span>
         <span className="tabular-nums">{fmtDuration(t.total_ms)}</span>
       </div>
-      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
-        <span>{t.usage.calls} 调用</span>
-        <span>{fmtTokens(t.usage.tokens_in + t.usage.tokens_out)} tok</span>
-        <span>{fmtCost(t.usage.cost)}</span>
-      </div>
+      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground tabular-nums"><span>{t.usage.calls} 调用</span>
+      <span>{fmtTokens(t.usage.tokens_in + t.usage.tokens_out)} tok</span>
+      <span>{fmtCost(t.usage.cost)}</span><span className="ml-auto cursor-pointer underline underline-offset-2" onClick={(e) => { e.stopPropagation(); window.open(auditUrl(t.id, "json"), "_blank"); }}>审计包</span><span className="cursor-pointer underline underline-offset-2" onClick={(e) => { e.stopPropagation(); window.open(auditUrl(t.id, "jsonl"), "_blank"); }}>jsonl</span></div>
     </button>
   );
 }
@@ -830,16 +827,14 @@ export function App() {
       </div>
 
       <Tabs defaultValue="board" className="p-6">
-        <TabsList>
-          <TabsTrigger value="board">看板</TabsTrigger>
-          <TabsTrigger value="env">环境变量</TabsTrigger>
-          <TabsTrigger value="events">事件</TabsTrigger>
-          <TabsTrigger value="triggers">触发</TabsTrigger>
-          <TabsTrigger value="usage">用量</TabsTrigger>
-          <TabsTrigger value="plugins">插件</TabsTrigger>
-          <TabsTrigger value="resources">资源</TabsTrigger>
-          <TabsTrigger value="runs">运行文件</TabsTrigger>
-        </TabsList>
+        <TabsList><TabsTrigger value="board">看板</TabsTrigger>
+        <TabsTrigger value="env">环境变量</TabsTrigger>
+        <TabsTrigger value="events">事件</TabsTrigger>
+        <TabsTrigger value="triggers">触发</TabsTrigger>
+        <TabsTrigger value="usage">用量</TabsTrigger>
+        <TabsTrigger value="plugins">插件</TabsTrigger>
+        <TabsTrigger value="resources">资源</TabsTrigger>
+        <TabsTrigger value="runs">运行文件</TabsTrigger>{state?.approvals ? <TabsTrigger value="approvals">审批</TabsTrigger> : null}</TabsList>
 
         <TabsContent value="board" className="mt-4">
           <ScrollArea className="w-full whitespace-nowrap">
@@ -886,9 +881,10 @@ export function App() {
         <TabsContent value="resources" className="mt-4">
           <ResourcePanel summary={state.resources} />
         </TabsContent>
-        <TabsContent value="runs" className="mt-4">
-          <RunsPanel />
-        </TabsContent>
+        <TabsContent value="runs" className="mt-4"><RunsPanel /></TabsContent>
+                <TabsContent value="approvals" className="mt-4">
+                  {state?.approvals ? <ApprovalsPanel pending={state.approvals.pending} stuck={state.approvals.stuck} onDone={refresh} /> : null}
+                </TabsContent>
       </Tabs>
 
       <Sheet open={!!selected} onOpenChange={(open: boolean) => !open && setSelected(null)}>
@@ -914,10 +910,31 @@ export function App() {
                   </div>
                 </div>
                 <Separator />
-                <div>
-                  <h3 className="mb-2 text-sm font-medium">报告</h3>
-                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">{detail.detail.ticket?.report ?? "(无)"}</pre>
-                </div>
+                <div><h3 className="mb-2 text-sm font-medium">报告</h3><pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">{detail.detail.ticket?.report ?? "(无)"}</pre></div>
+                                <Separator />
+                                <div>
+                                  <h3 className="mb-2 text-sm font-medium">台账(ledger 关联;两本账分列)</h3>
+                                  <Table>
+                                    <TableHeader>
+                                      <TableRow>
+                                        <TableHead>basis</TableHead>
+                                        <TableHead>调用</TableHead>
+                                        <TableHead>tokens</TableHead>
+                                        <TableHead className="text-right">成本</TableHead>
+                                      </TableRow>
+                                    </TableHeader>
+                                    <TableBody>
+                                      {detail.detail.by_basis.map((b) => (
+                                        <TableRow key={b.basis}>
+                                          <TableCell>{b.basis}</TableCell>
+                                          <TableCell>{b.calls}</TableCell>
+                                          <TableCell className="tabular-nums">{fmtTokens(b.tokens_in + b.tokens_out)}</TableCell>
+                                          <TableCell className="text-right tabular-nums">{fmtCost(b.cost)}</TableCell>
+                                        </TableRow>
+                                      ))}
+                                    </TableBody>
+                                  </Table>
+                                </div>
                 <Separator />
                 <div>
                   <h3 className="mb-2 text-sm font-medium">执行体</h3>

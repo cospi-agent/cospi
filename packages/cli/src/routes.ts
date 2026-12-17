@@ -6,6 +6,7 @@ import { closeSync, openSync, readFileSync, readSync, realpathSync, rmSync, stat
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard } from "@cospi/core";
+import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken } from "./tokens.ts";
 import type { Router } from "@cospi/router";
 import {
   DEFAULT_MARKETPLACE_URL, installPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl,
@@ -714,8 +715,46 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     sendJson(res, 200, p);
     return true;
   }
-  if (url.pathname === "/v1/admin/workspace/curate" || url.pathname === "/v1/admin/workspace/review") {
-    // issue#26(a) 工作区写收口 daemon 命令面(单写者);归属:curate 只以本人 person 提审,review=本人自审或 admin/legacy。
+  if (url.pathname === "/v1/admin/tokens") {
+      // issue#77 凭据即身份:发新/轮换/作废票面(principals.json;admin 专属,fail-closed)。单写者=daemon 命令面,
+      // 离线走 cospi token 的锁直写同语义;动作一律入 domain_events(token.issued|rotated|revoked)可审计。
+      if (!isAdminPrincipal(req)) {
+        sendJson(res, 403, { error: "token 管理仅 admin(凭据即身份:admin token=管理员)" });
+        return true;
+      }
+      const tk = { read: readPrincipals, mask: maskToken, issue: issueToken, rotate: rotateToken, revoke: revokeToken };
+      if (req.method === "GET") {
+        sendJson(res, 200, Object.entries(tk.read(engine.stateDir)).map(([t, d]) => ({ token: tk.mask(t), user: d.user, scope: d.scope ?? "chat" })));
+        return true;
+      }
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: "GET/POST required" });
+        return true;
+      }
+      let raw: Record<string, unknown>;
+      try {
+        raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON body" });
+        return true;
+      }
+      const action = raw.action === "rotate" ? "rotate" : raw.action === "revoke" ? "revoke" : "issue";
+      const who = typeof raw.who === "string" ? raw.who : "";
+      const out =
+        action === "rotate"
+          ? tk.rotate(engine.stateDir, who)
+          : action === "revoke"
+            ? tk.revoke(engine.stateDir, who)
+            : tk.issue(engine.stateDir, { user: who, scope: (raw.scope as "admin" | "panel" | "chat" | "worker" | undefined) ?? "chat", ...(typeof raw.hard_cny === "number" ? { hard_cny: raw.hard_cny } : {}), ...(typeof raw.soft_cny === "number" ? { soft_cny: raw.soft_cny } : {}) });
+      if (!out) {
+        sendJson(res, 404, { error: "无匹配凭据(who=用户名或旧票)" });
+        return true;
+      }
+      engine.emit(out.event, `user:${out.user}`, { scope: out.scope, revoked: out.revoked ?? null, by: verifiedUser(req) ?? "admin" });
+      sendJson(res, 201, out);
+      return true;
+    }
+    if (url.pathname === "/v1/admin/workspace/curate" || url.pathname === "/v1/admin/workspace/review") { // issue#26(a) 工作区写收口 daemon 命令面(单写者);归属:curate 只以本人 person 提审,review=本人自审或 admin/legacy。
     if (req.method !== "POST") {
       sendJson(res, 405, { error: "POST required" });
       return true;
@@ -773,8 +812,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     } finally {
       close();
-    }
-  }
+    } }
   if (req.method === "GET" && url.pathname === "/v1/admin/workspace/pending") {
     if (!workspace) {
       sendJson(res, 503, { error: "workspace store unavailable" });
