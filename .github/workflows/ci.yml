@@ -194,6 +194,10 @@ jobs:
         run: node tools/ask-panel-test.mjs
       - name: "面板三视图分类分组(#97:词表同源/跨视图一致/兜底)"
         run: node tools/panel-category-test.mjs
+      - name: "插件 env 声明与 scope(#101:三 scope 收口/脱敏/装载闸/过期视同缺失)"
+        run: node tools/plugin-env-test.mjs
+      - name: "create 安家规矩(#100:落位/端口检测/默认用户名/remote/底座不覆盖)"
+        run: node tools/create-home-test.mjs
       - name: "实测剧本(#77:普通/破坏性/自进化 × 有单据/有账/有闸/可回放)"
         run: node tools/playbook-test.mjs
       - name: "docker 启动面(镜像构建/首启自举/探活;可选,不阻塞默认 CI)"
