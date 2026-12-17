@@ -158,6 +158,8 @@ jobs:
         run: node tools/plugin-static-test.mjs
       - name: "四层契约(#76:零 git 四件事/部署回滚/同步对账/会话恢复 + Git 同契约)"
         run: node tools/four-layer-test.mjs
+      - name: "监听面与 fail-closed(#81:host 优先级/环回判定/非环回拒启/探针跟随)"
+        run: node tools/host-config-test.mjs
       - name: "身份分权与票面轮换(#77:admin/普通 scope、foreign 403、轮换 fail-closed、域事件)"
         run: node tools/token-test.mjs
       - name: "node 解析真相与版本锚(#79:叠罗汉/幽灵 stub/版本不足三病态 + .node-version)"
