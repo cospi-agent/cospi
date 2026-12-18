@@ -234,3 +234,8 @@
 - #141 [design] actionRef「错人操作 → 拒」未实现：exec_action_ref 无 owner 列，consumeActionRef 不校验 userId（#131 验收项悬空）
 - #140 [bug] output.delta 逐 delta 落 domain_events：每个 text_delta 一行 INSERT（写放大 / 审计面被撑爆）
 - #139 [bug] live 流绕过群隔离：attachLiveOutputs 不查 ticket.visibility，非 public 群票的 assistant 全文流进群（实测 LEAKED）
+
+## [0.6.8] - 2026-12-18
+
+### 变更(issues)
+- #154 [bug] 总线事件自带 actionRef → 引用被"审计事件自己"二次消费:max_uses 配额被吃掉、cospi:action.* 订阅永远收不到
