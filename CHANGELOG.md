@@ -2,6 +2,24 @@
 
 本文件按 [语义化版本](https://semver.org/lang/zh-CN/) 记录；细节与动机见各条目引用的 issue。
 
+## [0.6.0] - 2026-12-18
+
+### Added
+- **票面状态机显式化(#104/#105)**:stage 转移地图配置化(`config/stages.json` 允许转移表,非法转移拒+留痕)、`blocked_reason` 独立维度(解卡原地回原阶段)、`external_ref`/`source` 列与外部状态映射(`config/sync-map.json`:GitHub/TAPD/**A2A** 源,双向同步);
+- **决策策略层(#107)**:决策点级联 规则宪法→system_one 槽位→agent→人,`decision_log` 漏斗全留痕(可回放"规则没命中→0.72→派给它");高频决策点不给 agent 通道(封顶);空槽位自动缩短级联+doctor 告警;
+- **Trigger 双轨(#108)**:@提及=实时必达,其余攒窗归纳(`trigger_queue.status='windowing'`+`next_ts`,窗口内同源合并为一次上下文分析);套娃限深;
+- **票树(#115)**:`parent_id`/`sub_policy`——父子派生/深度上限 3 层 fail-closed/父取消级联子票/聚合回填(all·veto·weighted)/预算树聚合(usage_ledger 按根票聚合执法,防拆票逃预算)/模型继承(子票缺省随父 alias);
+- **子 agent 安全三铁律(#116)**:on-behalf-of 身份贯穿派生链(换人=拒、自称=忽略)、单调降权(子票能力=父∩声明)、handoff payload 不可信(身份只认传输层;`rootPrincipal` 审计回放);
+- **子 agent 管理面(#117)**:Agent Card 注册(缺 auth/端点拒;**ACP 红线守卫**=远端端点拒注册 DESIGN §82)、生命周期 pause/resume/retire(退役=存量票迁移)、`executorStats` 按 executor 归因(成本/tokens/成功率,与 ledger 对账);
+- **agent-mesh A2A 对齐(#118)**:Task 生命周期映射(源=a2a)、`submitMeshHandoff`(跨机派子票=信封+子票,信任分级缺省 reduced=降权锁 l0);
+- **对外控制面(#119)**:OpenAPI 全 63 端点 `x-scope` 准入标注+准入矩阵+spec 独立版本策略(独立演进/先废弃后移除);**个人 token 自助申请**(`POST /v1/tokens/request`:面板自助+TTL 默认 72h+需批审批链;单调降权,升权 403);**一票通行**(REST+MCP 同 token 双通道、同一套闸、`mcp.*` 审计同表);**场景 skill 经 MCP**(`skill_list`/`skill_run`,按票面 scope 滤可见性);
+- **插件升级(#121)**:`version`=变更标识与 `manifest_version`=格式版本**词表钉死**;`cospi plugin upgrade`(同版本 no-op/低升/高降拒需 `--force --yes` 人批;三保=配置保留/快照回滚/热重载单例);`cospi plugin outdated`+doctor「过期插件」行。
+
+### Changed
+- **PluginApi 五词动词面(#109)**:`api.event/trigger/ticket/executor/report`+`env/model` 支撑面;角色模板+老插件零迁移映射(角色=声明,越权 fail-closed);
+- **Inbox 投影面(#106)**:human-pending 聚合(仅"等人"进,纯通知走 Report 发布面)、四行卡片格式、通知卫生(once-only/活跃抑制/burst 折叠;**决策类永不折叠**)、snooze/归档/静音、归档轮转;
+- **处理器三族与 agent 发现(#110/#117)**:函数/Mastra/ACP 同契约;agent 适配=插件声明扫描、执行=CLI 触发(core/daemon 永不扫描,Workers 只认 ACP 网络注册)。
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
