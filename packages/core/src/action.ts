@@ -12,7 +12,11 @@ export const ACTION_REF_PREFIX = "aref_";
 /** 引用 id 形态(唯一合法形态:前缀 + 24 位十六进制;其余一律「不是引用」)。 */
 const ACTION_REF_RE = /^aref_[0-9a-f]{24}$/;
 
-/** 入站信封/事件体承载引用的唯一合法键位(信封顶层 `ref`;`actionId` 只用于查引用,不作幂等键)。 */
+/**
+ * 入站信封/事件体承载引用的唯一合法键位(信封顶层 `ref`;`actionId` 只用于查引用,不作幂等键)。
+ * **审计事件(`action.confirm`/`action.error`/`action.expired`)的载荷不得带这个键**——`Engine.emit` 把 data 摊进
+ * `SysEvent.context`,事件面的引用闸只看这里;审计事件带 `ref` 会被当「按钮被点」再消费一次(配额被自己的事件吃掉,#154)。
+ */
 export const ACTION_REF_KEY = "ref" as const;
 
 /** 从入站信封/事件体 data 里取引用:形状不符=没有引用(返回空串,按普通文本处理)。 */

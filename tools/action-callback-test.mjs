@@ -127,10 +127,10 @@ const qa = (eng, sql, ...p) => eng.db.$client.prepare(sql).all(...p);
 const refRow = (eng, ref) => q(eng, "SELECT state, count, max_uses, used_by, error, expires_ts FROM exec_action_ref WHERE action_ref = ?", ref) ?? null;
 const ticketsOf = (eng) => q(eng, "SELECT COUNT(*) AS n FROM ticket").n;
 const ledgerRows = (eng, ref) => qa(eng, "SELECT ticket, assignment, purpose, format, cost, transport, gw_request_id FROM usage_ledger WHERE gw_request_id = ?", `aref:${ref}`).length;
+// #154:审计事件载荷不再带可反查的 `ref` 键——按 subject(`actionRef:<ref>`)取,与 auditBundle 同一口径。
 const actionEvents = (eng, type, ref) =>
-  qa(eng, "SELECT data FROM domain_events WHERE type = ?", type)
-    .map((r) => JSON.parse(r.data))
-    .filter((d) => d.ref === ref);
+  qa(eng, "SELECT data FROM domain_events WHERE type = ? AND subject = ?", type, `actionRef:${ref}`)
+    .map((r) => JSON.parse(r.data));
 const waitFor = async (cond, timeoutMs = 4000) => {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
@@ -307,6 +307,42 @@ ok(actionEvents(engine, "action.error", r6.actionRef).some((e) => e.kind === "al
 const hit3 = await subs.dispatch(evtOf("aref_000000000000000000000000"));
 ok(hit3 === 0 && actionEvents(engine, "action.error", "aref_000000000000000000000000").some((e) => e.kind === "unknown_ref"), "事件面:查无此引用 → 不派发 + action.error(unknown_ref)");
 subs.stop();
+
+// ───────────────────────── ⑥ #154:引擎自己的 action.* 审计事件不得被引用闸再消费(订阅面收得到、配额不被吃、无自激链) ─────────────────────────
+{
+  const watchDir = join(hooksDir, "action-watch");
+  mkdirSync(watchDir, { recursive: true });
+  writeFileSync(
+    join(watchDir, "HOOK.md"),
+    `---\nname: action-watch\ndescription: "watch action events"\nmetadata: { "openclaw": { "events": ["cospi:action.confirm", "cospi:action.error"] } }\npermissions: events\n---\n# action-watch\n`,
+  );
+  writeFileSync(
+    join(watchDir, "handler.js"),
+    `export default (ev) => { globalThis.__actionSeen.push({ action: ev.action, ref: ev.context.ref, consumed: ev.context.consumed }); };`,
+  );
+  globalThis.__actionSeen = [];
+  const busSubs = new Subscriptions({ dirs: [hooksDir], config: {}, engine, bus: engine.bus });
+  ok(busSubs.load() === 2, `#154 总线订阅发现 2 个(receipt-hook + action-watch)`);
+  const r7 = engine.createActionRef({ actionType: "approval", onceKey: "approval:t7:approve", kind: "report", maxUses: 2 });
+  const c1 = engine.consumeActionRef({ ref: r7.actionRef, channel: "web", userId: "alice" });
+  await waitFor(() => globalThis.__actionSeen.some((e) => e.action === "action.confirm"));
+  await sleep(60);
+  const row1 = engine.getActionRef(r7.actionRef);
+  ok(!!c1 && row1.count === 1 && row1.state === "open", `#154 一次真人点击只烧一格(maxUses=2 → count=${row1.count},state=${row1.state})`);
+  ok(
+    globalThis.__actionSeen.some((e) => e.action === "action.confirm" && e.consumed === 1) && globalThis.__actionSeen.every((e) => e.ref === undefined),
+    `#154 action.confirm 真派发到订阅面且载荷不再带 ref 键(实得 ${JSON.stringify(globalThis.__actionSeen)})`,
+  );
+  const c2 = engine.consumeActionRef({ ref: r7.actionRef, channel: "web", userId: "bob" });
+  await sleep(80);
+  const row2 = engine.getActionRef(r7.actionRef);
+  ok(!!c2 && row2.count === 2 && row2.state === "consumed", `#154 第二个人点得动(2/2 用满才 consumed:count=${row2.count},state=${row2.state})`);
+  const errs7 = actionEvents(engine, "action.error", r7.actionRef);
+  ok(errs7.length === 0, `#154 无自激链:该引用名下 action.error 0 条(实得 ${errs7.length})`);
+  const confirms7 = globalThis.__actionSeen.filter((e) => e.action === "action.confirm").length;
+  ok(confirms7 === 2, `#154 两次点击 → 订阅面恰收 2 条 action.confirm(实得 ${confirms7})`);
+  busSubs.stop();
+}
 
 // 正常入站(不带 ref)不回归:仍进 /chat(模型)
 await postInbound({ session: "tab1", text: "hi" });

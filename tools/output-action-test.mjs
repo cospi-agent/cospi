@@ -27,12 +27,12 @@ const relay = freshEngine("relay"); // 消费侧(入站转发面)
 const daemon = freshEngine("daemon"); // 发送侧权威
 
 /** 某引擎某 actionRef 的 action.* 域事件(domain_events 行,data 已解析)。 */
+// #154:审计事件载荷不带可反查的 `ref` 键了——按 subject(`actionRef:<ref>`)取
 const eventsOf = (eng, ref) =>
   eng.db.$client
-    .prepare("SELECT type, data FROM domain_events WHERE type LIKE 'action.%'")
-    .all()
-    .map((r) => ({ type: r.type, ...JSON.parse(r.data) }))
-    .filter((e) => e.ref === ref);
+    .prepare("SELECT type, data FROM domain_events WHERE type LIKE 'action.%' AND subject = ?")
+    .all(`actionRef:${ref}`)
+    .map((r) => ({ type: r.type, ...JSON.parse(r.data) }));
 const refRow = (eng, ref) => eng.db.$client.prepare("SELECT state, count, max_uses, used_by, cost, error FROM exec_action_ref WHERE action_ref = ?").get(ref) ?? null;
 const refTotal = (eng) => eng.db.$client.prepare("SELECT COUNT(*) AS n FROM exec_action_ref").get().n;
 

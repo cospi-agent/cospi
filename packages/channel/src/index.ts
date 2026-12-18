@@ -351,8 +351,8 @@ export class ChannelManager implements ChannelBus {
     if (ctx.ref !== undefined) {
       const row = this.refs?.getActionRef(ctx.ref);
       if (!row || row.state !== "open") {
+        // #154:审计事件载荷不带 `ref` 键(引用身份在 subject `actionRef:<ref>` 与 note 里)——否则总线派发的引用闸会把这条审计事件当回执再消费一次。
         this.emitFn("action.error", `actionRef:${ctx.ref}`, {
-          ref: ctx.ref,
           kind: "ref_unavailable",
           note: `引用 ${ctx.ref} 不可用(查无/已消费/非 open;交互面不可用,改投纯文本)`,
         });
@@ -553,7 +553,7 @@ export class ChannelManager implements ChannelBus {
       };
       const r = this.refs?.actionReply({ ref, text, channel, user });
       if (r === undefined) {
-        this.emitFn("action.error", `actionRef:${ref}`, { ref, kind: "unknown_ref", note: "引用面未接线(回执拒,不建票不进模型)" });
+        this.emitFn("action.error", `actionRef:${ref}`, { kind: "unknown_ref", note: "引用面未接线(回执拒,不建票不进模型)" }); // #154:不带 ref 键
         await sendRefusal(`回执拒收:引用 ${ref} 不可回溯(引用面未接线),已拒,不再触发。`);
         return;
       }

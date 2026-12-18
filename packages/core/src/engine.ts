@@ -1385,8 +1385,11 @@ export class Engine implements ActionRefLedger {
     return this.tx(() => {
       const row = this.db.select().from(schema.execActionRef).where(eq(schema.execActionRef.action_ref, input.ref)).get() as ActionRefRow | undefined;
       const by = [input.channel, input.userId].filter(Boolean).join(":") || null;
+      // #154:审计事件载荷**不带 `ref` 键**——`emit` 把 data 摊进 SysEvent.context,而总线派发(Subscriptions.dispatch)的引用闸
+      //   认 context.ref 为「按钮被点」;审计事件自带 ref 会被当回执再消费一次(配额被事件自己吃掉 + 消费→事件→再拒→再发 error 的自激链)。
+      //   引用身份只在 subject `actionRef:<ref>` 与 note 文本里(可审计、反查,但不构成回调键)。
       const refuse = (kind: string, note: string): null => {
-        this.emit("action.error", `actionRef:${input.ref}`, { ref: input.ref, kind, note, by });
+        this.emit("action.error", `actionRef:${input.ref}`, { kind, note, by });
         return null;
       };
       if (!row) return refuse("unknown_ref", `查无引用 ${input.ref}(回调键未知,拒:不猜测、不静默)`);
@@ -1399,7 +1402,7 @@ export class Engine implements ActionRefLedger {
         .where(eq(schema.execActionRef.action_ref, input.ref))
         .run();
       const after = this.getActionRef(input.ref)!;
-      this.emit("action.confirm", `actionRef:${input.ref}`, { ref: input.ref, consumed: next, maxUses: row.max_uses, by });
+      this.emit("action.confirm", `actionRef:${input.ref}`, { consumed: next, maxUses: row.max_uses, by }); // #154:不带 ref 键(见 consumeActionRef refuse 处注释)
       return after;
     }, " IMMEDIATE");
   }
@@ -1410,7 +1413,7 @@ export class Engine implements ActionRefLedger {
       const row = this.db.select().from(schema.execActionRef).where(eq(schema.execActionRef.action_ref, ref)).get() as ActionRefRow | undefined;
       if (!row || row.state !== "open") return false;
       this.db.update(schema.execActionRef).set({ state: "failed", error }).where(eq(schema.execActionRef.action_ref, ref)).run();
-      this.emit("action.error", `actionRef:${ref}`, { ref, kind: "action_failed", note: error });
+      this.emit("action.error", `actionRef:${ref}`, { kind: "action_failed", note: error }); // #154:不带 ref 键
       return true;
     }, " IMMEDIATE");
   }
@@ -1429,7 +1432,7 @@ export class Engine implements ActionRefLedger {
         .all() as ActionRefRow[];
       for (const r of stale) {
         this.db.update(schema.execActionRef).set({ state: "failed", error: "expired" }).where(and(eq(schema.execActionRef.state, "open"), eq(schema.execActionRef.action_ref, r.action_ref))).run();
-        this.emit("action.expired", `actionRef:${r.action_ref}`, { ref: r.action_ref, kind: "expired", note: `引用 ${r.action_ref} 时效届满(巡检自动作废)` });
+        this.emit("action.expired", `actionRef:${r.action_ref}`, { kind: "expired", note: `引用 ${r.action_ref} 时效届满(巡检自动作废)` }); // #154:不带 ref 键
         expired++;
       }
       const horizon = new Date(Date.parse(nowIso) - ACTION_REF_RETENTION_MS).toISOString();
