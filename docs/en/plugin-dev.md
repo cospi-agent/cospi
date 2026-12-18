@@ -38,6 +38,7 @@ A `plugins.json` entry *is* the plugin manifest; all six declaration kinds live 
 | `requires_host` | Host capability needs — **closed vocabulary of exactly three**: `long-connection` / `local-process` / `stdio` |
 | `min_core_version` | Minimum core version (numeric three-segment compare, pre-release suffixes ignored; mirrors Chrome `minimum_chrome_version`) |
 | `manifest_version` | Manifest format version (mirrors Chrome `manifest_version`): currently `1`; `0` = undeclared legacy manifest, still read on the deprecated surface (**N/N-1 reading**); unknown/higher = explicit skip + warning |
+| `version` | **Plugin's own version** (= change identifier, semver or content hash; the installer only compares for equality) — strictly separate from `manifest_version` (format version), never conflated. Upgrade semantics (`cospi plugin upgrade <name>`, magpie bundle style): same version = no-op (no overwrite, no reload) → lower = upgrade → higher = downgrade refused (`--force --yes`, human-approved only); three guarantees = config preserved (`permissions`/`enabled` never overwritten) / snapshot rollback (bad package or load failure auto-restores the old version, still runnable) / hot reload singleton (at most one reload per upgrade); detection: `cospi plugin outdated` + the doctor "过期插件" row |
 | `env` | Environment-variable requirements (issue #101): `[{name, scope?, required?, desc, secret?}]`, `desc` is **required** (the declaration is the docs); **no section = no requirements** (field-level evolution, legacy plugins stay compatible) |
 | `requires` / `provides` | Service topology (`requires` consumes a dependency plugin's `provides()` export via `api.deps`; effect kinds are auto-namespaced as `<plugin>:<kind>`, so cross-plugin hijacking is impossible) |
 
@@ -320,3 +321,23 @@ Sample: [docs/pi-extensions.example.json](https://github.com/cospi-agent/cospi/b
 - **fail-closed**: a `required: true` extension that is missing / syntactically broken / fails preflight → emits `assignment.pi_ext_failed` and aborts that ticket — never silently bare; non-required failures record `assignment.pi_ext_warning` and don't block.
 
 Write extension bodies against pi's `ExtensionFactory` (`import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"`).
+
+## Five-word verb face & roles (issue #109)
+
+The only naming for plugin capabilities is the **seven domains** (`api.<domain>`; the five-word chain plus the env/model support faces):
+
+| Domain | Face | Content |
+| --- | --- | --- |
+| event | `api.event` | publish/subscribe events, webhook ingest (`on` / `publish`) |
+| trigger | `api.trigger` | enqueue into the filter queue (callable, zero migration) + `rule` registers dispatch rules |
+| ticket | `api.ticket` | ticket read/write + `hold` (→ waiting_human) / `receipt` (human answer back-fill) |
+| executor | `api.executor` | processor registration (agent scan rules fold in with #110) |
+| report | `api.report` | notification-only pushes (idempotent effect with once key; `link` deep-links back) |
+| env | `api.env` | credential autonomy: read own scope + `invalidate` (manifest env section is the gate) |
+| model | `api.model` | model supply declaration (`provide`; provides.model / ModelGW wiring) |
+
+**Role templates** (manifest `role`, declared not inferred): `channel`→event+report; `source`→event+ticket+report; `executor`→executor+ticket; `provider`→model; `tool`→event+trigger+ticket+executor+report (full legacy vocabulary, **no model domain**).
+
+**Over-reach is fail-closed**: calls outside the granted domains throw with the role and missing domain named (e.g. `role "tool" has no model domain`).
+
+**Zero migration**: legacy manifests (`permissions` with old words, no `role`) keep working — old words map to domains (the only residue point is `LEGACY_PERMISSION_MAP` in core `perms.ts`), and legacy members (`api.submit`/`api.trigger(…)`/`api.channel` …) keep their signatures; `api.trigger` is callable and dispatch rules go through `api.trigger.rule(…)`.

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { isFlatName, type PluginEnvDecl } from "@cospi/core";
+import { isFlatName, type PluginEnvDecl, type Role } from "@cospi/core";
 
 /**
  * 插件管理(§48):插件**留在本地**——用户插件住 `<stateDir>/plugins/`,随 state 目录一起备份/迁移;
@@ -52,6 +52,8 @@ export interface PluginEntry {
   env?: PluginEnvDecl[];
   /** 管理器附加的溯源字段(PluginHost 忽略) */
   source?: PluginSource;
+  /** issue#109 角色(声明=给面,不自动推断):channel/source/executor/provider/tool → 域集模板;无 role=legacy 词表(零迁移)。 */
+  role?: Role;
 }
 
 /** issue#75:宿主能力声明随元数据透传(市场条目 → 安装登记 → 装载闸 hostGateReason 同名字段)。 */
@@ -555,6 +557,150 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
   if (hit.description) warnings.push(`${hit.name} ${hit.version ?? ""}: ${hit.description}`);
   out.push({ entry, path: join(stateDir, "plugins", fileOf(hit.name)), warnings });
   return out;
+}
+
+// ---- issue#121 插件升级机制(magpie bundle 语义:version=变更标识/同版本 no-op/缺目标=跳过+告警不崩) ----
+// 词表钉死不许混:version=插件自身版本(变更标识,semver 或内容 hash,安装器只做等值比较);
+// manifest_version=清单格式版本(装载闸,issue#75)。二者字段严格分工。
+
+export type UpgradeAction = "no-op" | "upgrade" | "downgrade";
+
+/** issue#121 版本比对:同=变更标识等值(magpie no-op);双方 semver 可排序→升/降;否则不可排序=按变更升级。 */
+export function upgradeAction(current: string | undefined, target: string | undefined): UpgradeAction {
+  if ((current ?? "") === (target ?? "")) return "no-op";
+  const sem = (v: string): [number, number, number] | null => {
+    const m = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(v.trim());
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  };
+  const a = current ? sem(current) : null;
+  const b = target ? sem(target) : null;
+  if (a && b) {
+    for (let i = 0; i < 3; i++) {
+      if (a[i] !== b[i]) return a[i] < b[i] ? "upgrade" : "downgrade";
+    }
+    return "no-op";
+  }
+  return "upgrade"; // hash 形变更标识不可排序:不等即变更(等值仍 no-op)
+}
+
+export interface OutdatedRow {
+  name: string;
+  current: string | null;
+  latest: string | null;
+  action: UpgradeAction;
+  summary: string | null;
+}
+
+/** issue#121 outdated 检测:对照市场元数据列可升级清单(名/当前/最新/变更摘要);市场缺条目=跳过+告警不崩(magpie 语义)。 */
+export async function outdatedPlugins(opts: { stateDir: string; from?: string; limits?: FetchLimits }): Promise<{ rows: OutdatedRow[]; warnings: string[] }> {
+  const warnings: string[] = [];
+  const rows: OutdatedRow[] = [];
+  for (const e of readEntries(opts.stateDir)) {
+    if (!e.name) continue;
+    let hit: MarketplacePlugin;
+    try {
+      hit = (await findOnMarket({ stateDir: opts.stateDir, spec: e.name, from: opts.from, limits: opts.limits })).hit;
+    } catch {
+      warnings.push(`${e.name}: 市场查不到/不可达,跳过(告警不崩)`);
+      continue;
+    }
+    const current = e.source?.version ?? null;
+    const latest = hit.version ?? null;
+    const action = upgradeAction(current ?? undefined, latest ?? undefined);
+    if (action !== "no-op") rows.push({ name: e.name, current, latest, action, summary: hit.description ?? null });
+  }
+  return { rows, warnings };
+}
+
+export interface UpgradeResult {
+  name: string;
+  action: "no-op" | "upgraded" | "downgraded";
+  from: string | null;
+  to: string | null;
+  warnings: string[];
+}
+
+/**
+ * issue#121 插件升级(三保):
+ * ① 配置保留:用户配置面(permissions/enabled/env)升级不覆盖(managed.json 纪律),声明面随市场更新;
+ * ② 快照回滚:升级前旧文件留底,坏包/装载失败自动回滚旧版照常跑;
+ * ③ 热重载单例:reload 钩子每次升级至多一次(不双投递),no-op 零动作零重载。
+ * 版本语义(magpie):同版本 no-op;低→升级;高→降级拒(allowDowngrade 缺省 false=fail-closed,--force+人批才过)。
+ */
+export async function upgradePlugin(opts: {
+  stateDir: string;
+  name: string;
+  from?: string;
+  limits?: FetchLimits;
+  /** 降级放行(=CLI --force + 人批后传入);缺省拒(fail-closed)。 */
+  allowDowngrade?: boolean;
+  /** 热重载钩子(宿主 daemon reload 单例语义;false=装载失败→自动回滚)。 */
+  reload?: () => boolean | Promise<boolean>;
+  /** 升级留痕钩子(plugin.upgraded from→to;引擎侧接域事件)。 */
+  onUpgraded?: (info: { name: string; from: string | null; to: string | null }) => void;
+}): Promise<UpgradeResult> {
+  const warnings: string[] = [];
+  const prior = readEntries(opts.stateDir).find((e) => e.name === opts.name);
+  if (!prior) throw new Error(`未安装:${opts.name}(先 cospi plugin install ${opts.name})`);
+  const from = prior.source?.version ?? null;
+  const found = await findOnMarket({ stateDir: opts.stateDir, spec: opts.name, from: opts.from, limits: opts.limits });
+  const hit = found.hit;
+  const to = hit.version ?? null;
+  const action = upgradeAction(from ?? undefined, to ?? undefined);
+  if (action === "no-op") {
+    return { name: opts.name, action: "no-op", from, to, warnings: [...warnings, `同版本 ${from ?? "无版本号"}:no-op(零动作,不覆盖不重载)`] };
+  }
+  if (action === "downgrade" && !opts.allowDowngrade) {
+    throw new Error(`降级拒:${opts.name} ${from ?? "无版本号"} → ${to ?? "无版本号"}(--force + 人批才许降级)`);
+  }
+  // ② 快照:升级前旧文件留底(失败回滚)
+  const dest = join(opts.stateDir, "plugins", fileOf(opts.name));
+  const snapshot = `${dest}.bak-upgrade`;
+  if (existsSync(dest)) copyFileSync(dest, snapshot);
+  try {
+    const fileUrl = hit.entry ?? (hit.file ? new URL(hit.file, found.market).href : undefined);
+    if (!fileUrl) throw new Error(`市场条目缺 entry/file: ${opts.name}`);
+    const bytes = await fetchBytes(fileUrl, opts.limits);
+    if (hit.sha256) {
+      const got = createHash("sha256").update(bytes).digest("hex");
+      if (got !== hit.sha256) throw new Error(`sha256 不匹配:期望 ${hit.sha256.slice(0, 12)}…,实得 ${got.slice(0, 12)}…(拒绝升级)`);
+    } else {
+      warnings.push("市场条目无 sha256:未做完整性校验");
+    }
+    // ① 配置保留:permissions/enabled/env 取用户配置面(不被市场覆盖),声明面(requires_host/min_core_version/manifest_version)随市场更新。
+    const entry = installFile(opts.stateDir, opts.name, fileUrl, bytes, prior.permissions ?? [], {
+      kind: "marketplace", ref: found.market, version: hit.version,
+    }, undefined, { requires_host: hit.requires_host, min_core_version: hit.min_core_version, manifest_version: hit.manifest_version, env: hit.env });
+    // 用户配置面=permissions(授予)+enabled(启停);env/requires_host 等属声明面,随版本更新(值在 env_kv,升级不动)。
+    upsertEntry(opts.stateDir, {
+      ...entry,
+      enabled: prior.enabled ?? true,
+    });
+  } catch (e) {
+    if (existsSync(snapshot)) {
+      copyFileSync(snapshot, dest);
+      rmSync(snapshot, { force: true });
+    }
+    throw new Error(`升级失败已自动回滚旧版(${from ?? "无版本号"})照常跑:${(e as Error).message}`);
+  }
+  // ③ 热重载单例:每次升级至多一次;装载失败=回滚旧版再恢复
+  const reloaded = opts.reload ? await opts.reload() : true;
+  if (!reloaded) {
+    if (existsSync(snapshot)) {
+      copyFileSync(snapshot, dest);
+      rmSync(snapshot, { force: true });
+      upsertEntry(opts.stateDir, prior);
+    }
+    await opts.reload?.();
+    throw new Error(`升级后装载失败:已自动回滚旧版(${from ?? "无版本号"})照常跑`);
+  }
+  if (existsSync(snapshot)) rmSync(snapshot, { force: true });
+  opts.onUpgraded?.({ name: opts.name, from, to });
+  return {
+    name: opts.name,
+    action: action === "downgrade" ? "downgraded" : "upgraded",
+    from, to, warnings,
+  };
 }
 
 /** 只看不装:市场条目或本地文件的元信息(权限/版本/来源 + 会注入的 pi 扩展,issue#49)。 */

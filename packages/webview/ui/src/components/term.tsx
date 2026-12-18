@@ -35,6 +35,7 @@ export const STAGE_TERM_ID: Record<string, string> = {
   ready: "stage-ready",
   failed: "stage-failed",
   ended: "stage-ended",
+  reopened: "stage-reopened",
 };
 
 /** 计量口径(basis)→ 术语 id;未知口径原样展示,不硬造第二套说法。 */

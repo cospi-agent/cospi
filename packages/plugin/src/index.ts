@@ -5,14 +5,14 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isFlatName } from "@cospi/core";
 import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
-import { resolveSecrets, validatePermissions, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, type Db, type Engine, type Permission, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl } from "@cospi/core";
+import { resolveSecrets, validatePermissions, effectiveDomains, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, ProcessorRegistry, ProcessorScanner, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, type Db, type Engine, type Permission, type Domain, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl, type ProcessorDef } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export type { ChannelCard } from "@cospi/core"; // 卡片载荷型(单一真源 core):渠道插件 sendCard 直接可用
 export type { NodeIdentity, SyncRecord, SyncCursor, SyncDelta, SyncImportResult } from "@cospi/core"; // issue#52:节点身份与同步原语型(单一真源 core)
 export type { LogSink } from "@cospi/core"; // issue#87 A7②:daemon 日志流出库 sink 契约(单一真源 core)
 export type { PluginEnvDecl, EnvEntryView } from "@cospi/core"; // issue#101:manifest env 声明形(单一真源 core)
 export { listPiExtensions, piExtensionsFor, collectPiExtensions, planPiExtensions, gatePiExtensionLaunch, preflightPiExtension, piExtensionCatalog, qualifyExtName, type PiExtensionEntry, type PiExtensionRef, type PiExtensionDef, type PiExtensionDecl, type PiExtensionDeclInput, type PiExtensionCollection, type PiExtensionPlan, type PiExtensionIssue, type PiExtLaunchEngine } from "./piExtension.ts";
-export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, flatPluginSegment, pluginExtDir, type MarketSource, type PluginEntry, type PluginSource, type PiExtensionMeta, type MarketplaceIndex, type MarketplacePlugin, type InstallResult, type InspectResult } from "./manager.ts";
+export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, upgradeAction, outdatedPlugins, upgradePlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, flatPluginSegment, pluginExtDir, type MarketSource, type PluginEntry, type PluginSource, type PiExtensionMeta, type MarketplaceIndex, type MarketplacePlugin, type InstallResult, type InspectResult, type UpgradeAction, type OutdatedRow, type UpgradeResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
 
 /**
@@ -457,12 +457,17 @@ export interface PluginApi {
   /** 注册事件订阅;返回退订函数(issue#62:幂等,PluginHost.stop() 会统一兜底清理,手动调用也安全)。 */
   onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void | Promise<void>): () => void;
   /**
-   * permission "trigger". 外部事件入过滤队列(规则→廉价模型→Router),不直接烧大模型:
+   * permission "trigger"。外部事件入过滤队列(规则→廉价模型→Router),不直接烧大模型:
    * 观察者型插件(仓库变更/群聊监控/CI 回调)的标准入口。key 去重:同 key 在 pending
    * 或(sameSince 之后已处置)直接吞掉——watchdog 式"同一进展点只报一次"。
    * source 取事件源词表(manual/webhook/cron/domain/watchdog/channel),缺省 webhook(外部入站)。
+   * issue#109:五词面 api.trigger 的可调用形态(旧语义零迁移),分流规则注册走 .rule。
    */
-  trigger(input: { kind: string; text: string; source?: EventSource; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean };
+  trigger: {
+    (input: { kind: string; text: string; source?: EventSource; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean };
+    /** 注册分流规则(三出口/双轨窗口同一判据源;规则=宪法层,冲突人裁)。 */
+    rule(def: { source?: string; kind?: string; match?: string; action: "accept" | "ignore" | "human" }): void;
+  };
   /**
    * permission "cron". Run `job` every `seconds`. Job id is stable — `<plugin>#every-<seconds>-<n>`
    * with n = declaration order within this plugin — so reordering plugins never renames a job.
@@ -537,6 +542,40 @@ export interface PluginApi {
     get(name: string): string | undefined;
     /** 同 get,但缺失/过期即抛可行动报错(含变量名与 desc)。 */
     require(name: string): string;
+    /** issue#109 凭据自治:标记自己 scope 的键失效(读取视同缺失,复检走装载闸)。 */
+    invalidate(name: string): void;
+  };
+  /** issue#109 五词动词面 + 两支撑面(api.<域> 是插件能力唯一命名;角色给面,越权 fail-closed 报角色与缺域)。 */
+  /** 发布/订阅事件、webhook 收变更(与 onEvent/trigger 同一机制,域闸版)。 */
+  event: {
+    on(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void | Promise<void>): () => void;
+    publish(input: { kind: string; text: string; source?: EventSource; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean };
+  };
+  /** 票面读写 + 挂人工环节/卡片回执(转 waiting_human、人答回灌)。 */
+  ticket: {
+    submit(input: { text: string; user?: string; channel?: string; alias?: string; origin?: string; public?: boolean; hop_count?: number; origin_node?: string }): { ticketId: string };
+    find(origin: string): { id: string; stage: string } | null;
+    get(ticketId: string): { id: string; stage: string; origin: string | null } | null;
+    close(ticketId: string, note: string): boolean;
+    hold(ticketId: string, question: string, options: string[], defaultOption?: string): { ok: boolean; error?: string };
+    /** 卡片回执(人答回灌);via=渠道名(渠道审批留痕,#106 §6;双渠道双批天然幂等)。 */
+    receipt(ticketId: string, choice: string, opts?: { via?: string }): { ok: boolean; error?: string };
+  };
+  /** 处理器注册与 agent 发现(issue#110 收编于此:三族同契约 + 扫描规则)。 */
+  executor: {
+    register(provider: ExecProvider): void;
+    /** 处理器登记(函数/Mastra workflow/agent 三族同契约;注册落 resource_catalog type=processor)。 */
+    processor(def: { id: string; family: "function" | "workflow" | "agent"; provides: string[]; invoke: ProcessorDef["invoke"]; compat?: ProcessorDef["compat"] }): void;
+    /** agent 发现(magpie 模式):声明扫描规则;扫描=CLI 执行,core/daemon 永不扫描(requires_host)。 */
+    scanRule(def: { id: string; scan: () => ProcessorDef[] | Promise<ProcessorDef[]> }): void;
+  };
+  /** 发布/通知(仅通知类推送,幂等出站效果 once 去重;深链=link 回面板)。 */
+  report: {
+    notify(input: { text: string; target?: string; link?: string; once?: string }): { effectId: number; deduped: boolean };
+  };
+  /** 模型供给(provides.model / ModelGW provider 登记面,#99 接线消费)。 */
+  model: {
+    provide(def: { alias: string; class?: string; endpoint?: string }): { ok: true };
   };
   /** `provides()` exports of the plugins named in this entry's `requires`, keyed by name. */
   deps: Record<string, unknown>;
@@ -600,6 +639,14 @@ export class PluginHost {
   readonly logSinks: LogSinkHub;
   private readonly services = new Map<string, unknown>();
   private readonly piExtDecls: PiExtensionDeclInput[] = []; // issue#49:api.piExtension 运行期注册的 pi 扩展
+  /** issue#109 api.trigger.rule 注册的分流规则(daemon 并入 Triage 规则源;三出口/双轨窗口同一判据)。 */
+  readonly pluginRules: { source?: string; kind?: string; match?: string; action: "accept" | "ignore" | "human" }[] = [];
+  /** issue#109 api.model.provide 的供给声明(provides.model/#99 ModelGW 接线消费;键=<插件>:<alias>)。 */
+  readonly modelProvides = new Map<string, { plugin: string; alias: string; class?: string; endpoint?: string }>();
+  /** issue#110 处理器登记面(三族同契约;注册落 resource_catalog type=processor,零新表;构造器内挂 engine)。 */
+  readonly processors: ProcessorRegistry;
+  /** issue#110 agent 发现(插件声明扫描规则;扫描=CLI 执行,core 永不扫描)。 */
+  readonly processorScanner = new ProcessorScanner();
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
   /** issue#62:插件事件订阅的退订句柄登记表(stop() 兜底清理;手动退订自动摘除,重复无害)。 */
   private readonly eventUnsubs = new Set<() => void>();
@@ -616,6 +663,16 @@ export class PluginHost {
   private readonly reportHooks = new Map<string, ChannelReportHook>();
   private reportBusOff: (() => void) | undefined;
   private watchTimer: NodeJS.Timeout | undefined;
+
+  /** issue#109 分流规则快照(daemon 装配时并入 Triage)。 */
+  triggerRules(): { source?: string; kind?: string; match?: string; action: "accept" | "ignore" | "human" }[] {
+    return [...this.pluginRules];
+  }
+
+  /** issue#109 模型供给登记面(#99 接线消费)。 */
+  modelProviders(): { plugin: string; alias: string; class?: string; endpoint?: string }[] {
+    return [...this.modelProvides.values()];
+  }
 
   private trackCleanup(name: string, fn: () => void | Promise<void>): void {
     const list = this.pluginCleanup.get(name) ?? [];
@@ -771,6 +828,7 @@ export class PluginHost {
   }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
+    this.processors = new ProcessorRegistry(opts.engine.db);
     this.node = opts.node ?? { id: "local", role: "primary" };
     this.syncStore = new SyncStore(opts.engine.db, opts.engine.vault, this.node.id);
     this.logSinks = opts.logSinks ?? new LogSinkHub({ redact: (text) => this.engine.vault.redact(text).text });
@@ -988,6 +1046,13 @@ export class PluginHost {
     const deny = (perm: string): never => {
       throw new Error(`permission "${perm}" not declared`);
     };
+    // issue#109 域闸(五词面):角色模板/老词映射给域;越权 fail-closed 报错含角色与缺域。
+    const domains = effectiveDomains({ role: entry.role, permissions: entry.permissions ?? DEFAULT_PERMISSIONS });
+    const needDomain = (domain: Domain): void => {
+      if (!domains.has(domain)) {
+        throw new Error(`越权:角色 "${entry.role ?? "legacy"}" 无 ${domain} 域(缺 api.${domain};fail-closed)`);
+      }
+    };
     let everySeq = 0; // 每插件独立声明序号:job id 与其他插件的装载顺序无关
     // issue#101 env scope 收口:声明才给(private=<插件名>:<KEY>,shared=全局键),跨插件/未声明一律 fail-closed。
     const envLookup = (envName: string): { decl: PluginEnvDecl; value: string | undefined } => {
@@ -1087,16 +1152,24 @@ export class PluginHost {
           resolvePerson: (provider, external_id) => host.engine.resolvePerson(provider, external_id),
         };
       },
-      trigger(input) {
-        if (!granted.has("trigger")) deny("trigger");
-        return host.engine.addTrigger({
-          source: input.source ?? "webhook",
-          kind: input.kind,
-          text: input.text,
-          key: input.key,
-          sameSince: input.sameSince,
-        });
-      },
+      trigger: Object.assign(
+        (input: { kind: string; text: string; source?: EventSource; key?: string; sameSince?: string }) => {
+          if (!granted.has("trigger")) deny("trigger");
+          return host.engine.addTrigger({
+            source: input.source ?? "webhook",
+            kind: input.kind,
+            text: input.text,
+            key: input.key,
+            sameSince: input.sameSince,
+          });
+        },
+        {
+          rule(def: { source?: string; kind?: string; match?: string; action: "accept" | "ignore" | "human" }) {
+            needDomain("trigger");
+            host.pluginRules.push({ source: def.source, kind: def.kind, match: def.match, action: def.action });
+          },
+        },
+      ),
       every(seconds, job) {
         if (!granted.has("cron")) deny("cron");
         // 稳定 schedule_id = 插件名 + 每插件声明序号(改插件顺序不变身份);occurrence id 挂其下可对账。
@@ -1192,6 +1265,102 @@ export class PluginHost {
           const { decl, value } = envLookup(envName);
           if (!value) throw new Error(`env "${envName}" 缺失或已过期(读取视同缺失):${decl.desc}——cospi env set ${envDeclKey(name, decl)} <值> 供给`);
           return value;
+        },
+        invalidate(envName: string): void {
+          const { decl } = envLookup(envName); // 闸:只许动自己 scope 声明的键
+          host.engine.envInvalidate(envDeclKey(name, decl));
+        },
+      },
+      // ---- issue#109 五词动词面 + 两支撑面(域闸;机制与老成员同源,老成员保持零迁移) ----
+      event: {
+        on(fn) {
+          needDomain("event");
+          const unsub = host.bus.subscribe((e) => {
+            const { subject: _subject, ts: _ts, ...data } = e.context;
+            return fn({
+              ts: typeof e.context.ts === "string" ? e.context.ts : e.timestamp.toISOString(),
+              type: e.type === "cospi" ? e.action : `${e.type}:${e.action}`,
+              subject: e.sessionKey,
+              data,
+            });
+          });
+          host.trackCleanup(name, () => { unsub(); });
+          return host.trackEventUnsub(unsub);
+        },
+        publish(input) {
+          needDomain("event");
+          return host.engine.addTrigger({ source: input.source ?? "webhook", kind: input.kind, text: input.text, key: input.key, sameSince: input.sameSince });
+        },
+      },
+      ticket: {
+        submit(input) {
+          needDomain("ticket");
+          const r = host.engine.submit({
+            text: input.text,
+            user: input.user ?? "cron",
+            channel: input.channel ?? `cron:${name}`,
+            alias: input.alias,
+            origin: input.origin,
+            public: input.public,
+            hop_count: input.hop_count,
+            origin_node: input.origin_node,
+          });
+          return { ticketId: r.ticketId };
+        },
+        find(origin) {
+          needDomain("ticket");
+          const t = host.engine.ticketByOrigin(origin);
+          return t ? { id: t.id, stage: t.stage } : null;
+        },
+        get(ticketId) {
+          needDomain("ticket");
+          const t = host.engine.getTicket(ticketId);
+          return t ? { id: t.id, stage: t.stage, origin: t.origin } : null;
+        },
+        close(ticketId, note) {
+          needDomain("ticket");
+          return host.engine.closeTicket(ticketId, note);
+        },
+        hold(ticketId, question, options, defaultOption) {
+          needDomain("ticket");
+          return host.engine.askHuman(ticketId, { question, options, defaultOption });
+        },
+        receipt(ticketId, choice, opts) {
+          needDomain("ticket");
+          return host.engine.replyHuman(ticketId, choice, opts ?? {});
+        },
+      },
+      executor: {
+        register(provider) {
+          needDomain("executor");
+          if (!host.execs) throw new Error(`ext ${name}: exec registry unavailable (daemon bug)`);
+          host.execs.register(provider);
+          console.log(`ext ${name}: exec provider "${provider.name}" registered`);
+          host.trackCleanup(name, () => host.execs?.unregister(provider.name));
+        },
+        processor(def) {
+          needDomain("executor");
+          host.processors.register(def, { plugin: name });
+          console.log(`ext ${name}: processor "${def.id}" (${def.family}) registered`);
+        },
+        scanRule(def) {
+          needDomain("executor");
+          host.processorScanner.add({ id: `${name}:${def.id}`, scan: def.scan }, { plugin: name });
+        },
+      },
+      report: {
+        notify(input) {
+          needDomain("report");
+          return host.engine.addEffect(effectKind(name, "notify"), { text: input.text, target: input.target ?? null, link: input.link ?? null }, input.once);
+        },
+      },
+      model: {
+        provide(def) {
+          needDomain("model");
+          if (!def.alias) throw new Error("model.provide 需要 alias(模型供给声明)");
+          host.modelProvides.set(`${name}:${def.alias}`, { plugin: name, alias: def.alias, ...(def.class !== undefined ? { class: def.class } : {}), ...(def.endpoint !== undefined ? { endpoint: def.endpoint } : {}) });
+          host.engine.emit("model.provided", `model:${def.alias}`, { plugin: name, class: def.class ?? null });
+          return { ok: true };
         },
       },
       get deps(): Record<string, unknown> {

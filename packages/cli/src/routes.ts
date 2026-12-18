@@ -6,7 +6,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, 
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard, type OtlpConfig } from "@cospi/core";
-import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken } from "./tokens.ts";
+import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import type { Router } from "@cospi/router";
 import { registryView } from "@cospi/webview";
@@ -369,6 +369,9 @@ const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource
   "/v1/admin/drift/propose": { scope: "admin", resource: "漂移转 MR(调 onPropose)" },
   "/v1/trigger": { scope: "admin", resource: "全局触发队列(具名票仅允许 manual)" },
   "/v1/admin/otlp/config": { scope: "admin", resource: "OTLP 出库配置(外送端点=数据出口面,仅 admin/legacy)" },
+  "/v1/admin/agents/lifecycle": { scope: "admin", resource: "子 agent 生命周期(启停/退役)" },
+  "/v1/tokens/request": { scope: "owner", resource: "token 自助申请(本人 scoped 票;档位不得高于自身,admin 档仅 admin)" },
+  "/v1/tokens/requests": { scope: "owner", resource: "token 申请状态(仅申请人本人或 admin;全票仅发放时回一次)" },
 };
 
 /** admin/legacy(受信内部面)判定;具名票一律不算。 */
@@ -951,6 +954,94 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     sendJson(res, r.ok ? 200 : 400, r);
     return true;
   }
+  // issue#119 token 自助申请(面板自助+TTL+需批模式):档位不得高于自身(单调降权);
+  // 自助即发/需批走 config/token-policy.json(缺省:admin=自助即发,受邀者=需批);申请/发放全入 token.* 域事件。
+  if (req.method === "POST" && url.pathname === "/v1/tokens/request") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const p = principalOf(req);
+    const caller = p?.user;
+    const callerScope = (p?.scope ?? "chat") as TokenScope;
+    if (!caller) {
+      sendJson(res, 401, { error: "unauthorized" });
+      return true;
+    }
+    const want = String(raw.scope ?? "") as TokenScope;
+    if (!["admin", "panel", "chat", "worker"].includes(want)) {
+      sendJson(res, 400, { error: "bad scope(许 admin/panel/chat/worker)" });
+      return true;
+    }
+    if (!canRequestScope(callerScope, want)) {
+      engine.emit("token.requested", `user:${caller}`, { scope: want, mode: "denied" });
+      sendJson(res, 403, { error: `越权申请:scope "${callerScope}" 不得申请 "${want}"(单调降权,fail-closed)` });
+      return true;
+    }
+    const ttl = typeof raw.ttl_hours === "number" && raw.ttl_hours > 0 ? Math.min(raw.ttl_hours, 720) : 72; // 默认 72h,上限 30d(#101 §6 时效哲学)
+    const note = typeof raw.note === "string" ? raw.note.slice(0, 200) : undefined;
+    const mode = requestMode(engine.stateDir, caller, callerScope);
+    engine.emit("token.requested", `user:${caller}`, { scope: want, ttl_hours: ttl, mode });
+    if (mode === "self") {
+      const action = issueToken(engine.stateDir, { user: caller, scope: want, ttlHours: ttl, label: "self-service" });
+      engine.emit("token.issued", `user:${caller}`, { scope: want, expires_ts: action.expires_ts ?? null, via: "self", by: caller });
+      sendJson(res, 200, { ok: true, token: action.token, user: caller, scope: want, expires_ts: action.expires_ts ?? null });
+      return true;
+    }
+    // 需批模式:进 Inbox 审批链(#106 渠道审批同链;role=approval 卡,票主=申请人本人可看)
+    const r = engine.submit({ text: `token 自助申请:${want} 档(有效期 ${ttl}h)${note ? `;${note}` : ""}`, user: caller, person: caller, kind: "token-request", execHint: "external" });
+    engine.askHuman(r.ticketId, {
+      question: `token 自助申请:${caller} 申请 ${want} 档(有效期 ${ttl}h)${note ? `;${note}` : ""}`,
+      options: ["批准", "拒绝"],
+      role: "approval",
+    });
+    const table = readTokenRequests(engine.stateDir);
+    table[r.ticketId] = { ticket: r.ticketId, user: caller, scope: want, ttl_hours: ttl, ...(note !== undefined ? { note } : {}), created_ts: new Date().toISOString() };
+    writeTokenRequests(engine.stateDir, table);
+    sendJson(res, 200, { ok: true, pending: true, ticket: r.ticketId });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname.startsWith("/v1/tokens/requests/")) {
+    const ticketId = url.pathname.slice("/v1/tokens/requests/".length);
+    const gate = ticketOwnerGate(engine, req, ticketId);
+    if (!gate.ok) {
+      sendJson(res, gate.status, { error: gate.error });
+      return true;
+    }
+    const rec = readTokenRequests(engine.stateDir)[ticketId];
+    if (!rec) {
+      sendJson(res, 404, { error: "no such token request" });
+      return true;
+    }
+    const t = engine.getTicket(ticketId);
+    let answer: string | null = null;
+    try {
+      const stack = t?.human ? (JSON.parse(t.human) as { role?: string; answer?: string | null }[]) : [];
+      answer = stack.filter((s) => s.role === "approval").at(-1)?.answer ?? null;
+    } catch { /* 坏人回合栈=按未答处理 */ }
+    if (answer === null) {
+      sendJson(res, 200, { status: "pending", ticket: ticketId, scope: rec.scope });
+      return true;
+    }
+    if (answer !== "批准") {
+      sendJson(res, 200, { status: "rejected", ticket: ticketId, scope: rec.scope });
+      return true;
+    }
+    // 幂等发放:token-request:<ticket> 只发一次;首查回全票,再查脱敏(仅一次交付)。
+    const label = `token-request:${ticketId}`;
+    const prior = tokenByLabel(engine.stateDir, label);
+    if (prior) {
+      sendJson(res, 200, { status: "issued", token: maskToken(prior[0]), scope: rec.scope, masked: true });
+      return true;
+    }
+    const action = issueToken(engine.stateDir, { user: rec.user, scope: rec.scope, ttlHours: rec.ttl_hours, label });
+    engine.emit("token.issued", `user:${rec.user}`, { scope: rec.scope, expires_ts: action.expires_ts ?? null, via: "approval", ticket: ticketId, by: verifiedUser(req) ?? "approval" });
+    sendJson(res, 200, { status: "issued", token: action.token, scope: rec.scope, expires_ts: action.expires_ts ?? null });
+    return true;
+  }
   if (req.method === "POST" && url.pathname === "/v1/admin/wiki-acl") {
     // CLI wiki --acl 的单写者入口(issue#9 P1):CLI 不再直写 SQLite。
     let raw: Record<string, unknown>;
@@ -1183,7 +1274,83 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     sendJson(res, 200, p);
     return true;
   }
-  if (url.pathname === "/v1/admin/tokens") {
+    // issue#112 一次性登录票兑换(魔法链接/配对码)+ 受邀认领:匿名可达(闸层只豁免这三口),票=一次性+短命 fail-closed;
+    // 兑换成功即发设备票(principals.json,label=设备名)并落 httpOnly cookie——cookie 本体=票面,吊销即拒。
+    if (url.pathname === "/v1/auth/exchange" || url.pathname === "/v1/auth/pair" || url.pathname === "/v1/auth/claim") {
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: "POST required" });
+        return true;
+      }
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON body" });
+        return true;
+      }
+      const code = typeof body.code === "string" ? body.code : "";
+      if (url.pathname === "/v1/auth/claim") {
+        // 受邀认领:认领码(claim_code 语义,一次性)→ person 绑定 → 发 chat 级设备票(§33.6 按人收窄面)。
+        const person = typeof body.person === "string" ? body.person : "";
+        const claimed = engine.claimBind(code, person);
+        if (!claimed.ok) {
+          sendJson(res, 401, { error: claimed.error });
+          return true;
+        }
+        const invitee = issueToken(engine.stateDir, { user: person, scope: "chat", label: `邀请认领:${person}` });
+        engine.emit(invitee.event, `user:${invitee.user}`, { scope: invitee.scope, by: "invite-claim" });
+        res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(invitee.token)}; Path=/; HttpOnly; SameSite=Strict`);
+        sendJson(res, 200, { ok: true, user: person, scope: "chat" });
+        return true;
+      }
+      const hit = engine.loginTicketConsume(code);
+      if (!hit.ok) {
+        sendJson(res, 401, { error: hit.error });
+        return true;
+      }
+      const device = issueToken(engine.stateDir, {
+        user: hit.user,
+        scope: hit.scope === "admin" || hit.scope === "panel" || hit.scope === "worker" ? hit.scope : "chat",
+        label: hit.kind === "pair" ? "配对设备" : "魔法链接设备",
+      });
+      engine.emit(device.event, `user:${device.user}`, { scope: device.scope, by: hit.kind });
+      res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(device.token)}; Path=/; HttpOnly; SameSite=Strict`);
+      sendJson(res, 200, { ok: true, user: hit.user, scope: hit.scope });
+      return true;
+    }
+
+    // issue#112 受邀邀请(owner 面板生成):admin 专属;认领码=claim_code 语义(一次性+10 分钟,重发废旧)。
+    if (url.pathname === "/v1/admin/invites") {
+      if (!isAdminPrincipal(req)) {
+        sendJson(res, 403, { error: "邀请管理仅 admin" });
+        return true;
+      }
+      if (req.method === "GET") {
+        sendJson(res, 200, engine.inviteList());
+        return true;
+      }
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: "GET/POST required" });
+        return true;
+      }
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON body" });
+        return true;
+      }
+      const externalId = typeof body.external_id === "string" ? body.external_id.trim() : "";
+      if (!externalId) {
+        sendJson(res, 400, { error: "external_id required(受邀者标识)" });
+        return true;
+      }
+      const invite = engine.claimIssue("panel", externalId);
+      sendJson(res, 201, { code: invite.code, expires_ts: invite.expiresTs, link: `/panel#claim=${invite.code}` });
+      return true;
+    }
+
+    if (url.pathname === "/v1/admin/tokens") {
       // issue#77 凭据即身份:发新/轮换/作废票面(principals.json;admin 专属,fail-closed)。单写者=daemon 命令面,
       // 离线走 cospi token 的锁直写同语义;动作一律入 domain_events(token.issued|rotated|revoked)可审计。
       if (!isAdminPrincipal(req)) {
@@ -1192,7 +1359,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       }
       const tk = { read: readPrincipals, mask: maskToken, issue: issueToken, rotate: rotateToken, revoke: revokeToken };
       if (req.method === "GET") {
-        sendJson(res, 200, Object.entries(tk.read(engine.stateDir)).map(([t, d]) => ({ token: tk.mask(t), user: d.user, scope: d.scope ?? "chat" })));
+        sendJson(res, 200, Object.entries(tk.read(engine.stateDir)).map(([t, d]) => ({ token: tk.mask(t), user: d.user, scope: d.scope ?? "chat", label: d.label ?? null, created_ts: d.created_ts ?? null })));
         return true;
       }
       if (req.method !== "POST") {
@@ -1213,7 +1380,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
           ? tk.rotate(engine.stateDir, who)
           : action === "revoke"
             ? tk.revoke(engine.stateDir, who)
-            : tk.issue(engine.stateDir, { user: who, scope: (raw.scope as "admin" | "panel" | "chat" | "worker" | undefined) ?? "chat", ...(typeof raw.hard_cny === "number" ? { hard_cny: raw.hard_cny } : {}), ...(typeof raw.soft_cny === "number" ? { soft_cny: raw.soft_cny } : {}) });
+            : tk.issue(engine.stateDir, { user: who, scope: (raw.scope as "admin" | "panel" | "chat" | "worker" | undefined) ?? "chat", ...(typeof raw.hard_cny === "number" ? { hard_cny: raw.hard_cny } : {}), ...(typeof raw.soft_cny === "number" ? { soft_cny: raw.soft_cny } : {}), ...(typeof raw.label === "string" ? { label: raw.label } : {}) });
       if (!out) {
         sendJson(res, 404, { error: "无匹配凭据(who=用户名或旧票)" });
         return true;
@@ -1427,6 +1594,29 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       deleted.push({ path: key, bytes: entry.size });
     }
     sendJson(res, 200, { ok: true, deleted, rejected, freed_bytes: deleted.reduce((n, d) => n + d.bytes, 0) });
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/admin/agents/lifecycle") {
+    // issue#117 子 agent 管理面:生命周期写口(启停/退役;retire=摘牌+活跃租约释放+存量票迁移)。
+    // 敏感写口显式声明 + admin/legacy 门(#18 同口径);动作白名单校验后转 engine,回包 { ok, error?, migrated? }。
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: `agents lifecycle denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/agents/lifecycle"]?.resource}` });
+      return true;
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    const action = typeof raw.action === "string" ? raw.action : "";
+    if (!id || !["pause", "resume", "retire"].includes(action)) {
+      sendJson(res, 400, { ok: false, error: "id 与 action(pause/resume/retire)必填" });
+      return true;
+    }
+    sendJson(res, 200, engine.processorLifecycle(id, action as "pause" | "resume" | "retire"));
     return true;
   }
   if (url.pathname === "/v1/admin/drift/scan" || url.pathname === "/v1/admin/drift/patch" || url.pathname === "/v1/admin/drift/propose") {

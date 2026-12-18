@@ -119,6 +119,30 @@
 - 能力词表封闭：`fs.read/fs.write/exec/net/git/model.remote/model.local/human`。
 - 硬闸：`owner` 归属不符→`forbidden`；`stale_after_s` 超时→健康降级。模板 `docs/executors.example.json`。
 
+## config/stages.json —— 工单阶段允许转移表（issue #104，可选）
+
+```jsonc
+{
+  "transitions": {
+    "open": ["queued", "ended", "failed"],
+    "queued": ["working", "waiting_exec", "waiting_human", "ended", "failed"],
+    "working": ["queued", "waiting_exec", "waiting_human", "ready", "ended", "failed"],
+    "waiting_exec": ["queued", "working", "ended", "failed"],
+    "waiting_human": ["queued", "working", "ended", "failed"],
+    "ready": ["reopened"],
+    "failed": ["reopened"],
+    "ended": ["reopened"],
+    "reopened": ["queued", "working", "waiting_exec", "waiting_human", "ended", "failed"]
+  }
+}
+```
+
+- **位置**：资产树 `config/stages.json`（资产版本层——与 skills/workflows 同树，可被资产版本钉住；`cospi create` 随包落盘）。
+- **语义**：允许转移表**整表替换**出厂默认（改映射表不改代码）；同阶段自转移恒允许，不列。**终态（ready/failed/ended）复活必须走 `reopened` 过场**（`reopenTicket` 原子两跳），终态不许原地抽回。
+- **非法转移**：拒绝执行并留痕 domain_events `stage.transition_rejected`（不静默）。
+- **生效**：每次转移现读（改文件即生效）。文件缺失=出厂默认（上表同文）；文件在但坏（非法 JSON/形状不对）= **fail-closed 报错**，不静默回退。
+- 模板：`packages/cli/templates/config/stages.json`（受管文件，升级不覆盖用户改写）。
+
 ## triage.json —— 主动性/排障行为（可选）
 
 - Trigger 两级过滤（规则 ignore → 廉价模型 YES/NO → Router 复核）、watchdog 停顿阈值、反问预算等。

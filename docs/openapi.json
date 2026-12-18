@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "cospi daemon API",
-    "version": "1.0.0",
-    "description": "cospi 个人数字员工底座 daemon 的 HTTP 只读/命令面(Event → Trigger → Ticket → Executor → Report(+ledger))。本文档版本独立于包版本。覆盖 cli 路由面(/v1/*)、票面交换(/v1/auth)、插件入站(/v1/plugin/{name}/{path})与面板只读面(/panel/*)。模型网关口(/v1/models、/v1/chat/completions、/admin/health、/admin/reload)不在此文档内。鉴权口径(#77):daemon 启动生成 0600 本地凭据 daemon.secret,同机 CLI/MCP 自动携带;admin 全量读写、普通票仅本人资源、他票资源(foreign)一律 403(查无 404)。"
+    "version": "1.1.0",
+    "description": "cospi 个人数字员工底座 daemon 的 HTTP 只读/命令面(Event → Trigger → Ticket → Executor → Report(+ledger))。本文档版本独立于包版本。覆盖 cli 路由面(/v1/*)、票面交换(/v1/auth)、插件入站(/v1/plugin/{name}/{path})与面板只读面(/panel/*)。模型网关口(/v1/models、/v1/chat/completions、/admin/health、/admin/reload)不在此文档内。鉴权口径(#77):daemon 启动生成 0600 本地凭据 daemon.secret,同机 CLI/MCP 自动携带;admin 全量读写、普通票仅本人资源、他票资源(foreign)一律 403(查无 404)。准入矩阵(#119 对外控制面):全端点 scope 标注见各 operation 的 x-scope/x-scope-note 与顶层 x-scope-matrix,两者逐格一致(缺标注=红);对外最小开放集=矩阵中 external=true 的行(chat/建票/人回合/token 自管/usage/执行体任务面/看板面/MCP 工具面),其余为本机 admin 运维面。错误码统一表(#119):400=坏入参、401=无票/过期/已撤销、403=scope 不够或越权(含 foreign)、404=不存在(或对该票不可见),四档同形 {\"error\": string}(个别口附加 ok/hint 字段,见各口描述);405/406/409/410/413/499/5xx 语义见各口。版本策略:info.version 独立演进——minor 只加不减(新增端点/字段/示例),删除或改语义先以 x-deprecated 标记废弃一个发布周期再移除,patch 只改描述/示例。票面时效(#101 §6):principals.json 票面可带 expires_ts,到点即 401(fail-closed,过期票不复活)。SDK 生成潜力:本 spec 为纯 JSON 契约(x-scope 标注机器可读),可直接喂 OpenAPI 生成器产多语言 SDK;暂不实施。"
   },
   "servers": [
     {
@@ -16,9 +16,641 @@
       "bearerAuth": []
     }
   ],
+  "x-scope-matrix": {
+    "legend": {
+      "full": "✓ 全量(含他人资源,或该口无他人资源维度)",
+      "self": "✓ 仅本人资源(user/person、本人票/租约相符;他票 403、查无 404)",
+      "deny": "✗ 拒绝(rank 闸 403 或二道闸 403;worker 仅任务面白名单)"
+    },
+    "note": "行与 x-scope 标注逐格一致(tools/openapi-test.mjs ⑥:op x-scope 串 ⇄ cells,缺列=deny,:self=self,其余=full;public 行无 cells)。external=true 行=对外最小开放集;mcp_tools 行只登记 MCP 工具面(窄门四工具,另一实现),不挂 spec operation。",
+    "rows": [
+      {
+        "capability": "零鉴权面(凭证自证/契约文档/面板壳)",
+        "external": true,
+        "public": true,
+        "ops": [
+          "GET /openapi.json",
+          "POST /v1/auth",
+          "POST /v1/auth/exchange",
+          "POST /v1/auth/pair",
+          "POST /v1/auth/claim",
+          "GET /v1/auth/check",
+          "GET /panel"
+        ],
+        "note": "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据"
+      },
+      {
+        "capability": "对话/派单(chat 面)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "full",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/chat",
+          "POST /v1/chat/cancel"
+        ],
+        "note": "归因铁律:identity/user 只来自已验证票面或受信渠道面;在途取消会话级 abort"
+      },
+      {
+        "capability": "提交任务(建票)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/submit"
+        ],
+        "note": "普通票归因强制=仅本人票(自报作废);admin/legacy 全量"
+      },
+      {
+        "capability": "审批人回合(triage/ask、triage/reply;票面读写=本人票)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/triage/ask",
+          "POST /v1/triage/reply"
+        ],
+        "note": "票主 user/person 或 admin/legacy;他票 403、查无 404,零副作用"
+      },
+      {
+        "capability": "token 自助申请(/v1/tokens/request)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/tokens/request"
+        ],
+        "note": "档位不得高于自身(单调降权,admin 档仅 admin);自助即发/需批按 config/token-policy.json(缺省 admin=自助、受邀者=需批);事件 token.requested/token.issued"
+      },
+      {
+        "capability": "token 申请状态(/v1/tokens/requests/{ticket})",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/tokens/requests/{ticket}"
+        ],
+        "note": "仅申请人本人或 admin;全票仅发放时回一次(再查 masked);事件 token.issued"
+      },
+      {
+        "capability": "usage 查询(/v1/usage,仅本人行)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/usage"
+        ],
+        "note": "admin/legacy 可看全量或 ?user= 指定;?person= 恒收窄;chat 仅本人账"
+      },
+      {
+        "capability": "执行体任务面(/v1/exec/poll、/v1/exec/claim)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "full",
+          "worker": "full"
+        },
+        "ops": [
+          "GET /v1/exec/poll",
+          "POST /v1/exec/claim"
+        ],
+        "note": "worker 白名单直达;rank≥chat 同(chat/admin)。claim 成功随租约发 worker 票面;executor 身份=票面(body 自报与票面不符=伪造 403)"
+      },
+      {
+        "capability": "执行体租约面(/v1/exec/heartbeat、/v1/exec/report)",
+        "external": true,
+        "cells": {
+          "admin": "self",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "self"
+        },
+        "ops": [
+          "POST /v1/exec/heartbeat",
+          "POST /v1/exec/report"
+        ],
+        "note": "租约只许其 executor(已验证)心跳/回写;归属不符 403 + exec.lease_forbidden/report_forbidden 留痕"
+      },
+      {
+        "capability": "看板只读面(/panel/*,本人裁剪)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "full",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /panel/state",
+          "GET /panel/audit",
+          "GET /panel/report",
+          "GET /panel/drift",
+          "GET /panel/history",
+          "GET /panel/events"
+        ],
+        "note": "panel=只读观察=全量读;chat=仅本人票(归档补丁全文面归 full);/panel/events 的 SSE live 流另需 panel/admin(chat 403),?since= JSON 游标页按 principal 收窄"
+      },
+      {
+        "capability": "注册盘点(/panel/registry,配置面)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "full",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /panel/registry"
+        ],
+        "note": "配置聚合面归 full(panel/admin/legacy);chat/worker 403"
+      },
+      {
+        "capability": "问一问(/panel/ask,分析建票并当轮执行)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /panel/ask"
+        ],
+        "note": "panel(只读观察)/worker(任务面)不派单=403;结论按提问者可见面裁剪(越权诉求=结构化拒绝)"
+      },
+      {
+        "capability": "面板 env 残影读(/panel/env GET)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "full",
+          "chat": "full",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /panel/env"
+        ],
+        "note": "残影/打码面(secret 全打码,值零明文),任何在场票面可读"
+      },
+      {
+        "capability": "面板 env 写(/panel/env POST/DELETE)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /panel/env",
+          "DELETE /panel/env"
+        ],
+        "note": "admin/legacy 专属;动作入 env.set 域事件(操作者+键名,不含值)"
+      },
+      {
+        "capability": "env 残影读(/v1/admin/env GET)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "full",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/env"
+        ],
+        "note": "残影面(键名等非敏感),任何在场票面可读;值不出进程"
+      },
+      {
+        "capability": "env KV 写(/v1/admin/env POST/DELETE)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/env",
+          "DELETE /v1/admin/env"
+        ],
+        "note": "admin/legacy 专属(env_kv 写)"
+      },
+      {
+        "capability": "触发队列(/v1/trigger)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "full",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/trigger"
+        ],
+        "note": "具名票仅 source=manual;其余 source 需 admin/legacy"
+      },
+      {
+        "capability": "票据读(/v1/admin/tickets、/v1/admin/ticket)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/tickets",
+          "GET /v1/admin/ticket"
+        ],
+        "note": "普通票仅本人票;他票不可见→404(查无,不区分存在与否)"
+      },
+      {
+        "capability": "wiki 面(/v1/wiki/search、tree、page)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/wiki/search",
+          "GET /v1/wiki/tree",
+          "GET /v1/wiki/page"
+        ],
+        "note": "检索/正文同 ACL 闸(viewable);?person= 恒收窄;admin 未收窄=全量"
+      },
+      {
+        "capability": "wiki 页 ACL(/v1/admin/wiki-acl)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/wiki-acl"
+        ],
+        "note": "页主=workspaces/<本人>/ 仅本人;他人页/_shared/普通仓=403 零副作用"
+      },
+      {
+        "capability": "工作区提审/自审(/v1/admin/workspace/*)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/workspace/curate",
+          "POST /v1/admin/workspace/review",
+          "GET /v1/admin/workspace/pending"
+        ],
+        "note": "curate 仅以本人 person 提审(admin/legacy 例外);review=本人自审或 admin(写者不能审自己的产出)"
+      },
+      {
+        "capability": "插件市场目录读(/v1/admin/plugin GET)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "full",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/plugin"
+        ],
+        "note": "任何在场票面可读;市场不可达降级 {market:[],market_error}"
+      },
+      {
+        "capability": "插件管理写(/v1/admin/plugin POST)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/plugin"
+        ],
+        "note": "admin/legacy 专属(plugins 写)"
+      },
+      {
+        "capability": "插件热重载(/v1/plugin/reload,开发期)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "full",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/plugin/reload"
+        ],
+        "note": "开发期口(当前无二道闸,rank≥chat 可达)"
+      },
+      {
+        "capability": "插件 HTTP 入站(/v1/plugin/{name}/{path})",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "full",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/plugin/{name}/{path}",
+          "POST /v1/plugin/{name}/{path}"
+        ],
+        "note": "方法/形制由插件声明(api.http 权限);未挂载的 name/path 落 404"
+      },
+      {
+        "capability": "身份管理(/v1/admin/identity)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/identity"
+        ],
+        "note": "admin/legacy 专属;bind 所有权=具名票只许绑本人"
+      },
+      {
+        "capability": "邀请码(/v1/admin/invites)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/invites",
+          "POST /v1/admin/invites"
+        ],
+        "note": "admin/legacy 专属(邀请管理)"
+      },
+      {
+        "capability": "票面管理(/v1/admin/tokens)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/tokens",
+          "POST /v1/admin/tokens"
+        ],
+        "note": "admin 专属(凭据即身份);动作入 token.issued/rotated/revoked 域事件"
+      },
+      {
+        "capability": "被忽略文件面(/v1/admin/ignored-files*)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/ignored-files",
+          "GET /v1/admin/ignored-files/tail",
+          "GET /v1/admin/ignored-files/download",
+          "POST /v1/admin/ignored-files/clean"
+        ],
+        "note": "admin/legacy 专属;敏感红线一律拒"
+      },
+      {
+        "capability": "daemon 日志尾行(/v1/admin/logs/tail)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/logs/tail"
+        ],
+        "note": "admin/legacy 专属;行出进程前过出口脱敏"
+      },
+      {
+        "capability": "子 agent 生命周期(/v1/admin/agents/lifecycle)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/agents/lifecycle"
+        ],
+        "note": "admin/legacy 专属(启停/退役)"
+      },
+      {
+        "capability": "漂移处置(/v1/admin/drift/*)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/drift/scan",
+          "POST /v1/admin/drift/patch",
+          "POST /v1/admin/drift/propose"
+        ],
+        "note": "admin/legacy 专属;补丁含明文凭据=整段抑制"
+      },
+      {
+        "capability": "全链视图(/v1/admin/trace)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/trace"
+        ],
+        "note": "admin/legacy 专属(聚合面对降权主体关闭)"
+      },
+      {
+        "capability": "用量聚合面(/v1/admin/usage/attrib、compare、recon)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/usage/attrib",
+          "GET /v1/admin/usage/compare",
+          "GET /v1/admin/usage/recon"
+        ],
+        "note": "admin/legacy 专属(聚合面对降权主体关闭;本人账走 /v1/usage)"
+      },
+      {
+        "capability": "effect 队列(/v1/admin/effects)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/effects"
+        ],
+        "note": "admin/legacy 专属(聚合面对降权主体关闭)"
+      },
+      {
+        "capability": "OTLP 出库面(/v1/admin/otlp/*)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/otlp/config",
+          "PUT /v1/admin/otlp/config",
+          "GET /v1/admin/otlp/status"
+        ],
+        "note": "admin/legacy 专属(外送端点=数据出口面)"
+      },
+      {
+        "capability": "全局搜索(/v1/admin/search)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/search"
+        ],
+        "note": "admin/legacy 专属(聚合面对降权主体关闭)"
+      },
+      {
+        "capability": "web MCP 工具面(/v1/mcp,JSON-RPC/SSE)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "self",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/mcp",
+          "GET /v1/mcp"
+        ],
+        "note": "工具级分权:读工具按票收窄、写工具 admin-only;未登记工具 -32602;回包过出口脱敏"
+      },
+      {
+        "capability": "MCP: submit_task",
+        "external": true,
+        "mcp_tools": [
+          "submit_task"
+        ],
+        "cells": {
+          "admin": "full",
+          "panel": "full",
+          "chat": "full",
+          "worker": "deny"
+        }
+      },
+      {
+        "capability": "MCP: task_status",
+        "external": true,
+        "mcp_tools": [
+          "task_status"
+        ],
+        "cells": {
+          "admin": "full",
+          "panel": "full",
+          "chat": "full",
+          "worker": "self"
+        },
+        "note": "worker 仅本人任务"
+      },
+      {
+        "capability": "MCP: wiki_search",
+        "external": true,
+        "mcp_tools": [
+          "wiki_search"
+        ],
+        "cells": {
+          "admin": "full",
+          "panel": "full",
+          "chat": "full",
+          "worker": "full"
+        }
+      },
+      {
+        "capability": "MCP: usage_query(仅本人行)",
+        "external": true,
+        "mcp_tools": [
+          "usage_query"
+        ],
+        "cells": {
+          "admin": "full",
+          "panel": "full",
+          "chat": "full",
+          "worker": "full"
+        },
+        "note": "非 admin 收窄到本人账(admin 全量)"
+      },
+      {
+        "capability": "MCP: skill_list(可见性过滤)",
+        "external": true,
+        "mcp_tools": [
+          "skill_list"
+        ],
+        "cells": {
+          "admin": "full",
+          "panel": "full",
+          "chat": "full",
+          "worker": "full"
+        },
+        "note": "按可见性过滤"
+      },
+      {
+        "capability": "MCP: skill_run",
+        "external": true,
+        "mcp_tools": [
+          "skill_run"
+        ],
+        "cells": {
+          "admin": "full",
+          "panel": "full",
+          "chat": "full",
+          "worker": "deny"
+        }
+      }
+    ]
+  },
   "paths": {
     "/openapi.json": {
       "get": {
+        "x-scope": "public",
         "summary": "本 OpenAPI 文档",
         "description": "纯文档面,端点自身零鉴权(不含任何运行时数据)。内容 = JSON.stringify(OPENAPI_SPEC)。",
         "security": [],
@@ -39,6 +671,7 @@
     },
     "/v1/auth": {
       "post": {
+        "x-scope": "public",
         "summary": "票面换 httpOnly cookie",
         "description": "POST {token} 换 cospi_token httpOnly cookie(面板/SSE 的 EventSource 不能带 header)。无鉴权口:请求本体就是凭据。载荷上限 64KiB(超过 413)。成功回票面 user/scope,不回显 token。",
         "security": [],
@@ -112,8 +745,299 @@
         }
       }
     },
+    "/v1/auth/exchange": {
+      "post": {
+        "x-scope": "public",
+        "summary": "魔法链接一次性票兑换(issue#112)",
+        "description": "POST {code} 兑换 `cospi panel` 打印的魔法链接票(一次性+默认 2 分钟短命):成功=发设备票(principals.json,label=魔法链接设备)并落 cospi_token httpOnly cookie,票即焚(SPA 侧同步清洗 URL hash)。一次性/过期/伪造一律 401(fail-closed);无鉴权口(请求本体就是凭据)。",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "魔法链接 #ticket= 的一次性票"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "兑换成功;Set-Cookie: cospi_token=<设备票>; HttpOnly; SameSite=Strict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "user": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "panel",
+                        "chat",
+                        "admin",
+                        "worker"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "登录票不存在/已使用(一次性)/已过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/pair": {
+      "post": {
+        "x-scope": "public",
+        "summary": "配对码兑换(issue#112)",
+        "description": "POST {code} 兑换 `cospi panel pair` 的 6 位配对码(一次性+默认 5 分钟短命,手机/无键盘场景):同 exchange 语义,设备票 label=配对设备。重用/过期 401。",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "6 位配对码"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "兑换成功;Set-Cookie 同 exchange",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "user": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "配对码不存在/已使用/已过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/claim": {
+      "post": {
+        "x-scope": "public",
+        "summary": "受邀认领(issue#112)",
+        "description": "POST {code, person} 认领 owner 面板生成的邀请码(claim_code 语义,一次性+10 分钟):绑定 person 身份后发 chat 级设备票(§33.6 按人收窄面)。重放拒(一次性);登录票(login:*)不是认领码,混用拒。",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code",
+                  "person"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "person": {
+                    "type": "string",
+                    "description": "认领人 id(小写字母开头,[a-z0-9._-],≤32)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "认领成功;Set-Cookie: cospi_token=<chat 级设备票>",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "user": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "认领码不存在/已使用/已过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/invites": {
+      "get": {
+        "x-scope": "admin",
+        "summary": "邀请码列表(issue#112)",
+        "description": "owner(admin 票面)查看在效未用的 panel 认领码(含受邀者标识与过期时间)。",
+        "responses": {
+          "200": {
+            "description": "邀请码数组",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "external_id": {
+                        "type": "string"
+                      },
+                      "expires_ts": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "非 admin 票面",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "x-scope": "admin",
+        "summary": "生成邀请码(issue#112)",
+        "description": "owner(admin 票面)为受邀者生成一次性认领码:同身份重发即废旧码;返回 /panel#claim=<code> 邀请链接。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "external_id"
+                ],
+                "properties": {
+                  "external_id": {
+                    "type": "string",
+                    "description": "受邀者标识"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "邀请码(一次性,10 分钟)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "expires_ts": {
+                      "type": "string"
+                    },
+                    "link": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "非 admin 票面",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/auth/check": {
       "get": {
+        "x-scope": "public",
         "summary": "bootstrap 登录态探测",
         "description": "无鉴权(bootstrap 用,不回显 token):报告闸是否开启(required)与当前凭据是否有效(ok)。",
         "security": [],
@@ -148,6 +1072,8 @@
     },
     "/v1/chat": {
       "post": {
+        "x-scope": "admin|chat",
+        "x-curl": "curl -X POST http://127.0.0.1:3470/v1/chat \\\n  -H 'authorization: Bearer <token>' -H 'content-type: application/json' \\\n  -d '{\"message\":\"总结一下今天的工作\",\"session\":\"cli-1\"}'",
         "summary": "对话/派单(chat 面)",
         "description": "Router 对话入口。归因铁律:identity/user 只来自已验证票面(principalOf)或受信渠道面(legacy 共享票自报照旧),其余自报一概不采信。在途取消见 /v1/chat/cancel。#77:普通票仅本人派单。",
         "requestBody": {
@@ -191,17 +1117,58 @@
                     }
                   }
                 }
+              },
+              "example": {
+                "message": "总结一下今天的工作",
+                "session": "cli-1"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Router 回复",
+            "description": "Router 回复(ChatReply 形)",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "required": [
+                    "session",
+                    "reply"
+                  ],
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "reply": {
+                      "type": "string"
+                    },
+                    "tickets": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "toolCalls": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "turn": {
+                      "type": "string",
+                      "description": "本回合关联键(usage_ledger.turn_ref 对账「调用↔回合」)"
+                    }
+                  }
+                },
+                "example": {
+                  "session": "cli-1",
+                  "reply": "今天共推进 3 张票:…",
+                  "tickets": [
+                    "t-8f2c…"
+                  ],
+                  "toolCalls": [],
+                  "turn": "as-2026…"
                 }
               }
             }
@@ -257,6 +1224,7 @@
     },
     "/v1/chat/cancel": {
       "post": {
+        "x-scope": "admin|chat",
         "summary": "取消在途 chat",
         "description": "会话级 abort:命中即中断对应上游调用(不只断客户端连接)。session 缺省 default。",
         "requestBody": {
@@ -303,6 +1271,9 @@
     },
     "/v1/admin/submit": {
       "post": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "普通票归因强制=仅本人票(自报作废);admin/legacy 全量",
+        "x-curl": "curl -X POST http://127.0.0.1:3470/v1/admin/submit \\\n  -H 'authorization: Bearer <token>' -H 'content-type: application/json' \\\n  -d '{\"text\":\"巡检仓库并整理 TODO\",\"channel\":\"cli\",\"maxCalls\":8}'",
         "summary": "提交任务(建票)",
         "description": "建 Ticket 的命令面。归因:已验证票面 user 强制(自报作废);legacy 受信渠道面自报照旧;identity 命中映射才换 person。#77:普通票仅本人;admin 全量。",
         "requestBody": {
@@ -391,17 +1362,46 @@
                     "type": "string"
                   }
                 }
+              },
+              "example": {
+                "text": "巡检仓库并整理 TODO",
+                "channel": "cli",
+                "maxCalls": 8
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "建票成功 {ok:true,...}",
+            "description": "建票成功 {ok:true,ticketId,triggerId,assignmentId}",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "ticketId"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "ticketId": {
+                      "type": "string"
+                    },
+                    "triggerId": {
+                      "type": "string"
+                    },
+                    "assignmentId": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "example": {
+                  "ok": true,
+                  "ticketId": "t-8f2c…",
+                  "triggerId": "tr-31a…",
+                  "assignmentId": "as-9d4…"
                 }
               }
             }
@@ -427,6 +1427,7 @@
     },
     "/v1/admin/identity": {
       "post": {
+        "x-scope": "admin",
         "summary": "身份管理(list/issue/bind/revoke)",
         "description": "admin/legacy 专属(chat/降权票连认领码都发不了)。bind 所有权:具名票只许绑本人(不符 403 + identity.bind_forbidden 留痕)。",
         "security": [
@@ -509,6 +1510,8 @@
     },
     "/v1/trigger": {
       "post": {
+        "x-scope": "admin|chat",
+        "x-scope-note": "具名票仅 source=manual;其余 source 需 admin/legacy",
         "summary": "入触发队列",
         "description": "事件入 trigger_queue(source ∈ manual|webhook|cron|domain|watchdog|channel)。具名票仅允许 source=manual;其余 source 需 admin/legacy。过滤只决定进不进 Router,ignore 一定留痕计数。",
         "requestBody": {
@@ -586,6 +1589,8 @@
     },
     "/v1/exec/poll": {
       "get": {
+        "x-scope": "admin|chat|worker",
+        "x-scope-note": "worker 白名单直达(/v1/exec/* 任务面);rank≥chat 同(chat/admin)",
         "summary": "执行体拉任务",
         "description": "拉取协议第一步(中心永不主动连执行体):空数组=正常。executor 出身=已验证票面优先,legacy 自报照旧。worker 票面可达。",
         "parameters": [
@@ -644,6 +1649,8 @@
     },
     "/v1/exec/claim": {
       "post": {
+        "x-scope": "admin|chat|worker",
+        "x-scope-note": "worker 白名单直达;executor 身份=票面(body 自报与票面不符=伪造 403);成功随租约发 worker 票面",
         "summary": "认领任务(单行 CAS,冲突 409)",
         "description": "issue#18:executor 身份=token 票面,不接受 body 覆盖(具名票自报名与票面不符=伪造 403 零副作用)。成功随租约发 worker 票面(任务面)。",
         "requestBody": {
@@ -715,6 +1722,8 @@
     },
     "/v1/exec/heartbeat": {
       "post": {
+        "x-scope": "admin:self|chat:self|worker:self",
+        "x-scope-note": "租约只许其 executor(已验证)心跳;归属不符 403 + exec.lease_forbidden 留痕",
         "summary": "租约心跳(续租,失效 410)",
         "description": "P0-3:租约只许其 executor(已验证)心跳;归属不符 403 + exec.lease_forbidden 留痕。",
         "requestBody": {
@@ -774,6 +1783,8 @@
     },
     "/v1/exec/report": {
       "post": {
+        "x-scope": "admin:self|chat:self|worker:self",
+        "x-scope-note": "回写必须来自该租约的 executor(已验证);不符 403 + exec.report_forbidden 留痕",
         "summary": "回写执行结果 + 用量",
         "description": "P0-3:回写必须来自该租约的 executor(已验证),不符 403 + exec.report_forbidden 留痕;迟到回执 409 并写 exec.late_report。",
         "requestBody": {
@@ -856,6 +1867,8 @@
     },
     "/v1/usage": {
       "get": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "chat 仅本人账;admin/legacy 可 ?user= 指定;?person= 恒收窄",
         "summary": "用量台账汇总",
         "description": "#77:chat 级票只见本人;admin/legacy 可看全量或指定 user;?person= 收窄到该人(admin/legacy 也照此收口)。汇总按 basis(settled / reported_external)分列,unreported 单独计数。",
         "parameters": [
@@ -906,6 +1919,8 @@
     },
     "/v1/triage/ask": {
       "post": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "票主 user/person 或 admin/legacy;他票 403、查无 404——零副作用",
         "summary": "人工反问(带候选选项)",
         "description": "issue#18 票据归属闸:admin/legacy 或票主(user/person 相符)才可动人回合;他票 403、查无 404——零副作用。反问必须给候选选项。",
         "requestBody": {
@@ -988,6 +2003,9 @@
     },
     "/v1/triage/reply": {
       "post": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "票主 user/person 或 admin/legacy;他票 403、查无 404——零副作用",
+        "x-curl": "curl -X POST http://127.0.0.1:3470/v1/triage/reply \\\n  -H 'authorization: Bearer <token>' -H 'content-type: application/json' \\\n  -d '{\"ticket_id\":\"t-8f2c…\",\"choice\":\"按方案 A 继续\"}'",
         "summary": "人工回执(必须属于候选)",
         "description": "与 /v1/triage/ask 同闸(票主或 admin/legacy;他票 403、查无 404)。超时按默认选项继续并标 assumed。",
         "requestBody": {
@@ -1005,20 +2023,40 @@
                     "type": "string"
                   },
                   "choice": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "必须属于候选"
                   }
                 }
+              },
+              "example": {
+                "ticket_id": "t-8f2c…",
+                "choice": "按方案 A 继续"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "回执成功 {ok:true,...}",
+            "description": "回执成功 {ok:true}",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "失败原因(400 时)"
+                    }
+                  }
+                },
+                "example": {
+                  "ok": true
                 }
               }
             }
@@ -1056,8 +2094,298 @@
         }
       }
     },
+    "/v1/tokens/request": {
+      "post": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "档位不得高于自身(单调降权,admin 档仅 admin);自助即发/需批按 config/token-policy.json(缺省 admin=自助、受邀者=需批)",
+        "summary": "token 自助申请(面板自助 + TTL + 需批模式)",
+        "description": "issue#119 token 自助:POST {scope, ttl_hours?, note?} 申请一张本人 scoped 票——档位不得高于自身(单调降权;非 admin 申请 admin 档=403),ttl_hours 缺省 72、上限 720(30 天,#101 §6 时效哲学)。发放两模式走 config/token-policy.json(缺省:admin=自助即发,受邀者=需批):自助即发=回 {ok, token, user, scope, expires_ts};需批=进 Inbox 审批链(kind=token-request,role=approval,选项 批准/拒绝),回 {ok:true, pending:true, ticket}。需批结果经 GET /v1/tokens/requests/{ticket} 领取(全票仅发放时回一次)。事件 token.requested / token.issued(token.* 家族,入 domain_events 可审计;作废见 token.revoked)。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "scope"
+                ],
+                "properties": {
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "admin",
+                      "panel",
+                      "chat",
+                      "worker"
+                    ],
+                    "description": "申请档位(≤ 自身档位;admin 档仅 admin 可申请)"
+                  },
+                  "ttl_hours": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 720,
+                    "default": 72,
+                    "description": "有效期(小时;缺省 72)"
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "用途备注(入审批票面)"
+                  }
+                }
+              },
+              "example": {
+                "scope": "chat",
+                "ttl_hours": 72,
+                "note": "CI 流水线"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "自助即发 {ok,token,user,scope,expires_ts} / 需批 {ok:true,pending:true,ticket}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "token": {
+                      "type": "string",
+                      "description": "新票(自助即发模式;掩码红线见 /v1/admin/tokens)"
+                    },
+                    "user": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "admin",
+                        "panel",
+                        "chat",
+                        "worker"
+                      ]
+                    },
+                    "expires_ts": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "有效截止(ISO;null=不过期)"
+                    },
+                    "pending": {
+                      "type": "boolean",
+                      "description": "true=需批模式"
+                    },
+                    "ticket": {
+                      "type": "string",
+                      "description": "审批票 id(需批模式)"
+                    }
+                  }
+                },
+                "examples": {
+                  "self": {
+                    "summary": "自助即发",
+                    "value": {
+                      "ok": true,
+                      "token": "cst_ab12…",
+                      "user": "alice",
+                      "scope": "chat",
+                      "expires_ts": "2026-12-21T08:00:00.000Z"
+                    }
+                  },
+                  "approval": {
+                    "summary": "需批模式",
+                    "value": {
+                      "ok": true,
+                      "pending": true,
+                      "ticket": "t-8f2c…"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid JSON body / bad scope(许 admin/panel/chat/worker)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "无票/过期/已撤销(统一 {error} 信封)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "越权申请:scope 不得高于自身(单调降权,fail-closed);事件 token.requested(mode=denied)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-curl": "curl -X POST http://127.0.0.1:3470/v1/tokens/request \\\n  -H 'authorization: Bearer <token>' -H 'content-type: application/json' \\\n  -d '{\"scope\":\"chat\",\"ttl_hours\":72,\"note\":\"CI 流水线\"}'"
+      }
+    },
+    "/v1/tokens/requests/{ticket}": {
+      "parameters": [
+        {
+          "name": "ticket",
+          "in": "path",
+          "required": true,
+          "description": "审批票 id(POST /v1/tokens/request 需批模式回传)",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "仅申请人本人或 admin(票主闸);全票仅发放时回一次(再查 masked)",
+        "summary": "token 申请状态查询(发放仅一次交付)",
+        "description": "issue#119:查审批票的 token 申请状态。pending=待批;rejected=拒(不发);issued=批准已发——首次查询完成发放并回全票(仅此一次),此后同票再查回掩码 {token: <masked>, masked: true}。admin/legacy 或申请人本人(票主闸:他票 403、查无 404)。事件 token.issued(via=approval)。",
+        "responses": {
+          "200": {
+            "description": "{status,ticket?,scope,token?,expires_ts?,masked?}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "issued",
+                        "rejected"
+                      ]
+                    },
+                    "ticket": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "admin",
+                        "panel",
+                        "chat",
+                        "worker"
+                      ]
+                    },
+                    "token": {
+                      "type": "string",
+                      "description": "issued 首查=全票(仅一次);再查=掩码"
+                    },
+                    "expires_ts": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "masked": {
+                      "type": "boolean",
+                      "description": "true=非首查,token 为掩码"
+                    }
+                  }
+                },
+                "examples": {
+                  "pending": {
+                    "summary": "待批",
+                    "value": {
+                      "status": "pending",
+                      "ticket": "t-8f2c…",
+                      "scope": "chat"
+                    }
+                  },
+                  "issued": {
+                    "summary": "批准并发放(首查)",
+                    "value": {
+                      "status": "issued",
+                      "token": "cst_ab12…",
+                      "scope": "chat",
+                      "expires_ts": "2026-12-21T08:00:00.000Z"
+                    }
+                  },
+                  "issued_masked": {
+                    "summary": "已发放(再查脱敏)",
+                    "value": {
+                      "status": "issued",
+                      "token": "cst_…9f3c",
+                      "scope": "chat",
+                      "masked": true
+                    }
+                  },
+                  "rejected": {
+                    "summary": "已拒",
+                    "value": {
+                      "status": "rejected",
+                      "ticket": "t-8f2c…",
+                      "scope": "chat"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "无票/过期/已撤销(统一 {error} 信封)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ticket write denied: 仅申请人本人或 admin(他票 403)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such token request / no such ticket (for this principal)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/wiki-acl": {
       "post": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "页主=workspaces/<本人>/ 仅本人;他人页/_shared/普通仓=403 零副作用",
         "summary": "wiki 页 ACL 单写者入口",
         "description": "CLI wiki --acl 的单写者入口(CLI 不直写 SQLite)。#77:admin/legacy 或页主(workspaces/<caller>/ 本人页);他人页/_shared/普通仓=403 零副作用。无行视为 public,坏值 fail-closed。",
         "requestBody": {
@@ -1136,6 +2464,8 @@
     },
     "/v1/admin/env": {
       "get": {
+        "x-scope": "admin|chat",
+        "x-scope-note": "残影面(键名等非敏感),任何在场票面可读;值不出进程",
         "summary": "env KV 列表(残影)",
         "description": "只能设不能读:GET 只回键名残影等非敏感面;值不出进程(出口脱敏口径)。任何在场票面可读。",
         "responses": {
@@ -1166,6 +2496,7 @@
         }
       },
       "post": {
+        "x-scope": "admin",
         "summary": "env KV 写",
         "description": "admin/legacy 专属(env_kv 写)。key 需为环境变量名形([A-Za-z_][A-Za-z0-9_]*)。",
         "security": [
@@ -1232,6 +2563,7 @@
         }
       },
       "delete": {
+        "x-scope": "admin",
         "summary": "env KV 删",
         "description": "admin/legacy 专属。",
         "security": [
@@ -1288,6 +2620,8 @@
     },
     "/v1/admin/plugin": {
       "get": {
+        "x-scope": "admin|chat",
+        "x-scope-note": "任何在场票面可读;市场不可达降级 {market:[],market_error}",
         "summary": "插件市场目录 + 已装清单",
         "description": "任何在场票面可读;市场不可达时降级回 {market:[],market_error}。",
         "responses": {
@@ -1310,6 +2644,7 @@
         }
       },
       "post": {
+        "x-scope": "admin",
         "summary": "插件管理(install/enable/disable/remove/market/source-*)",
         "description": "admin/legacy 专属(plugins 写)。op ∈ install|enable|disable|remove|market|source-add|source-remove|source-use。",
         "security": [
@@ -1404,6 +2739,8 @@
     },
     "/v1/admin/tickets": {
       "get": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "普通票仅本人票(user/person 相符);?person= 恒收窄;public 票恒可见",
         "summary": "票据列表",
         "description": "#77:admin/legacy 全量;普通票仅本人(user/person 相符);?person= 收窄(admin/legacy 也照收);public 票恒可见。",
         "parameters": [
@@ -1453,6 +2790,8 @@
     },
     "/v1/admin/ticket": {
       "get": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "可见性同列表;他票不可见→404(查无,不区分存在与否)",
         "summary": "票据详情",
         "description": "#77:可见性同列表;他票不可见 → 404(查无,不区分存在与否)。",
         "parameters": [
@@ -1494,6 +2833,8 @@
     },
     "/v1/wiki/search": {
       "get": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "检索 SQL 带 principal 谓词;?person= 恒收窄;admin 未收窄=全量",
         "summary": "wiki 检索",
         "description": "检索 SQL 带 principal 谓词;?person= 即收窄(含 admin/legacy);admin/legacy 且未收窄时全量(all)。",
         "parameters": [
@@ -1567,6 +2908,8 @@
     },
     "/v1/wiki/tree": {
       "get": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "收窄口径同 /v1/wiki/search",
         "summary": "wiki 目录树",
         "description": "收窄口径同 /v1/wiki/search。",
         "parameters": [
@@ -1600,6 +2943,8 @@
     },
     "/v1/wiki/page": {
       "get": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "ACL 闸 viewable(repo,path,person);?person= 恒收窄",
         "summary": "wiki 页正文",
         "description": "ACL 闸:清单收窄了正文照给=泄漏原样在,故正文同闸 viewable(repo,path,person)。",
         "parameters": [
@@ -1663,6 +3008,7 @@
     },
     "/v1/admin/tokens": {
       "get": {
+        "x-scope": "admin",
         "summary": "票面清单(掩码)",
         "description": "issue#77 凭据即身份:admin 专属。token 永远掩码回显(maskToken),动作入 domain_events(token.issued|rotated|revoked)可审计。",
         "security": [
@@ -1700,6 +3046,7 @@
         }
       },
       "post": {
+        "x-scope": "admin",
         "summary": "票面签发/轮换/作废",
         "description": "admin 专属(fail-closed);单写者=daemon 命令面。#77:admin token=管理员(全量);普通票仅本人;foreign 403。",
         "security": [
@@ -1793,6 +3140,8 @@
     },
     "/v1/admin/workspace/curate": {
       "post": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "curate 仅以本人 person 提审(admin/legacy 例外)",
         "summary": "工作区内容提审",
         "description": "issue#26(a) 工作区写收口 daemon 命令面(单写者)。curate 只以本人 person 提审(admin/legacy 例外;缺 person 400/403)。knowledge/memory 两态。",
         "requestBody": {
@@ -1882,6 +3231,8 @@
     },
     "/v1/admin/workspace/review": {
       "post": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "本人自审或 admin/legacy;写者不能审自己的产出(互审换执行体)",
         "summary": "工作区内容审(approve/reject)",
         "description": "review=本人自审或 admin/legacy(审他人 pending=403)。写者不能审自己的产出(互审换执行体)。卡壳状态可重试,已拒/查无 409。",
         "requestBody": {
@@ -1972,6 +3323,8 @@
     },
     "/v1/admin/workspace/pending": {
       "get": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "admin 全量;普通票仅本人 person 条目;?person= 恒收窄",
         "summary": "工作区待审/卡壳清单",
         "description": "#77:admin 全量;普通票仅本人 person 条目;?person= 收窄。",
         "parameters": [
@@ -2023,6 +3376,7 @@
     },
     "/v1/admin/ignored-files": {
       "get": {
+        "x-scope": "admin",
         "summary": "被忽略文件枚举",
         "description": "issue#34:枚举工程目录被忽略文件清单(分类/可删性/原因)。admin 门与 /v1/admin/logs/tail 同口径(admin/legacy required)。",
         "security": [
@@ -2077,6 +3431,7 @@
     },
     "/v1/admin/ignored-files/tail": {
       "get": {
+        "x-scope": "admin",
         "summary": "被忽略文本日志尾行(尾部窗口 + 行分页)",
         "description": "tailText 游标形:offset=从尾部跳过的行数;windowed=文件超出 4MiB 尾部窗口(totalLines 只数窗口内行)。敏感红线(daemon.secret/*.secret/principals.json/oauth.json/私钥/库原始文件)一律拒;模板类含明文凭据特征同样拒。行不脱敏(文件内容原样;日志脱敏口径见 /v1/admin/logs/tail)。",
         "security": [
@@ -2160,6 +3515,7 @@
     },
     "/v1/admin/ignored-files/download": {
       "get": {
+        "x-scope": "admin",
         "summary": "下载被忽略文件(仅非敏感制品)",
         "description": "只放分类 artifacts;敏感红线/模板类含凭据特征一律 403;attachment 下载。",
         "security": [
@@ -2214,6 +3570,7 @@
     },
     "/v1/admin/ignored-files/clean": {
       "post": {
+        "x-scope": "admin",
         "summary": "清理被忽略文件",
         "description": "只删清单内安全可删项(cache/、已终态 tmp/、过期日志、孤立无主);敏感红线与业务文件一律拒(入 rejected)。",
         "security": [
@@ -2278,6 +3635,7 @@
     },
     "/v1/admin/drift/scan": {
       "post": {
+        "x-scope": "admin",
         "summary": "工程目录漂移巡检",
         "description": "issue#34 运行期零变更守卫:巡检发 asset.drift,回漂移清单/diff 摘要。admin 门。",
         "security": [
@@ -2324,6 +3682,7 @@
     },
     "/v1/admin/drift/patch": {
       "post": {
+        "x-scope": "admin",
         "summary": "漂移补丁导出(入档保底)",
         "description": "导出漂移补丁。issue#46:补丁含明文凭据=整段抑制,不给全文。admin 门。",
         "security": [
@@ -2370,6 +3729,7 @@
     },
     "/v1/admin/drift/propose": {
       "post": {
+        "x-scope": "admin",
         "summary": "漂移转 MR(调 onPropose)",
         "description": "漂移处置提议(进化票 + create_mr 六字段票面)。admin 门。",
         "security": [
@@ -2416,6 +3776,7 @@
     },
     "/v1/admin/logs/tail": {
       "get": {
+        "x-scope": "admin",
         "summary": "daemon 日志尾行(daemon.log,出口脱敏)",
         "description": "只读 tail:<stateDir>/daemon.log。游标形与 /v1/admin/ignored-files/tail 同形(tailText):offset=从尾部跳过的行数,windowed=文件超出 4MiB 尾部窗口(totalLines 只数窗口内行),limit 1..500(缺省 200)。每行出进程前过出口脱敏收口(core redactSecrets/SecretVault#redact:已知凭据值 + 派生形式 + 特征规则),明文密钥绝不流出。日志文件缺失 → 200 空窗(不 500)。admin 门与 ignored-files 同口径(#77:admin 全量,普通票 403)。",
         "security": [
@@ -2483,8 +3844,94 @@
         }
       }
     },
+    "/v1/admin/agents/lifecycle": {
+      "post": {
+        "x-scope": "admin",
+        "summary": "子 agent 生命周期(启停/退役)",
+        "description": "issue#117 子 agent 管理面:生命周期写口——action ∈ pause|resume|retire(retire=摘牌+活跃租约释放+存量票迁移)。admin/legacy 专属(SENSITIVE_WRITE_PORTS 显式声明);动作白名单校验后转 engine。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "action"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "子 agent id"
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "pause",
+                      "resume",
+                      "retire"
+                    ]
+                  }
+                }
+              },
+              "example": {
+                "id": "worker-1",
+                "action": "pause"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ok,error?,migrated?}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "migrated": {
+                      "description": "retire 的存量票迁移结果"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid JSON body / id 与 action(pause/resume/retire)必填",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "agents lifecycle denied: admin/legacy required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/trace": {
       "get": {
+        "x-scope": "admin",
         "summary": "全链关联视图(五词链 + 出站环)",
         "description": "issue#87 P0 A1:一条时间线串起 Event→Trigger→Ticket→Assignment→Report(+ledger)→出站(im_notify/effects),从任一环节点顺藤摸瓜。数据源=auditBundle 同源(domain_events 按 subject 收口 + stage_history)+ trigger_msg / im_notify / effects 现成行,只读聚合零新表。回包 {ticket, chain:[{kind,id,ts,summary,detail?}]},chain 按 ts 升序;kind=event/trigger/ticket/assignment/report/ledger/im_notify/effect。回包整体过 vault.redact 出口脱敏。admin 门与 ignored-files 同口径(#77:聚合面对降权主体关闭,普通/降权票一律 403)。",
         "security": [
@@ -2602,6 +4049,7 @@
     },
     "/v1/admin/usage/attrib": {
       "get": {
+        "x-scope": "admin",
         "summary": "模型调用归因(usage_ledger 按环节)",
         "description": "issue#87 P0 A2:一笔模型开销回答「花在哪个环节、什么目的」——purpose 直答(router/过滤/摘要/执行等),alias/class 为模型档位,gw_request_id ↔ turn(assignment) ↔ ticket ↔ purpose 全链可对。ticket 与 gw_request_id 至少给一个(都给=与条件)。entries 为 usage_ledger 行:原始列 + 语义别名(turn=assignment、alias=票面 model_alias(无票行回退 model_id)、class=model_class、amount=cost)。admin 门同口径;回包出口脱敏。",
         "security": [
@@ -2737,6 +4185,7 @@
     },
     "/v1/admin/effects": {
       "get": {
+        "x-scope": "admin",
         "summary": "effect 队列面(出站/退避重试/失败态)",
         "description": "issue#87 P0 C1:effects 表只读暴露——幂等出站、退避重试、失败态一眼可查(「消息到底发了没」)。失败/重试行必带 retries 与 attempts(=effects.attempts 留痕,claim 每试 +1,含首试)与 last_error。rows 按 id 降序(新→旧),limit 1..200(缺省 50)+ offset 分页,total 为过滤后总数。target 出自载荷(ticketId/assignmentId/ref 首个命中);updated_at 恒 null(effects 无更新时间列,不加列)。admin 门同口径;payload/last_error 同过出口脱敏。",
         "security": [
@@ -2873,6 +4322,8 @@
     },
     "/v1/plugin/reload": {
       "post": {
+        "x-scope": "admin|chat",
+        "x-scope-note": "开发期口(当前无二道闸,rank≥chat 可达)",
         "summary": "单插件热重载(开发期)",
         "description": "issue#68:开发期单插件热重载口;daemon 侧回调由装配点注入,路由只做鉴权转发。name 缺失 400;重载面未接线 400。",
         "requestBody": {
@@ -2960,6 +4411,8 @@
         }
       ],
       "get": {
+        "x-scope": "admin|chat",
+        "x-scope-note": "方法/形制由插件声明(api.http 权限);未挂载的 name/path 落 404",
         "summary": "插件 HTTP 入站面(GET 型,如事件流)",
         "description": "插件 api.http(权限 \"http\")声明的入站路由(webhook / SSE 等);方法与形制由插件自定,这里给 GET/POST 两个代表形。#77:票面分级同其余面;鉴权闸内。未挂载的 name/path 落到 404。",
         "responses": {
@@ -2989,6 +4442,8 @@
         }
       },
       "post": {
+        "x-scope": "admin|chat",
+        "x-scope-note": "方法/形制由插件声明(api.http 权限);未挂载的 name/path 落 404",
         "summary": "插件 HTTP 入站面(POST 型,如 webhook)",
         "description": "同 GET 型;入站 webhook(验签逻辑在插件内,如 HMAC)。请求体形制由插件自定。",
         "requestBody": {
@@ -3029,6 +4484,7 @@
     },
     "/panel": {
       "get": {
+        "x-scope": "public",
         "summary": "面板 HTML 壳",
         "description": "任务流面板单页应用入口(零数据静态面,免鉴权;登录层在构建产物里)。数据面 /panel/* 在闸内。",
         "security": [],
@@ -3058,6 +4514,8 @@
     },
     "/panel/state": {
       "get": {
+        "x-scope": "admin|panel|chat:self",
+        "x-scope-note": "panel=只读观察=全量读;chat=仅本人数据(buildState 裁剪);?ticket= 详情视角",
         "summary": "面板状态快照(JSON)",
         "description": "#77 权限分级:admin/panel/legacy=全量读;chat=仅本人。?ticket= 指定票详情视角。",
         "parameters": [
@@ -3102,6 +4560,8 @@
     },
     "/panel/events": {
       "get": {
+        "x-scope": "admin|panel|chat:self",
+        "x-scope-note": "SSE live 流需 panel/admin(chat 403);?since= JSON 游标页按 principal 收窄(chat 仅本人票事件)",
         "summary": "面板实时事件流(SSE)+ JSON 游标页",
         "description": "text/event-stream 实时事件尾流(EventSource;cookie 换票见 /v1/auth)。#77:live 流仅 panel/admin/legacy(全量);chat 级 403。Accept 不含 text/event-stream 时 406。issue#84 事件表「加载更多」:?since=<id>(已加载最早一条 id,不含)且非 event-stream Accept 时切 JSON 游标页 {events,nextSince,eof},向更旧翻页(nextSince=下一页游标,无更多原样回带),limit 1..500(缺省 100);游标页按 principal 收窄(§33.6:非 full 主体只回本人票事件)。SSE 与 406 语义不变。",
         "parameters": [
@@ -3190,6 +4650,8 @@
     },
     "/panel/audit": {
       "get": {
+        "x-scope": "admin|panel|chat:self",
+        "x-scope-note": "chat=仅本人票(他票 403);admin/legacy 全量",
         "summary": "审计包导出(一票全记录)",
         "description": "auditBundle 按 ticket:<id> 收口(assignment/trigger 一并),禁混无关事件。#77:admin/legacy 全量;普通票仅本人票,他票 403。",
         "parameters": [
@@ -3265,6 +4727,8 @@
     },
     "/panel/ask": {
       "post": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "panel(只读观察)/worker(任务面)不派单=403;结论按提问者可见面裁剪",
         "summary": "问一问:分析建票并当轮执行,结论回贴",
         "description": "#96:#77 分权随行——以提问者 principal 取数,裁剪先于 prompt;越权诉求=结构化拒绝(refused=true,零模型调用);panel/worker 票面不派单 → 403。仅 POST(GET → 405)。",
         "requestBody": {
@@ -3326,6 +4790,8 @@
     },
     "/panel/report": {
       "get": {
+        "x-scope": "admin|panel|chat:self",
+        "x-scope-note": "chat=仅本人票(他票 403、查无 404);admin 全量",
         "summary": "终态报告文本(只读)",
         "description": "#77:admin 全量、普通票仅本人、foreign 403;查无票 → 404 {error}。",
         "parameters": [
@@ -3380,6 +4846,8 @@
     },
     "/panel/drift": {
       "get": {
+        "x-scope": "admin|panel|chat:self",
+        "x-scope-note": "chat=仅本人票(他票 403、查无 404);admin 全量",
         "summary": "漂移视图(只读)",
         "description": "#77:admin 全量、普通票仅本人、foreign 403;查无票 → 404 {error}。",
         "parameters": [
@@ -3441,6 +4909,8 @@
     },
     "/panel/env": {
       "get": {
+        "x-scope": "admin|panel|chat",
+        "x-scope-note": "残影/打码面(secret 全打码,值零明文),任何在场票面可读",
         "summary": "环境变量清单(残影/作用域/过期状态,secret 全打码)",
         "description": "issue#101 env 面板面:GET=清单/残影/作用域/必填/过期状态(secret 全打码,值零明文)。写面 POST/DELETE 归 admin/legacy。",
         "responses": {
@@ -3486,6 +4956,7 @@
         }
       },
       "post": {
+        "x-scope": "admin",
         "summary": "设置环境变量(admin/legacy)",
         "description": "issue#101:key 须为 <插件名>:<KEY>(scope 形)或旧全局形;value 必填(空密钥是静默故障);可选 expires(TTL/ISO,已过期拒);secret 类按声明打码。动作入 env.set 域事件(操作者+键名,不含值)。",
         "requestBody": {
@@ -3533,6 +5004,7 @@
         }
       },
       "delete": {
+        "x-scope": "admin",
         "summary": "删除环境变量(admin/legacy)",
         "description": "issue#101:?key=<键> 删除。写面权限同 POST(admin/legacy,否则 403)。",
         "parameters": [
@@ -3558,6 +5030,8 @@
     },
     "/panel/history": {
       "get": {
+        "x-scope": "admin|panel|chat:self",
+        "x-scope-note": "chat 检索限本人票;归档补丁全文面归 full(chat 403);归档查无 404",
         "summary": "终态回溯检索(库内票行 ∪ GC 归档)",
         "description": "issue#84 §6:按票 id 子串/时间窗/状态检索历史(库内票行 + GC 归档,只读聚合)。?archive=<id> 切归档补丁全文模式(自校验读回)。#77:admin/panel/legacy 全量;普通票检索只出本人票(§33.6),归档全文面归 full(普通票 403);归档查无 404 {error}。",
         "parameters": [
@@ -3736,6 +5210,7 @@
     },
     "/panel/registry": {
       "get": {
+        "x-scope": "admin|panel",
         "summary": "注册盘点(cron/trigger/hook/channel)",
         "description": "issue#84 §7:四类注册面只读聚合——cron(plugin_cron 持久面 + hook schedule)、trigger(trigger_queue 按来源×类型聚合),hook(HOOK.md 声明 + 插件 events 权限)、channel(插件 channel 权限)。#77:配置面归 full(admin/panel/legacy);普通票 403。",
         "responses": {
@@ -3916,6 +5391,7 @@
     },
     "/v1/admin/otlp/config": {
       "get": {
+        "x-scope": "admin",
         "summary": "OTLP 出库配置回显",
         "description": "issue#87 A5:otlp.json 配置面板化——回显 endpoint/三流独立开关/interval_s/service_name;headers 只回键名(凭据值不出进程,脱敏红线)。configured=文件存在且 endpoint 非空且 enabled≠false;parse_error 显式报告坏档。admin 门同口径(#77:聚合面对降权主体关闭)。",
         "security": [
@@ -4007,6 +5483,7 @@
         }
       },
       "put": {
+        "x-scope": "admin",
         "summary": "OTLP 出库配置写(落 otlp.json)",
         "description": "issue#87 A5 敏感写口:外送端点=数据出口面,admin/legacy 专属。未给字段=沿用现值(合并语义,不清 headers);endpoint 只接受 http(s) URL(fail-closed),interval_s 钳到 ≥10。落盘原子换(tmp+rename)并留 config.otlp 域事件审计。生效语义=真:daemon 启动时载入 otlp.json,**保存后重启 daemon 生效**(回包明示,不静默假装已生效)。",
         "security": [
@@ -4106,6 +5583,7 @@
     },
     "/v1/admin/otlp/status": {
       "get": {
+        "x-scope": "admin",
         "summary": "OTLP 三流出库状态(各自游标/发送状态)",
         "description": "issue#87 A5:三流独立成败可视化——每流 enabled/游标水位/待出库积压/失败计数/最近成功/最近失败。游标=出库水位(logs=domain_events 行 id,traces=stage_history id;issue#90 口径),metrics=累计口径无游标无积压(null 不是 0);发送状态来自 daemon 每轮 flush 落的 otlp.status.json 侧车(best-effort,不影响 flush 语义)。admin 门同口径;回包出口脱敏。",
         "security": [
@@ -4177,6 +5655,7 @@
     },
     "/v1/admin/usage/compare": {
       "get": {
+        "x-scope": "admin",
         "summary": "用量趋势对比(两等长周期,本地自然日界)",
         "description": "issue#87 B1:近 N 本地日对前 N 本地日(engine.dayCost/#95 同一本地零点日界),byDay/total/delta 逐 basis 分列——两本账不混算。dims 分维对比(user/alias/purpose/class/channel):各键 × 口径给本期/上期/变化。alias=票面 model_alias(无票行回退 model_id)。admin 门同口径。",
         "security": [
@@ -4257,6 +5736,7 @@
     },
     "/v1/admin/usage/recon": {
       "get": {
+        "x-scope": "admin",
         "summary": "两本账对账视图(settled vs reported_external 逐日)",
         "description": "issue#87 B2:逐日分列对照——rows 每日本账分列(settled/reported_external/other),diff=两账差额(只展示不并账不改账);totals 合计同口径分列;recon_diffs=窗口内 recon.diff 域事件(超阈值留痕,禁止静默改账)。本地自然日界;admin 门同口径。",
         "security": [
@@ -4385,6 +5865,7 @@
     },
     "/v1/admin/search": {
       "get": {
+        "x-scope": "admin",
         "summary": "全局搜索(票/事件/日志跨面检索)",
         "description": "issue#87 C3:输入 id/关键词直达对应面——tickets 票(id/标题)、events 事件(type/subject/data)、logs 日志行(daemon.log 尾窗,带行号);direct=精确命中票 id / 事件 id 时的直达提示(面板据此自动打开票详情/事件行)。大小写不敏感子串匹配,回包出口脱敏;admin 门同口径。",
         "security": [
@@ -4555,6 +6036,8 @@
     },
     "/v1/mcp": {
       "post": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "工具级分权:读工具按票收窄、写工具 admin-only;未登记工具 -32602",
         "summary": "web MCP 工具面(agent 自控面板,JSON-RPC;issue#96 §3)",
         "description": "MCP Streamable HTTP 子集:POST JSON-RPC 2.0(initialize / ping / tools/list / tools/call),Accept 含 text/event-stream 时以 SSE 帧(event: message)回包,否则 application/json;通知(无 id 或 notifications/*)回 202 空体。工具面=DESIGN §4.2 MCP 工具登记表,仅出登记清单内工具:ticket_query(查票)/ usage_query(查账)/ event_query(查事件)/ registry_query(查注册面)/ effect_query(effect 队列只读)/ drift_inspect(触发漂移巡检)。分权随 token(#77):admin/legacy 全量;普通票(chat/panel/worker)仅本人——票/账/事件/效果与 buildState 降权裁剪同口径,注册面为配置聚合面(与 /panel/registry 同源,无本人切面)归 admin/legacy,普通票 403;写工具(drift_inspect)admin-only,非 admin 一律 403(isError 文本带 403)。回包统一过 vault.redact 出口脱敏;未登记工具名一律 -32602。",
         "security": [
@@ -4691,6 +6174,8 @@
         }
       },
       "get": {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "鉴权同 POST 面;GET 需 Accept: text/event-stream",
         "summary": "web MCP SSE 通道(心跳)",
         "description": "MCP Streamable HTTP GET 面:server→client SSE 通道。当前无服务端主动消息,只发心跳注释(: ping)保活;非 text/event-stream 诉求回 405。鉴权同 POST 面。",
         "security": [

@@ -224,7 +224,8 @@ const router = new Router({ engine, db: engine.db, gwBaseUrl: gw2Url, alias: "ch
 const triage = new Triage(engine, router, { gwBaseUrl: gw2Url, filterAlias: "cheap", rules: [{ match: "垃圾广告", action: "ignore" }] });
 const queueRow = (id) => engine.db.$client.prepare("SELECT * FROM trigger_queue WHERE id = ?").get(id);
 
-const q = engine.addTrigger({ source: "webhook", kind: "message", text: "帮我做两件事" });
+// issue#108 双轨:点名(@)走实时轨立即路由;无点名批量轨攒窗——本场景要即时派生,须点名。
+const q = engine.addTrigger({ source: "webhook", kind: "message", text: "@cospi 帮我做两件事" });
 const o = engine.addTrigger({ source: "webhook", kind: "message", text: "垃圾广告一条" });
 engine.emit("probe.foreign", "ticket:tkt-unrelated", { note: "同时到达的无关事件,禁进包" });
 stubMode = "tool";
@@ -252,7 +253,7 @@ await triage.tick(); // 一次裁决连续两次 submit_task → 两张派生票
   const or = queueRow(o.triggerId);
   ok(!!or && or.status === "ignored" && or.verdict_by === "rule" && or.ticket_id === null, "⑦ignore 无派单:裁决留触发侧,不写票面");
   stubMode = "plain";
-  const d = engine.addTrigger({ source: "webhook", kind: "message", text: "现在几点" });
+  const d = engine.addTrigger({ source: "webhook", kind: "message", text: "@cospi 现在几点" });
   await triage.tick(); // 过滤 YES→Router 直答零派单
   const dr = queueRow(d.triggerId);
   const named = engine.db.$client.prepare("SELECT COUNT(*) n FROM domain_events WHERE type = 'ticket.sourced' AND data LIKE ?").get(`%${d.triggerId}%`);

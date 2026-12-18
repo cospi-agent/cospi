@@ -2,7 +2,7 @@
 // 因此「按新工程生成的 config/mcp.json 起得来门面」才是真判据。本测试做三件事:
 //   ① 读工程根 config/mcp.json,把它声明的 command/args 按工程根 cwd 解析成实际入口(和 MCP 客户端同款解析);
 //   ② 断言入口存在、是 .js(不是 .ts:node 不给 node_modules 里的 .ts 剥类型)、且 @cospi/mcp 已随工程装上;
-//   ③ 真 spawn 该入口,跑 initialize + tools/list,断言瘦面四工具。
+//   ③ 真 spawn 该入口,跑 initialize + tools/list,断言窄门工具面(=DESIGN §4.2 登记表 stdio 行)。
 // 用法:node tools/mcp-install-test.mjs [工程根](缺省 /tmp/demo)。回环 mock 不需要真 daemon。
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -67,7 +67,7 @@ function finish(code) {
   child.stdin.end();
   child.kill();
   for (const t of pending.values()) clearTimeout(t);
-  if (code === 0 && failures.length === 0) console.log("mcp-install-test: 安装态门面起得来,四工具在册 ✓");
+  if (code === 0 && failures.length === 0) console.log("mcp-install-test: 安装态门面起得来,窄门工具在册 ✓");
   else console.error(`mcp-install-test: 失败 ${failures.length} 项${code !== undefined ? ` · exit ${code}` : ""}`);
   process.exit(code ?? 1);
 }
@@ -119,6 +119,6 @@ setTimeout(() => finish(undefined), 30000);
   await rpc("notifications/initialized", {}, ++seq);
   const list = await rpc("tools/list", {}, ++seq);
   const names = (list?.result?.tools ?? []).map((t) => t.name).sort();
-  ok(JSON.stringify(names) === JSON.stringify(["submit_task", "task_status", "usage_query", "wiki_search"]), `tools/list 返回瘦面四工具:${names.join(",") || "(空)"}`);
+  ok(JSON.stringify(names) === JSON.stringify(["skill_list", "skill_run", "submit_task", "task_status", "usage_query", "wiki_search"]), `tools/list 返回窄门工具面(登记表 stdio 行):${names.join(",") || "(空)"}`);
   finish(0);
 })();

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { Markdown } from "@/components/markdown";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Check, Copy, X } from "lucide-react";
 import { auditTextUrl, auditUrl, fetchArchivePreview, fetchDrift, fetchReport } from "@/api";
@@ -127,10 +128,13 @@ export function DetailDialog({ request, onClose }: { request: ViewerRequest | nu
           <div className="min-h-0 flex-1 overflow-auto rounded-md bg-muted p-3">
             {!text && !error ? (
               <div className="text-xs text-muted-foreground">加载中…</div>
+            ) : request?.kind === "report" ? (
+              // issue#113 #6:模型输出富文本(与问一问/员工档案同一渲染器,单实例);复制仍取原文。
+              <Markdown text={text} />
             ) : (
               <pre className="whitespace-pre-wrap break-words font-mono text-xs">{shown.join("\n")}</pre>
             )}
-            {visible < lines.length ? (
+            {request?.kind !== "report" && visible < lines.length ? (
               <Button size="sm" variant="outline" className="mt-3" onClick={() => setVisible((v) => v + LINE_WINDOW)}>
                 继续加载 {Math.min(LINE_WINDOW, lines.length - visible)} 行(已显示 {visible}/{lines.length})
               </Button>

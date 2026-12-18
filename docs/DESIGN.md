@@ -74,10 +74,10 @@ flowchart TB
 
 ### 4.2 技能、Hook、Workflow、MCP
 
-- **Skill**：纯 `SKILL.md` 指示文档，**禁止**夹带可执行脚本与明文密钥；来源为 `cospi-agent/skills`，安装落盘 `skills/<name>/` 并登记 `config/skills.lock.json`，整目录 sha256 不匹配**必须** fail-closed 拒装。
+- **Skill**：纯 `SKILL.md` 指示文档，**禁止**夹带可执行脚本与明文密钥；来源为 `cospi-agent/skills`，安装落盘 `skills/<name>/` 并登记 `config/skills.lock.json`，整目录 sha256 不匹配**必须** fail-closed 拒装。frontmatter `scope`（缺省=全档）声明所需最低票面档，`skill_list`/`skill_run` 按票面 scope 过滤（#119；词表外按最高档兜底，不降档）。
 - **Hook**：`hooks/<name>/HOOK.md`（frontmatter：`name`、`events`、`schedule`、`permissions`）加 `handler.ts`；handler **必须**只拿声明过的能力与 `AbortSignal`，超时后写口物理封锁。声明 `schedule` **必须**持有 `cron` 权限，occurrence 幂等。
 - **Workflow**：`workflows/<name>/` 文件夹承载（`WORKFLOW.md` 或 `workflow.json`），**禁止**另立调度概念。
-- **MCP 边界**：`@cospi/mcp` 是 stdio 窄门（四工具，见登记表），**仅**暴露登记清单内的工具；daemon 另开 web MCP 工具面（issue#96 §3 agent 自控面板，`/v1/mcp`，HTTP/SSE），同样**仅**出登记清单内工具。新增工具**必须**同步登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie。
+- **MCP 边界**：`@cospi/mcp` 是 stdio 窄门（工具面=登记表 stdio 行），**仅**暴露登记清单内的工具；daemon 另开 web MCP 工具面（issue#96 §3 agent 自控面板，`/v1/mcp`，HTTP/SSE），同样**仅**出登记清单内工具。新增工具**必须**同步登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie。
 - **magpie 插件**：`@cospi/magpie-plugin` 与 `@cospi/mcp` 职责分离；前者按 drop 目录的 `version` 同步资源 bundle，**禁止**硬链接引用可变 skills，必须复制断硬链且 MCP 配置合并非覆盖。
 - **ACP 入口**：`cospi acp` 仅限本机 stdio 回环，**禁止**扩展为远端协议；跨机协同**必须**走 agent-mesh 插件。
 
@@ -85,10 +85,12 @@ flowchart TB
 
 | 工具 | 面 | 读/写 | 返回面（token 分权，#77） |
 | --- | --- | --- | --- |
-| `submit_task` | stdio | 写 | 归属=门面主体（COSPI_MCP_USER/PERSON 显式上行） |
-| `task_status` | stdio | 读 | 本人票 + public（门面侧主体过滤） |
+| `submit_task` | stdio | 写 | 归属=票面主体（具名票 user 强制、自报作废；legacy 面 COSPI_MCP_USER/PERSON 显式上行） |
+| `task_status` | stdio | 读 | 本人票 + public（门面侧主体过滤；具名票 REST 同口径，worker 仅本人） |
 | `wiki_search` | stdio | 读 | 检索按主体收窄（wiki_acl） |
-| `usage_query` | stdio | 读 | 仅本人台账行 |
+| `usage_query` | stdio | 读 | 仅本人台账行（具名 admin 显式 user= 可查他人，同 REST /v1/usage） |
+| `skill_list` | stdio | 读 | 场景 skill 清单（name/描述/分类）：按票面 scope 过滤可见性，未授权 skill 不可见（#119） |
+| `skill_run` | stdio | 写 | 以票面身份建票派发场景 skill（简报=SKILL.md 指示文档），回 ticket_id；结果经 task_status/票面 report 取（#119） |
 | `ticket_query` | web | 读 | admin/legacy 全量；普通票仅本人票（buildState 降权裁剪同口径） |
 | `usage_query` | web | 读 | admin/legacy 全量或指定 user；普通票仅本人——跨 user 查询与聚合 403 |
 | `event_query` | web | 读 | admin/legacy 全量；普通票仅本人票事件（面板 eventsPage 同口径） |

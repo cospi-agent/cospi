@@ -1,0 +1,16 @@
+{
+  "sources": {
+    "github": {
+      "to_stage": { "open": "queued", "reopened": "reopened", "in_progress": "working", "merged": "ended", "closed": "ended" },
+      "to_status": { "open": "open", "queued": "open", "working": "in_progress", "waiting_exec": "in_progress", "waiting_human": "in_progress", "ready": "closed", "failed": "closed", "ended": "closed", "reopened": "reopened" }
+    },
+    "tapd": {
+      "to_stage": { "new": "queued", "reopened": "reopened", "in_progress": "working", "resolved": "ended", "closed": "ended" },
+      "to_status": { "open": "new", "queued": "new", "working": "in_progress", "waiting_exec": "in_progress", "waiting_human": "in_progress", "ready": "resolved", "failed": "closed", "ended": "closed", "reopened": "reopened" }
+    },
+    "a2a": {
+      "to_stage": { "submitted": "queued", "working": "working", "input-required": "waiting_human", "auth-required": "waiting_human", "completed": "ended", "canceled": "ended", "rejected": "failed", "failed": "failed" },
+      "to_status": { "open": "submitted", "queued": "submitted", "working": "working", "waiting_exec": "working", "waiting_human": "input-required", "ready": "completed", "failed": "failed", "ended": "canceled", "reopened": "working" }
+    }
+  }
+}

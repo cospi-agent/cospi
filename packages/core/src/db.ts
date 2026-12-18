@@ -44,7 +44,9 @@ export function migrate(db: Db): void {
   );
   CREATE TABLE IF NOT EXISTS ticket (
     id TEXT PRIMARY KEY, created_ts TEXT NOT NULL, updated_ts TEXT NOT NULL,
-    stage TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
+    stage TEXT NOT NULL, blocked_reason TEXT,
+    external_ref TEXT, source TEXT,
+    title TEXT NOT NULL, brief TEXT NOT NULL,
     user TEXT NOT NULL, channel TEXT NOT NULL, origin_trigger TEXT,
     model_alias TEXT NOT NULL DEFAULT 'worker', env_tier TEXT NOT NULL DEFAULT 'l0',
     repo TEXT, report TEXT, report_ts TEXT,
@@ -65,8 +67,23 @@ export function migrate(db: Db): void {
   );
   CREATE TABLE IF NOT EXISTS stage_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL,
-    stage TEXT NOT NULL, ts TEXT NOT NULL, note TEXT
+    stage TEXT NOT NULL, from_stage TEXT, ts TEXT NOT NULL, note TEXT
   );
+  -- issue#106 Inbox 生命周期覆盖层(投影面不建表;只存已读/延后/归档)+ per-agent 静音。
+  CREATE TABLE IF NOT EXISTS inbox_state (
+    key TEXT PRIMARY KEY, read_ts TEXT, snooze_until TEXT, archived_ts TEXT
+  );
+  CREATE TABLE IF NOT EXISTS inbox_mute (
+    scope TEXT PRIMARY KEY, until_ts TEXT NOT NULL
+  );
+  -- issue#107 决策留痕:漏斗全路径可回放;定期归档(archive 族)。
+  CREATE TABLE IF NOT EXISTS decision_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+    point TEXT NOT NULL, subject TEXT, input TEXT NOT NULL,
+    mode TEXT NOT NULL, decision TEXT NOT NULL, confidence REAL,
+    funnel TEXT NOT NULL, conflict INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_decision_ts ON decision_log(ts);
   CREATE TABLE IF NOT EXISTS effects (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
     payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
@@ -190,7 +207,16 @@ export function migrate(db: Db): void {
     "ALTER TABLE workspace_pending ADD COLUMN apply_error TEXT",
     "ALTER TABLE usage_ledger ADD COLUMN turn_ref TEXT",
     "ALTER TABLE env_kv ADD COLUMN expires_ts TEXT",
-  ]) {
+    "ALTER TABLE ticket ADD COLUMN blocked_reason TEXT",
+    "ALTER TABLE ticket ADD COLUMN external_ref TEXT",
+    "ALTER TABLE ticket ADD COLUMN source TEXT",
+    "ALTER TABLE stage_history ADD COLUMN from_stage TEXT",
+  "ALTER TABLE ticket ADD COLUMN parent_id TEXT",
+  "ALTER TABLE ticket ADD COLUMN sub_policy TEXT",
+  "ALTER TABLE ticket ADD COLUMN on_behalf_of TEXT",
+  "ALTER TABLE resource_catalog ADD COLUMN state TEXT",
+  "ALTER TABLE resource_catalog ADD COLUMN card TEXT",
+ ]) {
     try {
       db.$client.exec(alter);
     } catch { /* 列已存在 */ }

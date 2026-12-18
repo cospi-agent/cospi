@@ -174,6 +174,7 @@ console.log("② #92 票详情:切票重拉新票报告 + stale 防护(清旧值
 
   const mkReady = (text, report) => {
     const { ticketId } = engine.submit({ text, user: "alice", channel: "test" });
+    engine.setStage(ticketId, "working"); // issue#104:转移表执法,夹具走合法路径(queued→working→ready)
     engine.setStage(ticketId, "ready");
     engine.db.update(schema.ticket).set({ report }).where(eq(schema.ticket.id, ticketId)).run();
     return ticketId;
@@ -231,6 +232,7 @@ console.log("③ #93 统计:总量计数不随列表 LIMIT 100 缩水(全表口�
   const panel = mountPanel(engine);
   const mk = (text, user, stage) => {
     const { ticketId } = engine.submit({ text, user, channel: "test" });
+    if (stage !== "queued") engine.setStage(ticketId, "working"); // issue#104:转移表执法,夹具走合法路径
     engine.setStage(ticketId, stage);
     return ticketId;
   };

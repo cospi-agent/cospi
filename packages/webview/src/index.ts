@@ -458,6 +458,12 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         // issue#77 审批面按 principal 出数据(admin/panel 全量;chat=无面,UI 不渲染同一份 SPA)。
         if (scope?.full && opts.approvals) state.approvals = opts.approvals();
         if (opts.publicUrl) state.public_url = opts.publicUrl;
+        // issue#113 #7 当前登录人(名/票面 scope/身份来源):面板页头「我是谁」,越权动作可对账。
+        state.me = {
+          user: p?.user ?? "local",
+          scope: p?.scope ?? "admin",
+          source: p?.legacy ? "共享票(daemon.secret/COSPI_TOKEN)" : p ? "专属票面" : "开放模式(无鉴权)",
+        };
         body = JSON.stringify(state);
       } catch (err) {
         res.writeHead(500, { "content-type": "application/json" });

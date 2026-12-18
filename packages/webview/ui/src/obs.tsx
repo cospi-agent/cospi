@@ -100,6 +100,30 @@ export function OtlpPanel(): React.ReactElement {
 
   return (
     <div className="grid gap-4">
+      {/* issue#113 #3:OTLP 人话 + 部署推荐(推荐语同 docs/quickstart 真相源;照抄配置一键预填)。 */}
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">OTLP 是什么 · 怎么部署</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 p-4 pt-0 text-xs text-muted-foreground">
+          <div>
+            <b className="text-foreground">OTLP 是什么:</b>OpenTelemetry 协议——把用量/链路/日志从 cospi 出库到观测平台的标准通道,任何支持 OTLP 的后端都能接。
+          </div>
+          <div>
+            <b className="text-foreground">推荐部署:</b>SkyWalking(开源自托管、OTLP 原生,分钟级起)——
+            <a className="text-primary underline" href="https://skywalking.apache.org/" target="_blank" rel="noreferrer">官网</a>
+            ;同样适用:Jaeger(<a className="text-primary underline" href="https://www.jaegertracing.io/" target="_blank" rel="noreferrer">jaegertracing.io</a>)、
+            Grafana Tempo(<a className="text-primary underline" href="https://grafana.com/oss/tempo/" target="_blank" rel="noreferrer">grafana.com/oss/tempo</a>)、
+            Grafana Cloud 等任何支持 OTLP 的平台。
+          </div>
+          <pre className="overflow-auto rounded-md bg-muted p-2 text-xs">docker run -d --name sw-oap -p 4318:4318 -p 12800:12800 apache/skywalking-oap-server</pre>
+          <div>
+            <Button size="sm" variant="outline" onClick={() => setDraft((d) => ({ ...d, endpoint: "http://127.0.0.1:4318" }))}>
+              照抄配置:endpoint 预填 SkyWalking 默认(http://127.0.0.1:4318)
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
       <div className="grid gap-4 lg:grid-cols-3">
         {(["traces", "metrics", "logs"] as const).map((name) => (
           <StreamCard key={name} name={name} s={status?.streams[name] ?? { enabled: false, cursor: null, pending: null, result: null, failures: 0, last_success: null, last_error: null, last_ts: null }} />

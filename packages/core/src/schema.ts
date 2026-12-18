@@ -16,6 +16,11 @@ export const ticket = sqliteTable("ticket", {
   created_ts: text().notNull(),
   updated_ts: text().notNull(),
   stage: text().notNull(),
+  // issue#104 Blocked 独立维度(可空):不混 stage——置阻/解卡不跳阶段,解卡原地复活。
+  blocked_reason: text(),
+  // issue#104 外部单据引用(`github:pr#N`/`tapd:xxx`)+ 来源枚举(github/tapd/channel/manual);`origin`(渠道来源)不动。
+  external_ref: text(),
+  source: text(),
   title: text().notNull(),
   brief: text().notNull(),
   user: text().notNull(),
@@ -48,6 +53,11 @@ export const ticket = sqliteTable("ticket", {
   // issue#52 跨节点委派防环:hop_count=委派链跳数(超上限 fail-closed 拒建单);origin_node=来源节点。
   hop_count: integer().notNull().default(0),
   origin_node: text(),
+  // issue#115 票树:父子关联(review_of 长成父子;子票完整走五词链,结果汇回主票)+ 子票策略(聚合/失败升级,配置声明)。
+  parent_id: text(),
+  sub_policy: text(),
+  // issue#116 on-behalf-of(防 confused deputy):委托人 person_id+有效 scope+请求 id,签名授权上下文贯穿派生链;权威只来自传输层。
+  on_behalf_of: text(),
 });
 
 export const assignment = sqliteTable(
@@ -75,9 +85,39 @@ export const stageHistory = sqliteTable("stage_history", {
   id: integer().primaryKey({ autoIncrement: true }),
   ticket_id: text().notNull(),
   stage: text().notNull(),
+  // issue#104 from→to 显式留痕(行序隐含 from 不够:复活过场 reopened 要能还原全链);首行(建票)为 null。
+  from_stage: text(),
   ts: text().notNull(),
   note: text(),
 });
+
+// issue#106 Inbox 生命周期覆盖层:投影面不建表(items=查询投影),这里只存已读/延后/归档覆盖态。
+export const inboxState = sqliteTable("inbox_state", {
+  key: text().primaryKey(),
+  read_ts: text(),
+  snooze_until: text(),
+  archived_ts: text(),
+});
+
+// issue#106 per-agent 静音(scope=来源前缀;until_ts 到期自动解音)。
+export const inboxMute = sqliteTable("inbox_mute", {
+  scope: text().primaryKey(),
+  until_ts: text().notNull(),
+});
+
+// issue#107 决策留痕:漏斗全路径可回放(决策点/输入状态/模式/决策/置信/逐层路径);定期归档(archive 族)。
+export const decisionLog = sqliteTable("decision_log", {
+  id: integer().primaryKey({ autoIncrement: true }),
+  ts: text().notNull(),
+  point: text().notNull(),
+  subject: text(),
+  input: text().notNull(),
+  mode: text().notNull(),
+  decision: text().notNull(),
+  confidence: real(),
+  funnel: text().notNull(),
+  conflict: integer().notNull().default(0),
+}, (t) => [index("idx_decision_ts").on(t.ts)]);
 
 export const effects = sqliteTable(
   "effects",
@@ -347,6 +387,10 @@ export const resourceCatalog = sqliteTable("resource_catalog", {
   version: text(),
   created_ts: text().notNull(),
   updated_ts: text().notNull(),
+  // issue#117 处理器生命周期(IBM FR-01):enabled/paused/retired(缺省 enabled;注册面 state,仅 processor 条目消费)。
+  state: text(),
+  // issue#117 Agent Card 声明面(JSON:{endpoint,auth,modelTier?,version?,budgetCap?,priority?};注册即落库,面板/审计消费)。
+  card: text(),
 });
 
 export const resourceGrant = sqliteTable(

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
-import { validatePermissions, type Permission } from "./perms.ts";
+import { validatePermissions, type Permission, type Domain } from "./perms.ts";
 import { Scheduler, parseEvery, cronMatches, type EventBus, type SysEvent, type ScheduleStore } from "./events.ts";
 
 const execAsync = promisify(exec);
@@ -47,7 +47,7 @@ export interface Subscription {
   /** 定时触发(声明即登记统一调度器):`@every 30s` 或 5 段 cron 子集(分 时 日 月 周;支持 *、星斜 n、a-b、列表)。 */
   schedule?: string;
   /** 权限声明(封闭名表);未声明 = 无任何能力。 */
-  permissions: Permission[];
+  permissions: (Permission | Domain)[];
   handler: SubHandler;
   path: string;
 }
@@ -149,7 +149,7 @@ export class Subscriptions {
           continue;
         }
         // 权限校验(issue#11):未知能力装载失败;schedule 必须持有 cron。
-        let permissions: Permission[];
+        let permissions: (Permission | Domain)[];
         try {
           permissions = validatePermissions(meta.permissions);
         } catch (err) {
@@ -308,7 +308,7 @@ export class Subscriptions {
     return hit.length;
   }
 
-  list(): { name: string; events: string[]; path: string; permissions: Permission[] }[] {
+  list(): { name: string; events: string[]; path: string; permissions: (Permission | Domain)[] }[] {
     return this.entries.map(({ name, events, path, permissions }) => ({ name, events, path, permissions }));
   }
 

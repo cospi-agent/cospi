@@ -2,8 +2,9 @@
 //   ① 登记表一致性:DESIGN §4.2「MCP 工具登记表」解析出 stdio/web 面工具名,两面 tools/list 各自与登记表行集合相等(多出/少了都红);
 //   ② stdio 窄门(@cospi/mcp):回环 mock daemon(仅 5 个端点)+ spawn packages/mcp/src/main.ts(stdio)。
 //      走真实 MCP JSON-RPC:initialize → tools/list(登记表 stdio 行)→ tools/call
-//      wiki_search/task_status/submit_task/usage_query,断言归属默认值(user=mcp)与透传、
-//      sandbox→envTier=l1、usage 范围参数、daemon 不可达时 isError。无需真 daemon;
+//      wiki_search/task_status/submit_task/usage_query/skill_list/skill_run,断言归属默认值(user=mcp)与透传、
+//      sandbox→envTier=l1、usage 范围参数、skill 面空清单/未知 skill=404、daemon 不可达时 isError。
+//      门面 stateDir 隔离到临时 COSPI_HOME(无票表=开放面,零机器态依赖)。无需真 daemon;
 //   ③ web 工具面(daemon /v1/mcp,HTTP/SSE):真 Engine + createGwServer + 真鉴权闸 + adminRouter——
 //      逐工具覆盖查票/查账/查事件/查注册面/effect 队列/触发漂移巡检;分权:admin/legacy 全量、
 //      普通票仅本人(跨 user 查询与聚合 403)、写工具非 admin 403、注册面聚合归 admin;
@@ -69,8 +70,10 @@ function assert(cond, msg) {
 daemon.listen(0, "127.0.0.1", async () => {
   assert(REG.stdio.length > 0 && REG.web.length > 0, "①DESIGN §4.2 登记表可解析(stdio=" + REG.stdio + " web=" + REG.web + ")");
   const base = `http://127.0.0.1:${daemon.address().port}/v1`;
+  // 门面 stateDir 隔离(无 principals.json/daemon.secret=开放面;归属钉死,不吃机器/CI 环境态)。
+  const facadeHome = mkdtempSync(join(tmpdir(), "cospi-mcp-stdio-"));
   const child = spawn(process.execPath, ["packages/mcp/src/main.ts"], {
-    env: { ...process.env, COSPI_URL: base },
+    env: { ...process.env, COSPI_URL: base, COSPI_HOME: facadeHome, COSPI_TOKEN: "", COSPI_MCP_USER: "mcp", COSPI_MCP_PERSON: "" },
     stdio: ["pipe", "pipe", "inherit"],
   });
 
@@ -154,9 +157,16 @@ daemon.listen(0, "127.0.0.1", async () => {
   assert(!u2.result.isError, "usage_query(user) isError");
   assert(seen.some((r) => r.path === "/v1/usage" && r.query.user === "alice"), "usage_query user 过滤未传给 daemon");
 
+  // #119 skill 面形制:skill_list 空清单(无技能目录);skill_run 未知 skill=404(不可见与不存在同形)。
+  const sl = await rpc("tools/call", { name: "skill_list", arguments: {} });
+  assert(!sl.result.isError && textOf(sl).includes('"skills": []'), "skill_list 空技能面: " + textOf(sl).slice(0, 120));
+  const sr = await rpc("tools/call", { name: "skill_run", arguments: { skill: "nope" } });
+  assert(sr.result.isError && textOf(sr).startsWith("404"), "skill_run 未知 skill=404: " + textOf(sr).slice(0, 80));
+
   child.stdin.end();
   child.kill();
   daemon.close();
+  rmSync(facadeHome, { recursive: true, force: true });
 
   // ---- ③ web 工具面(/v1/mcp):真链查票/账/事件 + 分权 + 脱敏 + HTTP/SSE ----
   const SECRET = "sk-TESTSECRET1234567890abcdef";

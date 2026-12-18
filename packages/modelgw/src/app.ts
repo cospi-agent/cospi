@@ -77,6 +77,9 @@ export function createGwFetch(deps: GwAppDeps): (req: Request) => Promise<Respon
     // 鉴权闸覆盖除 health 与入口页零数据静态面外的一切(含 /v1/chat/completions——模型端点漏闸=白嫖烧钱)。
     const exempt =
       url.pathname === "/admin/health" ||
+      // issue#112 一次性登录票兑换(魔法链接/配对码/受邀认领):匿名可达——票本身是一次性+短命凭据,
+      // 处理面 fail-closed(伪造/重用/过期全拒);只开 POST 精确三口,别的一律走闸。
+      (req.method === "POST" && (url.pathname === "/v1/auth/exchange" || url.pathname === "/v1/auth/pair" || url.pathname === "/v1/auth/claim")) ||
       // /openapi.json:零数据静态契约文档(#84 §2),与入口页零数据静态面同类豁免。
       (req.method === "GET" && (isPanelShell(url.pathname) || url.pathname === "/favicon.ico" || url.pathname === "/openapi.json"));
     if (!exempt && deps.auth) {

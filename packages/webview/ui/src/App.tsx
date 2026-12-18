@@ -1,5 +1,6 @@
 import * as React from "react";
-import { type AskResult,
+import { type AgentRow,
+type AskResult,
 type BudgetRow,
 type DetailLoader,
 type EnvEntryView,
@@ -16,18 +17,24 @@ type ResourceSummary,
 type Stage,
 type TicketUsage,
 type TicketUsageView,
+type PanelProfile,
 type TicketView,
 type TriggerView,
 type UsageGroup,
 IGNORED_CATEGORY_LABEL,
 STAGES,
 STAGE_LABEL,
+agentLifecycle,
 auditTextUrl,
 auditUrl,
 cleanIgnored,
 createDetailLoader,
 downloadIgnored,
 driftScan,
+filterBoardTickets,
+buildFileTree,
+countFiles,
+flattenTree,
 fetchEnvView,
 fetchEventsPage,
 fetchHistory,
@@ -41,6 +48,15 @@ fmtDuration,
 fmtTime,
 fmtTokens,
 login,
+exchangeLogin,
+pairLogin,
+claimInvite,
+fetchDevices,
+revokeDevice,
+fetchInvites,
+issueInvite,
+type DeviceRow,
+type InviteRow,
 rmEnv,
 setEnv,
 submit,
@@ -51,6 +67,7 @@ import { UNCATEGORIZED, groupByCategory } from "@/categories";
 import { ApprovalsPanel } from "./approvals";
 import { DetailDialog, type ViewerRequest } from "@/components/detail-dialog";
 import { BASIS_TERM_ID, STAGE_TERM_ID, Term } from "@/components/term";
+import { Markdown } from "@/components/markdown";
 import { LogsTab } from "./logs";
 import { ComparePanel, OtlpPanel, ReconPanel, SearchSheet } from "./obs";
 import { Badge } from "@/components/ui/badge";
@@ -127,8 +144,13 @@ function groupedTableRows<T>(items: readonly T[], category: (item: T) => unknown
   ));
 }
 
-/** issue#97:资源 id 徽章云按分类分组(词表顺序、兜底收尾;空 = 「无」)。 */
-function GroupedIdBadges({ ids, category }: { ids: readonly string[]; category: (id: string) => unknown }): React.ReactElement {
+/** issue#97:资源 id 徽章云按分类分组(词表顺序、兜底收尾;空 = 「无」)。
+ *  issue#113 #4:声明面有人话时显示 title + 悬停 description,id 降为副文本(info 缺席=裸 id 兜底)。 */
+function GroupedIdBadges({ ids, category, info }: {
+  ids: readonly string[];
+  category: (id: string) => unknown;
+  info?: (id: string) => { title?: string | null; description?: string | null } | undefined;
+}): React.ReactElement {
   const groups = groupByCategory(ids, category);
   return (
     <div className="grid gap-3">
@@ -138,11 +160,16 @@ function GroupedIdBadges({ ids, category }: { ids: readonly string[]; category: 
             <CategoryHeading cat={cat} count={list.length} />
           </div>
           <div className="flex flex-wrap gap-1">
-            {list.map((id) => (
-              <Badge key={id} variant="secondary" className="max-w-full truncate font-mono">
-                {id}
-              </Badge>
-            ))}
+            {list.map((id) => {
+              const meta = info?.(id);
+              const title = meta?.title?.trim() || id;
+              return (
+                <Badge key={id} variant="secondary" className="max-w-full cursor-help truncate" title={meta?.description ?? undefined}>
+                  {title}
+                  {title !== id ? <span className="ml-1 font-mono text-[10px] text-muted-foreground">{id}</span> : null}
+                </Badge>
+              );
+            })}
           </div>
         </div>
       ))}
@@ -182,6 +209,11 @@ function TicketCard({ t, onOpen, onOpenViewer }: { t: TicketView; onOpen: (id: s
         <Badge variant="secondary" className="max-w-full truncate">{t.alias}</Badge>
         <Badge variant="secondary" className="shrink-0">{t.env_tier}</Badge>
         {t.exec_hint ? <Badge variant="outline" className="max-w-full truncate">{t.exec_hint}</Badge> : null}
+        {t.blocked_reason ? (
+          <Badge variant="destructive" className="shrink-0" title={t.blocked_reason}>
+            <Term id="blocked" />
+          </Badge>
+        ) : null}
       </div>
       {t.report_preview ? (
         <div
@@ -257,7 +289,7 @@ function BudgetBars({ budgets }: { budgets: BudgetRow[] }) {
       <CardHeader className="p-4 pb-2">
         <CardTitle className="text-xs font-medium text-muted-foreground">预算水位(按人)</CardTitle>
       </CardHeader>
-      <CardContent className="grid gap-2 p-4 pt-0 sm:grid-cols-2 lg:grid-cols-4">
+      <CardContent className="grid gap-3 p-4 pt-0 sm:grid-cols-2 lg:grid-cols-4">
         {budgets.map((b) => {
           const cap = b.hard ?? b.soft ?? 0;
           const pct = cap > 0 ? Math.min(100, (b.used / cap) * 100) : 0;
@@ -451,6 +483,8 @@ function UsageTable({ rows, userFilter }: { rows: UsageGroup[]; userFilter?: str
 
 function ResourcePanel({ summary }: { summary: ResourceSummary }) {
   const catById = new Map(summary.resources.map((r) => [r.id, r.category]));
+  const byId = new Map(summary.resources.map((r) => [r.id, r]));
+  const info = (id: string): { title: string | null; description: string | null } | undefined => byId.get(id);
   return (
     <div className="grid gap-4">
       <div className="grid gap-4 sm:grid-cols-3">
@@ -463,7 +497,7 @@ function ResourcePanel({ summary }: { summary: ResourceSummary }) {
           <CardTitle className="text-xs font-medium text-muted-foreground">资源目录(按分类分组;声明缺/词表外=「未分类」兜底)</CardTitle>
         </CardHeader>
         <CardContent className="p-4 pt-0">
-          <GroupedIdBadges ids={summary.resources.map((r) => r.id)} category={(id) => catById.get(id)} />
+          <GroupedIdBadges ids={summary.resources.map((r) => r.id)} category={(id) => catById.get(id)} info={info} />
         </CardContent>
       </Card>
       <Card>
@@ -471,7 +505,7 @@ function ResourcePanel({ summary }: { summary: ResourceSummary }) {
           <CardTitle className="text-xs font-medium text-muted-foreground">未分配资源(无任何 grant 覆盖,含组 / *)</CardTitle>
         </CardHeader>
         <CardContent className="p-4 pt-0">
-          <GroupedIdBadges ids={summary.unassigned} category={(id) => catById.get(id)} />
+          <GroupedIdBadges ids={summary.unassigned} category={(id) => catById.get(id)} info={info} />
         </CardContent>
       </Card>
       {summary.piExtensions.length > 0 ? (
@@ -851,6 +885,20 @@ function RunsPanel({ onOpenViewer }: { onOpenViewer: (v: ViewerRequest) => void 
   const [msg, setMsg] = React.useState("");
   const [tail, setTail] = React.useState<LogTail | null>(null);
   const [drift, setDrift] = React.useState<{ ticket: string; files: { path: string; status: string }[]; diff: string; truncated: boolean } | null>(null);
+  // issue#113 #5 文件树:目录折叠成树(node_modules 默认一行,点开看子项;展开状态记忆);slice 语义=顶层条目数。
+  const tree = React.useMemo(() => buildFileTree(listing?.files ?? []), [listing]);
+  const fileByPath = React.useMemo(() => new Map((listing?.files ?? []).map((f) => [f.path, f])), [listing]);
+  const [openDirs, setOpenDirs] = React.useState<Set<string>>(new Set());
+  const [showAllTop, setShowAllTop] = React.useState(false);
+  const toggleDir = (path: string): void => {
+    setOpenDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+  const treeRows = flattenTree(showAllTop ? tree : tree.slice(0, 20), openDirs);
 
   const refresh = React.useCallback(() => {
     fetchIgnoredFiles().then(setListing).catch((e: Error) => setMsg(`清单不可达:${e.message}`));
@@ -998,30 +1046,44 @@ function RunsPanel({ onOpenViewer }: { onOpenViewer: (v: ViewerRequest) => void 
               </TableRow>
             </TableHeader>
             <TableBody>
-              {(listing?.files ?? []).map((f) => (
-                <TableRow key={f.path}>
-                  <TableCell className="max-w-md min-w-0 truncate font-mono text-xs">
-                    {f.path}
-                    {f.sensitive ? <Badge variant="destructive" className="ml-2">敏感·仅元信息</Badge> : null}
-                  </TableCell>
-                  <TableCell className="min-w-0 truncate text-xs">{IGNORED_CATEGORY_LABEL[f.category]}</TableCell>
-                  <TableCell className="shrink-0 tabular-nums text-xs">{fmtBytes(f.size)}</TableCell>
-                  <TableCell className="shrink-0 text-xs text-muted-foreground">{fmtTime(f.mtime)}</TableCell>
-                  <TableCell className="space-x-1 text-right">
-                    {f.sensitive ? null : (
-                      <>
-                        <Button size="sm" variant="ghost" onClick={() => void showTail(f.path)}>尾行</Button>
-                        {f.category === "artifacts" ? (
-                          <Button size="sm" variant="ghost" onClick={() => downloadIgnored(f.path)}>下载</Button>
-                        ) : null}
-                      </>
-                    )}
-                    {f.deletable ? (
-                      <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void cleanPaths([f.path], f.path)}>清理</Button>
-                    ) : null}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {treeRows.map(({ node, depth }) => {
+                const f = node.dir ? undefined : fileByPath.get(node.path);
+                return node.dir ? (
+                  <TableRow key={node.path} className="cursor-pointer" onClick={() => toggleDir(node.path)}>
+                    <TableCell className="max-w-md min-w-0 truncate font-mono text-xs" style={{ paddingLeft: 8 + depth * 16 }}>
+                      {openDirs.has(node.path) ? "▾" : "▸"} {node.name}/
+                      <Badge variant="secondary" className="ml-2">{countFiles(node)} 个文件</Badge>
+                    </TableCell>
+                    <TableCell className="min-w-0 truncate text-xs text-muted-foreground">目录</TableCell>
+                    <TableCell className="shrink-0 text-xs text-muted-foreground">—</TableCell>
+                    <TableCell className="shrink-0 text-xs text-muted-foreground">—</TableCell>
+                    <TableCell className="text-right text-xs text-muted-foreground">点击展开/折叠</TableCell>
+                  </TableRow>
+                ) : (
+                  <TableRow key={node.path}>
+                    <TableCell className="max-w-md min-w-0 truncate font-mono text-xs" style={{ paddingLeft: 8 + depth * 16 }}>
+                      {node.name}
+                      {f?.sensitive ? <Badge variant="destructive" className="ml-2">敏感·仅元信息</Badge> : null}
+                    </TableCell>
+                    <TableCell className="min-w-0 truncate text-xs">{f ? IGNORED_CATEGORY_LABEL[f.category] : ""}</TableCell>
+                    <TableCell className="shrink-0 tabular-nums text-xs">{f ? fmtBytes(f.size) : ""}</TableCell>
+                    <TableCell className="shrink-0 text-xs text-muted-foreground">{f ? fmtTime(f.mtime) : ""}</TableCell>
+                    <TableCell className="space-x-1 text-right">
+                      {f && !f.sensitive ? (
+                        <>
+                          <Button size="sm" variant="ghost" onClick={() => void showTail(f.path)}>尾行</Button>
+                          {f.category === "artifacts" ? (
+                            <Button size="sm" variant="ghost" onClick={() => downloadIgnored(f.path)}>下载</Button>
+                          ) : null}
+                        </>
+                      ) : null}
+                      {f?.deletable ? (
+                        <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void cleanPaths([f.path], f.path)}>清理</Button>
+                      ) : null}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
               {!listing?.files.length && (
                 <TableRow>
                   <TableCell colSpan={5} className="text-center text-xs text-muted-foreground">（无被忽略文件）</TableCell>
@@ -1029,6 +1091,11 @@ function RunsPanel({ onOpenViewer }: { onOpenViewer: (v: ViewerRequest) => void 
               )}
             </TableBody>
           </Table>
+          {tree.length > 20 ? (
+            <Button size="sm" variant="outline" className="mt-3" onClick={() => setShowAllTop((v) => !v)}>
+              {showAllTop ? "收起" : `查看全部 ${tree.length} 项(顶层条目)`}
+            </Button>
+          ) : null}
         </CardContent>
       </Card>
 
@@ -1419,7 +1486,252 @@ function AskCard({ onOpenTicket, onChanged }: { onOpenTicket: (id: string) => vo
                   打开票详情
                 </Button>
               </div>
-              <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{result.conclusion || "(无)"}</pre>
+              <Markdown text={result.conclusion || "(无)"} className="mt-2 max-h-64 overflow-auto rounded-md border p-3" />
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+/** issue#113 #8 员工档案:soul.md(性格)/AGENTS.md(运行约束)只读上墙,统一渲染器富文本;改文件刷新即见。 */
+/** issue#112 身份管理面(admin):已信任设备(查/吊销)+ 受邀邀请(生成一次性认领码)。 */
+function IdentityPanel(): React.ReactElement {
+  const [devices, setDevices] = React.useState<DeviceRow[]>([]);
+  const [invites, setInvites] = React.useState<InviteRow[]>([]);
+  const [ext, setExt] = React.useState("");
+  const [msg, setMsg] = React.useState("");
+  const [issued, setIssued] = React.useState("");
+  const reload = React.useCallback(() => {
+    fetchDevices().then(setDevices).catch((e: unknown) => setMsg(String(e)));
+    fetchInvites().then(setInvites).catch(() => undefined);
+  }, []);
+  React.useEffect(() => {
+    reload();
+  }, [reload]);
+  return (
+    <div className="grid gap-4">
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">已信任设备(票面=cookie 本体;吊销即 401)</CardTitle>
+        </CardHeader>
+        <CardContent className="p-4 pt-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>票面</TableHead>
+                <TableHead>用户</TableHead>
+                <TableHead>scope</TableHead>
+                <TableHead>设备</TableHead>
+                <TableHead>发放</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {devices.map((d) => (
+                <TableRow key={d.token}>
+                  <TableCell className="font-mono text-xs">{d.token}</TableCell>
+                  <TableCell className="text-xs">{d.user}</TableCell>
+                  <TableCell className="text-xs">{d.scope}</TableCell>
+                  <TableCell className="text-xs">{d.label ?? "—"}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{d.created_ts ? fmtTime(d.created_ts) : "—"}</TableCell>
+                  <TableCell className="text-right">
+                    <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void revokeDevice(d.token).then(reload).catch((e: unknown) => setMsg(String(e)))}>
+                      吊销
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!devices.length && (
+                <TableRow>
+                  <TableCell colSpan={6} className="text-center text-xs text-muted-foreground">(无已信任设备)</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">受邀邀请(认领码一次性+10 分钟;重发废旧)</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 p-4 pt-0">
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={ext}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setExt(e.target.value)}
+              className="min-w-48 rounded-md border bg-background px-3 py-1.5 text-sm"
+              placeholder="受邀者标识"
+              aria-label="受邀者标识"
+            />
+            <Button
+              size="sm"
+              disabled={!ext.trim()}
+              onClick={() =>
+                void issueInvite(ext.trim())
+                  .then((i) => {
+                    setIssued(`${window.location.origin}${i.link}`);
+                    setExt("");
+                    reload();
+                  })
+                  .catch((e: unknown) => setMsg(String(e)))
+              }
+            >
+              生成邀请
+            </Button>
+          </div>
+          {issued ? (
+            <p className="text-xs">
+              邀请链接(发给对方):
+              <code className="rounded bg-muted px-1">{issued}</code>
+            </p>
+          ) : null}
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>受邀者</TableHead>
+                <TableHead>认领码</TableHead>
+                <TableHead>过期</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {invites.map((v) => (
+                <TableRow key={v.code}>
+                  <TableCell className="text-xs">{v.external_id}</TableCell>
+                  <TableCell className="font-mono text-xs">{v.code}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{fmtTime(v.expires_ts)}</TableCell>
+                </TableRow>
+              ))}
+              {!invites.length && (
+                <TableRow>
+                  <TableCell colSpan={3} className="text-center text-xs text-muted-foreground">(无在效邀请)</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+          {msg ? <p className="text-xs text-destructive">{msg}</p> : null}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+/** issue#117 子 agent 管理区(herdr):名称/family/三态徽标 + 花费·预算帽 + 成功率 + 启停/退役;
+ *  退役确认防误点,动作后整板刷新(与 #113 员工档案同块)。 */
+const AGENT_TRIAGE_TONE: Record<AgentRow["triage"], string> = {
+  working: "bg-primary/10 text-primary",
+  stuck: "bg-destructive/15 text-destructive",
+  idle: "bg-muted text-muted-foreground",
+  paused: "bg-warning/15 text-warning",
+  retired: "bg-muted text-muted-foreground",
+};
+
+const AGENT_TRIAGE_LABEL: Record<AgentRow["triage"], string> = {
+  working: "干活中",
+  stuck: "失联",
+  idle: "空闲",
+  paused: "已暂停",
+  retired: "已退役",
+};
+
+function AgentsCard({ agents, onChanged }: { agents: AgentRow[]; onChanged: () => void }): React.ReactElement | null {
+  const [msg, setMsg] = React.useState("");
+  if (!agents.length) return null;
+  const act = (a: AgentRow, action: "pause" | "resume" | "retire") => {
+    if (action === "retire" && !window.confirm(`退役「${a.card?.name ?? a.id}」?摘牌后不再接新票,手上的活会迁回队列重派。`)) return;
+    setMsg("");
+    agentLifecycle(a.id, action)
+      .then((r) => {
+        if (!r.ok) setMsg(`${a.id}:${r.error ?? "操作没生效"}`);
+        onChanged();
+      })
+      .catch((e: unknown) => setMsg(String(e)));
+  };
+  return (
+    <div className="px-6 pb-4">
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">子 agent(干活状态 · 启停/退役)</CardTitle>
+        </CardHeader>
+        <CardContent className="p-4 pt-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>员工</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead>花费 / 预算帽</TableHead>
+                <TableHead>成功率</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {agents.map((a) => (
+                <TableRow key={a.id}>
+                  <TableCell>
+                    <div className="text-sm font-medium">{a.card?.name ?? a.id}</div>
+                    <div className="text-xs text-muted-foreground">{a.id} · {a.family} · 能力 {a.provides.join("/") || "—"}</div>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="outline" className={AGENT_TRIAGE_TONE[a.triage]}>{AGENT_TRIAGE_LABEL[a.triage]}</Badge>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {a.detail}{a.lastSeen ? ` · 最近露面 ${fmtTime(a.lastSeen)}` : ""}
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {fmtCost(a.spend)}
+                    {a.budgetCap !== null ? ` / 帽 ${fmtCost(a.budgetCap)}(用了 ${Math.round((a.budgetUse ?? 0) * 100)}%)` : " / 未设预算帽"}
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {a.stats.done + a.stats.failed > 0
+                      ? `${Math.round(a.stats.successRate * 100)}%(跑了 ${a.stats.done + a.stats.failed} 单)`
+                      : "还没跑过单"}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {a.state === "enabled" ? (
+                      <Button size="sm" variant="ghost" onClick={() => act(a, "pause")}>暂停</Button>
+                    ) : null}
+                    {a.state === "paused" ? (
+                      <Button size="sm" variant="ghost" onClick={() => act(a, "resume")}>恢复</Button>
+                    ) : null}
+                    {a.state !== "retired" ? (
+                      <Button size="sm" variant="ghost" className="text-destructive" onClick={() => act(a, "retire")}>退役</Button>
+                    ) : null}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          {msg ? <p className="mt-2 text-xs text-destructive">{msg}</p> : null}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function ProfileCard({ profile }: { profile: PanelProfile | undefined }): React.ReactElement | null {
+  const [showAll, setShowAll] = React.useState(false);
+  if (!profile || (!profile.soul && !profile.agents)) return null;
+  return (
+    <div className="px-6 pb-4">
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">员工档案(soul.md 性格 / AGENTS.md 运行约束,只读)</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-3 p-4 pt-0">
+          {profile.soul ? (
+            <div>
+              <div className="mb-1 text-xs font-medium text-muted-foreground">soul.md · 性格</div>
+              <Markdown text={profile.soul} className="max-h-48 overflow-auto rounded-md border p-3" />
+            </div>
+          ) : null}
+          {profile.agents ? (
+            <div>
+              <div className="mb-1 flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                AGENTS.md · 运行约束
+                <Button size="sm" variant="ghost" onClick={() => setShowAll((v) => !v)}>{showAll ? "收起全文" : "展开全文"}</Button>
+              </div>
+              <Markdown text={profile.agents} className={showAll ? "max-h-96 overflow-auto rounded-md border p-3" : "max-h-32 overflow-hidden rounded-md border p-3"} />
             </div>
           ) : null}
         </CardContent>
@@ -1535,6 +1847,8 @@ export function App() {
   const [viewer, setViewer] = React.useState<ViewerRequest | null>(null);
   const [tab, setTab] = React.useState("board");
   const [boardFilter, setBoardFilter] = React.useState<Stage[] | null>(null);
+  // issue#104 Blocked 独立维度:「只看卡住」看板行级筛选(与票卡「卡住」角标同源 t.blocked_reason)。
+  const [blockedOnly, setBlockedOnly] = React.useState(false);
   const [usageFilter, setUsageFilter] = React.useState<string[] | null>(null);
   const [historyStage, setHistoryStage] = React.useState("");
   const [registryPlugin, setRegistryPlugin] = React.useState<string | null>(null);
@@ -1571,6 +1885,26 @@ export function App() {
     return subscribeRefresh(refresh);
   }, [refresh]);
 
+  // issue#112 魔法链接/受邀认领:URL hash 一次性票 → 兑换即焚(hash 立即清洗,票不留痕在地址栏/历史)。
+  const [claimCode, setClaimCode] = React.useState("");
+  const [claimPerson, setClaimPerson] = React.useState("");
+  const [pairCode, setPairCode] = React.useState("");
+  const [authMsg, setAuthMsg] = React.useState("");
+  React.useEffect(() => {
+    const hash = window.location.hash;
+    const ticket = /[#&]ticket=([^&]+)/.exec(hash)?.[1];
+    const claim = /[#&]claim=([^&]+)/.exec(hash)?.[1];
+    if (!ticket && !claim) return;
+    window.history.replaceState(null, "", window.location.pathname + window.location.search); // URL 票已清洗(即焚)
+    if (ticket) {
+      exchangeLogin(decodeURIComponent(ticket))
+        .then((r) => (r.ok ? refresh() : setAuthMsg(r.error ?? "兑换失败")))
+        .catch((e: unknown) => setAuthMsg(String(e)));
+    } else if (claim) {
+      setClaimCode(decodeURIComponent(claim));
+    }
+  }, [refresh]);
+
   if (needLogin) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background">
@@ -1590,6 +1924,35 @@ export function App() {
             <Button className="w-full" onClick={() => void login(token).then((ok) => (ok ? refresh() : setError("登录失败:token 不对"))).catch((e) => setError(`登录失败:${String(e)}`))}>
               登录
             </Button>
+            <div className="grid gap-2 border-t pt-3">
+              <div className="flex gap-2">
+                <input
+                  value={pairCode}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPairCode(e.target.value)}
+                  className="min-w-0 flex-1 rounded-md border bg-background px-3 py-1.5 text-sm"
+                  placeholder="配对码(cospi panel pair)"
+                  aria-label="配对码"
+                />
+                <Button size="sm" variant="outline" onClick={() => void pairLogin(pairCode).then((r) => (r.ok ? refresh() : setAuthMsg(r.error ?? "配对失败"))).catch((e: unknown) => setAuthMsg(String(e)))}>
+                  配对登录
+                </Button>
+              </div>
+              {claimCode ? (
+                <div className="flex gap-2">
+                  <input
+                    value={claimPerson}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClaimPerson(e.target.value)}
+                    className="min-w-0 flex-1 rounded-md border bg-background px-3 py-1.5 text-sm"
+                    placeholder="认领人 id(小写字母开头)"
+                    aria-label="认领人"
+                  />
+                  <Button size="sm" variant="outline" onClick={() => void claimInvite(claimCode, claimPerson.trim()).then((r) => (r.ok ? refresh() : setAuthMsg(r.error ?? "认领失败"))).catch((e: unknown) => setAuthMsg(String(e)))}>
+                    认领并登录
+                  </Button>
+                </div>
+              ) : null}
+              {authMsg ? <p className="text-xs text-destructive">{authMsg}</p> : null}
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -1599,7 +1962,7 @@ export function App() {
   if (!state) return <div className="p-8 text-sm text-muted-foreground">加载中…</div>;
 
   const byStage = new Map<string, TicketView[]>();
-  for (const t of state.tickets) {
+  for (const t of filterBoardTickets(state.tickets, blockedOnly)) {
     const list = byStage.get(t.stage);
     if (list) list.push(t);
     else byStage.set(t.stage, [t]);
@@ -1686,6 +2049,11 @@ export function App() {
             搜索
           </Button>
         </form>
+        {state.me ? (
+          <span className="flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground">
+            当前登录人:{state.me.user} · {state.me.scope} · {state.me.source}
+          </span>
+        ) : null}
         <Button variant="outline" size="sm" onClick={refresh}>
           刷新
         </Button>
@@ -1703,12 +2071,13 @@ export function App() {
         />
       </div>
 
-      <div className="px-6">
+      {/* issue#113 #1:首页卡片纵向留白(统计区↔预算水位↔焦点灯上下不贴死)。 */}
+      <div className="px-6 pb-4">
         <BudgetBars budgets={state.budgets} />
       </div>
 
       {/* issue#84 焦点区:置顶四盏灯,点击直达对应 Tab 过滤态 */}
-      <div className="grid gap-3 px-6 pb-2 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 px-6 pb-4 sm:grid-cols-2 lg:grid-cols-4">
         {lights.map((l) => (
           <button
             key={l.key}
@@ -1726,6 +2095,12 @@ export function App() {
       {/* issue#96 问一问:面板提问入口;结论挂票下,点「打开票详情」看全链 */}
       <AskCard onChanged={refresh} onOpenTicket={(id) => { setTab("board"); setSelected(id); }} />
 
+      {/* issue#113 #8 员工档案:soul.md/AGENTS.md 只读上墙(统一渲染器),改文件刷新即见 */}
+      <ProfileCard profile={state.profile} />
+
+      {/* issue#117 子 agent 管理区:与员工档案同块(full 主体才出面);启停/退役动作后整板刷新 */}
+      {state.agents ? <AgentsCard agents={state.agents} onChanged={refresh} /> : null}
+
       <Tabs value={tab} onValueChange={setTab} className="p-6">
         <TabsList><TabsTrigger value="board">看板</TabsTrigger>
         <TabsTrigger value="history">历史</TabsTrigger>
@@ -1740,7 +2115,7 @@ export function App() {
         <TabsTrigger value="logs">日志</TabsTrigger>
         <TabsTrigger value="plugins">插件</TabsTrigger>
         <TabsTrigger value="resources">资源</TabsTrigger>
-        <TabsTrigger value="runs">运行文件</TabsTrigger>{state?.approvals ? <TabsTrigger value="approvals">审批</TabsTrigger> : null}</TabsList>
+        <TabsTrigger value="runs">运行文件</TabsTrigger>{state?.approvals ? <TabsTrigger value="approvals">审批</TabsTrigger> : null}{state?.me?.scope === "admin" ? <TabsTrigger value="identity">身份</TabsTrigger> : null}</TabsList>
 
         <TabsContent value="board" className="mt-4">
           <TabIntro>
@@ -1750,12 +2125,17 @@ export function App() {
             <GuideCard goTab={setTab} />
           ) : (
             <>
-              {boardFilter ? (
-                <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>过滤:{boardFilter.map((s) => STAGE_LABEL[s]).join(" · ")}</span>
-                  <Button size="sm" variant="ghost" onClick={() => setBoardFilter(null)}>清除过滤</Button>
-                </div>
-              ) : null}
+              <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+                <Button size="sm" variant={blockedOnly ? "default" : "outline"} onClick={() => setBlockedOnly((v) => !v)}>
+                  <Term id="blocked" />:{blockedOnly ? "只看卡住" : "全部"}
+                </Button>
+                {boardFilter ? (
+                  <>
+                    <span>过滤:{boardFilter.map((s) => STAGE_LABEL[s]).join(" · ")}</span>
+                    <Button size="sm" variant="ghost" onClick={() => setBoardFilter(null)}>清除过滤</Button>
+                  </>
+                ) : null}
+              </div>
               <ScrollArea className="w-full">
                 <div className="flex w-max min-w-full gap-4 pb-4">
                   {shownStages.map((s) => {
@@ -1786,6 +2166,12 @@ export function App() {
           )}
         </TabsContent>
 
+        <TabsContent value="identity" className="mt-4">
+          <TabIntro>
+            身份与设备(issue#112):已信任设备=票面(cookie 本体),吊销即 401;owner 生成邀请码,受邀者认领后按人收窄。什么时候看:管设备、发邀请。
+          </TabIntro>
+          <IdentityPanel />
+        </TabsContent>
         <TabsContent value="history" className="mt-4">
           <TabIntro>
             终态回溯:按票 id/时间/状态检索 <Term id="ticket" /> 历史——库内票行(含 ready/failed/ended 终态)与 GC 归档并集。什么时候看:找跑过的单、终态票被回收后翻旧账(归档补丁可全文看)。

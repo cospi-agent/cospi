@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, eq, gte, or, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type EnvEntryView, type PluginEnvDecl, type Stage, type TicketRow } from "@cospi/core";
+import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, eq, gte, or, and, gt, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type EnvEntryView, type PluginEnvDecl, type Stage, type TicketRow } from "@cospi/core";
+// issue#117 管理面消费 DB 态名册(直取 core 登记面;发布态=跨包深路径会挂,必须走 @cospi/core 包名出口)。
+import { processorRoster, type AgentCard } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
 
 export interface StageStep {
@@ -44,6 +46,8 @@ export interface TicketView {
   total_ms: number | null;
   steps: StageStep[];
   usage: TicketUsageView;
+  /** issue#104 Blocked 独立维度:看板「卡住」角标+筛选用;null=没卡住。 */
+  blocked_reason: string | null;
 }
 
 export interface StageDurationRow {
@@ -137,6 +141,43 @@ export interface ResourceEntry {
   id: string;
   type: string;
   category: string;
+  /** issue#113 #4 人话面:title/description 来自 resource_catalog 声明;id 降为副文本。 */
+  title: string | null;
+  description: string | null;
+}
+
+/** issue#113 #7 当前登录人(名/票面 scope/身份来源);票面切换随取数随动。 */
+export interface PanelMe {
+  user: string;
+  scope: string;
+  source: string;
+}
+
+/** issue#113 #8 员工档案(soul.md/AGENTS.md,热读只读;null=文件不在)。 */
+export interface PanelProfile {
+  soul: string | null;
+  agents: string | null;
+}
+
+/** issue#117 子 agent 管理面(herdr 三态投影行):生命周期态优先(paused/retired 照报),enabled 再分 working/stuck/idle。 */
+export interface AgentRow {
+  id: string;
+  family: string;
+  provides: string[];
+  state: "enabled" | "paused" | "retired";
+  /** issue#117 Agent Card(注册即声明;未声明不带)。 */
+  card?: AgentCard;
+  triage: "working" | "stuck" | "idle" | "paused" | "retired";
+  /** 人话现状(如「2 活跃租约」/「失联 2h」/「空闲」)。 */
+  detail: string;
+  /** 活性(exec_health last_seen;双名取新;null=从未露面)。 */
+  lastSeen: string | null;
+  /** issue#117 归因口径:累计成本(usage_ledger 按 exec_leases 归到 executor)。 */
+  spend: number;
+  budgetCap: number | null;
+  /** 累计成本占预算帽的比例(无帽=null)。 */
+  budgetUse: number | null;
+  stats: { tickets: number; cost: number; done: number; failed: number; successRate: number };
 }
 
 /** issue#15 资源面:catalog 覆盖状况,面板「资源」页消费。 */
@@ -167,6 +208,12 @@ export interface PanelState {
   approvals?: { pending: ApprovalRow[]; stuck: ApprovalRow[] };
   /** issue#81:对外宣告地址(gw.json public_url;分享/展示用,与 bind 分开)。 */
   public_url?: string;
+  /** issue#113 #7 当前登录人(服务端按 principal 出)。 */
+  me?: PanelMe;
+  /** issue#113 #8 员工档案(buildState 热读 stateDir 根 soul.md/AGENTS.md)。 */
+  profile?: PanelProfile;
+  /** issue#117 子 agent 管理面(herdr 三态投影;全局管理面随 full 出,非 full 缺席=UI 不渲染)。 */
+  agents?: AgentRow[];
 }
 
 /** 审批行(curate 提审 / 落地卡壳可重试)。 */
@@ -208,6 +255,15 @@ export interface TriggerView {
 }
 
 const REPORT_PREVIEW = 240;
+
+/** issue#113 #8 员工档案热读(stateDir 根受管文档;缺文件=null,坏读不炸面板)。 */
+function readStateDoc(stateDir: string, name: string): string | null {
+  try {
+    return readFileSync(join(stateDir, name), "utf8");
+  } catch {
+    return null;
+  }
+}
 
 /** Local calendar day boundary (ms since epoch) for "today" counters. */
 function startOfToday(): number {
@@ -690,6 +746,106 @@ export function registryView(engine: Engine): RegistryView {
   };
 }
 
+/** issue#117 失联提示的人话时长(分钟 m / 小时 h / 天 d)。 */
+function agoText(iso: string, nowMs: number): string {
+  const m = Math.max(1, Math.round((nowMs - Date.parse(iso)) / 60_000));
+  if (m < 60) return `${m}m`;
+  const h = Math.round(m / 60);
+  return h < 24 ? `${h}h` : `${Math.round(h / 24)}d`;
+}
+
+/**
+ * issue#117 子 agent 管理面·三态投影(herdr,只读聚合):
+ *  活跃工作 = exec_leases 活跃且未过期租约,或其 assignment 仍 running(executor 名双名兼容:裸 id 与 `processor:<id>`);
+ *  失联 = exec_health.last_seen 空或早于 10 分钟(仅 enabled 分三态);paused/retired 生命周期态优先展示。
+ *  归因 stats 从 engine.executorStats() 按双名归并(与预算帽执法同一归因口径)。
+ */
+export function agentsView(engine: Engine): AgentRow[] {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const staleBefore = new Date(nowMs - 10 * 60 * 1000).toISOString();
+  const bare = (executor: string): string => executor.replace(/^processor:/, "");
+
+  const leaseBy = new Map<string, number>();
+  const leaseRows = engine.db
+    .select({ executor: schema.execLeases.executor, n: sql<number>`COUNT(*)` })
+    .from(schema.execLeases)
+    .where(and(eq(schema.execLeases.status, "active"), gt(schema.execLeases.expires_ts, nowIso)))
+    .groupBy(schema.execLeases.executor)
+    .all() as unknown as { executor: string; n: number }[];
+  for (const r of leaseRows) leaseBy.set(bare(r.executor), (leaseBy.get(bare(r.executor)) ?? 0) + r.n);
+
+  const runningBy = new Map<string, number>();
+  const runRows = engine.db
+    .select({ executor: schema.execLeases.executor, n: sql<number>`COUNT(DISTINCT ${schema.assignment.id})` })
+    .from(schema.execLeases)
+    .innerJoin(schema.assignment, eq(schema.assignment.id, schema.execLeases.assignment_id))
+    .where(eq(schema.assignment.status, "running"))
+    .groupBy(schema.execLeases.executor)
+    .all() as unknown as { executor: string; n: number }[];
+  for (const r of runRows) runningBy.set(bare(r.executor), (runningBy.get(bare(r.executor)) ?? 0) + r.n);
+
+  const seenBy = new Map<string, string>();
+  for (const r of engine.db.select({ executor: schema.execHealth.executor, last_seen: schema.execHealth.last_seen }).from(schema.execHealth).all()) {
+    const k = bare(r.executor);
+    const cur = seenBy.get(k);
+    if (!cur || r.last_seen > cur) seenBy.set(k, r.last_seen);
+  }
+
+  const statsBy = new Map<string, AgentRow["stats"]>();
+  for (const s of engine.executorStats()) {
+    const k = bare(s.executor);
+    const cur = statsBy.get(k) ?? { tickets: 0, cost: 0, done: 0, failed: 0, successRate: 0 };
+    cur.tickets += s.tickets;
+    cur.cost += s.cost;
+    cur.done += s.done;
+    cur.failed += s.failed;
+    cur.successRate = cur.done + cur.failed > 0 ? cur.done / (cur.done + cur.failed) : 0;
+    statsBy.set(k, cur);
+  }
+
+  return processorRoster(engine.db).map((a) => {
+    const leases = leaseBy.get(a.id) ?? 0;
+    const running = runningBy.get(a.id) ?? 0;
+    const hasWork = leases > 0 || running > 0;
+    const lastSeen = seenBy.get(a.id) ?? a.lastSeen ?? null;
+    const workText = [leases > 0 ? `${leases} 活跃租约` : "", running > 0 ? `${running} 任务执行中` : ""].filter(Boolean).join("·");
+    let triage: AgentRow["triage"];
+    let detail: string;
+    if (a.state === "paused") {
+      triage = "paused";
+      detail = "已暂停(不派新票)";
+    } else if (a.state === "retired") {
+      triage = "retired";
+      detail = "已退役(摘牌)";
+    } else if (hasWork && (lastSeen === null || lastSeen < staleBefore)) {
+      triage = "stuck";
+      detail = `失联 ${lastSeen ? agoText(lastSeen, nowMs) : "·从未露面"}${workText ? `(${workText})` : ""}`;
+    } else if (hasWork) {
+      triage = "working";
+      detail = workText;
+    } else {
+      triage = "idle";
+      detail = "空闲";
+    }
+    const budgetCap = a.card?.budgetCap ?? null;
+    return {
+      id: a.id,
+      family: a.family,
+      provides: a.provides,
+      state: a.state,
+      ...(a.card ? { card: a.card } : {}),
+      triage,
+      detail,
+      lastSeen,
+      spend: a.spend,
+      budgetCap,
+      budgetUse: budgetCap !== null && budgetCap > 0 ? a.spend / budgetCap : null,
+      stats: statsBy.get(a.id) ?? { tickets: 0, cost: 0, done: 0, failed: 0, successRate: 0 },
+    };
+  });
+}
+
 export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = [], scope?: { user: string; full: boolean }, piExtensions: PiExtensionView[] = []): PanelState {
   const full = scope?.full ?? true;
   // §33.6 泄漏面:chat/降权主体只见本人票;跨 user 聚合(用量/趋势/事件)对其关闭——panel/admin/legacy 全量。
@@ -790,6 +946,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
       total_ms: sawSpan ? total : null,
       steps,
       usage: usageViewOf(t.id),
+      blocked_reason: t.blocked_reason,
     };
   });
 
@@ -874,7 +1031,13 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   const resources: ResourceEntry[] = catalogRows
     .map((r) => {
       const scanId = r.id.startsWith(`${r.type}:`) ? r.id.slice(r.type.length + 1) : r.id;
-      return { id: r.id, type: r.type, category: categoryOf(declCategory(r.type, r.path, scanId, engine.stateDir)) };
+      return {
+        id: r.id,
+        type: r.type,
+        category: categoryOf(declCategory(r.type, r.path, scanId, engine.stateDir)),
+        title: r.title ?? null,
+        description: r.description ?? null,
+      };
     })
     .filter((r) => full || visibleIds.has(r.id));
 
@@ -900,6 +1063,10 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     budgetTrend: trend,
     // issue#51:piExtensions 与 dangling/triggers 同口径按 full 降权裁剪(§33.6 最小可见面)。
     resources: { total: catalogIds.length, assigned: catalogIds.length - unassigned.length, unassigned, resources, dangling: full ? grants.dangling() : [], piExtensions: full ? piExtensions : [] },
+    // issue#113 #8 员工档案:热读即改即见(managed.json 纪律照旧,只读展示)。
+    profile: { soul: readStateDoc(engine.stateDir, "soul.md"), agents: readStateDoc(engine.stateDir, "AGENTS.md") },
+    // issue#117 子 agent 管理面:全局管理面随 full 出(§33.6 最小可见面),非 full 缺席=UI 不渲染。
+    ...(full ? { agents: agentsView(engine) } : {}),
     ...(full ? { triggers: engine.listTriggers(20).map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })) } : { triggers: [] }),
     ...(detail ? { detail } : {}),
   };

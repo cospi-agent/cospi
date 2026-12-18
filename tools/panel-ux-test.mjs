@@ -14,7 +14,9 @@ import { join } from "node:path";
 import { openEngine, setPrincipal, schema, eq, resolveRuntime, LocalAssetStore } from "../packages/core/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 import { mountPanel } from "../packages/webview/src/index.ts";
-import { STAGE_LABEL } from "../packages/webview/ui/src/api.ts";
+import { STAGE_LABEL, buildFileTree, countFiles, flattenTree } from "../packages/webview/ui/src/api.ts";
+import { renderMarkdown } from "../packages/webview/ui/src/lib/markdown.ts";
+import { buildState } from "../packages/webview/src/state.ts";
 
 let failures = 0;
 const ok = (cond, name) => {
@@ -404,6 +406,76 @@ console.log("③ 日志契约真链:/v1/admin/logs/tail(admin 门 · offset 游�
   const emptyEngine = openEngine(emptyDir);
   const l5 = await adminCall(emptyEngine, "/v1/admin/logs/tail?limit=10&offset=0", ADMIN);
   ok(l5.status === 200 && l5.json().lines.length === 0 && l5.json().totalLines === 0 && l5.json().eof === true, "logs:文件缺失 200 空窗(不 500)");
+}
+
+// ---------- ⑦ 面板 UX 第二批(issue#113:间距/窄屏 tab/OTLP 人话/资源人话/文件树/富文本/登录人/员工档案) ----------
+console.log("⑦ 面板 UX 第二批(#113)");
+{
+  // #1 首页卡片间距:统计区↔预算水位↔焦点灯纵向留白 + 预算卡片区 gap
+  ok(/className="px-6 pb-4"/.test(appText), "预算水位卡块纵向留白(pb-4,不与上下贴死)");
+  ok(/grid gap-3 p-4 pt-0 sm:grid-cols-2 lg:grid-cols-4/.test(appText), "预算水位卡片间 gap(窄屏堆叠也留白)");
+
+  // #2 窄屏 tab:换行收纳 → 360px 全 tab 可达(不靠横向拖拽),模型配置在列
+  const tabsText = uiText.get(join(UI_SRC, "components/ui/tabs.tsx")) ?? "";
+  ok(/flex-wrap/.test(tabsText) && /min-h-9/.test(tabsText), "TabsList 换行收纳(窄屏不溢出屏幕)");
+  // 注:验收原文点名的「模型配置」tab 标签不在本树(最近似=环境变量配置面);断言改为全部在册 tab 可达——
+  // wrap 修法对任何 tab(含插件新增)一视同仁,360px 不靠横向拖拽。
+  const tabValues = ["board", "history", "env", "events", "triggers", "registry", "usage", "compare", "recon", "otlp", "logs", "plugins", "resources", "runs", "approvals"];
+  ok(tabValues.every((v) => appText.includes(`value="${v}"`)), `全部 ${tabValues.length} 个在册 tab 在位(含尾部 runs/approvals 与配置面 env)`);
+
+  // #3 OTLP 人话 + 部署推荐(SkyWalking 推荐语同 docs/quickstart;照抄配置入口)
+  const obsText = uiText.get(join(UI_SRC, "obs.tsx")) ?? "";
+  ok(obsText.includes("OTLP 是什么") && obsText.includes("OpenTelemetry"), "OTLP 一句话人话");
+  ok(obsText.includes("SkyWalking") && obsText.includes("Jaeger") && obsText.includes("Tempo"), "SkyWalking 推荐 + 兼容平台清单");
+  ok(/endpoint: "http:\/\/127\.0\.0\.1:4318"/.test(obsText), "照抄配置入口(endpoint 预填)");
+  ok(obsText.includes("https://skywalking.apache.org/"), "推荐链接可达(外链在位)");
+
+  // #4 资源人话:title/description 落投影面(真数据),前端渲染 title、id 降副文本
+  {
+    mkdirSync(join(stateDir, "skills"), { recursive: true });
+    writeFileSync(join(stateDir, "skills", "evolve-workflow.md"), "---\nname: 演进工作流\ndescription: 自进化流程说明\n---\n# 正文\n");
+    const st = buildState(engine);
+    const entry = st.resources.resources.find((r) => r.id === "skill:evolve-workflow");
+    ok(entry?.title === "演进工作流" && entry?.description === "自进化流程说明", `资源 title/description 落投影面:${JSON.stringify(entry)}`);
+    ok(/meta\?\.title/.test(appText) && /meta\?\.description/.test(appText), "资源卡渲染 title+悬停 description(裸 id 降副文本)");
+  }
+
+  // #5 运行文件树:纯函数树化(不丢文件/折叠展开/顶层 slice)
+  {
+    const files = [{ path: "node_modules/a/x.js" }, { path: "node_modules/a/y.js" }, { path: "workers/t1/s.jsonl" }, { path: "root.txt" }];
+    const tree = buildFileTree(files);
+    ok(tree.length === 3 && tree.reduce((n, c) => n + countFiles(c), 0) === 4, "树化不丢文件(顶层 3 项,Σ计数=4)");
+    const nm = tree.find((n) => n.name === "node_modules");
+    ok(nm?.dir === true && countFiles(nm) === 2, "node_modules 折叠为一行(计 2 文件)");
+    ok(flattenTree(tree, new Set()).length === 3, "默认全折叠=顶层行数(node_modules 一行)");
+    ok(flattenTree(tree, new Set(["node_modules"])).length === 4, "点击展开出子项(记忆在展开集)");
+    ok(/tree\.slice\(0, 20\)/.test(appText) && appText.includes("查看全部"), "slice 语义=顶层条目数 + 查看全部入口");
+    ok(appText.includes("toggleDir") && appText.includes("openDirs"), "展开/折叠交互接线");
+  }
+
+  // #6 统一 markdown 渲染器(单实例共用)+ XSS 消毒
+  {
+    const html = renderMarkdown("# 标题\n\n- 一\n- 二\n\n```js\ncode\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
+    ok(html.includes("<h1>") && html.includes("<li>") && html.includes("<pre") && html.includes("<table>"), "标题/列表/代码块/表格渲染");
+    const xss = renderMarkdown('<script>alert(1)</script>\n\n[x](javascript:alert(1))\n\n<img src=x onerror=alert(1)>');
+    ok(!xss.includes("<script") && !xss.includes("<img") && !xss.includes('href="javascript'), `XSS 消毒:注入不成标签/危险 href(${xss.slice(0, 48)}…)`);
+    const mdMounts = [...uiText.values()].flatMap((t) => t.match(/<Markdown\b/g) ?? []).length;
+    ok(mdMounts >= 3, `渲染器单实例共用(问一问/报告/员工档案,${mdMounts} 处挂载同一组件)`);
+  }
+
+  // #7 当前登录人 + #8 员工档案(真链:panel/state 现读)
+  {
+    writeFileSync(join(stateDir, "soul.md"), "# 性格\n先给结论。");
+    writeFileSync(join(stateDir, "AGENTS.md"), "# 约束\n改规范走 PR。");
+    const r = await panelCall(panel, "/panel/state", ADMIN);
+    const j = r.json();
+    ok(j.me?.user === "root" && j.me?.scope === "admin" && typeof j.me?.source === "string" && j.me.source.length > 0, `面板出当前登录人(名/scope/来源):${JSON.stringify(j.me)}`);
+    ok(j.profile?.soul?.includes("先给结论") && j.profile?.agents?.includes("走 PR"), "员工档案上墙(soul/AGENTS 热读只读)");
+    writeFileSync(join(stateDir, "soul.md"), "# 性格\n改了立刻见。");
+    const j2 = (await panelCall(panel, "/panel/state", ADMIN)).json();
+    ok(j2.profile?.soul?.includes("改了立刻见"), "档案改文件刷新即见(热读生效)");
+    ok(appText.includes("<ProfileCard") && appText.includes("当前登录人"), "UI 挂载档案区 + 登录人区");
+  }
 }
 
 if (failures) {

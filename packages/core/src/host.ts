@@ -42,6 +42,10 @@ export interface EngineHost {
   executorsJson(): string | null;
   /** 审批模板注册表原文(`approval-templates.json`;缺失=null)。 */
   approvalTemplatesJson(): string | null;
+  /** issue#104 阶段允许转移表原文(`config/stages.json`,资产版本层;缺失=null=出厂默认)。 */
+  stagesJson(): string | null;
+  /** issue#105 外部状态映射表原文(`config/sync-map.json`,资产版本层;缺失=null=出厂默认)。 */
+  syncMapJson(): string | null;
 }
 
 export const PURE_HOST: EngineHost = {
@@ -55,4 +59,6 @@ export const PURE_HOST: EngineHost = {
   removeDir: () => false,
   executorsJson: () => null,
   approvalTemplatesJson: () => null,
+  stagesJson: () => null,
+  syncMapJson: () => null,
 };

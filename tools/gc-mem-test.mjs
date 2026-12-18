@@ -18,6 +18,7 @@ const state = mkdtempSync(join(tmpdir(), "gc-"));
 const engine = new Engine(state);
 const mk = (daysOld, stage) => {
   const { ticketId } = engine.submit({ text: "t", user: "g", channel: "gc" });
+  if (stage !== "queued") engine.setStage(ticketId, "working"); // issue#104:转移表执法,夹具走合法路径(queued→working→stage)
   engine.setStage(ticketId, stage);
   if (daysOld > 0) engine.db.$client.prepare("UPDATE ticket SET updated_ts=? WHERE id=?").run(new Date(Date.now() - daysOld * 86400000).toISOString(), ticketId);
   mkdirSync(join(engine.workersDir, ticketId, "session"), { recursive: true });

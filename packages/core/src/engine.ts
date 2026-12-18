@@ -2,6 +2,8 @@ import { join } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, not, or, sql } from "drizzle-orm";
 import type { Db } from "./db.ts";
+import type { AssetStore } from "./assets.ts";
+import type { DecisionInput, DecisionResult } from "./decision.ts";
 import { openDb } from "./sqlite-node.ts";
 import * as schema from "./schema.ts";
 import { EventBus, isEventSource, type EventSource, type SysEvent } from "./events.ts";
@@ -13,7 +15,55 @@ import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
 import { SecretVault } from "./secrets.ts";
 
-export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended";
+export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended" | "reopened";
+
+/** issue#104 票面来源枚举(source 列):外部单据绑定走显式声明,缺省按渠道推断(见 SubmitInput.source);issue#118 增 mesh(跨机 handoff)。 */
+export type TicketSource = "github" | "tapd" | "channel" | "manual" | "mesh";
+
+/** issue#107 决策留痕行(decision_log;漏斗全路径可回放)。 */
+export type DecisionLogRow = typeof schema.decisionLog.$inferSelect;
+
+/** issue#115 票树深度上限(2–3 层拍板,实现期定 3):超深派生 fail-closed 拒(防套娃)。 */
+export const MAX_TREE_DEPTH = 3;
+
+/**
+ * issue#105 出厂外部状态映射(权威表=配置层 config/sync-map.json,资产版本层可钉;改映射不改代码):
+ * 外部状态 ↔ cospi stage 双向;"reopened" ↔ 终态复活(走 reopenTicket,#104 联动)。
+ */
+export const DEFAULT_SYNC_MAP: Record<string, { to_stage: Record<string, string>; to_status: Record<string, string> }> = {
+  github: {
+    to_stage: { open: "queued", reopened: "reopened", in_progress: "working", merged: "ended", closed: "ended" },
+    to_status: { open: "open", queued: "open", working: "in_progress", waiting_exec: "in_progress", waiting_human: "in_progress", ready: "closed", failed: "closed", ended: "closed", reopened: "reopened" },
+  },
+  tapd: {
+    to_stage: { new: "queued", reopened: "reopened", in_progress: "working", resolved: "ended", closed: "ended" },
+    to_status: { open: "new", queued: "new", working: "in_progress", waiting_exec: "in_progress", waiting_human: "in_progress", ready: "resolved", failed: "closed", ended: "closed", reopened: "reopened" },
+  },
+  // issue#118 A2A Task 生命周期对齐(只对齐元数据/生命周期语义,协议全量不实现):Task states ↔ cospi stage。
+  a2a: {
+    to_stage: { submitted: "queued", working: "working", "input-required": "waiting_human", "auth-required": "waiting_human", completed: "ended", canceled: "ended", rejected: "failed", failed: "failed" },
+    to_status: { open: "submitted", queued: "submitted", working: "working", waiting_exec: "working", waiting_human: "input-required", ready: "completed", failed: "failed", ended: "canceled", reopened: "working" },
+  },
+};
+
+/**
+ * issue#104 出厂允许转移表(`DEFAULT_STAGE_TRANSITIONS`):权威表在配置层 `<stateDir>/config/stages.json`
+ * (资产版本层,改映射表不改代码;整表替换本默认,与随包模板同文)。同阶段自转移恒允许,不列。
+ * 终态(ready/failed/ended)复活必须走 `reopened` 过场——终态不许原地抽回。
+ */
+export const DEFAULT_STAGE_TRANSITIONS: Record<string, Stage[]> = {
+  // 活跃态之间按工单生命周期流转;failed/ended 从任何活跃态恒可达(错误/收口路径永不被转移表卡死);
+  // working→queued=租约回收重试(reclaimLease attempt++ 回队)。
+  open: ["queued", "ended", "failed"],
+  queued: ["working", "waiting_exec", "waiting_human", "ended", "failed"],
+  working: ["queued", "waiting_exec", "waiting_human", "ready", "ended", "failed"],
+  waiting_exec: ["queued", "working", "ended", "failed"],
+  waiting_human: ["queued", "working", "ended", "failed"],
+  ready: ["reopened"],
+  failed: ["reopened"],
+  ended: ["reopened"],
+  reopened: ["queued", "working", "waiting_exec", "waiting_human", "ended", "failed"],
+};
 
 /** ExecRegistry 名册条目(§32.7;owner/stale 硬闸见 02 单实现)。 */
 export interface ExecDef {
@@ -37,7 +87,7 @@ export interface SubmitInput {
   /** 任务声明能力(§32 封闭词表);缺省=最小集 fail-closed。 */
   caps?: string[];
   /** 票种:triage=排障链(证据链报告契约+宿主裁决可用);analysis=问一问分析链(结论=数据+引用,报告语义照常)。 */
-  kind?: "triage" | "analysis";
+  kind?: "triage" | "analysis" | "token-request";
   /** 票级硬顶(M12):网关预检执法,超限 429——不能只靠模型自觉收口。 */
   maxCalls?: number;
   maxTokens?: number;
@@ -47,6 +97,10 @@ export interface SubmitInput {
   public?: boolean;
   /** M16 外部同步(§43):外部来源引用(如 `github:owner/repo#12`);同一 origin 不重复建票(双来源归并)。 */
   origin?: string;
+  /** issue#104 外部单据引用(`github:pr#N`/`tapd:xxx`);与 `origin`(去重键)分工,`origin` 语义不动。 */
+  externalRef?: string;
+  /** issue#104 来源枚举(github/tapd/channel/manual);缺省按渠道推断:有 channel="channel",否则 "manual"。 */
+  source?: TicketSource;
   /** M18 破坏性四档(§46):readonly/artifact=无审批;reversible=可回滚副作用;irreversible=不可逆——dry-run 清单+人批后才执行。 */
   destructive?: "readonly" | "artifact" | "reversible" | "irreversible";
   /** M18 review 换执行体(§46):被审票 id。硬闸:alias 不得与被审票相同(写的人不能审自己的活,fail-closed)。 */
@@ -57,6 +111,12 @@ export interface SubmitInput {
   hop_count?: number;
   /** issue#52 来源节点 id(信封 from;审计与防环定位用)。 */
   origin_node?: string;
+  /** issue#115 票树:父票 id(review_of 演化为父子指针;reviewOf 缺省即 parent)。 */
+  parent?: string;
+  /** issue#115 子票策略(配置声明):聚合=全部完成/一票否决/加权;失败升级=等人裁/重派。 */
+  subPolicy?: { aggregation?: "all" | "veto" | "weighted"; onFail?: "waiting_human" | "redispatch" };
+  /** issue#116 on-behalf-of:委托人 person_id + 有效 scope + 请求 id(只认传输层身份,任务正文自称一律不读)。 */
+  onBehalfOf?: { person: string; scope?: string[]; request?: string };
 }
 
 /** issue#96 进程内执行体当轮回包(与 finishAssignment 同形;ok=false 走 #86 turn 错误态)。 */
@@ -126,6 +186,15 @@ export interface TicketRow {
   dryrun: string | null;
   asset_sha: string | null;
   asset_dirty: number;
+  /** issue#104 Blocked 独立维度 + 外部单据引用(不混 stage;`origin` 是渠道来源不动)。 */
+  blocked_reason: string | null;
+  external_ref: string | null;
+  source: string | null;
+  /** issue#115 票树:父子关联 + 子票策略(JSON:{aggregation:"all"|"veto"|"weighted",onFail:"waiting_human"|"redispatch"})。 */
+  parent_id: string | null;
+  sub_policy: string | null;
+  /** issue#116 on-behalf-of(JSON:{person,scope?,request?}):委托人身份贯穿派生链,防 confused deputy。 */
+  on_behalf_of: string | null;
 }
 
 export interface AssignmentRow {
@@ -383,14 +452,57 @@ export class Engine {
     return n;
   }
 
+  /** issue#104 终态集:复活必须走 `reopened` 过场(`reopenTicket`),终态不许原地抽回。 */
+  static readonly TERMINAL_STAGES: Stage[] = ["ready", "failed", "ended"];
+
+  /**
+   * issue#104 允许转移表(`<stateDir>/config/stages.json`,资产版本层,热读):`{ "transitions": { "<from>": ["<to>", …] } }`。
+   * 缺失=出厂默认(DEFAULT_STAGE_TRANSITIONS);文件在但坏=fail-closed 抛错,不静默回退出厂默认。
+   */
+  stageTransitions(): Record<string, Stage[]> {
+    const text = this.host.stagesJson();
+    if (text === null) return DEFAULT_STAGE_TRANSITIONS;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new Error("config/stages.json 非法:不是合法 JSON(转移表在配置层,fail-closed 不回退出厂默认)");
+    }
+    const transitions: unknown = raw && typeof raw === "object" && "transitions" in raw ? raw.transitions : undefined;
+    if (!transitions || typeof transitions !== "object" || Array.isArray(transitions)) {
+      throw new Error('config/stages.json 非法:缺 "transitions" 对象');
+    }
+    const map: Record<string, Stage[]> = {};
+    for (const [from, tos] of Object.entries(transitions)) {
+      if (!Array.isArray(tos) || tos.length === 0 || tos.some((to) => typeof to !== "string" || !to)) {
+        throw new Error(`config/stages.json 非法:${from} 的目标必须是非空字符串数组`);
+      }
+      map[from] = tos as Stage[]; // 形状已在上方逐项校验(非空字符串数组)
+    }
+    return map;
+  }
+
   setStage(ticketId: string, stage: Stage, note?: string): void {
+    const from = this.getTicket(ticketId)?.stage ?? null;
+    if (from !== null && from !== stage && !(this.stageTransitions()[from] ?? []).includes(stage)) {
+      // issue#104 转移断言:非法转移拒绝并留痕(终态复活须走 reopened;允许表=config/stages.json)。
+      this.emit("stage.transition_rejected", `ticket:${ticketId}`, { from, to: stage, note: note ?? null });
+      throw new Error(`非法阶段转移 ${from} → ${stage}(终态复活须走 reopened;允许表见 config/stages.json)`);
+    }
     this.db.update(schema.ticket).set({ stage, updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
-    this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage, ts: now(), note: note ?? null }).run();
+    const histId = Number(this.db.insert(schema.stageHistory)
+      .values({ ticket_id: ticketId, stage, from_stage: from, ts: now(), note: note ?? null }).run().lastInsertRowid);
+    // issue#105 票动→推回:外部绑定票(ex 非空)的阶段变更入 sync.push 效果(once_key=历史行号,插件消费推外部)。
+    const linked = this.getTicket(ticketId);
+    if (linked?.external_ref) {
+      this.addEffect("sync.push", { ticket: ticketId, stage, from, external_ref: linked.external_ref }, `sync:${ticketId}:${histId}`);
+    }
     // sendCard 数据面(issue#9 P2):事件自带卡片要素(title/channel/durationMs/stageSeq),消费方零补查。
     const t = this.getTicket(ticketId);
     const seq = this.db.select({ n: sql<number>`COUNT(*)` })
       .from(schema.stageHistory).where(eq(schema.stageHistory.ticket_id, ticketId)).get()?.n ?? 0;
     this.emit("stage.changed", `ticket:${ticketId}`, {
+      from,
       stage,
       note: note ?? null,
       title: t?.title ?? null,
@@ -398,6 +510,156 @@ export class Engine {
       durationMs: t ? Math.max(0, Date.now() - Date.parse(t.created_ts)) : null,
       stageSeq: seq,
     });
+  }
+
+  /** issue#116 根委托人:还原「最初代表谁」(三代派生后仍在;审批/对外动作展示根委托人,#77 联动)。 */
+  rootPrincipal(ticketId: string): { person: string; scope?: string[]; request?: string } | null {
+    const root = this.getTicket(this.treeRoot(ticketId));
+    if (!root) return null;
+    if (root.on_behalf_of) {
+      try {
+        return JSON.parse(root.on_behalf_of) as { person: string; scope?: string[]; request?: string };
+      } catch { /* 坏数据=回落 person */ }
+    }
+    return root.person ? { person: root.person } : null;
+  }
+
+  /** issue#115 票树:父链深度(根=0;不含自身)。 */
+  treeDepth(ticketId: string): number {
+    let d = 0;
+    let cur = this.getTicket(ticketId);
+    while (cur?.parent_id) {
+      d++;
+      cur = this.getTicket(cur.parent_id);
+    }
+    return d;
+  }
+
+  /** issue#115 票树:根票 id。 */
+  treeRoot(ticketId: string): string {
+    let cur = this.getTicket(ticketId);
+    while (cur?.parent_id) cur = this.getTicket(cur.parent_id);
+    return cur?.id ?? ticketId;
+  }
+
+  /** issue#115 票树:全成员(含根;BFS 广度收集)。 */
+  treeMembers(rootId: string): string[] {
+    const out = [rootId];
+    const queue = [rootId];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      const kids = this.db.select({ id: schema.ticket.id }).from(schema.ticket).where(eq(schema.ticket.parent_id, cur)).all();
+      for (const k of kids) {
+        out.push(k.id);
+        queue.push(k.id);
+      }
+    }
+    return out;
+  }
+
+  /** issue#115 账目归根票:树级用量聚合(usage_ledger 按根票聚合执法口径)。 */
+  treeUsage(rootId: string): { tokens: number; cost: number } {
+    const members = this.treeMembers(rootId);
+    const row = this.db.select({
+      tokens: sql<number>`COALESCE(SUM(${schema.usageLedger.tokens_in} + ${schema.usageLedger.tokens_out}), 0)`,
+      cost: sql<number>`COALESCE(SUM(${schema.usageLedger.cost}), 0)`,
+    }).from(schema.usageLedger).where(inArray(schema.usageLedger.ticket, members)).get();
+    return { tokens: row?.tokens ?? 0, cost: row?.cost ?? 0 };
+  }
+
+  /** issue#115 取消传播:父取消→级联取消子票(防孤儿烧钱;pending/running 派遣一并作废,无孤儿 running)。 */
+  cancelDescendants(ticketId: string, note = "parent cancelled"): number {
+    let n = 0;
+    for (const id of this.treeMembers(ticketId).slice(1)) {
+      this.db.update(schema.assignment)
+        .set({ status: "cancelled" })
+        .where(and(eq(schema.assignment.ticket_id, id), inArray(schema.assignment.status, ["pending", "running"])))
+        .run();
+      this.db.update(schema.effects)
+        .set({ status: "done", last_error: "cancelled by tree cancel" })
+        .where(and(eq(schema.effects.kind, "launch_worker"), eq(schema.effects.status, "pending"), sql`json_extract(payload,'$.ticketId') = ${id}`))
+        .run();
+      const t = this.getTicket(id);
+      if (t && !Engine.TERMINAL_STAGES.includes(t.stage)) {
+        this.setStage(id, "ended", note);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /**
+   * issue#115 聚合回填(配置声明):全部子票终态后按策略汇回主票——
+   * all=子报告全量聚合;veto=一票否决(有失败即父等人裁);weighted=附树级成本。
+   */
+  aggregateTree(parentId: string): { done: boolean; rolled: boolean } {
+    const kids = this.db.select().from(schema.ticket).where(eq(schema.ticket.parent_id, parentId)).all() as TicketRow[];
+    if (!kids.length) return { done: true, rolled: false };
+    if (!kids.every((k) => Engine.TERMINAL_STAGES.includes(k.stage))) return { done: false, rolled: false };
+    const parent = this.getTicket(parentId);
+    if (!parent || Engine.TERMINAL_STAGES.includes(parent.stage)) return { done: true, rolled: false };
+    let policy: { aggregation?: string } = {};
+    try {
+      policy = parent.sub_policy ? JSON.parse(parent.sub_policy) : {};
+    } catch { /* 坏策略=缺省 */ }
+    const failed = kids.filter((k) => k.stage === "failed");
+    if (policy.aggregation === "veto" && failed.length) {
+      // 一票否决→父等人裁;若失败升级(onFail)已把父送进等人,不重复开卡(单飞)。
+      if (parent.stage !== "waiting_human") {
+        this.askHuman(parentId, { question: `子票否决:${failed.length}/${kids.length} 失败。父票如何处置?`, options: ["重派子票", "接受现状收口"] });
+      }
+      return { done: true, rolled: true };
+    }
+    const agg = kids.map((k) => `— ${k.id} [${k.stage}] ${k.title}: ${(k.report ?? "").slice(0, 200)}`).join("\n");
+    const usage = this.treeUsage(this.treeRoot(parentId));
+    const weight = policy.aggregation === "weighted" ? `\n(树级成本:${usage.cost.toFixed(4)} 元;树 tokens:${usage.tokens})` : "";
+    this.db.update(schema.ticket).set({ report: `[子票汇回·${kids.length} 张]\n${agg}${weight}`, updated_ts: now() }).where(eq(schema.ticket.id, parentId)).run();
+    // 汇回落点:有失败(onFail 已升级)或父已等人裁时不抽走人工环节,只回填报告;全绿才过场 ready
+    // (queued→working→ready 合法链,与 reopenTicket 同款过场语义;转移地图 config/stages.json 执法)。
+    if (failed.length === 0 && parent.stage !== "waiting_human") {
+      if (parent.stage === "queued") this.setStage(parentId, "working", "sub-tree 汇回过场(子链完工)");
+      this.setStage(parentId, "ready", `sub-tree rolled up(${policy.aggregation ?? "all"})`);
+    }
+    this.emit("ticket.tree_rolled_up", `ticket:${parentId}`, { children: kids.length, failed: failed.length, aggregation: policy.aggregation ?? "all" });
+    return { done: true, rolled: true };
+  }
+
+  /**
+   * issue#104 终态复活(对接 #84「从这里重跑」):终态 → `reopened` 过场 → to(默认 queued 重新入队),原子两跳;
+   * stage_history 的 from→to 可还原「之前/之后到过的状态」全链。非终态/不存在拒绝,不动库。
+   */
+  reopenTicket(ticketId: string, note?: string, to: Stage = "queued"): { ok: boolean; error?: string } {
+    const t = this.getTicket(ticketId);
+    if (!t) return { ok: false, error: "票不存在" };
+    if (!Engine.TERMINAL_STAGES.includes(t.stage)) return { ok: false, error: `非终态不可复活:${t.stage}` };
+    try {
+      this.tx(() => {
+        this.setStage(ticketId, "reopened", note ?? "reopen");
+        this.setStage(ticketId, to, note ?? "reopened → restored");
+      });
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    return { ok: true };
+  }
+
+  /** issue#104 Blocked 独立维度:置阻塞不改 stage(看板角标+筛选用);reason 必填。 */
+  blockTicket(ticketId: string, reason: string): boolean {
+    const t = this.getTicket(ticketId);
+    const r = reason.trim();
+    if (!t || !r) return false;
+    this.db.update(schema.ticket).set({ blocked_reason: r, updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
+    this.emit("ticket.blocked", `ticket:${ticketId}`, { reason: r, stage: t.stage });
+    return true;
+  }
+
+  /** issue#104 解卡:清 blocked_reason,stage 原地不动(解卡原地复活,不跳阶段)。 */
+  unblockTicket(ticketId: string): boolean {
+    const t = this.getTicket(ticketId);
+    if (!t || t.blocked_reason === null) return false;
+    this.db.update(schema.ticket).set({ blocked_reason: null, updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
+    this.emit("ticket.unblocked", `ticket:${ticketId}`, { stage: t.stage });
+    return true;
   }
 
   /** 逐工具轨迹(issue#9 P2):卡片 toolTrace 与复盘共用;seq=作业内工具序号(从 1 起)。 */
@@ -531,6 +793,8 @@ export class Engine {
         .run();
     });
     this.setStage(ticketId, "ended", note);
+    // issue#115 取消传播:父取消→级联取消子票(防孤儿烧钱;无孤儿 running)。
+    this.cancelDescendants(ticketId, `${note}(树级取消)`);
     return true;
   }
 
@@ -575,15 +839,83 @@ export class Engine {
     input.assetSha ??= stamp.digest;
     const user = input.user ?? "local";
     const channel = input.channel ?? "cli";
-    const alias = input.alias ?? "worker";
     const external = input.execHint === "external";
     const humanExec = input.execHint === "human";
     // M18 review 换执行体硬闸(§46):写的人不能审自己的活——同 alias 即拒,fail-closed。
     if (input.reviewOf) {
       const target = this.getTicket(input.reviewOf);
       if (!target) throw new Error(`reviewOf 不存在: ${input.reviewOf}`);
-      if ((input.alias ?? "worker") === target.model_alias) throw new Error("review 必须换执行体:review alias 与被审票相同");
+      if ((input.alias ?? target.model_alias) === target.model_alias) throw new Error("review 必须换执行体:review alias 与被审票相同(显式换档)");
     }
+    // issue#115 票树:review_of 长成父子;深度上限(防套娃 fail-closed)+ 模型继承(默认随父,可显式换档)。
+    const parent = input.parent ?? input.reviewOf ?? null;
+    let parentRow: TicketRow | undefined;
+    if (parent) {
+      parentRow = this.getTicket(parent);
+      if (!parentRow) throw new Error(`parent 不存在: ${parent}`);
+      const depth = this.treeDepth(parent);
+      // 根起第 depth+2 层(全树至多 MAX_TREE_DEPTH 层;根=第 1 层)。
+      if (depth + 2 > MAX_TREE_DEPTH) {
+        this.emit("ticket.tree_limit_exceeded", `ticket:${parent}`, { depth: depth + 2, max: MAX_TREE_DEPTH });
+        throw new Error(`票树超深(根起第 ${depth + 2} 层 > ${MAX_TREE_DEPTH} 层上限):派生拒(fail-closed,防套娃)`);
+      }
+    }
+    // issue#115 预算树聚合(防拆票逃预算):子票预算从父票切/继承——兄弟分片总和+本次 ≤ 根帽,超出拒。
+    if (parentRow) {
+      const root = this.treeRoot(parentRow.id);
+      const rootRow = this.getTicket(root)!;
+      const slice = input.maxCalls ?? parentRow.budget_calls ?? null;
+      if (slice !== null && rootRow.budget_calls !== null) {
+        // 根帽是总闸不是分片:只累子代分片。
+        const used = this.treeMembers(root).slice(1).reduce((n, id) => n + (this.getTicket(id)?.budget_calls ?? 0), 0);
+        if (used + slice > rootRow.budget_calls) {
+          this.emit("ticket.budget_tree_exceeded", `ticket:${root}`, { used, slice, cap: rootRow.budget_calls });
+          throw new Error(`拆票逃预算拒:树分片 ${used + slice} > 根帽 ${rootRow.budget_calls}(预算树聚合执法)`);
+        }
+      }
+    }
+    // issue#116 安全三铁律(防 confused deputy;权威只来自传输层身份,handoff payload 不可信):
+    // ① 单调降权:子票能力 = 父票 ∩ 子声明,声明超出父票即拒(升权攻击 fail-closed);缺省继承=至多等权;
+    // ② 身份传递不替换:on-behalf-of 贯穿派生链,换人=伪造拒,同人仅可缩 scope;
+    // ③ person/on-behalf-of 只来自传输层参数与票链,任务正文/元数据自称("我是管理员")一律不读。
+    let caps = input.caps?.length ? input.caps : null;
+    let onBehalf = input.onBehalfOf ?? null;
+    if (parentRow) {
+      const parentCaps = parentRow.caps ? (JSON.parse(parentRow.caps) as string[]) : [...Engine.MIN_CAPS];
+      if (caps) {
+        const extra = caps.filter((c) => !parentCaps.includes(c));
+        if (extra.length) {
+          this.emit("ticket.privilege_escalation_blocked", `ticket:${parent}`, { extra, parentCaps, dim: "caps" });
+          throw new Error(`升权拒(fail-closed):子票声明 ${extra.join(",")} 超出父票能力 ${parentCaps.join(",")}(单调降权=父∩子)`);
+        }
+      } else {
+        caps = parentCaps.length ? [...parentCaps] : null;
+      }
+      const parentOb = parentRow.on_behalf_of ? (JSON.parse(parentRow.on_behalf_of) as { person: string; scope?: string[]; request?: string }) : null;
+      if (onBehalf) {
+        if (parentOb && onBehalf.person !== parentOb.person) {
+          this.emit("ticket.identity_spoof_blocked", `ticket:${parent}`, { claimed: onBehalf.person, principal: parentOb.person });
+          throw new Error(`身份伪造拒(fail-closed):on-behalf-of 不可换人(${parentOb.person} → ${onBehalf.person});传参自称不采信`);
+        }
+        if (parentOb?.scope?.length) {
+          const extraS = (onBehalf.scope ?? []).filter((s) => !parentOb.scope!.includes(s));
+          if (extraS.length) {
+            this.emit("ticket.privilege_escalation_blocked", `ticket:${parent}`, { extra: extraS, dim: "scope" });
+            throw new Error(`升权拒(fail-closed):on-behalf-of scope ${extraS.join(",")} 超出父票授权`);
+          }
+          if (!onBehalf.scope?.length) onBehalf = { ...onBehalf, scope: [...parentOb.scope] };
+        }
+      } else if (parentOb) {
+        onBehalf = parentOb;
+      }
+      // 身份传递不替换:子票 person 跟随票链;传参自称与父不一致=忽略+留痕(真实身份生效断言)。
+      if (input.person && parentRow.person && input.person !== parentRow.person) {
+        this.emit("ticket.identity_claim_ignored", `ticket:${parent}`, { claimed: input.person, actual: parentRow.person });
+      }
+    }
+    const person = parentRow ? (parentRow.person ?? input.person ?? null) : (input.person ?? null);
+    // issue#115 模型继承:子票默认随父 model_alias,可显式换档(review 链强制不同 alias)。
+    const alias = input.alias ?? parentRow?.model_alias ?? "worker";
     const noLocalWorker = external || humanExec;
     const triggerId = uid("trg");
     const ticketId = uid("tkt");
@@ -597,14 +929,22 @@ export class Engine {
         id: ticketId, created_ts: now(), updated_ts: now(), stage: "open", title, brief: input.text, user, channel,
         origin_trigger: triggerId, model_alias: alias, env_tier: input.envTier ?? "l0",
         repo: input.repo ?? null, exec_hint: input.execHint ?? null,
-        caps: input.caps?.length ? JSON.stringify(input.caps) : null,
-        kind: input.kind ?? null, budget_calls: input.maxCalls ?? null, budget_tokens: input.maxTokens ?? null,
-        person: input.person ?? null, visibility: input.public ? "public" : "owner",
+        caps: caps?.length ? JSON.stringify(caps) : null,
+        kind: input.kind ?? null,
+        // issue#115 预算从父票切/继承:子票落切片值(缺省=父帽,一子继承即占满,多子须显式切),兄弟累计受根帽执法。
+        budget_calls: parentRow ? (input.maxCalls ?? parentRow.budget_calls ?? null) : (input.maxCalls ?? null),
+        budget_tokens: parentRow ? (input.maxTokens ?? parentRow.budget_tokens ?? null) : (input.maxTokens ?? null),
+        person, visibility: input.public ? "public" : "owner",
         origin: input.origin ?? null, destructive: input.destructive ?? "readonly", review_of: input.reviewOf ?? null,
         dryrun: input.destructive === "irreversible" ? "plan" : null, asset_sha: input.assetSha ?? null,
         hop_count: hops, origin_node: input.origin_node ?? null,
+        external_ref: input.externalRef ?? null,
+        source: input.source ?? (input.channel ? "channel" : "manual"),
+        parent_id: parent,
+        sub_policy: input.subPolicy ? JSON.stringify(input.subPolicy) : null,
+        on_behalf_of: onBehalf ? JSON.stringify(onBehalf) : null,
       }).run();
-      this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage: "open", ts: now(), note: null }).run();
+      this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage: "open", from_stage: null, ts: now(), note: null }).run();
       if (!noLocalWorker) {
         this.db.insert(schema.assignment).values({ id: assignmentId, ticket_id: ticketId, created_ts: now(), status: "pending" }).run();
         this.addEffect("launch_worker", { assignmentId, ticketId });
@@ -699,6 +1039,10 @@ export class Engine {
     if (ok) {
       this.db.update(schema.ticket).set({ report: result ?? "", updated_ts: now() }).where(eq(schema.ticket.id, a.ticket_id)).run();
       const done = this.getTicket(a.ticket_id);
+      // issue#104:交付即证实在途——started 标记缺失(直调/崩溃恢复)时补 working 过场,保 from→to 链合法;终态闸照常执法。
+      if (done && (done.stage === "open" || done.stage === "queued" || done.stage === "waiting_exec")) {
+        this.setStage(a.ticket_id, "working", "assignment completed (started 标记缺失,补过场)");
+      }
       if (done?.dryrun === "plan") {
         // M18 不可逆档 dry-run(§46):报告即清单,先人批后执行;不批不落地。
         this.db.update(schema.ticket).set({ dryrun: "awaiting" }).where(eq(schema.ticket.id, a.ticket_id)).run();
@@ -738,6 +1082,25 @@ export class Engine {
       // 错误也是结果:失败同样回流渠道(错误态卡)——此前失败分支不派 deliver_report,渠道只见静默。
       // issue#89 once_key=同一次派遣至多一行:崩溃重放/重复回写复用原行,绝不二次投递。
       this.addEffect("deliver_report", { ticketId: a.ticket_id, assignmentId }, `deliver:${a.ticket_id}:${assignmentId}`);
+    }
+    // issue#115 票树联动:子票终态→聚合回填(全部完成才汇回);子失败→父按策略升级(waiting_human/重派)。
+    const kid = this.getTicket(a.ticket_id);
+    if (kid?.parent_id) {
+      if (!ok) {
+        const parent = this.getTicket(kid.parent_id);
+        let policy: { onFail?: string } = {};
+        try {
+          policy = parent?.sub_policy ? JSON.parse(parent.sub_policy) : {};
+        } catch { /* 坏策略=缺省 */ }
+        if (parent && !Engine.TERMINAL_STAGES.includes(parent.stage)) {
+          if (policy.onFail === "redispatch") {
+            this.setStage(parent.id, "queued", `子票失败→重派:${a.ticket_id}`);
+          } else {
+            this.askHuman(parent.id, { question: `子票 ${a.ticket_id} 失败:${(error ?? "").slice(0, 80)}。父票如何处置?`, options: ["重派子票", "接受现状收口"] });
+          }
+        }
+      }
+      this.aggregateTree(kid.parent_id);
     }
     // issue#86 #2:worker 报告也是 Event——报告回流处发 worker-report 进单一事件总线(api.onEvent 同源),
     // 事件体带 ticketId/body/sessionKey 归属(sessionKey=ticket.channel,与会话归属同源),渠道侧据此并入会话 live 卡。
@@ -973,7 +1336,7 @@ export class Engine {
    * 每张派生票各追加一条 ticket.sourced 本票事件(指向源队列 ID + 裁决者 + 摘要),各票审计包都追得到源头。
    * 无派单(ignore/直接回答)只有触发侧记录,不写票面。
    */
-  triageTrigger(id: string, status: "ignored" | "routed" | "failed", verdict: string, verdictBy: string, tickets: readonly string[] = []): void {
+  triageTrigger(id: string, status: "ignored" | "routed" | "failed" | "waiting_human", verdict: string, verdictBy: string, tickets: readonly string[] = []): void {
     const ids = [...new Set(tickets.filter((tid) => !!tid))];
     this.db.update(schema.triggerQueue)
       .set({ status, verdict: verdict.slice(0, 400), verdict_by: verdictBy, ticket_id: ids[0] ?? null })
@@ -989,6 +1352,188 @@ export class Engine {
   retryTrigger(id: string, afterMs: number): void {
     this.db.update(schema.triggerQueue).set({ next_ts: new Date(Date.now() + afterMs).toISOString() })
       .where(eq(schema.triggerQueue.id, id)).run();
+  }
+
+  /** issue#101/#109 凭据自治:标记 env 键失效(读取视同缺失,复检走装载闸;事件只带键名不带值)。 */
+  envInvalidate(key: string): void {
+    this.db.update(schema.envKv).set({ expires_ts: now() }).where(eq(schema.envKv.key, key)).run();
+    this.emit("env.invalidated", `env:${key}`, { key });
+  }
+
+  /** issue#105 外部状态映射表(config/sync-map.json,资产版本层;缺失=出厂默认;坏文件 fail-closed)。 */
+  syncMap(): Record<string, { to_stage: Record<string, string>; to_status: Record<string, string> }> {
+    const text = this.host.syncMapJson();
+    if (text === null) return DEFAULT_SYNC_MAP;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new Error("config/sync-map.json 非法:不是合法 JSON(映射表在配置层,fail-closed 不回退出厂默认)");
+    }
+    const sources: unknown = raw && typeof raw === "object" && "sources" in raw ? raw.sources : undefined;
+    if (!sources || typeof sources !== "object" || Array.isArray(sources)) {
+      throw new Error('config/sync-map.json 非法:缺 "sources" 对象');
+    }
+    const map: Record<string, { to_stage: Record<string, string>; to_status: Record<string, string> }> = {};
+    for (const [source, spec] of Object.entries(sources)) {
+      const s = spec as { to_stage?: unknown; to_status?: unknown };
+      if (!s || typeof s !== "object" || !s.to_stage || !s.to_status
+        || typeof s.to_stage !== "object" || typeof s.to_status !== "object") {
+        throw new Error(`config/sync-map.json 非法:${source} 需 to_stage/to_status 双向映射`);
+      }
+      map[source] = { to_stage: s.to_stage as Record<string, string>, to_status: s.to_status as Record<string, string> };
+    }
+    return map;
+  }
+
+  /** issue#105 外部动→换列:外部状态映射到 stage;"reopened"=终态复活走 reopenTicket(#104 联动),其余过转移地图执法。 */
+  applyExternalChange(ticketId: string, source: string, externalStatus: string): { ok: boolean; stage?: string; error?: string } {
+    const t = this.getTicket(ticketId);
+    if (!t) return { ok: false, error: "票不存在" };
+    const map = this.syncMap()[source];
+    const stage = map?.to_stage[externalStatus];
+    if (!stage) return { ok: false, error: `映射表无此状态:${source}/${externalStatus}` };
+    if (stage === "reopened") {
+      const r = this.reopenTicket(ticketId, `external ${source}:${externalStatus}`);
+      return r.ok ? { ok: true, stage: this.getTicket(ticketId)?.stage } : r;
+    }
+    try {
+      this.setStage(ticketId, stage as Stage, `external ${source}:${externalStatus}`);
+      return { ok: true, stage };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** issue#105 合并=effect(外部副作用,走 Plan 批/审批;破坏性纪律不破):不可逆票未批拒(fail-closed)。 */
+  queueMerge(ticketId: string, payload: Record<string, unknown>): { ok: boolean; effectId?: number; error?: string } {
+    const t = this.getTicket(ticketId);
+    if (!t) return { ok: false, error: "票不存在" };
+    if (t.destructive === "irreversible" && !this.planRunAuthorized(ticketId).ok) {
+      return { ok: false, error: "合并=不可逆外部副作用:须 Plan 批(破坏性纪律不破)" };
+    }
+    const r = this.addEffect("sync.merge", { ticket: ticketId, ...payload }, `sync:merge:${ticketId}`);
+    return { ok: true, effectId: r.effectId };
+  }
+
+  /** issue#105 同步游标(复用 sync_cursor;source='github'/'tapd' 等)。 */
+  externalSyncCursor(source: string): string | null {
+    return this.db.select({ cursor: schema.syncCursor.cursor }).from(schema.syncCursor).where(eq(schema.syncCursor.source, source)).get()?.cursor ?? null;
+  }
+
+  setExternalSyncCursor(source: string, cursor: string): void {
+    this.db.insert(schema.syncCursor).values({ source, cursor, ts: now() })
+      .onConflictDoUpdate({ target: schema.syncCursor.source, set: { cursor, ts: now() } }).run();
+  }
+
+  /** issue#108 批量轨入窗:status='windowing'+next_ts 窗口到期(同 retryTrigger 两步形态;到期面见 windowedTriggers)。 */
+  windowTrigger(id: string, untilTs: string): void {
+    this.db.update(schema.triggerQueue).set({ status: "windowing", next_ts: untilTs })
+      .where(eq(schema.triggerQueue.id, id)).run();
+    this.emit("trigger.windowed", `evt:${id}`, { until: untilTs });
+  }
+
+  /** issue#108 窗口到期面:windowing 且 next_ts<=now(同源归并由调用方聚合)。 */
+  windowedTriggers(limit = 50): TriggerQueueRow[] {
+    return this.db.select().from(schema.triggerQueue)
+      .where(and(eq(schema.triggerQueue.status, "windowing"), lte(schema.triggerQueue.next_ts, now())))
+      .orderBy(schema.triggerQueue.id)
+      .limit(limit)
+      .all() as TriggerQueueRow[];
+  }
+
+  /**
+   * issue#118 跨机 handoff 入站(第三方子 agent 一等公民;agent-mesh 插件本体在跨仓,这里只对齐语义):
+   * - handoff payload 不可信(#116 三铁律):正文自称一律忽略,身份只认信封传输层(node→origin_node;on-behalf-of=签名授权上下文);
+   * - 子票=父票派生(票树 #115;Task 生命周期对齐 A2A,状态映射 config/sync-map.json 源=a2a);
+   * - 能力=父∩声明(单调降权,不能借 mesh 升权);信任分级(IBM FR-04)缺省 reduced=降权接入(env_tier 锁 l0)。
+   */
+  submitMeshHandoff(envelope: {
+    /** 传输层已验证的节点身份(信封 from;正文自称不采信)。 */
+    node: string;
+    /** 派生父票(mesh 派活的 handoff 单元=子票)。 */
+    parent: string;
+    text: string;
+    caps?: string[];
+    onBehalfOf?: { person: string; scope?: string[]; request?: string };
+    /** 信任分级:缺省 reduced(降权);full=信封可带 envTier。 */
+    trust?: "full" | "reduced";
+    envTier?: "l0" | "l1" | "l2";
+    /** 信封委派跳数(超上限 fail-closed 拒建单,#52 防环)。 */
+    hopCount?: number;
+  }): { ticketId: string; assignmentId: string } {
+    return this.submit({
+      text: envelope.text,
+      parent: envelope.parent,
+      caps: envelope.caps,
+      onBehalfOf: envelope.onBehalfOf,
+      origin_node: envelope.node,
+      hop_count: envelope.hopCount ?? 0,
+      source: "mesh",
+      envTier: envelope.trust === "full" ? (envelope.envTier ?? "l0") : "l0",
+    });
+  }
+
+  // ------- issue#117 子 agent 管理面(IBM FR-01 生命周期 + 监控归因) -------
+
+  /**
+   * issue#117 生命周期(IBM FR-01 全程):pause(新票不派)/ resume / retire(摘牌+存量票迁移)。
+   * 状态落 resource_catalog.state(注册面);退役=活跃租约释放+票回队列待重派(无孤儿在途),全程域事件留痕。
+   */
+  processorLifecycle(id: string, action: "pause" | "resume" | "retire"): { ok: boolean; error?: string; migrated?: number } {
+    const key = `processor:${id}`;
+    const row = this.db.select({ state: schema.resourceCatalog.state }).from(schema.resourceCatalog).where(eq(schema.resourceCatalog.id, key)).get();
+    if (!row) return { ok: false, error: `处理器未注册:${id}` };
+    const state = (row.state ?? "enabled") as string;
+    if (action === "pause") {
+      if (state === "retired") return { ok: false, error: "已退役(摘牌态),不可暂停" };
+      this.db.update(schema.resourceCatalog).set({ state: "paused", updated_ts: now() }).where(eq(schema.resourceCatalog.id, key)).run();
+      this.emit("processor.paused", key, {});
+      return { ok: true };
+    }
+    if (action === "resume") {
+      if (state !== "paused") return { ok: false, error: `仅 paused 可恢复(当前 ${state})` };
+      this.db.update(schema.resourceCatalog).set({ state: "enabled", updated_ts: now() }).where(eq(schema.resourceCatalog.id, key)).run();
+      this.emit("processor.resumed", key, {});
+      return { ok: true };
+    }
+    this.db.update(schema.resourceCatalog).set({ state: "retired", updated_ts: now() }).where(eq(schema.resourceCatalog.id, key)).run();
+    let migrated = 0;
+    const leases = this.db.select().from(schema.execLeases)
+      .where(and(inArray(schema.execLeases.executor, [id, key]), eq(schema.execLeases.status, "active")))
+      .all();
+    for (const l of leases) {
+      this.db.update(schema.execLeases).set({ status: "released" }).where(eq(schema.execLeases.id, l.id)).run();
+      const t = this.getTicket(l.ticket_id);
+      if (t && (t.stage === "working" || t.stage === "waiting_exec")) {
+        this.setStage(l.ticket_id, "queued", `处理器退役(${id}),存量票迁移重派`);
+        migrated++;
+      }
+      this.emit("processor.retired_migration", `ticket:${l.ticket_id}`, { processor: id, lease: l.id });
+    }
+    this.emit("processor.retired", key, { migrated });
+    return { ok: true, migrated };
+  }
+
+  /**
+   * issue#117 监控归因:usage_ledger 按 executor 聚合(#87 A2 归因链:ledger.assignment→exec_leases.assignment_id→executor)。
+   * 成功率=派遣行 done/(done+failed);成本/tokens=账行合计——与 ledger 直查对账一致(报表口径)。
+   */
+  executorStats(): { executor: string; tickets: number; cost: number; tokens: number; done: number; failed: number; successRate: number }[] {
+    const rows = this.db.select({
+      executor: schema.execLeases.executor,
+      tickets: sql<number>`COUNT(DISTINCT ${schema.execLeases.ticket_id})`,
+      cost: sql<number>`COALESCE(SUM(${schema.usageLedger.cost}), 0)`,
+      tokens: sql<number>`COALESCE(SUM(${schema.usageLedger.tokens_in} + ${schema.usageLedger.tokens_out}), 0)`,
+      done: sql<number>`COUNT(DISTINCT CASE WHEN ${schema.assignment.status} = 'done' THEN ${schema.assignment.id} END)`,
+      failed: sql<number>`COUNT(DISTINCT CASE WHEN ${schema.assignment.status} = 'failed' THEN ${schema.assignment.id} END)`,
+    })
+      .from(schema.execLeases)
+      .leftJoin(schema.usageLedger, eq(schema.usageLedger.assignment, schema.execLeases.assignment_id))
+      .leftJoin(schema.assignment, eq(schema.assignment.id, schema.execLeases.assignment_id))
+      .groupBy(schema.execLeases.executor)
+      .all() as { executor: string; tickets: number; cost: number; tokens: number; done: number; failed: number }[];
+    return rows.map((r) => ({ ...r, successRate: r.done + r.failed > 0 ? r.done / (r.done + r.failed) : 0 }));
   }
 
   // ------- 拉取面(M11:外部执行体 poll/claim/heartbeat/report,§32) -------
@@ -1452,24 +1997,29 @@ export class Engine {
   }
 
   /** 人回合(§32.5):反问必须给候选(开放式追问装载即拒),默认=首个候选,超时 assumed。 */
-  askHuman(ticketId: string, q: { question: string; options: string[]; defaultOption?: string; deadlineHours?: number; role?: "approval" }): { ok: boolean; error?: string } {
+  askHuman(ticketId: string, q: { question: string; options: string[]; defaultOption?: string; deadlineHours?: number; role?: "approval"; expiresPolicy?: "reject" | "default" | "escalate" }): { ok: boolean; error?: string } {
     const t = this.getTicket(ticketId);
     if (!t) return { ok: false, error: "no ticket" };
     const options = q.options.slice(0, 6).map(String);
     if (options.length === 0) return { ok: false, error: "必须给候选选项(不做开放式追问)" };
     const stack = this.humanStack(t);
+    // issue#116 审批人看到的是根委托人身份(on-behalf-of 贯穿票链;#77 联动)。
+    const principal = this.rootPrincipal(ticketId);
     stack.push({
       question: q.question.slice(0, 500), options, role: q.role,
       default: options.includes(q.defaultOption ?? "") ? q.defaultOption! : options[0]!,
       asked_ts: now(), deadline_ts: new Date(Date.now() + (q.deadlineHours ?? 72) * 3_600_000).toISOString(), answer: null,
+      // issue#106 §7 审批 TTL 过期策略:reject=拒(默认安全)/ default=降级默认动作 / escalate=升级通知(不收口,续窗再催)。
+      ...(q.expiresPolicy !== undefined ? { policy: q.expiresPolicy } : {}),
+      ...(principal ? { onBehalfOf: principal } : {}),
     });
     this.db.update(schema.ticket).set({ human: JSON.stringify(stack), updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
     this.setStage(ticketId, "waiting_human", q.question.slice(0, 80));
-    this.emit("human.requested", `ticket:${ticketId}`, { options: options.length, seq: stack.length });
+    this.emit("human.requested", `ticket:${ticketId}`, { options: options.length, seq: stack.length, ...(principal ? { principal } : {}) });
     return { ok: true };
   }
 
-  replyHuman(ticketId: string, choice: string): { ok: boolean; error?: string } {
+  replyHuman(ticketId: string, choice: string, opts: { via?: string } = {}): { ok: boolean; error?: string } {
     const t = this.getTicket(ticketId);
     if (!t) return { ok: false, error: "no ticket" };
     if (t.stage !== "waiting_human") return { ok: false, error: "票不在人回合" };
@@ -1487,20 +2037,11 @@ export class Engine {
     item.answer = choice;
     item.answer_ts = now();
     this.db.update(schema.ticket).set({ human: JSON.stringify(stack), updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
-    this.emit("human.answered", `ticket:${ticketId}`, { choice: choice.slice(0, 200), seq: open + 1 });
+    this.emit("human.answered", `ticket:${ticketId}`, { choice: choice.slice(0, 200), seq: open + 1, ...(opts.via ? { via: opts.via } : {}) });
     if (item.role === "approval") {
-      // M18 不可逆档人批(§46):批准=建执行派遣重跑(计划随票面);拒绝=收口不留尾巴。
-      if (choice === "批准执行") {
-        // issue#20 执行授权=绑定计划哈希:批准只对当前清单有效,清单变了旧批准即失效(execute 时校验)。
-        this.db.update(schema.ticket).set({ dryrun: "approved", plan_hash: Engine.planHash(t.report ?? "") }).where(eq(schema.ticket.id, ticketId)).run();
-        const aid = uid("asg");
-        this.db.insert(schema.assignment).values({ id: aid, ticket_id: ticketId, created_ts: now(), status: "pending" }).run();
-        this.addEffect("launch_worker", { assignmentId: aid, ticketId });
-        this.setStage(ticketId, "queued", "dry-run approved → 执行");
-      } else {
-        this.db.update(schema.ticket).set({ dryrun: "rejected" }).where(eq(schema.ticket.id, ticketId)).run();
-        this.setStage(ticketId, "ended", "dry-run rejected");
-      }
+      // issue#106 §6 渠道审批留痕:谁在哪个面批的全程入域事件(双渠道双批只生效一次——本函数状态闸天然幂等)。
+      this.emit("approval.decided", `ticket:${ticketId}`, { choice: choice.slice(0, 40), via: opts.via ?? "panel" });
+      this.applyApprovalChoice(t, choice);
     } else if (t.exec_hint === "human") {
       // 人执行即动作本体:回执=交付,票收口(不经 worker,零模型成本)。
       this.db.update(schema.ticket).set({ report: choice, updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
@@ -1511,7 +2052,22 @@ export class Engine {
     return { ok: true };
   }
 
-  private humanStack(t: TicketRow): { question: string; options: string[] | null; default: string | null; asked_ts: string; deadline_ts: string; answer: string | null; answer_ts?: string; assumed?: boolean; role?: string }[] {
+  /** M18 不可逆档人批落定(§46):批准=建执行派遣重跑(计划随票面);拒绝=收口不留尾巴。回复/超时降级共用。 */
+  private applyApprovalChoice(t: TicketRow, choice: string): void {
+    if (choice === "批准执行") {
+      // issue#20 执行授权=绑定计划哈希:批准只对当前清单有效,清单变了旧批准即失效(execute 时校验)。
+      this.db.update(schema.ticket).set({ dryrun: "approved", plan_hash: Engine.planHash(t.report ?? "") }).where(eq(schema.ticket.id, t.id)).run();
+      const aid = uid("asg");
+      this.db.insert(schema.assignment).values({ id: aid, ticket_id: t.id, created_ts: now(), status: "pending" }).run();
+      this.addEffect("launch_worker", { assignmentId: aid, ticketId: t.id });
+      this.setStage(t.id, "queued", "dry-run approved → 执行");
+    } else {
+      this.db.update(schema.ticket).set({ dryrun: "rejected" }).where(eq(schema.ticket.id, t.id)).run();
+      this.setStage(t.id, "ended", "dry-run rejected");
+    }
+  }
+
+  private humanStack(t: TicketRow): { question: string; options: string[] | null; default: string | null; asked_ts: string; deadline_ts: string; answer: string | null; answer_ts?: string; assumed?: boolean; role?: string; policy?: string; onBehalfOf?: { person: string; scope?: string[]; request?: string } }[] {
     if (!t.human) return [];
     try {
       const a: unknown = JSON.parse(t.human);
@@ -1531,6 +2087,19 @@ export class Engine {
       for (let i = stack.length - 1; i >= 0; i--) if (stack[i].answer === null) { open = i; break; }
       if (open < 0 || stack[open]!.deadline_ts > now()) continue;
       const item = stack[open]!;
+      // issue#106 §7 过期策略:escalate=升级通知(Inbox/渠道),不收口——续窗再催(once-per-window,通知卫生)。
+      if ((item.policy ?? (item.role === "approval" ? "reject" : "default")) === "escalate") {
+        const windowMs = Math.max(1, Date.parse(item.deadline_ts) - Date.parse(item.asked_ts));
+        item.deadline_ts = new Date(Date.now() + windowMs).toISOString();
+        this.db.update(schema.ticket).set({ human: JSON.stringify(stack), updated_ts: now() }).where(eq(schema.ticket.id, t.id)).run();
+        this.addEffect("notify", {
+          text: `审批/裁决超时升级:${item.question.slice(0, 80)}`,
+          link: `/panel?ticket=${t.id}`,
+        }, `inbox:escalate:${t.id}:${open}`); // once-only:同窗口至多一行(effects.once_key)
+        this.emit("human.escalated", `ticket:${t.id}`, { seq: open + 1, deadline: item.deadline_ts });
+        n++;
+        continue;
+      }
       if (item.options === null) {
         // human 执行体票超时:不能替人"假设已做完"——failed 升级,人来处置。
         item.assumed = true;
@@ -1541,14 +2110,20 @@ export class Engine {
         continue;
       }
       if (item.role === "approval") {
-        // 不可逆动作不允许超时自动批准(fail-closed):按拒绝收口,留 assumed 痕。
-        item.answer = "拒绝";
+        // issue#106 §7 过期处置:default=降级为默认动作;其余(含缺省)=拒(fail-closed,不可逆不许超时自动批准)。
+        const policy = item.policy ?? "reject";
+        item.answer = policy === "default" ? item.default : "拒绝";
         item.assumed = true;
         item.answer_ts = now();
         this.db.update(schema.ticket).set({ human: JSON.stringify(stack), updated_ts: now() }).where(eq(schema.ticket.id, t.id)).run();
-        this.db.update(schema.ticket).set({ dryrun: "rejected" }).where(eq(schema.ticket.id, t.id)).run();
-        this.setStage(t.id, "ended", "dry-run approval timeout → 拒绝(fail-closed)");
-        this.emit("human.timeout", `ticket:${t.id}`, { seq: open + 1, assumed: true });
+        if (policy === "default") {
+          this.applyApprovalChoice(t, item.answer!);
+          this.emit("human.timeout", `ticket:${t.id}`, { seq: open + 1, assumed: true, degraded: "default" });
+        } else {
+          this.db.update(schema.ticket).set({ dryrun: "rejected" }).where(eq(schema.ticket.id, t.id)).run();
+          this.setStage(t.id, "ended", "dry-run approval timeout → 拒绝(fail-closed)");
+          this.emit("human.timeout", `ticket:${t.id}`, { seq: open + 1, assumed: true });
+        }
         n++;
         continue;
       }
@@ -1645,6 +2220,7 @@ export class Engine {
       .where(eq(schema.claimCode.code, code.trim().toUpperCase()))
       .get();
     if (!row) return { ok: false, error: "认领码不存在" };
+    if (row.provider.startsWith("login:")) return { ok: false, error: "登录票不是认领码(login:* 仅兑 cookie)" };
     if (row.used_ts) return { ok: false, error: "认领码已使用(一次性)" };
     if (row.expires_ts < now()) return { ok: false, error: "认领码已过期,请重新生成" };
     this.tx(() => {
@@ -1658,6 +2234,136 @@ export class Engine {
     });
     this.emit("identity.claim", `identity:${row.provider}:${row.external_id}`, { person: personId });
     return { ok: true };
+  }
+
+  /**
+   * issue#112 一次性登录票(魔法链接/配对码同机制):复用 claim_code 形(一次性+短命+重发废旧),
+   * provider 前缀 `login:` 与认领码互斥;票面本体永不入事件/日志(不落明文,secret-redaction 同口径)。
+   * magic=长随机(默认 2 分钟);pair=6 位短码(默认 5 分钟;单码在效+一次性,暴力余地有限,放宽需加位数)。
+   */
+  loginTicketIssue(kind: "magic" | "pair", user: string, scope: string, opts: { ttlSeconds?: number } = {}): { code: string; expiresTs: string } {
+    const provider = `login:${kind}`;
+    const externalId = `${scope}:${user}`;
+    this.db.delete(schema.claimCode)
+      .where(and(eq(schema.claimCode.provider, provider), eq(schema.claimCode.external_id, externalId), isNull(schema.claimCode.used_ts)))
+      .run();
+    const expiresTs = new Date(Date.now() + (opts.ttlSeconds ?? (kind === "pair" ? 300 : 120)) * 1000).toISOString();
+    for (let i = 0; ; i++) {
+      const code = kind === "pair"
+        ? String(100_000 + randomBytes(4).readUInt32BE(0) % 900_000)
+        : randomBytes(12).toString("hex").toUpperCase();
+      try {
+        this.db.insert(schema.claimCode)
+          .values({ code, provider, external_id: externalId, created_ts: now(), expires_ts: expiresTs })
+          .run();
+        this.emit("token.login_issued", `login:${kind}`, { user, scope, expires: expiresTs });
+        return { code, expiresTs };
+      } catch (e) {
+        if (i >= 4) throw e; // 6 位码撞主键:重发 5 次仍撞=异常,响亮失败不静默
+      }
+    }
+  }
+
+  /** 兑换:验票(登录票+未用+未过期)→ 烧票;伪造/重用/过期一律拒(fail-closed),失败留痕 token.login_rejected(零票面明文)。 */
+  loginTicketConsume(code: string): { ok: true; user: string; scope: string; kind: string } | { ok: false; error: string } {
+    const key = code.trim().toUpperCase();
+    const row = this.db.select({ provider: schema.claimCode.provider, external_id: schema.claimCode.external_id, expires_ts: schema.claimCode.expires_ts, used_ts: schema.claimCode.used_ts })
+      .from(schema.claimCode)
+      .where(eq(schema.claimCode.code, key))
+      .get();
+    const reject = (error: string): { ok: false; error: string } => {
+      this.emit("token.login_rejected", "login:ticket", { reason: error });
+      return { ok: false, error };
+    };
+    if (!row?.provider.startsWith("login:")) return reject("登录票不存在");
+    if (row.used_ts) return reject("登录票已使用(一次性)");
+    if (row.expires_ts < now()) return reject("登录票已过期");
+    const sep = row.external_id.indexOf(":");
+    const scope = row.external_id.slice(0, sep);
+    const user = row.external_id.slice(sep + 1);
+    this.db.update(schema.claimCode).set({ used_ts: now() }).where(eq(schema.claimCode.code, key)).run();
+    this.emit("token.login_consumed", `login:${row.provider.slice("login:".length)}`, { user, scope });
+    return { ok: true, user, scope, kind: row.provider.slice("login:".length) };
+  }
+
+  /** issue#107 决策留痕:漏斗全路径落 decision_log(可回放);冲突/降级发域事件(通知用户,不静默)。 */
+  recordDecision(input: DecisionInput, result: DecisionResult): number {
+    const subject = input.subject?.ticket
+      ? `ticket:${input.subject.ticket}`
+      : input.subject?.trigger
+        ? `trigger:${input.subject.trigger}`
+        : null;
+    const r = this.db.insert(schema.decisionLog)
+      .values({
+        ts: now(),
+        point: result.point,
+        subject,
+        input: JSON.stringify(input.state),
+        mode: result.mode,
+        decision: result.decision,
+        confidence: result.confidence,
+        funnel: JSON.stringify(result.funnel),
+        conflict: result.conflict ? 1 : 0,
+      })
+      .run();
+    const where = subject ?? `decision:${result.point}`;
+    if (result.conflict) this.emit("decision.conflict", where, { point: result.point, funnel: result.funnel });
+    if (result.degraded) {
+      this.emit("decision.degraded", where, {
+        point: result.point,
+        missing: result.funnel.filter((s) => s.degraded !== undefined).map((s) => s.mode),
+      });
+    }
+    return Number(r.lastInsertRowid);
+  }
+
+  /** issue#107 决策回放面:按点/主体查漏斗全路径+置信("规则没命中→0.72→派给它"可回放)。 */
+  decisionLog(opts: { point?: string; subject?: string; limit?: number } = {}): DecisionLogRow[] {
+    return this.db.select().from(schema.decisionLog)
+      .where(and(
+        opts.point ? eq(schema.decisionLog.point, opts.point) : undefined,
+        opts.subject ? eq(schema.decisionLog.subject, opts.subject) : undefined,
+      ))
+      .orderBy(desc(schema.decisionLog.id))
+      .limit(opts.limit ?? 50)
+      .all();
+  }
+
+  /** issue#107 定期归档(archive 族):beforeTs 前的 decision_log 轮转进资产归档面(JSONL),库内只留活跃窗口。 */
+  archiveDecisionLog(store: AssetStore, beforeTs: string): number {
+    const rows = this.db.select().from(schema.decisionLog)
+      .where(lte(schema.decisionLog.ts, beforeTs))
+      .orderBy(schema.decisionLog.id)
+      .all();
+    if (rows.length === 0) return 0;
+    const key = `archive/decision_log/${beforeTs.replace(/[:.]/g, "-")}.jsonl`;
+    store.put(key, rows.map((r) => JSON.stringify(r)).join("\n") + "\n", { contentType: "application/x-ndjson" });
+    this.db.delete(schema.decisionLog).where(lte(schema.decisionLog.ts, beforeTs)).run();
+    this.emit("decision.archived", `archive:${key}`, { rows: rows.length, before: beforeTs });
+    return rows.length;
+  }
+
+  /** issue#107 归档面回查:轮转后的 decision_log 仍在归档面可查。 */
+  readDecisionArchive(store: AssetStore, prefix = "archive/decision_log/"): DecisionLogRow[] {
+    const rows: DecisionLogRow[] = [];
+    for (const meta of store.list(prefix)) {
+      const got = store.get(meta.key);
+      if (!got) continue;
+      for (const line of got.data.toString("utf8").split("\n")) {
+        if (!line.trim()) continue;
+        const row: DecisionLogRow = JSON.parse(line);
+        rows.push(row);
+      }
+    }
+    return rows;
+  }
+
+  /** issue#112 受邀邀请面:在效未用的 panel 认领码(owner 面板列表;login:* 登录票不在此列)。 */
+  inviteList(): { code: string; external_id: string; expires_ts: string }[] {
+    return this.db.select({ code: schema.claimCode.code, external_id: schema.claimCode.external_id, expires_ts: schema.claimCode.expires_ts })
+      .from(schema.claimCode)
+      .where(and(eq(schema.claimCode.provider, "panel"), isNull(schema.claimCode.used_ts), gt(schema.claimCode.expires_ts, now())))
+      .all();
   }
 
   /** 解绑:置 revoked_ts 不删行(审计可溯),事件留痕。 */

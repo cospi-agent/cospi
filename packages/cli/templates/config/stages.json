@@ -1,0 +1,13 @@
+{
+  "transitions": {
+    "open": ["queued", "ended", "failed"],
+    "queued": ["working", "waiting_exec", "waiting_human", "ended", "failed"],
+    "working": ["queued", "waiting_exec", "waiting_human", "ready", "ended", "failed"],
+    "waiting_exec": ["queued", "working", "ended", "failed"],
+    "waiting_human": ["queued", "working", "ended", "failed"],
+    "ready": ["reopened"],
+    "failed": ["reopened"],
+    "ended": ["reopened"],
+    "reopened": ["queued", "working", "waiting_exec", "waiting_human", "ended", "failed"]
+  }
+}

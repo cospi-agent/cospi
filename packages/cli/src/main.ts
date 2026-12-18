@@ -5,7 +5,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { openEngine, envEntries, envDeclKey, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { openEngine, envEntries, envDeclKey, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
@@ -13,7 +13,8 @@ import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type MarketplacePlugin, type PluginEntry } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, upgradePlugin, outdatedPlugins, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type MarketplacePlugin, type PluginEntry } from "@cospi/plugin";
+import { ProcessorRegistry } from "@cospi/core";
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo, planCreateTarget, askUserName, askRemote, askPortPick, probePortFree, findFreePort, portOccupant, systemUserName } from "./scaffold.ts";
 import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
@@ -587,7 +588,8 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     gwBaseUrl: `http://127.0.0.1:${config.port}/v1`,
     token: localSecret,
     filterAlias: triageCfg.filter_alias,
-    rules: triageCfg.rules as never,
+    // issue#109:api.trigger.rule 的插件分流规则与 triage.json 同判据源(角色给面,冲突同走人裁)。
+    rules: [...((triageCfg.rules ?? []) as never[]), ...(pluginHost?.triggerRules() ?? [])] as never,
     pollMs: triageCfg.poll_ms ?? 5000,
     stallMs: (triageCfg.stall_minutes ?? 20) * 60_000,
   });
@@ -1564,7 +1566,7 @@ function cmdHooks(args: string[]): void {
 }
 
 /** 接入/升级自检:只读报告 state 目录/配置/进程/库状态——迁移与接入的第一道验证。 */
-function cmdDoctor(): void {
+async function cmdDoctor(): Promise<void> {
   // issue#79 node 解析真相(只读,零修复,先于 state 闸——新机排 PATH 正是没库时):
   // 多命中/幽灵 stub/版本不足三病态逐条给病症与修法。
   const nh = probeNode();
@@ -1607,6 +1609,17 @@ function cmdDoctor(): void {
     row("principals", existsSync(join(stateDir, "principals.json")) ? "principals.json ✓" : "未配置(开放模式)");
     row("oauth", existsSync(join(stateDir, "oauth.json")) ? "oauth.json ✓" : "未配置");
     row("approval", existsSync(join(stateDir, "approval-templates.json")) ? "approval-templates.json ✓" : "未配置(create_approval 会拒单)");
+    // issue#107 空槽位降级显式警告:缺判断层(filter_alias)=级联缩短+成本警告,不静默。
+    {
+      let filledOne = false;
+      try {
+        const cfg: unknown = JSON.parse(readFileSync(join(stateDir, "triage.json"), "utf8"));
+        filledOne = !!(cfg && typeof cfg === "object" && "filter_alias" in cfg && typeof cfg.filter_alias === "string" && cfg.filter_alias);
+      } catch { /* 无 triage.json=仅规则层(判断层空缺) */ }
+      const warnings = decisionSlotWarnings({ system_one: filledOne });
+      row("decision", warnings.length ? "⚠ 槽位空缺(见下)" : "✓ 槽位齐(system_one 判断层在位)");
+      for (const w of warnings) console.log(`      ⚠ ${w}`);
+    }
     let extEntries: PluginEntry[] = [];
     try {
       extEntries = JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8")) as PluginEntry[];
@@ -1615,6 +1628,13 @@ function cmdDoctor(): void {
     }
     const exts = extEntries.filter((e) => e.enabled).map((e) => e.name ?? "?");
     row("plugins", exts.length ? exts.join(", ") : "none enabled");
+    // issue#121 过期插件行(对齐 skills 的 update 体验):对照市场元数据;市场不可达=跳过+告警不崩(magpie 语义)。
+    try {
+      const { rows: stale } = await outdatedPlugins({ stateDir, limits: { timeoutMs: 5000 } });
+      row("过期插件", stale.length ? `${stale.length} 个(${stale.map((r) => r.name).join(",")};cospi plugin outdated / upgrade)` : "✓ 无");
+    } catch {
+      row("过期插件", "检查跳过(升级面异常,告警不崩)");
+    }
     // issue#75 宿主需求声明检查:与装载同一判定(hostGateReason),此处只诊断不装载——不满足=装载会显式跳过+告警。
     const provides = detectHostCapabilities();
     row("  provides_host", `${provides.join(",") || "无"}(检测得出;core ${detectCoreVersion()})`);
@@ -1871,6 +1891,45 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       });
       return;
     }
+    if (sub === "upgrade") {
+      const name = args[1];
+      if (!name) throw new Error("用法: cospi plugin upgrade <名> [--from <市场|URL>] [--force --yes](降级=人批) [--no-reload]");
+      await pluginWrite({ op: "upgrade", name, from }, async () => {
+        const lines: string[] = [];
+        // issue#121 三保:配置保留(managed.json 纪律)/快照回滚(坏包自动回滚旧版)/热重载单例(daemon reload 不双投递)。
+        const result = await upgradePlugin({
+          stateDir, name, from,
+          allowDowngrade: flags.force === "true" && flags.yes === "true", // 高→降级拒:--force + 人批(--yes)才许
+          reload: flags["no-reload"] === "true" ? undefined : async () => {
+            const via = await daemonWrite("/v1/plugin/reload", { name });
+            return !!(via && via.ok && via.body.ok);
+          },
+          onUpgraded: (info) => {
+            // issue#121 版本留痕:plugin.upgraded from→to 域事件(未建库不炸升级)。
+            try {
+              const engine = openEngine(stateDir);
+              try {
+                engine.emit("plugin.upgraded", `plugin:${info.name}`, { from: info.from, to: info.to });
+              } finally {
+                engine.db.$client.close();
+              }
+            } catch { /* 未建库:不留痕不炸 */ }
+          },
+        });
+        for (const w of result.warnings) lines.push(`  · ${w}`);
+        lines.push(`${result.action} ${result.name}: ${result.from ?? "无版本号"} → ${result.to ?? "无版本号"}`);
+        return { lines };
+      });
+      return;
+    }
+    if (sub === "outdated") {
+      const { rows, warnings } = await outdatedPlugins({ stateDir, from, limits: { timeoutMs: 8000 } });
+      for (const w of warnings) console.log(`  · ${w}`);
+      if (!rows.length) { console.log("全部最新(或无可比条目)"); return; }
+      for (const r of rows) console.log(`  ${r.name.padEnd(16)} ${r.current ?? "-"} → ${r.latest ?? "-"}  [${r.action}]  ${r.summary ?? ""}`);
+      console.log(`${rows.length} 个可升级:cospi plugin upgrade <名>`);
+      return;
+    }
     if (sub === "reload") {
     const name = args[1] ?? "";
     if (!name) { console.error("用法: cospi plugin reload <名>"); process.exitCode = 1; return; }
@@ -1947,7 +2006,7 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
       }
       return;
     }
-    console.log("usage: cospi plugin <list|market [url|--reset] [--category <词>] [--search <词>]|install <spec> [--from url]|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");
+    console.log("usage: cospi plugin <list|market [url|--reset] [--category <词>] [--search <词>]|install <spec> [--from url]|upgrade <name> [--force --yes]|outdated|remove <name>|enable <name>|disable <name>|inspect <spec> [--from url]>");
     process.exitCode = sub ? 1 : 0;
   } catch (e) {
     console.error("plugin:", String((e as Error)?.message ?? e));
@@ -2056,10 +2115,74 @@ function printUpgradeReport(r: UpgradeReport): void {
   console.error(`回滚未完成${r.backup ? `:cospi restore ${r.backup} --force` : "(无快照:重装旧版 + cospi restore 最近备份)"}`);
 }
 
+/** issue#112 owner 设备信任(零 token 体验):cospi panel [pair] —— 打印/直接开带一次性短命票的魔法链接;
+ *  pair=6 位配对码(手机/无键盘)。票一次性+短命+不落日志明文;兑换成功=长效设备票(cookie 本体=票面,可吊销)。 */
+async function cmdPanel(args: string[], flags: Record<string, string>): Promise<void> {
+  let base = `http://127.0.0.1:${readGwPort()}`;
+  try {
+    const gw: unknown = JSON.parse(readFileSync(gwPath, "utf8"));
+    const pub = gw && typeof gw === "object" && "public_url" in gw ? gw.public_url : undefined;
+    if (typeof pub === "string" && pub) base = pub.replace(/\/$/, "");
+  } catch { /* 无 public_url:本机回环 */ }
+  const engine = openEngine(stateDir);
+  try {
+    const user = flags.user ?? "local";
+    const scope = flags.scope ?? "admin";
+    if (args[0] === "pair") {
+      const t = engine.loginTicketIssue("pair", user, scope);
+      const secs = Math.max(1, Math.round((Date.parse(t.expiresTs) - Date.now()) / 1000));
+      console.log(`配对码:${t.code}(${secs} 秒内有效,一次性;在面板登录卡输入即完成配对)`);
+      console.log(`面板:${base}/panel`);
+      return;
+    }
+    const t = engine.loginTicketIssue("magic", user, scope);
+    const url = `${base}/panel#ticket=${t.code}`;
+    console.log(`魔法链接(一次性,2 分钟内有效,票即焚):${url}`);
+    if (flags.open !== "false") {
+      try {
+        execFileSync(process.platform === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore" });
+      } catch {
+        console.log("(无桌面环境:手动打开上面的链接即可)");
+      }
+    }
+  } finally {
+    engine.db.$client.close();
+  }
+}
+
+/** issue#110 agent 发现(magpie 模式):`cospi processor scan`——CLI 触发扫描=唯一执行点(core/daemon 永不扫描,requires_host);
+ *  插件声明的扫描规则逐条执行,发现的处理器登记进 resource_catalog(type=processor,授权走 resource_grant)。 */
+async function cmdProcessorScan(): Promise<void> {
+  const engine = openEngine(stateDir);
+  const host = PluginHost.fromConfig({ stateDir, engine, bus: engine.bus, scheduler: new Scheduler() });
+  try {
+    if (host) await host.start();
+    const registry = new ProcessorRegistry(engine.db);
+    const results = host ? await host.processorScanner.run() : [];
+    let total = 0;
+    for (const r of results) {
+      const n = registry.registerAll(r.found, { plugin: r.rule });
+      total += n;
+      console.log(`scan ${r.rule}: 发现 ${r.found.length} 个,登记 ${n}`);
+    }
+    console.log(`processor scan: ${results.length} 条规则,共登记 ${total} 个处理器(catalog type=processor;core 零扫描)`);
+  } finally {
+    await host?.stop();
+    engine.db.$client.close();
+  }
+}
+
 // 裸 cospi = 交互默认命令(TTY 进 TUI;非 TTY 保持用法输出,管道语义不变)。
 switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
+  case "processor":
+    if (positional[0] === "scan") await cmdProcessorScan();
+    else console.error("usage: cospi processor scan(扫描插件声明的 agent 发现规则并登记处理器)");
+    break;
   case "token":
     await cmdToken(positional, flags);
+    break;
+  case "panel":
+    await cmdPanel(positional, flags);
     break;
   case "create":
   case "init": // 旧名兼容:唯一创建入口是 create(收窄),init 只是别名。
@@ -2141,7 +2264,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     cmdHooks(positional);
     break;
   case "doctor":
-    cmdDoctor();
+    await cmdDoctor();
     break;
   case "upgrade":
     await cmdUpgrade(positional, flags);

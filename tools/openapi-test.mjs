@@ -58,10 +58,11 @@ const covered = (p) => {
   const keys = Object.keys(OPENAPI_SPEC.paths);
   if (keys.includes(p)) return true;
   const segs = p.split("/");
-  // 模板等价:/v1/plugin/foo/bar ↔ /v1/plugin/{name}/{path}
+  // 模板等价:/v1/plugin/foo/bar ↔ /v1/plugin/{name}/{path};详情/前缀面也认:/v1/tokens/requests ↔ /v1/tokens/requests/{ticket}
   return keys.some((k) => {
     const ks = k.split("/");
-    return ks.length === segs.length && ks.every((s, i) => s === segs[i] || (s.startsWith("{") && s.endsWith("}")));
+    if (ks.length === segs.length) return ks.every((s, i) => s === segs[i] || (s.startsWith("{") && s.endsWith("}")));
+    return ks.length === segs.length + 1 && k.startsWith(p + "/") && ks.at(-1).startsWith("{") && ks.at(-1).endsWith("}");
   });
 };
 for (const p of literalPaths(join(root, "packages/cli/src/routes.ts"))) ok(covered(p), `③routes.ts 字面 ${p} 在 spec.paths`);
@@ -106,6 +107,49 @@ const serve = async (auth) => {
   s.close();
   engine.db.$client.close();
   rmSync(engine.stateDir, { recursive: true, force: true });
+}
+
+// ---- ⑤ 全 operation 带合法 scope 标注(#119;x-scope 缺=红)+ spec 版本策略 ----
+{
+  const OPS = ["get", "post", "put", "delete", "patch"];
+  const bad = [];
+  for (const [p, item] of Object.entries(OPENAPI_SPEC.paths)) {
+    for (const m of OPS) {
+      const op = item[m];
+      if (!op) continue;
+      const x = op["x-scope"];
+      if (typeof x !== "string" || !/^(public|(admin|panel|chat|worker)(:self)?(\|(admin|panel|chat|worker)(:self)?)*|MCP:.+)$/.test(x)) {
+        bad.push(`${m.toUpperCase()} ${p}: ${x ?? "(缺)"}(缺=deny 纪律,缺标注=红)`);
+      }
+    }
+  }
+  ok(bad.length === 0, `⑤每 operation 的 x-scope 存在且词表合法(${bad.length} 处问题):${bad.slice(0, 2).join(" | ") || "0 处"}`);
+  ok(/^\d+\.\d+\.\d+$/.test(OPENAPI_SPEC.info?.version ?? ""), `⑤info.version=semver 独立版本(${OPENAPI_SPEC.info?.version})`);
+  ok((OPENAPI_SPEC.info?.description ?? "").includes("版本策略"), "⑤spec 版本策略入 description(独立演进/先废弃后移除)");
+}
+
+// ---- ⑥ 准入矩阵 ⇄ operation 标注逐格一致(#119:矩阵=权威,文档漂移=红) ----
+{
+  const mismatch = [];
+  for (const row of OPENAPI_SPEC["x-scope-matrix"]?.rows ?? []) {
+    if (row.public || !row.cells) continue;
+    for (const opRef of row.ops ?? []) {
+      const [m, p] = opRef.split(" ");
+      const op = OPENAPI_SPEC.paths[p]?.[m.toLowerCase()];
+      if (!op) {
+        mismatch.push(`矩阵行「${row.capability}」引用不存在的 operation:${opRef}`);
+        continue;
+      }
+      const x = String(op["x-scope"] ?? "");
+      for (const [tier, cell] of Object.entries(row.cells)) {
+        const inX = x.split("|").some((t) => t === tier || t.startsWith(tier + ":"));
+        if (cell === "deny" && inX) mismatch.push(`${opRef}:矩阵=${cell} 但标注含 ${tier}`);
+        if (cell !== "deny" && !inX) mismatch.push(`${opRef}:矩阵=${cell} 但标注缺 ${tier}`);
+        if (cell === "self" && inX && !x.includes(tier + ":self")) mismatch.push(`${opRef}:矩阵=仅本人 但标注缺 ${tier}:self`);
+      }
+    }
+  }
+  ok(mismatch.length === 0, `⑥x-scope-matrix 与各 operation 标注逐格一致(${mismatch.length} 处不一致):${mismatch.slice(0, 2).join(" | ") || "0 处"}`);
 }
 
 if (failures) {

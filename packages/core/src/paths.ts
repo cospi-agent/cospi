@@ -673,5 +673,7 @@ export function createLocalFace(stateDir: string): EngineHost {
     },
     executorsJson: () => readTextOrNull(join(stateDir, "executors.json")),
     approvalTemplatesJson: () => readTextOrNull(join(stateDir, "approval-templates.json")),
+    stagesJson: () => readTextOrNull(join(stateDir, "config", "stages.json")),
+    syncMapJson: () => readTextOrNull(join(stateDir, "config", "sync-map.json")),
   };
 }

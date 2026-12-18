@@ -45,7 +45,8 @@ async function harness(script, triageOpts) {
   const state = mkdtempSync(join(tmpdir(), "trg-"));
   const engine = new Engine(state);
   const router = new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${gw.address().port}/v1`, alias: "e" });
-  const triage = new Triage(engine, router, { gwBaseUrl: `http://127.0.0.1:${gw.address().port}/v1`, ...triageOpts });
+  // issue#108:本套考过滤/去重/watchdog 机制,双轨分流归 trigger-window-test——显式全实时(实效=旧语义)。
+  const triage = new Triage(engine, router, { gwBaseUrl: `http://127.0.0.1:${gw.address().port}/v1`, ...triageOpts, realtimeMatch: "." });
   return {
     engine,
     captured,
@@ -145,7 +146,7 @@ async function harness(script, triageOpts) {
 // S7 无 router 配置:failed 显式失败,不静默
 {
   const h = await harness([], {});
-  const bad = new Triage(h.engine, undefined, { gwBaseUrl: "http://127.0.0.1:1/v1" });
+  const bad = new Triage(h.engine, undefined, { gwBaseUrl: "http://127.0.0.1:1/v1", realtimeMatch: "." });
   h.engine.addTrigger({ source: "manual", kind: "x", text: "无处送审" });
   await bad.tick();
   const row = h.engine.listTriggers(5)[0];

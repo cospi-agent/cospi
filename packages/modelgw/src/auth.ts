@@ -13,6 +13,11 @@ export interface PrincipalDef {
   soft_cny?: number;
   /** issue#31 归因随绑定:worker 票面绑定的可信任务上下文(assignment id)——预算主体从它派生,自报换不了账。 */
   assignment?: string;
+  /** issue#112 设备管理:票面标签(设备名/发放场景)与发放时间,面板「已信任设备」面展示用。 */
+  label?: string;
+  created_ts?: string;
+  /** issue#119 TTL:票面有效截止(ISO;缺省=不过期)——到点即 401(时效哲学 #101 §6;过期票不复活)。 */
+  expires_ts?: string;
 }
 
 export interface AuthGate {
@@ -77,7 +82,11 @@ export function makeAuthGate(
     if (token && eqSafe(t, token)) return { user: "local", scope: "admin", legacy: true };
     if (localSecret && eqSafe(t, localSecret)) return { user: "local", scope: "admin", legacy: true };
     const def = principals()[t];
-    if (def) return { user: def.user, scope: def.scope ?? "chat", hardCny: def.hard_cny, softCny: def.soft_cny, assignment: def.assignment };
+    if (def) {
+      // issue#119 TTL 三态之一:过期票=401(fail-closed,不给旧票兜底)。
+      if (def.expires_ts && def.expires_ts <= new Date().toISOString()) return undefined;
+      return { user: def.user, scope: def.scope ?? "chat", hardCny: def.hard_cny, softCny: def.soft_cny, assignment: def.assignment };
+    }
     const cfg = oauth.config();
     if (cfg && (cfg.secret || cfg.public_key_pem) && t.split(".").length === 3) {
       const claims = verifyJwt(t, cfg);

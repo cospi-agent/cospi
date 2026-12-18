@@ -1,6 +1,7 @@
 // 线格式镜像 @cospi/webview/src/state.ts 的 PanelState,字段名保持一致(改一侧两处同步)。
-export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended";
+export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended" | "reopened";
 
+// issue#104:reopened=终态复活过场(reopenTicket 原子走完,票面不停留),不设看板列;全链看阶段历史。
 export const STAGES: Stage[] = ["open", "queued", "working", "waiting_exec", "waiting_human", "ready", "failed", "ended"];
 
 export const STAGE_LABEL: Record<Stage, string> = {
@@ -12,6 +13,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   ready: "就绪",
   failed: "失败",
   ended: "已结束",
+  reopened: "已重开",
 };
 
 export interface StageStep {
@@ -51,6 +53,13 @@ export interface TicketView {
   total_ms: number | null;
   steps: StageStep[];
   usage: TicketUsageView;
+  /** issue#104 Blocked 独立维度:看板「卡住」角标+筛选用;null=没卡住。 */
+  blocked_reason: string | null;
+}
+
+/** issue#104 看板筛选(「只看卡住」):Blocked 独立维度行级过滤,与角标同源(t.blocked_reason)。 */
+export function filterBoardTickets(list: readonly TicketView[], blockedOnly: boolean): TicketView[] {
+  return list.filter((t) => !blockedOnly || t.blocked_reason !== null);
 }
 
 export interface UsageGroup {
@@ -157,6 +166,70 @@ export interface ResourceEntry {
   type: string;
   /** categoryOf 归一后的分类(声明缺/词表外 = uncategorized 兜底)。 */
   category: string;
+  /** issue#113 #4 人话面:title/description 来自声明面;id 降为副文本。 */
+  title: string | null;
+  description: string | null;
+}
+
+/** issue#113 #7 当前登录人(名/票面 scope/身份来源;镜像 state.ts PanelMe)。 */
+export interface PanelMe {
+  user: string;
+  scope: string;
+  source: string;
+}
+
+/** issue#113 #8 员工档案(soul.md/AGENTS.md 只读热读;null=文件不在;镜像 state.ts PanelProfile)。 */
+export interface PanelProfile {
+  soul: string | null;
+  agents: string | null;
+}
+
+/** issue#113 #5 运行文件树节点(目录可折叠;slice 语义=顶层条目数)。 */
+export interface FileNode {
+  name: string;
+  path: string;
+  dir: boolean;
+  children: FileNode[];
+}
+
+/** 路径列表 → 目录树(同一前缀只建一次;分隔符归一 /)。 */
+export function buildFileTree(files: readonly { path: string }[]): FileNode[] {
+  const root: FileNode[] = [];
+  const byPath = new Map<string, FileNode>();
+  const paths = files.map((f) => f.path.replace(/\\/g, "/")).sort();
+  for (const path of paths) {
+    const parts = path.split("/").filter(Boolean);
+    let level = root;
+    let prefix = "";
+    for (let i = 0; i < parts.length; i++) {
+      const name = parts[i]!;
+      prefix = prefix ? `${prefix}/${name}` : name;
+      const dir = i < parts.length - 1;
+      let node = byPath.get(prefix);
+      if (!node) {
+        node = { name, path: prefix, dir, children: [] };
+        byPath.set(prefix, node);
+        level.push(node);
+      }
+      level = node.children;
+    }
+  }
+  return root;
+}
+
+/** 子树文件数(树化后不丢文件:Σ 顶层 countFiles === files.length)。 */
+export function countFiles(node: FileNode): number {
+  return node.dir ? node.children.reduce((n, c) => n + countFiles(c), 0) : 1;
+}
+
+/** 展开集扁平化为可见行(折叠目录只出一行;缩进=depth)。 */
+export function flattenTree(nodes: readonly FileNode[], open: ReadonlySet<string>, depth = 0): { node: FileNode; depth: number }[] {
+  const rows: { node: FileNode; depth: number }[] = [];
+  for (const node of nodes) {
+    rows.push({ node, depth });
+    if (node.dir && open.has(node.path)) rows.push(...flattenTree(node.children, open, depth + 1));
+  }
+  return rows;
 }
 
 /** issue#15 资源面:catalog 覆盖状况,「资源」页消费。 */
@@ -194,6 +267,33 @@ export interface ApprovalRow {
   created_ts: string;
 }
 
+/** issue#117 子 agent 管理面行(镜像 @cospi/webview/src/state.ts 的 AgentRow,改一侧两处同步)。 */
+export interface AgentCardView {
+  name?: string;
+  endpoint: string;
+  auth: string;
+  modelTier?: string;
+  version?: string;
+  budgetCap?: number;
+  priority?: number;
+}
+
+export interface AgentRow {
+  id: string;
+  family: string;
+  provides: string[];
+  state: "enabled" | "paused" | "retired";
+  card?: AgentCardView;
+  /** herdr 三态 + 生命周期态:working/stuck/idle/paused/retired。 */
+  triage: "working" | "stuck" | "idle" | "paused" | "retired";
+  detail: string;
+  lastSeen: string | null;
+  spend: number;
+  budgetCap: number | null;
+  budgetUse: number | null;
+  stats: { tickets: number; cost: number; done: number; failed: number; successRate: number };
+}
+
 export interface PanelState {
   /** issue#77 审批面:admin/panel 视角才有数据(服务端按 principal 出面)。 */
   approvals?: { pending: ApprovalRow[]; stuck: ApprovalRow[] };
@@ -210,6 +310,12 @@ export interface PanelState {
   budgetTrend: BudgetTrendRow[];
   resources: ResourceSummary;
   detail?: TicketDetail;
+  /** issue#113 #7 当前登录人(服务端按 principal 出)。 */
+  me?: PanelMe;
+  /** issue#113 #8 员工档案(soul.md/AGENTS.md)。 */
+  profile?: PanelProfile;
+  /** issue#117 子 agent 管理面(full 主体才出;服务端按 principal 出面)。 */
+  agents?: AgentRow[];
 }
 
 /** 401 = 未登录(面板 HTML 壳豁免,数据面要 cookie/Bearer)。 */
@@ -426,6 +532,17 @@ export async function rmEnv(key: string): Promise<void> {
   await fetch(`/panel/env?key=${encodeURIComponent(key)}`, { method: "DELETE" });
 }
 
+/** issue#117 子 agent 生命周期操作(POST /v1/admin/agents/lifecycle;retire=摘牌+存量票迁移,调用方先确认)。 */
+export async function agentLifecycle(id: string, action: "pause" | "resume" | "retire"): Promise<{ ok: boolean; error?: string; migrated?: number }> {
+  const r = await fetch("/v1/admin/agents/lifecycle", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, action }),
+  });
+  if (r.status === 401) throw new UnauthorizedError();
+  return (await r.json()) as { ok: boolean; error?: string; migrated?: number };
+}
+
 /** issue#77 审批面:curate→review 的批准/拒绝(破坏性四档同通道;admin 视角)。 */
 export async function reviewPending(id: string, decision: "approve" | "reject", by = "panel"): Promise<boolean> {
   const r = await fetch("/v1/admin/workspace/review", {
@@ -456,6 +573,71 @@ export async function submit(text: string): Promise<AskResult> {
   const body = (await r.json()) as AskResult & { error?: string };
   if (!r.ok) throw new Error(body.error ?? `panel/ask ${r.status}`);
   return body;
+}
+
+/** issue#112 一次性登录票兑换/配对/受邀认领(匿名口;成功=Set-Cookie 落设备票,票即焚)。 */
+export interface LoginResult {
+  ok: boolean;
+  user?: string;
+  scope?: string;
+  error?: string;
+}
+
+async function postAuth(path: string, body: Record<string, string>): Promise<LoginResult> {
+  const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = (await r.json()) as { ok?: boolean; user?: string; scope?: string; error?: string };
+  return r.ok ? { ok: true, user: j.user, scope: j.scope } : { ok: false, error: j.error ?? `兑换失败(${r.status})` };
+}
+
+export async function exchangeLogin(code: string): Promise<LoginResult> {
+  return postAuth("/v1/auth/exchange", { code });
+}
+
+export async function pairLogin(code: string): Promise<LoginResult> {
+  return postAuth("/v1/auth/pair", { code });
+}
+
+export async function claimInvite(code: string, person: string): Promise<LoginResult> {
+  return postAuth("/v1/auth/claim", { code, person });
+}
+
+/** issue#112 已信任设备面(admin):票面=设备(cookie 本体);吊销即 401。 */
+export interface DeviceRow {
+  token: string;
+  user: string;
+  scope: string;
+  label: string | null;
+  created_ts: string | null;
+}
+
+export async function fetchDevices(): Promise<DeviceRow[]> {
+  const r = await fetch("/v1/admin/tokens");
+  if (!r.ok) throw new Error(`devices ${r.status}`);
+  return (await r.json()) as DeviceRow[];
+}
+
+export async function revokeDevice(who: string): Promise<void> {
+  const r = await fetch("/v1/admin/tokens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "revoke", who }) });
+  if (!r.ok) throw new Error(`revoke ${r.status}`);
+}
+
+/** issue#112 受邀邀请面(owner 生成;认领码一次性+10 分钟,重发废旧)。 */
+export interface InviteRow {
+  code: string;
+  external_id: string;
+  expires_ts: string;
+}
+
+export async function fetchInvites(): Promise<InviteRow[]> {
+  const r = await fetch("/v1/admin/invites");
+  if (!r.ok) throw new Error(`invites ${r.status}`);
+  return (await r.json()) as InviteRow[];
+}
+
+export async function issueInvite(externalId: string): Promise<InviteRow & { link: string }> {
+  const r = await fetch("/v1/admin/invites", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ external_id: externalId }) });
+  if (!r.ok) throw new Error(`invite ${r.status}`);
+  return (await r.json()) as InviteRow & { link: string };
 }
 
 export async function login(token: string): Promise<boolean> { const r = await fetch("/v1/auth", {

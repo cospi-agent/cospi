@@ -1,3 +1,4 @@
+import { runDecision, type DecisionInput, type RuleHit } from "@cospi/core";
 import type { Engine, TriggerQueueRow } from "@cospi/core";
 import type { Router } from "./router.ts";
 
@@ -8,7 +9,8 @@ export interface TriageRule {
   kind?: string;
   /** 文本正则(string 形态,兼容 JSON 配置),省略=不限 */
   match?: string;
-  action: "accept" | "ignore";
+  /** issue#108:accept/ignore=宪法即审;human=需人处理(实时出列,不被批量归纳吞掉,流人工)。 */
+  action: "accept" | "ignore" | "human";
 }
 
 export interface TriageOptions {
@@ -22,10 +24,17 @@ export interface TriageOptions {
   pollMs?: number;
   /** watchdog 停顿阈值(ms);0/undefined=关 */
   stallMs?: number;
+  /** issue#108 双轨:批量轨窗口时长(秒,默认 300;固定窗口,自适应后置)。 */
+  windowSeconds?: number;
+  /** issue#108 压缩归纳模型(缺省复用 filterAlias;两者皆缺=确定性拼接,显式降级零调用)。 */
+  windowAlias?: string;
+  /** issue#108 实时轨判据(默认 /@\\w/:@提及/明确点名=实时必达)。 */
+  realtimeMatch?: string;
 }
 
-/** 首条命中规则生效:source/kind 精确,match 正则;全缺省 = 永不命中。 */
-export function matchRule(rules: TriageRule[] | undefined, t: Pick<TriggerQueueRow, "source" | "kind" | "text">): TriageRule | undefined {
+/** issue#107 规则=宪法:返回**全部**命中(多命中即冲突检测输入,冲突人裁不自动仲裁);坏正则视同不命中。 */
+export function matchRules(rules: TriageRule[] | undefined, t: Pick<TriggerQueueRow, "source" | "kind" | "text">): TriageRule[] {
+  const hits: TriageRule[] = [];
   for (const r of rules ?? []) {
     if (r.source && r.source !== t.source) continue;
     if (r.kind && r.kind !== t.kind) continue;
@@ -38,9 +47,9 @@ export function matchRule(rules: TriageRule[] | undefined, t: Pick<TriggerQueueR
       }
       if (!re.test(t.text)) continue;
     }
-    return r;
+    hits.push(r);
   }
-  return undefined;
+  return hits;
 }
 
 /**
@@ -97,36 +106,135 @@ export class Triage {
     }
   }
 
+  /** issue#107/#108 trigger.filter 决策点(封顶:规则+判断层,不给 agent 通道)。
+   *  双轨:规则命中(宪法即审,含 human=需人处理)/@点名/窗口聚合产物=实时轨;其余=批量轨攒窗,到期一次压缩归纳。 */
   private async pollPending(): Promise<void> {
+    await this.flushWindows(); // issue#108 窗口到期先归并(同源一次压缩归纳,聚合产物直进漏斗)
     for (const t of this.engine.pendingTriggers()) {
       if (t.kind === "watchdog") {
         await this.route(t, "watchdog");
         continue;
       }
-      const rule = matchRule(this.opts.rules, t);
-      if (rule) {
-        if (rule.action === "ignore") {
-          this.engine.triageTrigger(t.id, "ignored", `规则吞掉:${[rule.source, rule.kind, rule.match].filter(Boolean).join("/")}`, "rule");
-          continue;
-        }
-        await this.route(t, "rule");
+      const rules: RuleHit[] = matchRules(this.opts.rules, t).map((r) => ({
+        decision: r.action,
+        note: [r.source, r.kind, r.match].filter(Boolean).join("/"),
+      }));
+      const realtime = rules.length > 0 || t.kind === "window" || this.isRealtime(t);
+      if (!realtime) {
+        // 批量轨:攒窗(固定窗口;到期统一整理压缩归纳再处理)。
+        this.engine.windowTrigger(t.id, new Date(Date.now() + (this.opts.windowSeconds ?? 300) * 1000).toISOString());
         continue;
       }
-      if (this.opts.filterAlias) {
-        const v = await this.modelFilter(t);
-        if (v === null) {
-          // 网关抖动:退回 pending 30s 后再来,事件不丢
-          this.engine.retryTrigger(t.id, 30_000);
-          continue;
-        }
-        if (!v) {
-          this.engine.triageTrigger(t.id, "ignored", "过滤模型判为不值得注意", "model");
-          continue;
-        }
-        await this.route(t, "model");
+      // 判断层调用先于漏斗定性:调用失败=退避重试(S6 语义),不算"不确定"。
+      const filterOutcome = this.opts.filterAlias ? await this.modelFilter(t) : "absent";
+      if (filterOutcome === "failed") {
+        this.engine.retryTrigger(t.id, 30_000); // 网关抖动:退回 pending 30s 后再来,事件不丢
         continue;
       }
-      await this.route(t, "review"); // 没有过滤层:存疑事件直接交 Router
+      const input: DecisionInput = {
+        point: "trigger.filter",
+        state: { source: t.source, kind: t.kind, text: t.text.slice(0, 600) },
+        subject: { trigger: t.id },
+      };
+      const decision = await runDecision(input, {
+        rules: () => rules,
+        systemOne: this.opts.filterAlias
+          ? () => (filterOutcome === "uncertain" ? null : { decision: filterOutcome === "yes" ? "accept" : "ignore", confidence: 0.9 })
+          : undefined,
+      });
+      this.engine.recordDecision(input, decision);
+      if (decision.decision === "retry") {
+        this.engine.retryTrigger(t.id, 30_000);
+        continue;
+      }
+      // 词表映射:decision_log.mode 用槽位名(不写实现名),trigger_queue.verdict_by 沿用既有词(rule/model/review)。
+      const by = decision.degraded ? "review" : decision.mode === "system_one" ? "model" : "rule";
+      if (decision.decision === "ignore") {
+        const ruleNote = decision.funnel.find((s) => s.mode === "rule")?.note ?? "";
+        this.engine.triageTrigger(t.id, "ignored", decision.mode === "rule" ? `规则吞掉:${ruleNote}` : "过滤模型判为不值得注意", by);
+        continue;
+      }
+      if (decision.decision === "accept") {
+        await this.route(t, by);
+        continue;
+      }
+      // 规则转人工(需人处理)/冲突/全不确定 → 人裁(Trigger 等人裁决;#106 Inbox 投影面消费)
+      const reason = decision.conflict
+        ? "规则冲突,人裁(不自动仲裁)"
+        : decision.mode === "rule"
+          ? `规则转人工:${decision.funnel.find((s) => s.mode === "rule")?.note ?? ""}`
+          : "全不确定,人裁";
+      this.engine.triageTrigger(t.id, "waiting_human", reason, "human");
+    }
+  }
+
+  /** issue#108 实时轨判据:@提及/明确点名(正则可配,默认 /@\\w/)。 */
+  private isRealtime(t: TriggerQueueRow): boolean {
+    try {
+      return new RegExp(this.opts.realtimeMatch ?? "@\\w").test(t.text);
+    } catch {
+      return true; // 坏正则=不敢攒批:按实时处理(宁可多问,不可吞单)
+    }
+  }
+
+  /** issue#108 窗口到期归并:同源窗口合并为**一次**压缩归纳 → 聚合产物(kind=window)直进漏斗。
+   *  限深=1:kind=window 恒走实时轨,永不二次入窗(套娃封顶);产物文本尾注全部源 id,双向可回溯。 */
+  private async flushWindows(): Promise<void> {
+    const due = this.engine.windowedTriggers();
+    if (!due.length) return;
+    const bySource = new Map<string, TriggerQueueRow[]>();
+    for (const t of due) {
+      const list = bySource.get(t.source);
+      if (list) list.push(t);
+      else bySource.set(t.source, [t]);
+    }
+    for (const [source, rows] of bySource) {
+      const summary = await this.compress(rows);
+      const agg = this.engine.addTrigger({
+        source: source as Parameters<typeof this.engine.addTrigger>[0]["source"],
+        kind: "window",
+        text: summary,
+        key: `window:${rows.map((r) => r.id).join(",")}`, // 含全部源 id:重放去重不双开
+      });
+      for (const r of rows) {
+        this.engine.triageTrigger(r.id, "routed", `并入窗口 ${agg.triggerId}(${rows.length} 条压缩归纳一次)`, "windowed");
+      }
+    }
+  }
+
+  /** issue#108 压缩归纳(每窗一次,便宜模型档 #98 分工):窗口消息 → 一条上下文摘要;调用失败降级确定性拼接(不丢消息)。 */
+  private async compress(rows: TriggerQueueRow[]): Promise<string> {
+    const alias = this.opts.windowAlias ?? this.opts.filterAlias;
+    const body = rows.map((r, i) => `${i + 1}. [${r.kind}] ${r.text}`).join("\n");
+    const head = `[窗口归纳·${rows.length} 条]`;
+    const fallback = `${head}(压缩不可用,降级拼接)\n${body}`;
+    if (!alias) return fallback;
+    try {
+      const res = await fetch(`${this.opts.gwBaseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(this.opts.token ? { authorization: `Bearer ${this.opts.token}` } : {}),
+          "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "window" }),
+        },
+        body: JSON.stringify({
+          model: alias,
+          max_tokens: 400,
+          temperature: 0,
+          messages: [
+            { role: "system", content: "把一批同源事件消息压缩成一条上下文摘要:保留事实、数字、诉求与待办;不新增信息;一到三段。" },
+            { role: "user", content: body.slice(0, 6000) },
+          ],
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) return fallback;
+      const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+      const c = String(j?.choices?.[0]?.message?.content ?? "").trim();
+      if (!c) return fallback;
+      return `${head}\n${c}\n\n(源:${rows.map((r) => r.id).join(",")})`;
+    } catch {
+      return fallback;
     }
   }
 
@@ -148,8 +256,9 @@ export class Triage {
     }
   }
 
-  /** YES=值得注意;NO=吞掉;null=调用失败(可重试)。极小 max_tokens,省到极致。 */
-  private async modelFilter(t: TriggerQueueRow): Promise<boolean | null> {
+  /** issue#107 判断层(system_one 槽位填充物):yes/no=结论;uncertain=看不准(交下一环);
+   *  failed=调用失败(交调用方退避)。极小 max_tokens,省到极致。 */
+  private async modelFilter(t: TriggerQueueRow): Promise<"yes" | "no" | "uncertain" | "failed"> {
     try {
       const res = await fetch(`${this.opts.gwBaseUrl}/chat/completions`, {
         method: "POST",
@@ -171,14 +280,14 @@ export class Triage {
       });
       const gw = res.headers.get("x-gw-request-id");
       if (gw) this.engine.linkTurnRef(gw, t.id); // issue#87 A2:过滤调用归到本触发
-      if (!res.ok) return null;
+      if (!res.ok) return "failed";
       const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
       const c = String(j?.choices?.[0]?.message?.content ?? "");
-      if (/\byes\b/i.test(c)) return true;
-      if (/\bno\b/i.test(c)) return false;
-      return null;
+      if (/\byes\b/i.test(c)) return "yes";
+      if (/\bno\b/i.test(c)) return "no";
+      return "uncertain"; // issue#107 真故障面:模型说不出 YES/NO=不确定→交下一环(不再无限重试)
     } catch {
-      return null;
+      return "failed";
     }
   }
 }

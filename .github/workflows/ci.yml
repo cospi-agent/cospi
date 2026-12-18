@@ -36,6 +36,8 @@ jobs:
         run: node tools/qqbot-mock-test.mjs
       - name: mcp facade mock (spawn server, JSON-RPC over stdio)
         run: node tools/mcp-smoke-test.mjs
+      - name: "MCP 一票通行(#119:同一张票 REST+MCP 双通道/scope 准入矩阵/skill 可见性/skill_run 出结果/审计留痕)"
+        run: node tools/mcp-auth-test.mjs
       - name: repofs git-only loopback (worktree/stack/conflict)
         run: node tools/repofs-test.mjs
       - name: auth gate (COSPI_TOKEN bearer/cookie surface)
@@ -200,6 +202,24 @@ jobs:
         run: node tools/create-home-test.mjs
       - name: "实测剧本(#77:普通/破坏性/自进化 × 有单据/有账/有闸/可回放)"
         run: node tools/playbook-test.mjs
+      - name: "状态机显式化(#104:转移地图配置层/from→to 留痕/非法拒绝留痕/reopened 复活全链/Blocked 独立维度/external_ref)"
+        run: node tools/stage-machine-test.mjs
+      - name: "面板身份三档(#112:魔法链接/配对码一次性短命票/设备吊销 401/受邀认领按人收窄/fail-closed)"
+        run: node tools/panel-auth-test.mjs
+      - name: "决策策略层(#107:级联漏斗计量/高频封顶零 agent/冲突人裁留痕/decision_log 回放归档/空槽位降级)"
+        run: node tools/decision-test.mjs
+      - name: "Trigger 双轨(#108:@实时必达/攒窗一次归纳计量/归并双向回溯/套娃限深/需人处理不吞单)"
+        run: node tools/trigger-window-test.mjs
+      - name: "PluginApi 五词面(#109:七域样例/越权 fail-closed 报角色缺域/老清单零迁移/词表单一真源)"
+        run: node tools/plugin-api-test.mjs
+      - name: "能力位登记批(#111:清单文档↔manifest↔filter.mjs 三处一致/合成装载)"
+        run: node tools/capability-registration-test.mjs
+      - name: "处理器三族(#110:函数/Mastra/ACP 同契约全链/Mastra 警告不硬拦/发现链 CLI 唯一触发/能力过滤/失联绕行)"
+        run: node tools/processor-test.mjs
+      - name: "Inbox 等人队列(#106:四源投影/仅通知不进/通知卫生三件套/生命周期/归档轮转/渠道审批幂等/TTL 三态)"
+        run: node tools/inbox-test.mjs
+      - name: "外部单据双向绑定(#105:同步即规则全链/双向换列推回/reopened 联动/合并走 effect 纪律/映射可配)"
+        run: node tools/external-sync-test.mjs
       - name: "docker 启动面(镜像构建/首启自举/探活;可选,不阻塞默认 CI)"
         continue-on-error: true
         run: node tools/docker-test.mjs

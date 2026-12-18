@@ -38,6 +38,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 | `requires_host` | 宿主能力需求，**词表封闭仅三项**：`long-connection` / `local-process` / `stdio` |
 | `min_core_version` | core 最小版本（数字三段比较，预发布后缀不参与；对齐 Chrome `minimum_chrome_version`） |
 | `manifest_version` | 清单格式版本（对齐 Chrome `manifest_version`）：当前 `1`；`0`=未声明的旧清单按废弃面照读（**N/N-1 读取**）；未知/更高=显式跳过+告警 |
+| `version` | **插件自身版本**（=变更标识，semver 或内容 hash，安装器只做等值比较）——与 `manifest_version`（格式版本）**严格分工不许混**。升级语义（`cospi plugin upgrade <名>`，magpie bundle 同款）：同版本 no-op（零动作零重载）→ 低→升级 → 高→降级拒（`--force --yes` 人批才许）；三保=配置保留（`permissions`/`enabled` 不被覆盖）/快照回滚（坏包或装载失败自动回滚旧版照常跑）/热重载单例（每次升级至多一次 reload）；检测：`cospi plugin outdated` + doctor「过期插件」行 |
 | `env` | 环境变量需求声明（issue #101）：`[{name, scope?, required?, desc, secret?}]`，`desc` **必填**（声明即文档）；**无节=无要求**（字段级演进，老插件天然兼容） |
 | `requires` / `provides` | 服务拓扑（`requires` 依赖插件的 `provides()` 导出，经 `api.deps` 注入；effect kind 自动命名 `<插件名>:<kind>`，跨插件劫持不可能） |
 
@@ -317,3 +318,23 @@ cospi plugin source use mine | remove mine                 # 设默认源 / 移�
 - **fail-closed**：`required: true` 的扩展缺文件/语法坏/预检不过 → 发 `assignment.pi_ext_failed` 并中止该票，绝不静默裸跑；非 required 失败记 `assignment.pi_ext_warning` 告警不阻塞。
 
 扩展本体照着 pi 的 `ExtensionFactory` 写（`import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"`）。
+
+## 五词动词面与角色（issue #109）
+
+插件能力的唯一命名是**七域**（`api.<域>`；五词链动词面 + env/model 两支撑面）：
+
+| 域 | 面 | 内容 |
+| --- | --- | --- |
+| event | `api.event` | 发布/订阅事件、webhook 收变更（`on` / `publish`） |
+| trigger | `api.trigger` | 入过滤队列（可调用，零迁移）+ `rule` 注册分流规则（三出口/双轨窗口同一判据源） |
+| ticket | `api.ticket` | 票面读写 + `hold` 挂人工环节（转 waiting_human）/ `receipt` 卡片回执（人答回灌） |
+| executor | `api.executor` | 处理器注册（agent 扫描规则 #110 收编于此） |
+| report | `api.report` | 仅通知类推送（幂等出站效果 once 去重；`link` 深链回面板） |
+| env | `api.env` | 凭据自治：读自己 scope + `invalidate` 标记失效（manifest env 节=声明即给） |
+| model | `api.model` | 模型供给声明（`provide`；provides.model / ModelGW 接线面） |
+
+**角色模板**（manifest `role`，声明=给面，不自动推断）：`channel`→event+report；`source`→event+ticket+report；`executor`→executor+ticket；`provider`→model；`tool`→event+trigger+ticket+executor+report（老词表全家，**无 model 域**）。
+
+**越权 fail-closed**：域外调用一律拒，报错含角色与缺域（如 `越权:角色 "tool" 无 model 域(缺 api.model;fail-closed)`）。
+
+**零迁移**：老清单（`permissions` 旧词、无 `role`）照旧有效——旧词经映射表得域（旧词唯一残留点=core `perms.ts` 的 `LEGACY_PERMISSION_MAP`），老成员（`api.submit`/`api.trigger(…)`/`api.channel` 等）签名不变；`api.trigger` 为可调用面，分流规则走 `api.trigger.rule(…)`。
