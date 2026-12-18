@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Engine } from "../packages/core/src/engine.ts";
+import { parseRoutes, sceneBudgetOf } from "../packages/core/src/routes.ts";
 import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 
 const ok = (c, m) => {
@@ -17,6 +18,8 @@ const PRINCIPALS = {
   "bob-tok": { user: "bob", scope: "chat", hard_cny: 0.05, soft_cny: 0.03 },
   "eye-tok": { user: "viewer", scope: "panel" },
 };
+// issue#124:按人限=同名个人场景;场景无 budget 时回退同名 principal 的 hard_cny/soft_cny(兼容迁移)
+const ROUTES = parseRoutes(JSON.stringify({ version: 1, scenes: { bob: { members: ["cheap"], routing: "order" } } }));
 const CFG = {
   default_alias: "cheap",
   aliases: {
@@ -43,15 +46,16 @@ const config = structuredClone(CFG);
 const srv = createGwServer({
   config,
   reload: () => config,
-  // 与 cli 同款收口:ledger 记账 + soft 报警(每人每天一条)
+  // 与 cli 同款收口:ledger 记账 + 场景软预算报警(每场景每天一条)
   recordLedger: (rec) => {
     engine.recordLedger(rec);
-    if (rec.user) {
-      const def = Object.values(PRINCIPALS).find((d) => d.user === rec.user);
-      if (def?.soft_cny) engine.maybeSoftBudget(rec.user, def.soft_cny);
+    if (rec.scene) {
+      const b = sceneBudgetOf(ROUTES, rec.scene, PRINCIPALS);
+      if (typeof b.soft_cny === "number") engine.maybeSoftSceneBudget(rec.scene, b.soft_cny);
     }
   },
-  dayCost: (u) => engine.dayCost(u),
+  sceneDayCost: (s) => engine.sceneDayCost(s),
+  sceneBudgetOf: (s) => sceneBudgetOf(ROUTES, s, PRINCIPALS),
   auth: makeAuthGate("root-tok", () => PRINCIPALS),
   admin: (req, res, url) => {
     if (url.pathname === "/panel/state") {
@@ -65,16 +69,16 @@ const srv = createGwServer({
 await new Promise((r) => srv.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${srv.address().port}`;
 
-const chat = (auth, attrUser) =>
+const chat = (auth, attrUser, scene) =>
   fetch(`${base}/v1/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...(attrUser ? { "x-mastrap-attribution": JSON.stringify({ user: attrUser, purpose: "test" }) } : {}) },
+    headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...(attrUser ? { "x-mastrap-attribution": JSON.stringify({ user: attrUser, purpose: "test", ...(scene ? { scene } : {}) }) } : {}) },
     body: JSON.stringify({ model: "cheap", messages: [{ role: "user", content: "hi" }] }),
   });
 
 // 1 已验证归因:bob 持票冒充 alice → ledger 记 bob
 {
-  const r = await chat("bob-tok", "alice");
+  const r = await chat("bob-tok", "alice", "bob");
   ok(r.status === 200, `bob 首次调用应放行, got ${r.status}`);
   const rows = engine.db.$client.prepare("SELECT user,purpose,cost FROM usage_ledger WHERE user='bob'").all();
   ok(rows.length === 1 && rows[0].user === "bob", `归因必须票面=bob(冒充作废): ${JSON.stringify(rows)}`);
@@ -83,16 +87,17 @@ const chat = (auth, attrUser) =>
 }
 // 2 hard 执法:预检=达顶后拒下一笔(单笔内不可撤销,最多超一笔);0.02×3=0.06 越 0.05 → 第四次 429
 {
-  ok((await chat("bob-tok")).status === 200, "第二次(0.04<hard)应放行");
-  // soft 0.03 已被第二次越过:domain_events 恰一条
-  const softs = engine.db.$client.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject='user:bob'").get();
+  ok((await chat("bob-tok", "bob", "bob")).status === 200, "第二次(0.04<hard)应放行");
+  // soft 0.03 已被第二次越过:domain_events 恰一条(场景键控 scene:bob)
+  const softs = engine.db.$client.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject='scene:bob'").get();
   ok(softs.n === 1, `soft 报警每日恰一条, got ${softs.n}`);
-  ok((await chat("bob-tok")).status === 200, "第三次(0.04<hard 预检时)放行,允许最后一笔越顶");
-  const r = await chat("bob-tok");
+  ok((await chat("bob-tok", "bob", "bob")).status === 200, "第三次(0.04<hard 预检时)放行,允许最后一笔越顶");
+  const r = await chat("bob-tok", "bob", "bob");
   ok(r.status === 429, `hard 0.05 已越(0.06),第四次应 429, got ${r.status}`);
-  ok(JSON.stringify(await r.json()).includes("预算"), "429 说明含预算");
+  const rb = JSON.stringify(await r.json());
+  ok(rb.includes("预算") && rb.includes("场景日预算耗尽:bob"), "429 说明含场景预算");
   ok(engine.db.$client.prepare("SELECT COUNT(*) AS n FROM usage_ledger WHERE user='bob'").get().n === 3, "被拒调用不进 ledger(零模型流量)");
-  ok(softs.n === 1 && engine.db.$client.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject='user:bob'").get().n === 1, "soft 仍一条");
+  ok(softs.n === 1 && engine.db.$client.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject='scene:bob'").get().n === 1, "soft 仍一条");
 }
 // 3 scope:panel 票能看面板、碰模型端点 403
 {

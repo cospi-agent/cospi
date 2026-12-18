@@ -1,9 +1,8 @@
-// M16 外部对接验收(§43 / 04 单):magpie 资源分发(bundle 施加/合并非覆盖/skills 独占写)
-// + GitHub 双向同步(origin 归并、防回声、冲突三情形、HMAC、幂等回写+退避重试不重复生效)+ 日对账。
+// M16 外部对接验收(§43 / 04 单):GitHub 双向同步(origin 归并、防回声、冲突三情形、HMAC、幂等回写+退避重试不重复生效)+ 日对账。
 // 纯进程内 + 本地 fake GH server;CI 常跑。
 import { createServer } from "node:http";
 import { createHmac } from "node:crypto";
-import { symlinkSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
@@ -13,90 +12,6 @@ import { decideConflict, classifyInbound } from "./fixtures/github-sync.ts";
 let fails = 0;
 const ok = (c, m) => { console.log(`${c ? "ok  " : "FAIL"} ${m}`); if (!c) fails++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const readJson = (p) => {
-  try {
-    return JSON.parse(readFileSync(p, "utf8"));
-  } catch {
-    return undefined;
-  }
-};
-
-// ================= A) magpie-plugin:bundle 施加 =================
-const root = mkdtempSync(join(tmpdir(), "magpie-"));
-const drop = join(root, "inbox");
-const state1 = join(root, "state1");
-// issue#69 发布态语义:@cospi/magpie-plugin 以项目 node_modules 解析——fixture 软链 workspace 包,不依赖仓库源码解析。
-{ const nm = join(state1, "node_modules", "@cospi"); mkdirSync(nm, { recursive: true }); symlinkSync(join(import.meta.dirname, "..", "packages", "magpie-plugin"), join(nm, "magpie-plugin"), "dir"); }
-mkdirSync(join(drop, "files"), { recursive: true });
-mkdirSync(join(state1, "magpie"), { recursive: true });
-writeFileSync(join(drop, "files", "greet.md"), "GREET v1\n");
-linkSync(join(drop, "files", "greet.md"), join(drop, "files", "greet-sidecar.md")); // 模拟 magpie 硬链下发
-writeFileSync(join(state1, "magpie", "mcp.json"), JSON.stringify({ mcpServers: { "local-keep": { command: "keep" }, alpha: { command: "old" } }, keepTop: true }));
-
-const bundle = (version, skillText) => {
-  if (skillText) writeFileSync(join(drop, "files", "greet.md"), skillText);
-  writeFileSync(join(drop, "bundle.json"), JSON.stringify({
-    version,
-    providers: { personal: { gw: "magpie" }, enterprise: { gw: "company-gw" } },
-    skills: [{ name: "greet", file: "files/greet.md" }],
-    mcp: { mcpServers: { alpha: { command: "new" } } },
-  }));
-};
-
-const engines = [];
-let hosts = [];
-async function boot(extra = {}) {
-  const entries = [{ module: "@cospi/magpie-plugin", name: "magpie-plugin", enabled: true, permissions: ["cron", "http"], config: { drop_dir: drop, interval_s: 999999, ...extra } }];
-  writeFileSync(join(state1, "plugins.json"), JSON.stringify(entries));
-  const engine = engines[0] ?? new Engine(state1);
-  engines[0] = engine;
-  const host = PluginHost.fromConfig({ stateDir: state1, engine, http: new PluginHttpRegistry() });
-  await host.start();
-  hosts.push(host);
-  return { engine, host };
-}
-const reboot = async (extra) => {
-  for (const h of hosts) h.stop();
-  hosts = [];
-  engines[0].db.$client.prepare("DELETE FROM plugin_cron").run(); // 模拟到期:重启即追平
-  return boot(extra);
-};
-
-bundle("v1");
-const { engine: e1 } = await boot();
-await sleep(50);
-ok(readJson(join(state1, "magpie", "providers.json"))?.gw === "magpie", "providers 按 tier=personal 整档落盘");
-const mcpAfter = readJson(join(state1, "magpie", "mcp.json"));
-ok(mcpAfter?.mcpServers?.alpha?.command === "new" && mcpAfter?.mcpServers?.["local-keep"]?.command === "keep" && mcpAfter?.keepTop === true, "mcp 合并非覆盖(本地私有 server+顶层键保留,同名以 bundle 为准)");
-ok(readFileSync(join(state1, "skills", "greet", "SKILL.md"), "utf8").trim() === "GREET v1", "skills 复制进 skills 目录");
-// 断硬链:自进化改写(write-new+rename)不回染 magpie 侧
-writeFileSync(join(state1, "skills", "greet", "SKILL.md.tmp"), "EVOLVED");
-const { renameSync } = await import("node:fs");
-renameSync(join(state1, "skills", "greet", "SKILL.md.tmp"), join(state1, "skills", "greet", "SKILL.md"));
-// 同 version=整体 no-op
-unlinkSync(join(state1, "magpie", "providers.json"));
-await reboot();
-await sleep(50);
-ok(!existsSync(join(state1, "magpie", "providers.json")), "version 未变=不重放(noop)");
-// version 变、skill 源未变:保自进化改写;bundle 原件+硬链侧读数不变
-bundle("v2");
-await reboot();
-await sleep(50);
-ok(readJson(join(state1, "magpie", "providers.json"))?.gw === "magpie", "version 变更→重新施加");
-ok(readFileSync(join(state1, "skills", "greet", "SKILL.md"), "utf8") === "EVOLVED", "skill 源未更新→自进化改写保留(cospi 独占写)");
-ok(readFileSync(join(drop, "files", "greet-sidecar.md"), "utf8").trim() === "GREET v1", "magpie 侧硬链读数正确(复制断链,改写不回染)");
-// version 变、skill 源也变:magpie 更新为准
-bundle("v3", "GREET v3\n");
-await reboot();
-await sleep(50);
-ok(readFileSync(join(state1, "skills", "greet", "SKILL.md"), "utf8").trim() === "GREET v3", "skill 源变更→分发覆盖(更新优先)");
-// 企业档:零代码分支,只是配置换 tier
-bundle("v4");
-await reboot({ tier: "enterprise" });
-await sleep(50);
-ok(readJson(join(state1, "magpie", "providers.json"))?.gw === "company-gw", "tier=enterprise 走公司网关档(配置切换,无代码分支)");
-for (const h of hosts) h.stop();
-e1.db.$client.close();
 
 // ================= B) github-sync:双向同步 =================
 const root2 = mkdtempSync(join(tmpdir(), "ghsync-"));
@@ -223,7 +138,6 @@ gh.close();
 gh.closeAllConnections();
 front.close();
 front.closeAllConnections();
-rmSync(root, { recursive: true, force: true });
 rmSync(root2, { recursive: true, force: true });
 
 // ================= C) 日对账 =================

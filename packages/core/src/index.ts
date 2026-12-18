@@ -41,8 +41,8 @@ export { LocalAssetStore, archivePage, putFile, DEFAULT_SWEEP } from "./assets.t
 export type { AssetStore, AssetMeta, AssetPutInput, SweepPolicy } from "./assets.ts";
 export { WorkspaceStore } from "./workspace.ts";
 export type { VfsKind, CurateKind, VfsNodeRow, WorkspaceHit, PendingRow } from "./workspace.ts";
-export { EventBus, Scheduler, parseEvery, cronMatches, isEventSource } from "./events.ts";
-export type { SysEvent, EventSource, Schedule, OccurrenceState, OccurrenceJournal, OverlapPolicy, ScheduleStore, Subscriber, BusStats } from "./events.ts";
+export { EventBus, Scheduler, parseEvery, cronMatches, isEventSource, ROUTE_SELECTED_EVENT } from "./events.ts";
+export type { SysEvent, EventSource, Schedule, OccurrenceState, OccurrenceJournal, OverlapPolicy, ScheduleStore, Subscriber, BusStats, RouteSelectedData } from "./events.ts";
 export { Subscriptions } from "./subscription.ts";
 export type { SubHandler, SubCtx, SubEngine, SubConfig, Subscription, ChannelCard } from "./subscription.ts";
 export { loadResources, resourceId, fileVersion } from "./catalog.ts";
@@ -84,3 +84,81 @@ export { checkAssetStamp, PURE_HOST, AssetStampError, type AssetStamp, type Asse
 // ---- issue#34 运行期零变更守卫 + 被忽略文件面板 ----
 export { createDriftGuard, enumerateIgnored, classifyIgnored, resolveIgnoredPath, IGNORED_CATEGORIES } from "./drift.ts";
 export type { DriftEngine, DriftGuard, DriftGuardOptions, DriftMode, DriftPreserve, DriftArchive, DriftFileChange, DriftSnapshot, DriftScanResult, DriftPatchResult, DriftPropose, DriftProposeInput, DriftProposeResult, IgnoredFile, IgnoredCategory, IgnoredCategoryTotal, IgnoredListing, IgnoredOptions } from "./drift.ts";
+// issue#122 场景路由组①:config/routes.json 场景表 + 解析器(纯函数,零宿主导入;档位词表单一真源)
+export { MODEL_CLASSES, SCENE_ROUTINGS, BYPASS_SCENE, isModelClass, parseRoutes, sceneOf, sceneChainOf, sceneBudgetOf, resolveSceneName, resolveRoute } from "./routes.ts";
+export type { ModelClass, SceneRouting, SceneBudgetConfig, SceneConfig, RoutesConfig, SceneChainOpts, PrincipalBudget, SceneBudgetSource, SceneBudgetView, SceneLevel, SceneQuery, SceneResolution, RouteQuery, RouteSelection } from "./routes.ts";
+
+// issue#127/#129 输出契约(OutputDoc/Zod 单一真源 + 内置报表类 format 注册表 + applyDelta reducer + 帧折叠)
+export {
+  z,
+  OUTPUT_PROTOCOL_VERSION,
+  OUTPUT_FORMAT_ID_RE,
+  OutputFieldSchema,
+  TextBlockSchema,
+  TableBlockSchema,
+  KeyValueBlockSchema,
+  ToolTraceBlockSchema,
+  FourLineSchema,
+  FourLineBlockSchema,
+  ApprovalBlockSchema,
+  FormBlockSchema,
+  DividerBlockSchema,
+  OutputBlockSchema,
+  OutputErrorSchema,
+  OutputDocSchema,
+  ReportDocSchema,
+  ApprovalDocSchema,
+  BriefDocSchema,
+  BUILTIN_OUTPUT_FORMATS,
+  OutputFormatRegistry,
+  formatRegistry,
+  qualifyFormatId,
+  outputFormatList,
+  outputFormatGet,
+  renderOutputFormatsJson,
+  renderOutputFormatsMd,
+  OutputDeltaSchema,
+  applyDelta,
+  OutputFrameSchema,
+  initialOutputFoldState,
+  foldOutputFrame,
+  foldOutputFrames,
+  OutputDocToText,
+  ChannelCapabilitiesSchema,
+  formatsForCapabilities,
+  channelSupportsFormat,
+  canStreamOutput,
+  deliverOutput,
+  recordFinalOutput,
+  observeFinalFrames,
+  abortableOutputFrames,
+  outputRetryAfterMs,
+  OutputSnapshotCoalescer,
+  OutputConfigSchema,
+  DEFAULT_OUTPUT_CONFIG,
+  parseOutputConfig,
+  resolveChannelOutput,
+} from "./output.ts";
+export type {
+  OutputField,
+  FourLine,
+  OutputBlock,
+  OutputBlockType,
+  OutputErrorBody,
+  OutputDoc,
+  OutputFormatSpec,
+  OutputDelta,
+  OutputFrame,
+  OutputFoldState,
+  OutputFrameOutcome,
+  OutputFoldResult,
+  ChannelCapabilities,
+  OutputChannel,
+  DeliverResult,
+  OutputEffectQueue,
+  OutputDurableClose,
+  DurableFinalResult,
+  AbortableFrameStream,
+  SnapshotCoalescerOptions,
+  OutputConfig,
+} from "./output.ts";

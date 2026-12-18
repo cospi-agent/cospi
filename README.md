@@ -13,7 +13,7 @@ Built on the **pi** worker runtime, a **Mastra + Vercel AI SDK** front-desk Rout
 - **Docs**: [cospi-agent.github.io/cospi](https://cospi-agent.github.io/cospi/)
 - **Design Constitution**: [docs/DESIGN.md](docs/DESIGN.md) · **Architecture**: [docs/en/architecture.md](docs/en/architecture.md) · **Plugin Guide (ZH)**: [docs/plugin-dev.md](docs/plugin-dev.md)
 - **Official Plugin Marketplace**: [cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)
-- **magpie Resource Plugin**: [English guide](docs/en/magpie.md) · [中文指南](docs/magpie.md)
+- **magpie Plugin**: [English guide](docs/en/magpie.md) · [中文指南](docs/magpie.md)
 
 ## Why cospi
 
@@ -115,7 +115,7 @@ See the [full quick start](docs/en/quickstart.md) for starter kits, skills, plug
 - **Manifest capability declarations**: five declaration kinds — `permissions`, `requires_host`, `min_core_version`, `manifest_version`, `requires`/`provides` (`transport` is a derived field). When the load gate is not satisfied (`requires_host ⊄ provides_host`, core below `min_core_version`, or an unparseable manifest version) the plugin is skipped with an explicit warning — skip ≠ failure, never a silent downgrade. `cospi plugin inspect` shows per-item ✓/✗, and `cospi doctor` names the same skips.
 - **Daemon plugins**: Permission gates, `requires` dependency ordering, persistent cron, idempotent effects, custom HTTP/SSE routes, and a multi-source [marketplace](https://github.com/cospi-agent/marketplace) with `sha256` verification.
 - **pi runtime extensions**: Manual `pi-extensions.json` and plugin-declared `api.piExtension`, authorized per ticket, with plan-phase narrowing, `0600` non-secret config injection (`COSPI_PI_EXT_CONFIG`), and required-extension preflight.
-- **magpie**: The optional [resource-distribution plugin](docs/en/magpie.md) imports local bundles. It is separate from calling the cospi MCP facade from a client, and writing snapshots is not automatic runtime activation.
+- **magpie**: The optional [magpie plugin](docs/en/magpie.md) adds cospi to magpie's Agents page (magpie writes the model into `~/.cospi/magpie.json`, which ModelGW reads as a global override) and opens the cospi panel as a page in magpie's window.
 
 **Knowledge & Self-Evolution**
 - Local wiki with FTS5 search, Router inventory injection, and ACL-aware external synchronization.
@@ -134,7 +134,7 @@ See the [full quick start](docs/en/quickstart.md) for starter kits, skills, plug
 | `packages/channel` | Channel bus, delivery isolation, deduplicated notifications |
 | `packages/cli` | CLI, scaffolder, diagnostics, backup/restore, service management |
 | `packages/mcp` | Slim four-tool stdio facade |
-| `packages/magpie-plugin` | Optional local-bundle resource distribution |
+| `packages/magpie-plugin` | magpie plugin: Agents-page adapter + cospi panel page |
 | `packages/repofs` | Worktree isolation and branch integration |
 | `packages/webview` | Panel UI and SSE events |
 | `plugins/` | Built-in webapp and console; other integrations ship via the marketplace |

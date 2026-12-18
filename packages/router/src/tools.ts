@@ -1,6 +1,18 @@
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import type { Engine, TicketRow } from "@cospi/core";
+import { resolveRoute, type Engine, type RoutesConfig, type TicketRow } from "@cospi/core";
+
+/** issue#123 派工场景解析上下文(Router 按本回合带入;routes 缺省=不解析,沿用既有 alias 行为)。 */
+export interface RouteToolOptions {
+  routes?: RoutesConfig;
+  aliasClasses?: Record<string, string>;
+  /** 缺省落点(gw.json default_alias,缺省 "worker")。 */
+  defaultAlias?: string;
+  /** 显式 --scene。 */
+  scene?: string;
+  /** 显式 --model-alias(绕组直选;仍归属解析出的场景)。 */
+  modelAlias?: string;
+}
 
 export interface ToolAuditEntry {
   tool: string;
@@ -35,6 +47,7 @@ export function createRouterTools(
   audit: ToolAuditEntry[],
   execs?: ExecToolBus,
   person?: string,
+  routeOpts?: RouteToolOptions,
 ): Record<string, any> {
   const submitTask = createTool({
     id: "submit_task",
@@ -45,9 +58,27 @@ export function createRouterTools(
       alias: z.string().optional().describe("Optional model alias override (e.g. scout/cheap); default worker"),
     }),
     execute: async ({ text, alias }) => {
-      const r = engine.submit({ text, user, channel, alias, person });
+      let chosen = alias;
+      if (routeOpts?.routes) {
+        // issue#123 派工选模:解析顺序 显式(--model-alias / 工具 alias≠默认)＞ 个人场景(user 名)＞ purpose 场景("worker")＞ default_alias。
+        // 显式 alias 绕组直选但仍归属解析出的场景(Q4=A 绕组不绕帽;帽执法归 #124);调用照走 ModelGW 出口记账。
+        const def = routeOpts.defaultAlias ?? "worker";
+        const explicitAlias = routeOpts.modelAlias ?? (alias && alias !== def ? alias : undefined);
+        const sel = resolveRoute({
+          cfg: routeOpts.routes,
+          user,
+          purpose: "worker",
+          defaultAlias: def,
+          ...(routeOpts.scene ? { explicitScene: routeOpts.scene } : {}),
+          ...(explicitAlias ? { explicitAlias } : {}),
+          ...(routeOpts.aliasClasses ? { classes: routeOpts.aliasClasses } : {}),
+        });
+        chosen = sel.alias;
+        engine.emit("route.selected", `scene:${sel.scene}`, { scene: sel.scene, chain: sel.chain, hop: sel.hop, user: sel.user });
+      }
+      const r = engine.submit({ text, user, channel, alias: chosen, person });
       const result = { ticket_id: r.ticketId, assignment_id: r.assignmentId, status: "queued" };
-      audit.push({ tool: "submit_task", args: { text, alias }, result });
+      audit.push({ tool: "submit_task", args: { text, alias: chosen }, result });
       return result;
     },
   });

@@ -77,7 +77,7 @@
 ]
 ```
 
-- 内置插件（随包）：`webapp`（面板渠道）、`console`（最小渠道样例）。#63 起 `archive`/`feishu`/`qqbot`/`github-sync`/`git-mr`/`knowledge-sync` 等迁至 marketplace，经 `cospi plugin install <名>` 按需安装后配置；#64 起算力 Runner 后端（原 `cfworker`）同样以 marketplace 插件落地（`cospi fn`/`cospi runner` 为中立入口）；`@cospi/magpie-plugin`（资源分发）独立发包。
+- 内置插件（随包）：`webapp`（面板渠道）、`console`（最小渠道样例）。#63 起 `archive`/`feishu`/`qqbot`/`github-sync`/`git-mr`/`knowledge-sync` 等迁至 marketplace，经 `cospi plugin install <名>` 按需安装后配置；#64 起算力 Runner 后端（原 `cfworker`）同样以 marketplace 插件落地（`cospi fn`/`cospi runner` 为中立入口）；`@cospi/magpie-plugin` 是装在 magpie 里的 agent 适配 + page 插件（不是 cospi daemon 插件），独立发包。
 - 生效：启动时装载（`enabled=false` 即卸）；装载失败只影响该插件。完整样例 `docs/extensions.example.json`；**自己写插件见 [插件开发指南](./plugin-dev)**。
 
 ## market.json —— 插件商店地址（可选）
@@ -142,6 +142,38 @@
 - **非法转移**：拒绝执行并留痕 domain_events `stage.transition_rejected`（不静默）。
 - **生效**：每次转移现读（改文件即生效）。文件缺失=出厂默认（上表同文）；文件在但坏（非法 JSON/形状不对）= **fail-closed 报错**，不静默回退。
 - 模板：`packages/cli/templates/config/stages.json`（受管文件，升级不覆盖用户改写）。
+
+## config/routes.json —— 场景路由组（issue #122，可选）
+
+```jsonc
+{
+  "version": 1,
+  "scenes": {
+    "ask":     { "members": ["ask-cheap", "worker"], "routing": "order", "class_cap": "s" },
+    "coding":  { "members": ["coding-strong", "worker"], "routing": "order", "class_cap": "l" },
+    "wuyiwei": { "members": ["worker"], "routing": "order", "budget": { "hard_cny": 20, "soft_cny": 10 } }
+  },
+  "override": { "explicit_alias": "bypass_scene" }
+}
+```
+
+- **位置**：资产树 `config/routes.json`（资产版本层——与 skills/workflows 同树，可被资产版本钉住；`cospi create` 随包落盘）。
+- **场景 = 路由与预算的唯一主体**（任意命名：purpose 名 / 个人名 = user 名 / 组名皆可）；人只记 `usage_ledger.user` 不参与拦截——要按人限就建同名个人场景，机制只有一套。
+- **逐字段**：
+  - `version`：只认 `1`（必填）。
+  - `scenes`：场景表（必填；空表写 `{}`）；键=场景名，值=场景配置：
+    - `members`（必填）：有序候选链（gw.json 的 alias 名，非空、链内不重名）——`routing: "order"` 按此顺序逐跳。
+    - `routing`（必填）：只认 `"order"`（封闭词表留扩展）。
+    - `class_cap`（可选）：`"s" | "m" | "l" | "xl"`（与 gw.json alias 的 `class` 同词表、同判定：单一真源 `@cospi/core` 的 `isModelClass`，modelgw `isAliasConfig` 同源复用）——候选 alias 档位高于此帽即被过滤（不可选）。
+    - `budget`（可选）：`{ "hard_cny": 20, "soft_cny": 10 }` 场景日预算帽（元/本地日；`hard_cny` 必填非负，`soft_cny` 可选且应 ≤ `hard_cny`——高于 hard 只告警不报错；越过 hard=429、越过 soft=`budget.soft` 事件，执法见 #124）。
+    - `override.explicit_alias`（可选）：`"bypass_scene"`=内置策略（显式 `--scene`/`--model-alias` 绕过选链、归属仍按解析顺序出，照吃场景帽）；也可填 `scenes` 里已定义的场景名（显式覆盖钉到该场景、吃它的帽）；**悬空引用**（指向未定义场景/未知策略）→ 报错（fail-closed）。
+  - 以 `_` 开头的键视为注释（不参与解析；示例里的 `_说明`/`_字段说明` 可原样保留）。
+- **解析顺序（四级）**：显式 `--scene`/`--model-alias` ＞ **个人场景**（user 名命中 `scenes`）＞ **purpose 场景**（purpose 同名命中）＞ `default`（`scenes.default`，没有则走 gw.json 的 `default_alias`，缺省 `worker`）。显式 `--model-alias` 绕组直选时仍归属解析出的场景（绕选链不绕帽）。
+- **校验（fail-closed）**：非法 JSON / 缺 `version` 或 ≠1 / 缺 `scenes` / 缺 `members` 或为空 / **成员重名**（同一 `members` 链里 alias 重复）/ `routing` 非法 / `class_cap` 非法 / `budget` 负数 / 未知字段 / `override.explicit_alias` 悬空引用 → **报错并逐条指明场景**，不静默回退。缺失文件或 `{"version":1,"scenes":{}}` = 空表 = 现行为零破坏（一切走 `default_alias`）。
+- **只告警不拦截**：`budget.soft_cny > budget.hard_cny`（软线永不触发）**只告警**——解析照常通过，告警经 `parseRoutes(text, warnings)` 收集；`sceneBudgetOf` 的 `warnings` 同口径（含兼容 principal 回退路径），不 throw、不静默（对比：`budget` 负数才 fail-closed）。
+- **兼容回退**：场景 `budget` 未配 → 回退**同名 principal** 的 `hard_cny/soft_cny`（`principals.json` 的既有预算读作该用户个人场景的兼容预算，平滑迁移）；场景配了 `budget` → 场景优先。
+- **与 format 正交**：`scene` 只决定路由与预算，**不参与选格式**（输出模板归 `format`/`spec`，见 #126 G4）。
+- 模板：`packages/cli/templates/config/routes.json`（受管文件，升级不覆盖用户改写；含 `default`/`ask` 两个入门场景，成员只用内置 DEFAULTS 的 `worker`/`local`）；注释版示例：`docs/routes.example.json`。
 
 ## triage.json —— 主动性/排障行为（可选）
 

@@ -13,7 +13,7 @@ cospi 基于 **pi** 执行内核、**Mastra + Vercel AI SDK** 前台 Router、�
 - **文档站**：[cospi-agent.github.io/cospi](https://cospi-agent.github.io/cospi/)
 - **设计宪法**：[docs/DESIGN.md](docs/DESIGN.md) · **架构总览**：[docs/architecture.md](docs/architecture.md) · **插件开发**：[docs/plugin-dev.md](docs/plugin-dev.md)
 - **官方插件市场**：[cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)
-- **magpie 资源插件**：[中文指南](docs/magpie.md) · [English guide](docs/en/magpie.md)
+- **magpie 插件**：[中文指南](docs/magpie.md) · [English guide](docs/en/magpie.md)
 
 ## 为什么是 cospi
 
@@ -115,7 +115,7 @@ Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.m
 - **manifest 能力声明**：五类声明 `permissions` / `requires_host` / `min_core_version` / `manifest_version` / `requires`·`provides`（`transport` 为派生字段）；装载闸不满足（`requires_host ⊄ provides_host`、core 低于 `min_core_version`、清单版本无法解析）= 显式跳过 + 告警，跳过 ≠ 失败、绝不静默降级放行；`cospi plugin inspect` 逐条 ✓/✗，`cospi doctor` 同口径点名。
 - **Daemon 插件**：permissions 权限闸、requires 拓扑依赖、持久化 cron、幂等 effect、自有 HTTP/SSE 路由，以及带 sha256 校验的多源 [插件市场](https://github.com/cospi-agent/marketplace)。
 - **pi 执行期扩展**：手工清单与插件声明合并，按票授权；支持计划段收窄、0600 非敏感配置注入及 required 预检。
-- **magpie**：[资源分发插件](docs/magpie.md) 读取本地 bundle；与 MCP 客户端调用 cospi 是两条路径，写盘快照不等于运行中配置已激活。
+- **magpie**：可选 [magpie 插件](docs/magpie.md) 把 cospi 加到 magpie 的 Agents 页（magpie 写入 `~/.cospi/magpie.json`，ModelGW 作为全局覆盖读取），并在 magpie 窗口里以 page 加载 cospi 面板。
 
 **知识与自我进化**
 - 本地 wiki 的 FTS5 检索、Router 盘点注入与 ACL 知识源同步。
@@ -134,7 +134,7 @@ Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.m
 | `packages/channel` | 渠道总线、出站隔离、去重通知 |
 | `packages/cli` | CLI、脚手架、自检、备份/恢复、服务管理 |
 | `packages/mcp` | 四工具 stdio 门面 |
-| `packages/magpie-plugin` | 可选的本地资源 bundle 分发 |
+| `packages/magpie-plugin` | magpie 插件：Agents 页适配 + cospi 面板 page |
 | `packages/repofs` | worktree 隔离与分支集成 |
 | `packages/webview` | 面板与 SSE 事件 |
 | `plugins/` | 内置 webapp、console；其他集成经 marketplace 安装 |

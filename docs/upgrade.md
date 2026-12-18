@@ -18,11 +18,11 @@ state/
 ├── plugins.json      # 插件装载清单
 ├── daemon.pid           # daemon 进程号（运行时）
 ├── otlp.json            # OTLP 出库配置（可选；otlp.cursor.json=出库游标，随迁移走）
-├── skills/              # 技能文件（magpie 分发/自进化写入）
+├── magpie.json          # magpie agent 托管覆盖（~/.cospi/magpie.json；可选，断开即无）
+├── skills/              # 技能文件（自进化写入）
 ├── plugins/             # 用户插件（本地/市场安装，随 state 迁移）
 ├── wiki/                # wiki 文件行（生成侧待插件）
-├── workers/<ticket>/    # 每票工作目录 + session JSONL（超期自动回收）
-└── magpie/              # magpie 分发的应用状态（providers/mcp/applied）
+└── workers/<ticket>/    # 每票工作目录 + session JSONL（超期自动回收）
 ```
 
 **迁移口径**：`cospi.db` + 配置文件 + `skills/`、`wiki/`、`plugins/`（若装了插件）是一体的；`workers/` 是过程产物（丢了不影响账目，报告在库里），**且不进备份包**——会话 transcript 里可能带明文密钥，随包外流等于密钥二次扩散；`daemon.pid` 永远不搬。

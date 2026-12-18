@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { Agent } from "@mastra/core/agent";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ModelMessage } from "ai";
-import type { Db, Engine } from "@cospi/core";
+import { resolveRoute, type Db, type Engine, type RoutesConfig, type RouteSelection } from "@cospi/core";
 import { RouterStore, type RouterMessage } from "./store.ts";
-import { createRouterTools, type ExecToolBus, type ToolAuditEntry } from "./tools.ts";
+import { createRouterTools, type ExecToolBus, type RouteToolOptions, type ToolAuditEntry } from "./tools.ts";
 
 const INSTRUCTIONS = `You are cospi Router, the front desk of a personal agent system.
 
@@ -27,6 +27,10 @@ export interface ChatContext {
   person?: string;
   /** issue#87 A2 关联键:本回合归属的回合或触发 ID(可信调用方给,如 triage 给源队列 ID);缺省自动生成回合 ID。 */
   ref?: string;
+  /** issue#123 显式 --scene(场景名;解析顺序第一级,未知场景 fail-closed)。 */
+  scene?: string;
+  /** issue#123 显式 --model-alias(绕组直选;仍归属解析出的场景——Q4=A 绕组不绕帽)。 */
+  modelAlias?: string;
 }
 
 export interface ChatReply {
@@ -50,6 +54,12 @@ export interface RouterOptions {
   execs?: ExecToolBus;
   /** 内部凭据(daemon.secret):Router 模型调用走自家网关,闸必开后必须携带(§49)。 */
   apiKey?: string;
+  /** issue#123 场景路由:config/routes.json 解析结果;缺省=routes.json 未配置(现行为零破坏)。 */
+  routes?: RoutesConfig;
+  /** issue#123 alias → class 表(gw.json aliases 的 class):class_cap 过滤 + 显式 alias 校验。 */
+  aliasClasses?: Record<string, string>;
+  /** issue#123 派工缺省 alias(gw.json default_alias,缺省 "worker")。 */
+  defaultAlias?: string;
 }
 
 /**
@@ -79,7 +89,24 @@ export class Router {
   }
 
   async chat(ctx: ChatContext, text: string, signal?: AbortSignal): Promise<ChatReply> {
-    const alias = this.opts.alias ?? "router";
+    const baseAlias = this.opts.alias ?? "router";
+    // issue#123 派发选模(解析顺序):显式 --scene/--model-alias ＞ 个人场景(user 名)＞ purpose 场景("router")＞ 缺省 alias。
+    // routes.json 未配置=仍用既有 opts.alias(空配置零破坏);调用照走 ModelGW 出口记账(红线不动)。
+    let alias = baseAlias;
+    let selection: RouteSelection | undefined;
+    if (this.opts.routes) {
+      selection = resolveRoute({
+        cfg: this.opts.routes,
+        user: ctx.user,
+        purpose: "router",
+        defaultAlias: baseAlias,
+        ...(ctx.scene ? { explicitScene: ctx.scene } : {}),
+        ...(ctx.modelAlias ? { explicitAlias: ctx.modelAlias } : {}),
+        ...(this.opts.aliasClasses ? { classes: this.opts.aliasClasses } : {}),
+      });
+      alias = selection.alias;
+      this.emitRouteSelected(selection);
+    }
     const turn = ctx.ref ?? `trn_${randomUUID().slice(0, 8)}`;
     // issue#87 A2:可信路径自证归属——每笔网关调用的回包带 x-gw-request-id,当场把
     // 「回合/触发 ↔ 网关请求 ID」映射落账(不借自报 header;无票调用同样入键,查无账行=未关联)。
@@ -94,7 +121,8 @@ export class Router {
       baseURL: this.opts.gwBaseUrl,
       apiKey: this.opts.apiKey ?? "cospi-router",
       headers: {
-        "x-mastrap-attribution": JSON.stringify({ user: ctx.user, channel: ctx.channel, purpose: "router" }),
+        // issue#123:场景归因随调用入账(简化记账仍走 ModelGW 出口;显式覆盖仍归属解析场景)。
+        "x-mastrap-attribution": JSON.stringify({ user: ctx.user, channel: ctx.channel, purpose: "router", ...(selection ? { scene: selection.scene, chain: selection.chain } : {}) }),
       },
       fetch: linkFetch,
     });
@@ -108,7 +136,7 @@ export class Router {
       name: "cospi-router",
       instructions: (this.opts.execs && this.opts.execs.list().length > 0 ? INSTRUCTIONS + EXEC_RULES : INSTRUCTIONS) + inventory,
       model: provider(alias),
-      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs, ctx.person),
+      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs, ctx.person, this.routeToolOpts(ctx)),
     });
     const messages: ModelMessage[] = [
       ...foldHistory(this.store.history(ctx.person, ctx.session, this.opts.historyLimit ?? 60), 12),
@@ -132,6 +160,22 @@ export class Router {
         }),
       toolCalls: audit,
       turn,
+    };
+  }
+
+  /** issue#123 选链留痕:域事件 route.selected(data 走 route 维度:场景/候选/命中跳/触发人)。 */
+  private emitRouteSelected(sel: RouteSelection): void {
+    this.opts.engine.emit("route.selected", `scene:${sel.scene}`, { scene: sel.scene, chain: sel.chain, hop: sel.hop, user: sel.user });
+  }
+
+  /** 派工(submit_task)的场景解析上下文:继承本回合显式覆盖与路由配置。 */
+  private routeToolOpts(ctx: ChatContext): RouteToolOptions {
+    return {
+      ...(this.opts.routes ? { routes: this.opts.routes } : {}),
+      ...(this.opts.aliasClasses ? { aliasClasses: this.opts.aliasClasses } : {}),
+      defaultAlias: this.opts.defaultAlias ?? "worker",
+      ...(ctx.scene ? { scene: ctx.scene } : {}),
+      ...(ctx.modelAlias ? { modelAlias: ctx.modelAlias } : {}),
     };
   }
 }

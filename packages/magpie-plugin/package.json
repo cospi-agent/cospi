@@ -1,30 +1,34 @@
 {
   "name": "@cospi/magpie-plugin",
   "version": "0.6.0",
-  "description": "cospi/magpie 双侧资源分发单包:cospi 侧插件(providers 档位配置/skill 复制断硬链/mcp 合并)+ magpie 侧导出入口(exports ./server:读本地资源备 bundle,直推接收面,drop_dir 降级)",
+  "description": "magpie plugin for cospi: an Agents-page adapter that points cospi at magpie's gateway (Usage attributed as magpie-cospi) plus a page that loads the cospi panel",
   "type": "module",
   "exports": {
-    ".": "./index.ts",
-    "./server": "./magpie.ts"
+    ".": "./agent.ts"
   },
-  "files": ["index.ts", "magpie.ts", "README.md"],
+  "files": ["agent.ts", "page", "README.md"],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/cospi-agent/cospi.git"
   },
-  "keywords": ["cospi", "plugin", "magpie", "agent", "opencode", "opencode-plugin"],
+  "keywords": ["cospi", "plugin", "magpie", "agent", "magpie-agent", "magpie-plugin"],
   "author": "Edward Mizuka",
   "license": "MIT",
   "homepage": "https://github.com/cospi-agent/cospi#readme",
   "engines": { "node": ">=23.6" },
   "magpie": {
-    "name": "cospi 导出",
+    "name": "cospi",
     "summary": {
-      "en": "Export magpie providers/skills/mcp into cospi (bundle contract #82)",
-      "zh": "把 magpie 的 providers/skills/mcp 导出进 cospi(契约 #82)"
+      "en": "Manage cospi from magpie's Agents page and open its panel inside magpie",
+      "zh": "在 magpie 的 Agents 页管理 cospi 实例，并在 magpie 窗口里打开 cospi 面板"
+    },
+    "agent": "./agent.js",
+    "page": {
+      "title": "cospi",
+      "file": "page/index.html"
+    },
+    "options": {
+      "panel_url": "http://127.0.0.1:3470/panel"
     }
-  },
-  "devDependencies": {
-    "@cospi/plugin": "workspace:*"
   }
 }

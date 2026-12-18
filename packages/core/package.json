@@ -7,6 +7,7 @@
   },
   "license": "MIT",
   "dependencies": {
-    "drizzle-orm": "1.0.0-beta.22"
+    "drizzle-orm": "1.0.0-beta.22",
+    "zod": "4.6.7"
   }
 }

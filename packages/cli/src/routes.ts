@@ -5,7 +5,7 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard, type OtlpConfig } from "@cospi/core";
+import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import type { Router } from "@cospi/router";
@@ -642,7 +642,16 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
       return webMcpErr(404, `unknown tool: ${name}`);
   }
 }
-export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }, drift?: DriftGuard): Promise<boolean> {
+/** issue#123 场景路由:daemon 派发解析依赖(config/routes.json + gw.json alias 档位;缺省=未配置,现行为零破坏)。 */
+export interface SceneDispatch {
+  routes?: RoutesConfig;
+  /** alias → class(gw.json aliases 的 class):class_cap 过滤 + 显式 alias 校验。 */
+  aliasClasses?: Record<string, string>;
+  /** gw.json default_alias(缺省落点,缺省 "worker")。 */
+  defaultAlias?: string;
+}
+
+export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }, drift?: DriftGuard, scene?: SceneDispatch): Promise<boolean> {
   // 契约:OpenAPI 文档面(纯文档,零鉴权、零运行时数据)——内容=JSON.stringify(OPENAPI_SPEC),生成物见 docs/openapi.json。
   if (req.method === "GET" && url.pathname === "/openapi.json") {
     res.writeHead(200, { "content-type": "application/json" });
@@ -707,9 +716,12 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const sessionKey = str(raw.session) ?? "default";
     const ctrl = new AbortController();
     chatAborts.set(sessionKey, ctrl);
+    // issue#123 显式覆盖:--scene / --model-alias 随 body 进来(CLI 薄客户端只转发,解析归 Router/核心)。
+    const explicitScene = str(raw.scene);
+    const explicitAlias = str(raw.modelAlias) ?? str(raw["model-alias"]);
     try {
       const r = await router.chat(
-        { session: sessionKey, user, channel: str(raw.channel) ?? "chat", person },
+        { session: sessionKey, user, channel: str(raw.channel) ?? "chat", person, ...(explicitScene ? { scene: explicitScene } : {}), ...(explicitAlias ? { modelAlias: explicitAlias } : {}) },
         message,
         ctrl.signal,
       );
@@ -743,8 +755,32 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       engine.identityNote(ident.provider, ident.external_id, "submit");
       person = engine.resolvePerson(ident.provider, ident.external_id) ?? person;
     }
+    const user = verifiedUser(req) ?? (selfReportTrusted(req) ? str(raw.user) : undefined);
+    let alias = str(raw.alias);
+    // issue#123 派发选模:解析顺序 显式(--model-alias / --scene)＞ 个人场景(user 名)＞ purpose 场景("worker")＞ default_alias;
+    // 显式 alias 绕组直选但仍归属解析场景(加帽执法归 #124);解析失败=400 可行动报错(fail-closed)。
+    if (scene?.routes) {
+      try {
+        const def = scene.defaultAlias ?? "worker";
+        const explicitAlias = str(raw.modelAlias) ?? str(raw["model-alias"]) ?? (alias && alias !== def ? alias : undefined);
+        const sel = resolveRoute({
+          cfg: scene.routes,
+          ...(user ? { user } : {}),
+          purpose: "worker",
+          defaultAlias: def,
+          ...(str(raw.scene) ? { explicitScene: str(raw.scene) } : {}),
+          ...(explicitAlias ? { explicitAlias } : {}),
+          ...(scene.aliasClasses ? { classes: scene.aliasClasses } : {}),
+        });
+        alias = sel.alias;
+        engine.emit("route.selected", `scene:${sel.scene}`, { scene: sel.scene, chain: sel.chain, hop: sel.hop, user: sel.user });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+        return true;
+      }
+    }
     const r = engine.submit({
-      text, user: verifiedUser(req) ?? (selfReportTrusted(req) ? str(raw.user) : undefined), channel: str(raw.channel), alias: str(raw.alias),
+      text, user, channel: str(raw.channel), alias,
       envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),
       execHint: raw.execHint === "external" || raw.execHint === "human" ? raw.execHint : undefined,
       caps: Array.isArray(raw.caps) ? raw.caps.map(String) : undefined,

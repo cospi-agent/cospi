@@ -1,0 +1,9 @@
+{
+  "_readme": "输出契约配置(config/output.json):按渠道声明输出 format 偏好与能力位缺省——键 \"*\" 为通配缺省,精确渠道名覆盖。format 真源=@cospi/core 内置报表类(report/approval/brief)+插件注册 <plugin>:<id>;本文件只调偏好,不注册 format(插件注册走 api.report.format)。缺文件/空对象=出厂默认;引用未注册 format 或非法 JSON=启动 fail-closed。",
+  "version": 1,
+  "channels": {
+    "*": {
+      "format": "report"
+    }
+  }
+}

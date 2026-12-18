@@ -70,10 +70,11 @@ const t2 = engine.submit({ text: "破坏性任务:清理缓存目录", user: "u1
   ok(a.deduped === false && b.deduped === true, "有闸:Effects once_key 不重发(同 once 去重)");
 }
 {
-  // 硬预算 429:chat 面的硬顶闸(同一验收口径,走 modelgw fetch 面)
-  const fetch1 = createGwFetch({ config: { aliases: {} }, reload: () => ({ aliases: {} }), recordLedger: () => {}, hardLimitOf: () => 0, dayCost: () => 100, auth: makeAuthGate(undefined, () => readPrincipals(T), undefined) });
-  const r = await fetch1(new Request("http://gw.local/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${u1.token}`, "content-type": "application/json" }, body: JSON.stringify({ model: "m", messages: [{ role: "user", text: "hi" }] }) }));
-  ok(r?.status === 429, `有闸:硬预算 429(超过 hard_cny 即拒,不静默放行;status=${r?.status})`);
+  // 硬预算 429:chat 面的场景帽硬闸(issue#124 起预算按场景执法,走 modelgw fetch 面)
+  const gwCfg = { default_alias: "m", aliases: { m: { base: "", key: "", model: "m", class: "m", transport: "local" } } };
+  const fetch1 = createGwFetch({ config: gwCfg, reload: () => gwCfg, recordLedger: () => {}, sceneBudgetOf: () => ({ hard_cny: 0 }), sceneDayCost: () => 100, auth: makeAuthGate(undefined, () => readPrincipals(T), undefined) });
+  const r = await fetch1(new Request("http://gw.local/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${u1.token}`, "content-type": "application/json", "x-mastrap-attribution": JSON.stringify({ user: "u1", purpose: "test", scene: "u1" }) }, body: JSON.stringify({ model: "m", messages: [{ role: "user", text: "hi" }] }) }));
+  ok(r?.status === 429, `有闸:场景硬预算 429(超场景 hard_cny 即拒,不静默放行;status=${r?.status})`);
 }
 
 // ---------- 自进化票:四道硬闸 + 版本层回填(托管仓真链) ----------

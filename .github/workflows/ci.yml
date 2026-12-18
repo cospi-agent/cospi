@@ -58,6 +58,12 @@ jobs:
         run: node tools/router-fold-test.mjs
       - name: router eval scenarios (dispatch/clarify/remote_exec/inventory, scripted gw)
         run: node tools/router-eval-test.mjs
+      - name: scene dispatch (route order/pick chain/route.selected/ModelGW scene attribution)
+        run: node tools/scene-dispatch-test.mjs
+      - name: scene budget (hard 429/soft per-scene, user recorded only, compat fallback, scene-keyed inflight)
+        run: node tools/scene-budget-test.mjs
+      - name: scene chain (order fallback per-hop ledger, alias health skip, chain-exhausted fail-closed, cap no-fallback)
+        run: node tools/scene-chain-test.mjs
       - name: gc + memory precheck (terminal-session sweep, L1 mem gate)
         run: node tools/gc-mem-test.mjs
       - name: audit export + budget trend
@@ -130,7 +136,7 @@ jobs:
         run: node tools/selfdev-test.mjs
       - name: L3 replay baseline (triage loop form + evidence line-number + snapshot redaction)
         run: node tools/l3-replay.mjs
-      - name: external sync (magpie bundle/origin-merge/echo-guard/idempotent writeback)
+      - name: external sync (issue origin-merge/echo-guard/idempotent writeback)
         run: node tools/sync-test.mjs
       - name: isolation surface (wiki-acl/group-summary/principal scoping)
         run: node tools/acl-test.mjs
@@ -192,9 +198,7 @@ jobs:
         run: node tools/token-test.mjs
       - name: "node 解析真相与版本锚(#79:叠罗汉/幽灵 stub/版本不足三病态 + .node-version)"
         run: node tools/node-resolution-test.mjs
-      - name: "magpie 侧导出插件(#82/#20:采集四类资源/直推接收面/降级/幂等/跳过不炸)"
-        run: node tools/magpie-export-test.mjs
-      - name: "magpie 双侧对接(#82:跳过+告警 / HTTP 主路径 / drop_dir 降级 / 脱敏)"
+      - name: "magpie 插件(#132:agent 适配 / magpie.json 全局覆盖与断开回退 / page panel_url)"
         run: node tools/magpie-plugin-test.mjs
       - name: "日志只读 tail(#84:六件套游标形/脱敏收口/缺文件空窗/分权)"
         run: node tools/logs-tail-test.mjs
@@ -228,6 +232,8 @@ jobs:
         run: node tools/playbook-test.mjs
       - name: "状态机显式化(#104:转移地图配置层/from→to 留痕/非法拒绝留痕/reopened 复活全链/Blocked 独立维度/external_ref)"
         run: node tools/stage-machine-test.mjs
+      - name: "场景路由组配置层(#122:routes.json 场景表解析/六类坏配置 fail-closed/空表零破坏/class_cap 过滤/解析四级/场景帽+principal 兼容回退)"
+        run: node tools/routes-test.mjs
       - name: "面板身份三档(#112:魔法链接/配对码一次性短命票/设备吊销 401/受邀认领按人收窄/fail-closed)"
         run: node tools/panel-auth-test.mjs
       - name: "决策策略层(#107:级联漏斗计量/高频封顶零 agent/冲突人裁留痕/decision_log 回放归档/空槽位降级)"
@@ -251,6 +257,10 @@ jobs:
         run: node tools/gc-test.mjs
       - name: event runtime (occurrence 幂等/async 总线/插件运行时)
         run: node tools/event-runtime-test.mjs
+      - name: "输出契约①(#127:OutputDoc/Zod 校验、toJSONSchema 描述、内置 report/approval/brief、format 注册表命名空间/重复/坏 schema 拒)"
+        run: node tools/output-test.mjs
+      - name: "输出契约③(#129:applyDelta reducer、seq 断号重同步、start→delta×3→update→delta→final 混合流、final 全量兜底)"
+        run: node tools/output-frame-test.mjs
 
   smoke:
     runs-on: ubuntu-latest

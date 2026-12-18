@@ -78,7 +78,7 @@ flowchart TB
 - **Hook**：`hooks/<name>/HOOK.md`（frontmatter：`name`、`events`、`schedule`、`permissions`）加 `handler.ts`；handler **必须**只拿声明过的能力与 `AbortSignal`，超时后写口物理封锁。声明 `schedule` **必须**持有 `cron` 权限，occurrence 幂等。
 - **Workflow**：`workflows/<name>/` 文件夹承载（`WORKFLOW.md` 或 `workflow.json`），**禁止**另立调度概念。
 - **MCP 边界**：`@cospi/mcp` 是 stdio 窄门（工具面=登记表 stdio 行），**仅**暴露登记清单内的工具；daemon 另开 web MCP 工具面（issue#96 §3 agent 自控面板，`/v1/mcp`，HTTP/SSE），同样**仅**出登记清单内工具。新增工具**必须**同步登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie。
-- **magpie 插件**：`@cospi/magpie-plugin` 与 `@cospi/mcp` 职责分离；前者按 drop 目录的 `version` 同步资源 bundle，**禁止**硬链接引用可变 skills，必须复制断硬链且 MCP 配置合并非覆盖。
+- **magpie 插件**：`@cospi/magpie-plugin` 是 **magpie 侧** agent 适配（Agents 页管理 cospi：magpie 写 `~/.cospi/magpie.json`；cospi ModelGW 以高优先级覆盖 `worker` alias，断开回退，不污染 `gw.json`）+ page 加载 cospi 面板；旧 providers/skills/MCP 资源导出定位已废弃。
 - **ACP 入口**：`cospi acp` 仅限本机 stdio 回环，**禁止**扩展为远端协议；跨机协同**必须**走 agent-mesh 插件。
 
 **MCP 工具登记表**（stdio 窄门与 web 面共用一张表；新增工具必入本表并同步 `tools/mcp-smoke-test.mjs`，未登记工具一律不暴露）：
@@ -119,7 +119,8 @@ web 面（`/v1/mcp`，MCP Streamable HTTP 子集）：写工具一律 admin-only
 
 - **唯一模型出口**：所有模型调用（含 Router、过滤、摘要、外部服务）**必须**经 ModelGW；token 以 provider 响应 usage 为准。漏出即计量盲区，属缺陷。
 - **两本账**：`usage_ledger.basis` 区分 `settled` 与 `reported_external`；任何汇总**必须**按 basis 分列，unreported 单独计数，**禁止**并入 0。预算执法只认 `settled`。
-- **预算**：hard 预算在网关转发前预检并 429 拒绝；soft 预算每人每天至多一条 `budget.soft` 域事件。
+- **预算**：hard 预算在网关转发前预检并 429 拒绝；soft 预算每场景每天至多一条 `budget.soft` 域事件。
+- **场景路由**：`config/routes.json` 的场景 = 路由与预算唯一主体（`usage_ledger.scene`；无场景不设帽只记账）；`routing:"order"` 组内顺序降级（每跳留账，全链尽 fail-closed，场景帽 429 不跳链）；触发人只记 `usage_ledger.user` 不拦截（按人限=同名个人场景）；`principals.json` 的 `hard_cny/soft_cny` 仅作同名个人场景的兼容预算回退（场景配了 budget 则场景优先）。
 - **审计**：`domain_events` 只追加；`auditBundle` 按 `ticket:<id>` 及其 assignment / trigger 收口，**禁止**混入无关事件；会话 JSONL 原样入 archive。
 - **身份**：`person` 与 `identity` 多对一；解析 fail-closed（未映射或已解绑一律无授权，无模糊匹配）。授权收敛在 `Policy.decide` 单点。
 - **检索隔离**：`wiki_acl` 旁表，无行视为 public，坏值 fail-closed；检索 SQL **必须**带 principal 谓词，禁止 per-person 复制索引。
@@ -134,7 +135,7 @@ web 面（`/v1/mcp`，MCP Streamable HTTP 子集）：写工具一律 admin-only
 
 ## 8. 外部集成
 
-- **magpie 资源边界**：magpie 管“有哪些资源”（providers / skills / MCP 合并），cospi 管“谁能用”（permissions / policy）；真相源永远是 cospi。
+- **magpie 边界**：magpie 管“用哪个模型”（Agents 页写入 `~/.cospi/magpie.json`，按 `magpie-cospi` 计账）；cospi 管“谁能用与怎么执行”（permissions / policy / 台账）；真相源永远是 cospi。
 - **GitHub issue 双向同步**：入站必须验签并吞掉 bot 自身回声；回写复用 Effects 幂等；冲突优先级固定：执行中内部为准，外部 close 只作用于未落地票，字段类外部恒赢。
 - **OTLP 出库**：traces / metrics / logs 三流独立成败、各自游标；导出失败不得拖垮 daemon；配置在 `<stateDir>/otlp.json`。
 - **日志出库（LogSink）**：daemon 运行日志流可插拔出库——`LogSink` 契约（`append(batch)` / `flush`）多 sink 并存，失败统一指数退避（超上限丢弃并计数）、单 sink 失败不拖垮 daemon；出进程前统一过脱敏收口（`vault.redact` 同口径），凭据不出去；OTLP logs 只是内置 sink 之一，与外部 sink 并存互不干扰。

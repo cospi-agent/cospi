@@ -1,4 +1,4 @@
-import { resolveSecrets } from "@cospi/core";
+import { resolveSecrets, isModelClass, type ModelClass } from "@cospi/core";
 
 export interface AliasConfig {
   /** Wire adapter; magpie/ollama/lmstudio/openai all speak openai-compatible. */
@@ -6,7 +6,7 @@ export interface AliasConfig {
   base: string;
   key: string;
   model: string;
-  class: "s" | "m" | "l" | "xl";
+  class: ModelClass;
   transport: "gateway" | "local" | "direct";
   cost_per_1k_in?: number;
   cost_per_1k_out?: number;
@@ -58,8 +58,36 @@ function isAliasConfig(v: unknown): v is AliasConfig {
   const o = v as Record<string, unknown>;
   if (o.provider !== undefined && o.provider !== "openai-compatible" && o.provider !== "anthropic") return false;
   return typeof o.base === "string" && (o.key === undefined || typeof o.key === "string") && typeof o.model === "string"
-    && (o.class === "s" || o.class === "m" || o.class === "l" || o.class === "xl")
+    && isModelClass(o.class) // 档位词表单一真源=@cospi/core(routes.ts MODEL_CLASSES);此处不写第二套判断
     && (o.transport === "gateway" || o.transport === "local" || o.transport === "direct");
+}
+
+/** magpie agent 托管文件(~/.cospi/magpie.json):magpie 写入 model + baseUrl/apiKey。 */
+export interface MagpieConfig {
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+}
+
+export function parseMagpieConfig(text: string): MagpieConfig {
+  const raw: unknown = JSON.parse(text);
+  if (!raw || typeof raw !== "object") throw new Error("magpie.json: not an object");
+  const o = raw as Record<string, unknown>;
+  if (typeof o.baseUrl !== "string" || !o.baseUrl.trim()) throw new Error("magpie.json: missing baseUrl");
+  if (typeof o.model !== "string" || !o.model.trim()) throw new Error("magpie.json: missing model");
+  if (o.apiKey !== undefined && typeof o.apiKey !== "string") throw new Error("magpie.json: bad apiKey");
+  return { baseUrl: o.baseUrl, model: o.model, ...(typeof o.apiKey === "string" ? { apiKey: o.apiKey } : {}) };
+}
+
+/** 优先级高于 gw.json:覆盖 worker alias 的上游/凭据/模型,断开(文件缺失)=回退原值。 */
+export function applyMagpieConfig(config: GwConfig, magpie?: MagpieConfig | null): GwConfig {
+  if (!magpie) return config;
+  const base = config.aliases.worker ?? DEFAULTS.aliases.worker;
+  const aliases: Record<string, AliasConfig> = {
+    ...config.aliases,
+    worker: { ...base, base: magpie.baseUrl, key: magpie.apiKey ?? "", model: magpie.model, transport: "gateway" },
+  };
+  return { ...config, aliases: resolveSecrets(aliases) };
 }
 
 export function parseGwConfig(text: string): GwConfig {

@@ -14,19 +14,25 @@ export interface Attribution {
   purpose?: string;
   ticket?: string;
   assignment?: string;
+  /** issue#123:派发侧解析出的场景名(route.selected 同源);显式覆盖又无场景归因时记 "bypass"。 */
+  scene?: string;
+  /** issue#125:派发侧候选链(routing="order" 有序候选;首跳=本次 model,后续跳为降级候选)。 */
+  chain?: string[];
 }
 
 export interface ChatDeps {
   config: GwConfig;
   recordLedger: (rec: LedgerRecord) => void;
-  /** M9 执法依赖:某人今日累计成本(元)。给了才可能触发 hard 预算拒单。 */
-  dayCost?: (user: string) => number;
+  /** issue#124 场景帽执法:该场景今日累计 settled 花费(元;本地零点日界)。给了才可能触发场景 hard 429。 */
+  sceneDayCost?: (scene: string) => number;
+  /** issue#124 场景预算帽查表(scene.budget 优先;未配回退同名 principal 的 hard_cny/soft_cny 兼容预算;无场景/未配=undefined)。 */
+  sceneBudgetOf?: (scene: string, user?: string | null) => { hard_cny?: number | null; soft_cny?: number | null } | undefined;
   /** M12 票级硬顶:传票 id,超限返回拒因(429),未超返回 null。 */
   ticketOverBudget?: (ticket: string) => string | null;
   /** issue#31 预算主体:worker 票面的可信任务上下文(token 绑定 assignment→ticket→归属人);缺省=无绑定不认自报。 */
   accounteeOf?: (assignmentId: string) => { user: string; ticket: string } | undefined;
-  /** issue#31 worker 路由预算以任务归属人的额度执行(查其 hard_cny)。 */
-  hardLimitOf?: (user: string) => number | undefined;
+  /** issue#125/#101 §7:alias 的 key 健康失效(env 标 invalid)→ true=该候选直接跳过;缺省=全部健康。 */
+  aliasInvalid?: (aliasKey: string) => boolean;
   /**
    * issue#41:已知凭据名单。给了就在发往上游前扫一遍完整载荷(消息、指令、工具参数与
    * 嵌套字符串),命中即拒发——密钥不该顺着请求体出网。不给=不扫(存量零变化)。
@@ -55,9 +61,10 @@ function parseAttribution(header: string | undefined): Attribution {
     if (!raw || typeof raw !== "object") return {};
     const o = raw as Record<string, unknown>;
     const out: Attribution = {};
-    for (const k of ["user", "channel", "purpose", "ticket", "assignment"] as const) {
+    for (const k of ["user", "channel", "purpose", "ticket", "assignment", "scene"] as const) {
       if (typeof o[k] === "string") out[k] = o[k] as string;
     }
+    if (Array.isArray(o.chain)) out.chain = o.chain.filter((x): x is string => typeof x === "string").slice(0, 16);
     return out;
   } catch {
     return {};
@@ -85,6 +92,7 @@ function baseLedger(alias: AliasConfig, attr: Attribution, gwId: string, started
     latency_ms: Math.round(performance.now() - started),
     http_status: null,
     cost: 0,
+    scene: attr.scene ?? null,
   };
 }
 
@@ -156,42 +164,81 @@ async function runChat(deps: ChatDeps, bodyBuf: Uint8Array, gwId: string, starte
   } else if (principal && !principal.legacy) {
     attr.user = principal.user;
   }
-  // M9 hard 预算(实测口径):具名票=票面额度;worker=任务归属人额度(issue#31 worker 路由预算跟人走)。
-  const budgetUser = principal && !principal.legacy && principal.scope === "worker" ? attr.user : principal?.user;
-  const hardCny = principal?.scope === "worker" ? deps.hardLimitOf?.(attr.user ?? "") : principal?.hardCny;
-  if (hardCny !== undefined && deps.dayCost && budgetUser) {
-    const used = deps.dayCost(budgetUser);
-    if (used >= hardCny) return sendError(429, `日预算耗尽:${budgetUser} 已用 ${used.toFixed(4)} ≥ ${hardCny} 元(本地零点重置)`);
+  const aliasKey = typeof body.model === "string" && deps.config.aliases[body.model] ? body.model : deps.config.default_alias;
+  const alias = deps.config.aliases[aliasKey];
+  if (!alias) return sendError(404, `no alias configured for model "${String(body.model)}"`);
+  // issue#123 方案4 定稿(Q4=A):显式 body.model 命中 alias 且 ≠ default_alias = 绕组直选(显式覆盖)→ 记 scene="bypass";
+  // 派发侧已给出解析出的场景(归因头 scene)时保留它——绕组不绕帽,账仍归属解析场景(场景帽执法归 #124)。
+  // 派发侧给了候选链(归因头 chain)时一律以链为准(显式覆盖在派发侧已落成单跳链 [alias]);
+  // 无链直连网关且 body.model ≠ default_alias 才按显式覆盖处理(scene="bypass")。
+  const explicitAlias = typeof body.model === "string" && body.model !== deps.config.default_alias && !!deps.config.aliases[body.model] && !attr.chain?.length;
+  if (explicitAlias && !attr.scene) attr.scene = "bypass";
+  // metering choke point: unknown models fall to default alias, never passthrough
+
+  // issue#125 降级链(routing="order" 组内顺序 fallback):无链=单跳;有链按派发侧候选链逐跳。
+  // #101 §7 联动:key 健康失效(env 标 invalid)的 alias 直接跳过;全链尽=fail-closed(不静默降级到未声明路径)。
+  const rawChain = attr.chain?.length ? attr.chain : [aliasKey];
+  const chain = rawChain.filter((k) => !!deps.config.aliases[k] && !deps.aliasInvalid?.(k));
+  if (chain.length === 0) {
+    return sendError(503, `场景路由无可用候选:${rawChain.join(" → ")}(全部不可用:alias 未配置或 key 健康失效;fail-closed)`);
+  }
+
+  // issue#124 预算执法按场景(触发人只记录不拦):帽=场景可选属性 budget;无 scene=不设帽只记账(两本账只认 settled)。
+  // 场景帽是硬闸:429 直接收口,不跳次优候选(#125 方案 5)。
+  const scene = attr.scene;
+  const sceneBudget = scene && deps.sceneBudgetOf ? deps.sceneBudgetOf(scene, attr.user ?? null) : undefined;
+  const sceneHard = typeof sceneBudget?.hard_cny === "number" ? sceneBudget.hard_cny : undefined;
+  if (scene && sceneHard !== undefined && deps.sceneDayCost) {
+    const used = deps.sceneDayCost(scene);
+    if (used >= sceneHard) return sendError(429, `场景日预算耗尽:${scene} 已用 ${used.toFixed(4)} ≥ ${sceneHard} 元(本地零点重置)`);
   }
   // M12 票级硬顶:排障票的调用/token 上限在转发前执法(§36 停止条件③,宿主裁决非模型自觉)。
   if (attr.ticket && deps.ticketOverBudget) {
     const over = deps.ticketOverBudget(attr.ticket);
     if (over) return sendError(429, over);
   }
-  const aliasKey = typeof body.model === "string" && deps.config.aliases[body.model] ? body.model : deps.config.default_alias;
-  const alias = deps.config.aliases[aliasKey];
-  if (!alias) return sendError(404, `no alias configured for model "${String(body.model)}"`);
-  // metering choke point: unknown models fall to default alias, never passthrough
+  const run = () => runChain(deps, body, chain, attr, gwId, started, req);
 
-  // issue#31(c) 预算并发闸(软预检+落账收口,无成本预留):预留估计=单笔请求上界,常态收口;
-  // 唯一放宽=该主体零在途时的最后一笔越顶(串行口径=「最多超一笔」)——并发下越顶上界仍是一笔。
-  if (hardCny !== undefined && budgetUser !== undefined && deps.dayCost) {
-    const settled = deps.dayCost(budgetUser);
+  // issue#31(c)/#124 预算并发闸(按 scene 键控;软预检+落账收口,无成本预留):
+  // 预留估计=单笔请求上界,常态收口;唯一放宽=该场景零在途时的最后一笔越顶(串行口径=「最多超一笔」)。
+  if (scene && sceneHard !== undefined && deps.sceneDayCost) {
+    const settled = deps.sceneDayCost(scene);
     const est = estCallCny(alias, body);
-    const inflightN = inflight.get(budgetUser) ?? 0;
-    if (!(settled + est * (inflightN + 1) <= hardCny || (settled < hardCny && inflightN === 0))) {
-      return sendError(429, `并发预算闸:${budgetUser} 在途 ${inflightN} 笔,放行将越顶(已用 ${settled.toFixed(4)} / ${hardCny} 元)`);
+    const key = `scene:${scene}`;
+    const inflightN = inflight.get(key) ?? 0;
+    if (!(settled + est * (inflightN + 1) <= sceneHard || (settled < sceneHard && inflightN === 0))) {
+      return sendError(429, `并发预算闸:场景 ${scene} 在途 ${inflightN} 笔,放行将越顶(已用 ${settled.toFixed(4)} / ${sceneHard} 元)`);
     }
-    inflight.set(budgetUser, inflightN + 1);
+    inflight.set(key, inflightN + 1);
     try {
-      return await completeChat(deps, body, alias, aliasKey, attr, gwId, started, req);
+      return await run();
     } finally {
-      const n = (inflight.get(budgetUser) ?? 1) - 1;
-      if (n <= 0) inflight.delete(budgetUser);
-      else inflight.set(budgetUser, n);
+      const n = (inflight.get(key) ?? 1) - 1;
+      if (n <= 0) inflight.delete(key);
+      else inflight.set(key, n);
     }
   }
-  return completeChat(deps, body, alias, aliasKey, attr, gwId, started, req);
+  return run();
+}
+
+/**
+ * issue#125 组内顺序 fallback:按候选链逐跳尝试,每跳无论成败都经 completeChat 留账(status 区分);
+ * 全链尽 = fail-closed 错误卡(逐跳原因,不静默降级到未声明路径)。流式为单跳(响应头已发无法回退)。
+ */
+async function runChain(deps: ChatDeps, body: Record<string, unknown>, chain: string[], attr: Attribution, gwId: string, started: number, req: Request): Promise<Response> {
+  if (body.stream === true || chain.length === 1) {
+    const k = chain[0];
+    return completeChat(deps, body, deps.config.aliases[k], k, attr, gwId, started, req);
+  }
+  const trail: string[] = [];
+  for (const k of chain) {
+    const res = await completeChat(deps, body, deps.config.aliases[k], k, attr, gwId, started, req);
+    // 可跳下一跳的失败:上游 5xx / 限流 429 / 认证类 401·402·403;400 等请求错误不跳(重试无意义)。
+    const eligible = res.status >= 500 || res.status === 429 || res.status === 401 || res.status === 402 || res.status === 403;
+    if (res.status === 200 || !eligible) return res;
+    trail.push(`${k}:${res.status}`);
+  }
+  return sendError(503, `全链尽(fail-closed):候选 ${chain.join(" → ")} 均不可用(${trail.join(", ")})`);
 }
 
 async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias: AliasConfig, aliasKey: string, attr: Attribution, gwId: string, started: number, req: Request): Promise<Response> {

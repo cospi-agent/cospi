@@ -77,18 +77,17 @@ for (const pkg of packages) {
     };
   }
   if (pkg === "magpie-plugin") {
-    manifest.exports = {
-      ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
-      "./server": { types: "./dist/magpie.d.ts", default: "./dist/magpie.js" },
-    };
-    manifest.files = ["dist", "README.md", "LICENSE"];
+    manifest.exports = { ".": { types: "./dist/agent.d.ts", default: "./dist/agent.js" } };
+    if (manifest.magpie?.agent) manifest.magpie.agent = "./dist/agent.js";
+    cpSync(join(src, "page"), join(dest, "page"), { recursive: true });
+    manifest.files = ["dist", "page", "README.md", "LICENSE"];
     cpSync(join(src, "LICENSE"), join(dest, "LICENSE"));
   }
   if (existsSync(join(src, "README.md"))) cpSync(join(src, "README.md"), join(dest, "README.md"));
   if (existsSync(join(repoRoot, "LICENSE"))) cpSync(join(repoRoot, "LICENSE"), join(dest, "LICENSE"));
   // files 白名单按暂存目录实际存在取并集(在全部拷贝之后算):源清单常只写 ["src","builtin"] 之类——
   // 拷进暂存的 templates/(cli)与 web/(webview)若不进 files,npm pack 直接不带(release-smoke 实测抓到)。
-  manifest.files = ["dist", ...["builtin", "templates", "migrations", "web", "README.md", "LICENSE"].filter((f) => existsSync(join(dest, f)))];
+  manifest.files = ["dist", ...["builtin", "templates", "migrations", "web", "page", "README.md", "LICENSE"].filter((f) => existsSync(join(dest, f)))];
   writeFileSync(join(dest, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
   console.log(`build-packages: ${manifest.name}@${manifest.version} → ${dest}`);
 }

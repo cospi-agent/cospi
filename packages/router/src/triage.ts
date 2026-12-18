@@ -1,4 +1,4 @@
-import { runDecision, type DecisionInput, type RuleHit } from "@cospi/core";
+import { runDecision, resolveRoute, type DecisionInput, type RuleHit, type RoutesConfig } from "@cospi/core";
 import type { Engine, TriggerQueueRow } from "@cospi/core";
 import type { Router } from "./router.ts";
 
@@ -30,6 +30,10 @@ export interface TriageOptions {
   windowAlias?: string;
   /** issue#108 实时轨判据(默认 /@\\w/:@提及/明确点名=实时必达)。 */
   realtimeMatch?: string;
+  /** issue#123 场景路由:config/routes.json(缺省=不接线;命中 purpose 场景 filter/window 才接管,空配置零破坏)。 */
+  routes?: RoutesConfig;
+  /** issue#123 alias → class 表(gw.json aliases 的 class):class_cap 过滤。 */
+  aliasClasses?: Record<string, string>;
 }
 
 /** issue#107 规则=宪法:返回**全部**命中(多命中即冲突检测输入,冲突人裁不自动仲裁);坏正则视同不命中。 */
@@ -126,7 +130,10 @@ export class Triage {
         continue;
       }
       // 判断层调用先于漏斗定性:调用失败=退避重试(S6 语义),不算"不确定"。
-      const filterOutcome = this.opts.filterAlias ? await this.modelFilter(t) : "absent";
+      // issue#123:场景路由命中 filter 场景→按选链 alias 过滤并带 scene 归因;未命中=回退现有 filterAlias(空配置零破坏)。
+      const filterRoute = this.routeFor("filter");
+      const filterAlias = filterRoute?.alias ?? this.opts.filterAlias;
+      const filterOutcome = filterAlias ? await this.modelFilter(t, filterAlias, filterRoute?.scene, filterRoute?.chain) : "absent";
       if (filterOutcome === "failed") {
         this.engine.retryTrigger(t.id, 30_000); // 网关抖动:退回 pending 30s 后再来,事件不丢
         continue;
@@ -138,7 +145,7 @@ export class Triage {
       };
       const decision = await runDecision(input, {
         rules: () => rules,
-        systemOne: this.opts.filterAlias
+        systemOne: filterAlias
           ? () => (filterOutcome === "uncertain" ? null : { decision: filterOutcome === "yes" ? "accept" : "ignore", confidence: 0.9 })
           : undefined,
       });
@@ -204,7 +211,9 @@ export class Triage {
 
   /** issue#108 压缩归纳(每窗一次,便宜模型档 #98 分工):窗口消息 → 一条上下文摘要;调用失败降级确定性拼接(不丢消息)。 */
   private async compress(rows: TriggerQueueRow[]): Promise<string> {
-    const alias = this.opts.windowAlias ?? this.opts.filterAlias;
+    // issue#123:场景路由命中 window 场景→按选链 alias 归纳并带 scene 归因;未命中=回退 windowAlias/filterAlias。
+    const routed = this.routeFor("window");
+    const alias = routed?.alias ?? this.opts.windowAlias ?? this.opts.filterAlias;
     const body = rows.map((r, i) => `${i + 1}. [${r.kind}] ${r.text}`).join("\n");
     const head = `[窗口归纳·${rows.length} 条]`;
     const fallback = `${head}(压缩不可用,降级拼接)\n${body}`;
@@ -215,7 +224,7 @@ export class Triage {
         headers: {
           "content-type": "application/json",
           ...(this.opts.token ? { authorization: `Bearer ${this.opts.token}` } : {}),
-          "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "window" }),
+          "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "window", ...(routed ? { scene: routed.scene, chain: routed.chain } : {}) }),
         },
         body: JSON.stringify({
           model: alias,
@@ -256,19 +265,37 @@ export class Triage {
     }
   }
 
+  /** issue#123 派发选模:按 purpose 命中场景(同名 purpose 场景)才接管 alias 并记 route.selected;
+   *  未命中(default 落点)= undefined,回退既有静态 alias——空配置/无关场景零破坏(不凭空开始花钱)。 */
+  private routeFor(purpose: "filter" | "window"): { alias: string; scene: string; chain: string[] } | undefined {
+    const cfg = this.opts.routes;
+    if (!cfg) return undefined;
+    const defaultAlias = this.opts.filterAlias ?? "worker";
+    const sel = resolveRoute({
+      cfg,
+      user: "system",
+      purpose,
+      defaultAlias,
+      ...(this.opts.aliasClasses ? { classes: this.opts.aliasClasses } : {}),
+    });
+    if (sel.level === "default") return undefined;
+    this.engine.emit("route.selected", `scene:${sel.scene}`, { scene: sel.scene, chain: sel.chain, hop: sel.hop, user: sel.user });
+    return { alias: sel.alias, scene: sel.scene, chain: sel.chain };
+  }
+
   /** issue#107 判断层(system_one 槽位填充物):yes/no=结论;uncertain=看不准(交下一环);
    *  failed=调用失败(交调用方退避)。极小 max_tokens,省到极致。 */
-  private async modelFilter(t: TriggerQueueRow): Promise<"yes" | "no" | "uncertain" | "failed"> {
+  private async modelFilter(t: TriggerQueueRow, alias: string, scene?: string, chain?: string[]): Promise<"yes" | "no" | "uncertain" | "failed"> {
     try {
       const res = await fetch(`${this.opts.gwBaseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           ...(this.opts.token ? { authorization: `Bearer ${this.opts.token}` } : {}),
-          "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "filter" }),
+          "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "filter", ...(scene ? { scene } : {}), ...(chain ? { chain } : {}) }),
         },
         body: JSON.stringify({
-          model: this.opts.filterAlias,
+          model: alias,
           max_tokens: 6,
           temperature: 0,
           messages: [

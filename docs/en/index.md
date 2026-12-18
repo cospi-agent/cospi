@@ -27,7 +27,7 @@ features:
   - title: Two Extension Layers
     details: Permission-gated daemon plugins and per-ticket pi runtime extensions with read-only narrowing and required preflight.
   - title: MCP via magpie
-    details: Expose four narrow cospi tools to an MCP client; local-bundle resource distribution is a separate optional plugin.
+    details: Expose four narrow cospi tools to an MCP client; the optional magpie plugin adds cospi to magpie's Agents page and loads the cospi panel as a page.
   - title: Metering and Governance
     details: ModelGW usage ledger, named principals, OIDC, daily budgets, destructive-action approvals, and OTLP telemetry.
   - title: Tiered Execution
@@ -63,7 +63,7 @@ Requires Node.js ≥ 23.6, npm, and Git. Published packages run compiled JavaScr
 | Executors | L0 worktree, L1 VM, vendor-neutral L2 Runner, external/human execution | [CLI (ZH)](/cli) |
 | ModelGW | Routing, auth, budgets, usage ledger, OTLP, and panel | [Configuration (ZH)](/config) |
 | Plugins and pi extensions | Marketplace distribution, daemon capabilities, and per-ticket worker extensions | [Marketplace](https://github.com/cospi-agent/marketplace) |
-| magpie resource plugin | Versioned local-bundle snapshots for providers, skills, and MCP | [magpie guide](./magpie) |
+| magpie plugin | Manage cospi from magpie's Agents page (`~/.cospi/magpie.json` global override) and load the cospi panel as a page | [magpie guide](./magpie) |
 
 ## Explore
 

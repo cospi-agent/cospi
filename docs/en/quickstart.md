@@ -127,13 +127,13 @@ npx @cospi/cli plugin list
 
 See the [plugin development guide (Chinese)](/plugin-dev) for daemon plugins and pi runtime extensions.
 
-## 7. MCP access and magpie resource distribution
+## 7. MCP access and magpie plugin
 
 These are separate integrations; neither requires the other.
 
 **Call cospi from magpie** using the four-tool stdio MCP facade. The generated `config/mcp.json` is a client configuration snippet. Install workspace dependencies, verify its working directory and `@cospi/mcp` entry, configure `COSPI_TOKEN` when authentication is enabled and `COSPI_MCP_USER`, and test `wiki_search`, `submit_task`, `task_status`, and `usage_query`. See the [integration guide (Chinese)](/integration).
 
-**Receive a magpie resource bundle in cospi** by installing and explicitly registering `@cospi/magpie-plugin`. It reads a local drop directory containing an agreed `bundle.json`; it does not expose the MCP facade or automatically discover magpie configuration. Installation alone does not enable it. See [magpie plugin](./magpie) for package loading, Windows paths, and output locations. cospi does not operate an MCP store.
+**Let magpie manage cospi (agent adapter)**: run `magpie plugin add @cospi/magpie-plugin`; the Agents page shows a cospi row. `magpie cospi <model>` writes `~/.cospi/magpie.json`, and cospi ModelGW overrides the `worker` alias ahead of `gw.json`; `magpie cospi default` disconnects and restores the original values. The plugin also adds a page that loads the cospi panel inside magpie's window (`panel_url` configurable). See [magpie plugin](./magpie). cospi does not operate an MCP store.
 
 ## Observability quick hookup (OTLP, optional)
 

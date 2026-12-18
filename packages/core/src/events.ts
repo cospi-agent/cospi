@@ -31,6 +31,24 @@ export interface BusStats {
   lastError?: string;
 }
 
+/**
+ * issue#123 域事件 `route.selected`(与 budget.soft 同构:落 domain_events + 过总线):
+ * data 走 route 维度——场景路由怎么分配的(场景/候选链/命中跳/触发人)可回放。
+ * 记账红线不变:推断出的 alias 仍经 ModelGW 出口调用并落 ledger。
+ */
+export const ROUTE_SELECTED_EVENT = "route.selected" as const;
+
+export interface RouteSelectedData {
+  /** 解析出的场景名(个人场景=user 名 / purpose 场景 / default_alias)。 */
+  scene: string;
+  /** 候选链(class_cap 过滤后;显式 alias 绕组直选时=[显式 alias])。 */
+  chain: string[];
+  /** 命中跳(0-based;降级链多跳归 #125)。 */
+  hop: number;
+  /** 触发人(只记录,不参与拦截)。 */
+  user: string | null;
+}
+
 /** 事件总线:订阅回执退订函数;单订阅者异常隔离(同步抛错/异步 reject 一律吞录计数,绝不外溢到发布方)。 */
 export class EventBus {
   private readonly subs = new Set<Subscriber>();

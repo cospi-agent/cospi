@@ -95,7 +95,7 @@ export function builtinPluginNames(): Set<string> {
   return names;
 }
 
-/** 受管内置文件清单:开发基座模板(soul.md、AGENTS.md、skills/×3、config/mcp.json)+ 随包内置插件(→ 标准树 plugins/)。 */
+/** 受管内置文件清单:开发基座模板(soul.md、AGENTS.md、skills/×3、config/mcp.json、config/routes.json)+ 随包内置插件(→ 标准树 plugins/)。 */
 function builtinManagedFiles(): { rel: string; src: string }[] {
   const root = templateRoot();
   const files = [
@@ -105,6 +105,9 @@ function builtinManagedFiles(): { rel: string; src: string }[] {
     { rel: "skills/hook-workflow-dev.md", src: join(root, "skills", "hook-workflow-dev.md") },
     { rel: "skills/evolve-workflow.md", src: join(root, "skills", "evolve-workflow.md") },
     { rel: "config/mcp.json", src: join(root, "config", "mcp.json") },
+    { rel: "config/routes.json", src: join(root, "config", "routes.json") },
+    // issue#127 输出契约:工程输出偏好种子(渠道通配 "*" → 缺省 report;升级受 config/managed.json 哈希保护)。
+    { rel: "config/output.json", src: join(root, "config", "output.json") },
   ];
   const builtin = join(import.meta.dirname, "..", "builtin");
   if (existsSync(builtin)) for (const f of readdirSync(builtin)) if (f.endsWith(".ts")) files.push({ rel: "plugins/" + f, src: join(builtin, f) });

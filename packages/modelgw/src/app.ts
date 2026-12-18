@@ -12,14 +12,16 @@ export interface GwAppDeps {
   config: GwConfig;
   reload: () => GwConfig;
   recordLedger: (rec: LedgerRecord) => void;
-  /** M9 hard-budget enforcement input (see ChatDeps). */
-  dayCost?: (user: string) => number;
+  /** issue#124 scene cap enforcement inputs (see ChatDeps). */
+  sceneDayCost?: (scene: string) => number;
+  /** issue#124 scene budget lookup (scene.budget, else same-named principal compat budget). */
+  sceneBudgetOf?: (scene: string, user?: string | null) => { hard_cny?: number | null; soft_cny?: number | null } | undefined;
   /** M12 票级硬顶 enforcement input (see ChatDeps). */
   ticketOverBudget?: (ticket: string) => string | null;
   /** issue#35:worker 调用的预算主体从 token 绑定的 assignment 反查(缺省=无绑定不认自报)。 */
   accounteeOf?: (assignmentId: string) => { user: string; ticket: string } | undefined;
-  /** issue#35:worker 路由以任务归属人的 hard_cny 执行日预算硬顶。 */
-  hardLimitOf?: (user: string) => number | undefined;
+  /** issue#125/#101 §7:alias key 健康失效(env 标 invalid)→ 该候选跳过(见 ChatDeps). */
+  aliasInvalid?: (aliasKey: string) => boolean;
   /** 可选全路由 Bearer 闸(/admin/health 与入口页零数据静态面豁免)。 */
   auth?: AuthGate;
   /** issue#41:已知凭据名单;给=发往上游前扫载荷,命中即拒发。 */

@@ -1,0 +1,20 @@
+{
+  "_说明": "放 <stateDir>/config/routes.json(默认 .cospi/config/routes.json)。场景=路由与预算的唯一主体(任意命名:purpose 名/个人名=user 名/组名皆可),与输出模板(format/spec)正交——scene 不参与选格式。members 是有序 alias 候选链(gw.json aliases 的键名,非空、链内不重名),routing 只认 \"order\",class_cap 可选(s/m/l/xl,与 alias.class 同词表;候选 alias 的档位高于此帽即被过滤),budget 可选(场景日预算帽,元/本地日;负数 fail-closed,soft_cny>hard_cny 只告警不报错)。解析顺序:显式 --scene/--model-alias > 个人场景(user 名命中 scenes) > purpose 场景(同名命中) > default(没有 default 场景则走 gw.json 的 default_alias,缺省 worker)。显式 alias 绕组直选(内置策略 bypass_scene)但仍归属解析出的场景、照吃场景帽;override.explicit_alias 也可填 scenes 里的场景名(钉归属),指向不存在场景=悬空引用 fail-closed。场景 budget 未配时回退同名 principal 的 hard_cny/soft_cny(principals.json 兼容预算,平滑迁移)。以 _ 开头的键是注释不参与解析;其余未知字段/坏形状一律 fail-closed 报错。空表 {\"version\":1,\"scenes\":{}} = 现行为零破坏。",
+  "version": 1,
+  "scenes": {
+    "ask": { "members": ["ask-cheap", "worker"], "routing": "order", "class_cap": "s" },
+    "coding": { "members": ["coding-strong", "worker"], "routing": "order", "class_cap": "l" },
+    "wuyiwei": { "members": ["worker"], "routing": "order", "budget": { "hard_cny": 20, "soft_cny": 10 } },
+    "local-only": { "members": ["local"], "routing": "order" }
+  },
+  "override": { "explicit_alias": "bypass_scene" },
+  "_字段说明": {
+    "version": "只认 1(必填)",
+    "scenes": "场景表(必填;键=场景名,值=场景配置)",
+    "members": "必填:有序 alias 候选链(gw.json aliases 的键名,非空、不重复)",
+    "routing": "必填:只认 \"order\"(按 members 顺序逐跳;封闭词表留扩展)",
+    "class_cap": "可选:s|m|l|xl——候选 alias 的档位高于此帽即被过滤(不可选)",
+    "budget": "可选:场景日预算帽(hard_cny 必填非负、soft_cny 可选;元/本地日;soft_cny>hard_cny 只告警不报错);未配时回退同名 principal 的 hard_cny/soft_cny(principals.json 兼容预算,平滑迁移)",
+    "override.explicit_alias": "可选:\"bypass_scene\"=内置策略(显式 --scene/--model-alias 绕组直选,仍归属解析出的场景、照吃场景帽)或 scenes 里已定义的场景名(显式覆盖钉到该场景吃它的帽);指向不存在的场景=悬空引用 fail-closed"
+  }
+}

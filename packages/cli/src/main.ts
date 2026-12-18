@@ -5,7 +5,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { openEngine, envEntries, envDeclKey, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow } from "@cospi/core";
+import { openEngine, envEntries, envDeclKey, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
@@ -54,6 +54,32 @@ function daemonBase(): string {
 
 function readGwPort(): number {
   return readGwPortAt(stateDir);
+}
+
+/**
+ * issue#122/#123:config/routes.json 场景表(资产版本层)。
+ * 缺文件 = 未配置场景(现行为零破坏,返回 undefined);存在但坏 = 可行动中文报错 fail-closed(调用方拒启/拒派,不静默回退)。
+ */
+function loadRoutes(dir: string): RoutesConfig | undefined {
+  const p = join(dir, "config", "routes.json");
+  if (!existsSync(p)) return undefined;
+  return parseRoutes(readFileSync(p, "utf8"));
+}
+
+/** issue#125/#101 §7:gw.json 里 alias 的 key 若写 `env:VAR` 引用,返回变量名(健康联动查该 env 是否已标失效)。 */
+function aliasEnvRef(gwPath: string, aliasKey: string): string | null {
+  try {
+    const raw = JSON.parse(readFileSync(gwPath, "utf8")) as { aliases?: Record<string, { key?: unknown }> };
+    const key = raw.aliases?.[aliasKey]?.key;
+    return typeof key === "string" && key.startsWith("env:") ? key.slice(4).trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** issue#123:gw.json aliases 的 class 档位表(alias → s/m/l/xl),供场景 class_cap 过滤与显式 alias 校验。 */
+function aliasClassesOf(config: GwConfig): Record<string, string> {
+  return Object.fromEntries(Object.entries(config.aliases).map(([k, v]) => [k, v.class]));
 }
 
 function gwFilePort(): number | null {
@@ -197,6 +223,14 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     config.port = Number(flags["gw-port"]);
     writeFileSync(gwPath, JSON.stringify(config, null, 2)); // 端口覆写落盘:submit/ls/doctor 都从 gwPath 读 base,不落盘就会打到别的 daemon
   }
+  // issue#123 场景路由:config/routes.json 启动期装载(fail-closed——坏配置拒启,不静默回退默认)。
+  let routes: RoutesConfig | undefined;
+  try {
+    routes = loadRoutes(stateDir);
+  } catch (e) {
+    console.error(`cospi start 配置检查失败:${String((e as Error)?.message ?? e).slice(0, 300)}`);
+    process.exit(1);
+  }
   // 本地/内部凭据(§49,issue#9 P0):每启生成 daemon.secret(0600)——只归 CLI/面板/admin,绝不下发执行体(P0-5)。
   const secretPath = join(stateDir, "daemon.secret");
   const localSecret = randomBytes(32).toString("hex");
@@ -296,7 +330,11 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   const apiHost = apiUrlHost(bindHost);
   if (!isLoopback(bindHost)) console.warn(`⚠ 监听 ${bindHost}:${config.port} 是对外暴露面(建议反代做 TLS 终止);鉴权/分权/审计包 403 语义保持`);
   const router = config.aliases.router
-    ? new Router({ engine, db: engine.db, gwBaseUrl: `http://${apiHost}:${config.port}/v1`, alias: "router", execs, apiKey: localSecret })
+    ? new Router({
+        engine, db: engine.db, gwBaseUrl: `http://${apiHost}:${config.port}/v1`, alias: "router", execs, apiKey: localSecret,
+        // issue#123 场景路由:routes.json 存在才接线(解析顺序 显式>个人场景>purpose>default_alias;空/缺省=现行为零破坏)。
+        ...(routes ? { routes, aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias } : {}),
+      })
     : undefined;
   const timeoutMs = Number(process.env.COSPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   // 渠道即插件:kernel 只提供总线,具体协议由 plugins/*.ts 经 api.channel 注册。
@@ -528,24 +566,30 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     },
     recordLedger: (rec) => {
       engine.recordLedger(rec);
-      // 软预算:ledger 是所有模型成本的唯一收口,报警挂这里最准(每人每天至多一条)
-      if (rec.user) {
-        const def = Object.values(principals()).find((d) => d.user === rec.user);
-        if (def?.soft_cny && engine.maybeSoftBudget(rec.user, def.soft_cny)) {
-          console.log(`budget: ${rec.user} 越过软预算 ${def.soft_cny}(已用 ${engine.dayCost(rec.user).toFixed(4)})`);
+      // issue#124 软预算:ledger 是所有模型成本的唯一收口,按场景报警(每场景每天至多一条,不拦)
+      if (rec.scene && routes) {
+        const b = sceneBudgetOf(routes, rec.scene, principals());
+        if (typeof b.soft_cny === "number" && engine.maybeSoftSceneBudget(rec.scene, b.soft_cny)) {
+          console.log(`budget: 场景 ${rec.scene} 越过软预算 ${b.soft_cny}(已用 ${engine.sceneDayCost(rec.scene).toFixed(4)})`);
         }
       }
     },
-    dayCost: (u) => engine.dayCost(u),
+    // issue#124 场景帽执法:按场景聚合当日 settled 花费;帽=场景可选属性 budget(未配回退同名 principals 兼容预算)。
+    sceneDayCost: (s) => engine.sceneDayCost(s),
+    sceneBudgetOf: (s) => (routes ? sceneBudgetOf(routes, s, principals()) : undefined),
+    // issue#125/#101 §7 健康联动:key 引用 env:VAR 且该 env 键已标失效(env_kv 过期/失效)→ 该候选直接跳过。
+    aliasInvalid: (aliasKey) => {
+      const envName = aliasEnvRef(gwPath, aliasKey);
+      return !!envName && engine.envRows().some((r) => r.key === envName && r.expired);
+    },
     ticketOverBudget: (t) => engine.ticketOverBudget(t),
-    // issue#35:worker 用任务票面调模型时,预算主体从 token 绑定的 assignment 反查(自报 header 一律作废),
-    // 并按「任务归属人的 hard_cny」执法——否则 worker 这条路的日预算硬顶与票级硬顶都空转。
+    // issue#35:worker 用任务票面调模型时,预算归属从 token 绑定的 assignment 反查(自报 header 一律作废);
+    // issue#124:拦截按场景(scene),触发人只记录不拦——归属人仅作审计归因。
     accounteeOf: (assignmentId) => {
       const a = engine.getAssignment(assignmentId);
       const t = a ? engine.getTicket(a.ticket_id) : undefined;
       return t ? { user: t.user, ticket: t.id } : undefined;
     },
-    hardLimitOf: (user) => Object.values(principals()).find((d) => d.user === user)?.hard_cny,
     // issue#41:已知凭据不进上游。任务照常读得到 .env(工具面照常可用),
     // 但密钥本身不该顺着请求体出网——命中即拒发,错误串不含原文。
     vault: engine.vault,
@@ -555,7 +599,8 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     }, localSecret),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
-      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面
+      // issue#123:派发面共享同一份场景表(aliasClasses 每请求现算,热改 gw.json 的档位即时生效)。
+      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard, { ...(routes ? { routes } : {}), aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias }), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {
@@ -592,6 +637,8 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     rules: [...((triageCfg.rules ?? []) as never[]), ...(pluginHost?.triggerRules() ?? [])] as never,
     pollMs: triageCfg.poll_ms ?? 5000,
     stallMs: (triageCfg.stall_minutes ?? 20) * 60_000,
+    // issue#123:filter/window 场景命中才接管静态 filter_alias/windowAlias(空配置零破坏)。
+    ...(routes ? { routes, aliasClasses: aliasClassesOf(config) } : {}),
   });
   if (triageCfg.enabled !== false) {
     triage.start();
@@ -641,7 +688,7 @@ function cliToken(): string {
 
 async function cmdChat(text: string, flags: Record<string, string>): Promise<void> {
   if (!text) {
-    console.error('usage: cospi chat <message> [--session s] [--user u] [--channel c]');
+    console.error("usage: cospi chat <message> [--session s] [--user u] [--channel c] [--scene <场景>] [--model-alias <alias>]");
     process.exitCode = 1;
     return;
   }
@@ -654,6 +701,9 @@ async function cmdChat(text: string, flags: Record<string, string>): Promise<voi
       session: flags.session ?? "default",
       user: flags.user ?? "local",
       channel: flags.channel ?? "cli",
+      // issue#123 显式覆盖(剥离转发给 daemon 解析,薄客户端不本地判权/选模):--scene / --model-alias。
+      ...(flags.scene ? { scene: flags.scene } : {}),
+      ...(flags["model-alias"] ? { modelAlias: flags["model-alias"] } : {}),
     }),
   });
   const body = (await res.json()) as { reply?: string; tickets?: string[]; error?: string; toolCalls?: { tool: string }[] };
@@ -672,7 +722,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   const res = await fetch(`${daemonBase()}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
-    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined, destructive: flags.destructive, reviewOf: flags["review-of"] }),
+    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined, destructive: flags.destructive, reviewOf: flags["review-of"], ...(flags.scene ? { scene: flags.scene } : {}), ...(flags["model-alias"] ? { modelAlias: flags["model-alias"] } : {}) }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -2234,7 +2284,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdAcp(flags, stateDir, gwFilePort() ?? readGwPort());
     break;
   case "tui":
-    await cmdTui({ base: process.env.COSPI_URL ?? `http://127.0.0.1:${gwFilePort() ?? readGwPort() ?? 3470}`, token: cliToken(), user: flags.user ?? "tui", channel: flags.channel ?? "tui", once: flags.once !== undefined, ...(flags.send !== undefined ? { send: flags.send } : {}) });
+    await cmdTui({ base: process.env.COSPI_URL ?? `http://127.0.0.1:${gwFilePort() ?? readGwPort() ?? 3470}`, token: cliToken(), user: flags.user ?? "tui", channel: flags.channel ?? "tui", once: flags.once !== undefined, ...(flags.send !== undefined ? { send: flags.send } : {}), ...(flags.scene ? { scene: flags.scene } : {}), ...(flags["model-alias"] ? { modelAlias: flags["model-alias"] } : {}) });
     break;
   case "fn":
     await cmdFn(positional, flags);

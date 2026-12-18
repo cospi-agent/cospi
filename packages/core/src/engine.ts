@@ -152,6 +152,10 @@ export interface LedgerRecord {
   cost: number;
   /** M11 两本账:实测=settled(默认),外部执行体自报=reported_external。 */
   basis?: "settled" | "reported_external";
+  /** issue#124 场景路由:本次调用归属的场景(路由/预算主体);null/缺省=未归属(#123 起由归因头写入)。 */
+  scene?: string | null;
+  /** issue#127 输出格式身份(`spec:<id>` / `<插件>:<id>`);null/缺省=纯文本简写。 */
+  format?: string | null;
 }
 
 export interface TicketRow {
@@ -986,6 +990,7 @@ export class Engine {
       cache_read: rec.cache_read, reasoning: rec.reasoning,
       transport: rec.transport, status: rec.status, latency_ms: rec.latency_ms, http_status: rec.http_status,
       cost: rec.cost, basis: rec.basis ?? "settled",
+      scene: rec.scene ?? null, format: rec.format ?? null,
     }).run();
   }
 
@@ -1257,22 +1262,37 @@ export class Engine {
   }
 
   /**
-   * 软预算报警,每人每天至多一条(domain_events 即去重状态,零新表)。
+   * issue#124 场景日帽口径:按场景聚合当日 settled 实测花费(元;本地零点日界与 dayCost 同一口径,两本账不混算)。
+   * 转发前预检场景帽用(帽=场景可选属性 budget;触发人只记录不拦)。
+   */
+  sceneDayCost(scene: string): number {
+    const start = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
+    const row = this.db.select({ c: sql<number>`COALESCE(SUM(cost),0)` })
+      .from(schema.usageLedger)
+      .where(and(eq(schema.usageLedger.scene, scene), eq(schema.usageLedger.basis, "settled"), gte(schema.usageLedger.ts, start)))
+      .get();
+    return Number(row?.c ?? 0);
+  }
+
+  /**
+   * issue#124 场景软预算报警:每场景每日至多一条 budget.soft 域事件(domain_events 即去重状态,零新表;不拦)。
    * 返回是否刚发出(调用方据此打日志)。
    */
-  maybeSoftBudget(user: string, softCny: number): boolean {
-    if (!(softCny > 0) || this.dayCost(user) < softCny) return false;
+  maybeSoftSceneBudget(scene: string, softCny: number): boolean {
+    if (!(softCny > 0)) return false;
+    const used = this.sceneDayCost(scene);
+    if (used < softCny) return false;
     const start = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
     const seen = this.db.select({ n: sql<number>`COUNT(*)` })
       .from(schema.domainEvents)
       .where(and(
         eq(schema.domainEvents.type, "budget.soft"),
-        eq(schema.domainEvents.subject, `user:${user}`),
+        eq(schema.domainEvents.subject, `scene:${scene}`),
         gte(schema.domainEvents.ts, start),
       ))
       .get();
     if ((seen?.n ?? 0) > 0) return false;
-    this.emit("budget.soft", `user:${user}`, { used: Number(this.dayCost(user).toFixed(4)), soft: softCny });
+    this.emit("budget.soft", `scene:${scene}`, { scene, used: Number(used.toFixed(4)), soft: softCny });
     return true;
   }
 

@@ -2,7 +2,7 @@
 // 薄客户端不变量:数据全部来自 daemon HTTP 治理面,权限/计量/脱敏不在本地做。
 import { createInterface, emitKeypressEvents } from "node:readline";
 
-export interface TuiOpts { base: string; token: string; user: string; channel: string; once: boolean; send?: string; }
+export interface TuiOpts { base: string; token: string; user: string; channel: string; once: boolean; send?: string; /** issue#123 显式 --scene(转发 daemon 解析) */ scene?: string; /** issue#123 显式 --model-alias(绕组直选,仍归属解析场景) */ modelAlias?: string; }
 export interface TuiView { tickets: Row[]; usage: Row[]; chat: string[]; error?: string; }
 export interface Row { cells: string[]; }
 
@@ -56,7 +56,8 @@ export function renderFrame(v: TuiView, tab: Tab, width: number): string {
 
 export async function cmdTui(o: TuiOpts): Promise<void> {
   if (o.send !== undefined) {
-    const r = await api<{ reply?: string }>(o.base, o.token, "/v1/chat", { message: o.send, user: o.user, channel: o.channel });
+    // issue#123:显式 --scene/--model-alias 随 /v1/chat 转发(薄客户端,解析归 daemon Router/核心)。
+    const r = await api<{ reply?: string }>(o.base, o.token, "/v1/chat", { message: o.send, user: o.user, channel: o.channel, ...(o.scene ? { scene: o.scene } : {}), ...(o.modelAlias ? { modelAlias: o.modelAlias } : {}) });
     console.log(r.reply ?? "");
     return;
   }
@@ -90,7 +91,7 @@ async function tuiLoop(o: TuiOpts, view: TuiView): Promise<void> {
       if (key.name === "return") {
         const text = input; input = ""; typing = false;
         view.chat.push(`你: ${text}`);
-        void api<{ reply?: string }>(o.base, o.token, "/v1/chat", { message: text, user: o.user, channel: o.channel })
+        void api<{ reply?: string }>(o.base, o.token, "/v1/chat", { message: text, user: o.user, channel: o.channel, ...(o.scene ? { scene: o.scene } : {}), ...(o.modelAlias ? { modelAlias: o.modelAlias } : {}) })
           .then((r) => { view.chat.push(`cospi: ${r.reply ?? ""}`); draw(); })
           .catch((e) => { view.chat.push(`⚠ ${String(e)}`); draw(); });
       } else if (key.name === "escape") { typing = false; input = ""; }

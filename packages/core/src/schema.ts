@@ -168,10 +168,14 @@ export const usageLedger = sqliteTable(
     cost: real().notNull().default(0),
     // 两本账口径:settled / reported_external / unreported——汇总不得把 unreported 当 0
     basis: text().notNull().default("settled"),
-    // issue#87 A2 调用↔回合关联键:回合或触发 ID ↔ gw_request_id 的映射(可信调用路径写入);null=未关联(历史缺失)。
+    // issue#87 A2 调用↔回合:回合或触发 ID ↔ gw_request_id 的映射(可信调用路径写入);null=未关联(历史缺失)。
     turn_ref: text(),
+    // issue#124 场景路由:触发侧与网关侧共用的归因键(路由/预算主体);null=未归属场景(空配置=历史行零破坏)。
+    scene: text(),
+    // issue#127 输出面:产出格式身份 = `spec:<specId>` 或 `<插件>:<id>`(自定前缀不保留);null=纯文本简写。
+    format: text(),
   },
-  (t) => [index("idx_ledger_ticket").on(t.ticket), index("idx_ledger_user_day").on(t.user, t.ts)],
+  (t) => [index("idx_ledger_ticket").on(t.ticket), index("idx_ledger_user_day").on(t.user, t.ts), index("idx_ledger_scene_day").on(t.scene, t.ts)],
 );
 
 export const triggerQueue = sqliteTable(

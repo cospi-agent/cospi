@@ -134,13 +134,13 @@ npx @cospi/cli plugin list
 
 如需编写自己的插件或 pi 执行期扩展，参阅 [插件与 pi 扩展开发指南](./plugin-dev)。
 
-## 7. 接 MCP 与 magpie 资源分发
+## 7. 接 MCP 与 magpie 插件
 
 这两条路径用途不同，不要求同时启用。
 
 **让 magpie 调用 cospi**：cospi 提供窄门四工具 stdio 门面，生成工程的 `config/mcp.json` 是客户端接入片段。将其 `mcpServers` 配置添加到 magpie 的 MCP 客户端配置中，确保工程依赖已安装、工作目录和 `@cospi/mcp` 入口正确；配置 `COSPI_TOKEN`（启用鉴权时）及 `COSPI_MCP_USER`，验证 `wiki_search` / `submit_task` / `task_status` / `usage_query`。详情见 [接入测试指南 §2](./integration)。
 
-**让 cospi 接收 magpie 资源 bundle**：在 cospi 工程里安装 `@cospi/magpie-plugin`，在 `plugins.json` 显式登记后读取本地 drop 目录。它不是上面的 MCP 服务端，也不会仅因 `npm install` 就自动启用；当前代码要求该目录已有约定格式的 `bundle.json`，不等同于自动发现 magpie 本地配置。安装、Windows 路径及默认落盘说明见 [magpie 插件](./magpie)。cospi 不自建 MCP 商店。
+**让 magpie 管理 cospi（agent 适配）**：在 magpie 里执行 `magpie plugin add @cospi/magpie-plugin`，Agents 页出现 cospi 行；`magpie cospi <model>` 写入 `~/.cospi/magpie.json`，cospi ModelGW 优先于 `gw.json` 覆盖 `worker` alias，`magpie cospi default` 断开并回退。插件同时提供 page 在 magpie 窗口里加载 cospi 面板（`panel_url` 可配）。说明见 [magpie 插件](./magpie)。cospi 不自建 MCP 商店。
 
 ## 8. 常用运维速查
 

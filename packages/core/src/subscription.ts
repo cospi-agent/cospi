@@ -394,7 +394,7 @@ const DOMAIN_EVENT_TYPES = [
   "exec.lease_reclaimed", "exec.reported", "exec.resumed", "exec.unavailable", "human.answered", "human.requested",
   "human.timeout", "identity.auto", "identity.claim", "identity.claim_issued", "identity.revoke",
   "report.deliver_attempt", "report.deliver_failed", "report.delivered",
-  "selfdev.candidate", "stage.changed", "ticket.created", "triage.demoted", "triage.report_unstructured",
+  "route.selected", "selfdev.candidate", "stage.changed", "ticket.created", "triage.demoted", "triage.report_unstructured",
   "trigger.enqueued", "trigger.received", "trigger.triaged", "worker-report",
 ];
 

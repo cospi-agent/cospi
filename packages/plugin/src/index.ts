@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isFlatName } from "@cospi/core";
 import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
-import { resolveSecrets, validatePermissions, effectiveDomains, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, ProcessorRegistry, ProcessorScanner, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, type Db, type Engine, type Permission, type Domain, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl, type ProcessorDef } from "@cospi/core";
+import { resolveSecrets, validatePermissions, effectiveDomains, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, ProcessorRegistry, ProcessorScanner, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, qualifyFormatId, formatRegistry, type Db, type Engine, type Permission, type Domain, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl, type ProcessorDef } from "@cospi/core";
 export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
 export type { ChannelCard } from "@cospi/core"; // 卡片载荷型(单一真源 core):渠道插件 sendCard 直接可用
 export type { NodeIdentity, SyncRecord, SyncCursor, SyncDelta, SyncImportResult } from "@cospi/core"; // issue#52:节点身份与同步原语型(单一真源 core)
@@ -572,6 +572,13 @@ export interface PluginApi {
   /** 发布/通知(仅通知类推送,幂等出站效果 once 去重;深链=link 回面板)。 */
   report: {
     notify(input: { text: string; target?: string; link?: string; once?: string }): { effectId: number; deduped: boolean };
+    /**
+     * 输出 format 注册口(issue#127;权限=report 域):插件自管输出模板 `{ id, description, schema }`——
+     * id 自动收口为命名空间 `<插件名>:<id>`(显式带命名空间必须是自己前缀,防跨插件劫持/撞内置 report/approval/brief);
+     * schema 必须是 Zod schema(可从 @cospi/core 取 `z`)且能导出对象型 JSON Schema;description 必填。
+     * 重复注册拒、坏 schema/空 description 装载期抛(fail-closed,插件装载失败);拆卸/重载自动注销。
+     */
+    format(def: { id: string; description: string; schema: unknown }): { id: string };
   };
   /** 模型供给(provides.model / ModelGW provider 登记面,#99 接线消费)。 */
   model: {
@@ -637,6 +644,8 @@ export class PluginHost {
   readonly syncStore: SyncStore;
   /** issue#87 A7②:daemon 日志流 fan-out 管线(api.logSink 注册口;daemon 装配注入共享实例)。 */
   readonly logSinks: LogSinkHub;
+  /** issue#127:本宿主装载的插件注册的输出 format 名(拆卸/stop 时从 core formatRegistry 注销,防残影)。 */
+  private readonly ownedFormats = new Set<string>();
   private readonly services = new Map<string, unknown>();
   private readonly piExtDecls: PiExtensionDeclInput[] = []; // issue#49:api.piExtension 运行期注册的 pi 扩展
   /** issue#109 api.trigger.rule 注册的分流规则(daemon 并入 Triage 规则源;三出口/双轨窗口同一判据)。 */
@@ -1006,6 +1015,9 @@ export class PluginHost {
     this.reportBusOff?.(); // issue#86 #2:worker 报告订阅句柄一并回收
     this.reportBusOff = undefined;
     this.reportHooks.clear();
+    // issue#127:插件自管输出 format 随宿主关停注销(内置三 spec 不可注销;unregister 自带兜底)。
+    for (const id of this.ownedFormats) formatRegistry().unregister(id);
+    this.ownedFormats.clear();
   }
 
   /** issue#49:已注册 pi 扩展(诊断/派单共用)——来源、目标 alias、readOnlySafe、required 与解析后源路径。 */
@@ -1352,6 +1364,19 @@ export class PluginHost {
         notify(input) {
           needDomain("report");
           return host.engine.addEffect(effectKind(name, "notify"), { text: input.text, target: input.target ?? null, link: input.link ?? null }, input.once);
+        },
+        format(def) {
+          needDomain("report");
+          // 命名空间收口 → 注册表装载期校验(重复注册/坏 schema/空 description 直接抛,插件装载失败)。
+          const qualified = qualifyFormatId(name, def.id);
+          const spec = formatRegistry().register({ id: qualified, description: def.description, schema: def.schema });
+          host.ownedFormats.add(spec.id);
+          host.trackCleanup(name, () => {
+            host.ownedFormats.delete(spec.id);
+            formatRegistry().unregister(spec.id);
+          });
+          console.log(`ext ${name}: output format "${spec.id}" registered`);
+          return { id: spec.id };
         },
       },
       model: {

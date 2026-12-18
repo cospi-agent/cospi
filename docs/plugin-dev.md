@@ -38,7 +38,7 @@ export default function setup(api: PluginApi, config: unknown): void {
 | `requires_host` | 宿主能力需求，**词表封闭仅三项**：`long-connection` / `local-process` / `stdio` |
 | `min_core_version` | core 最小版本（数字三段比较，预发布后缀不参与；对齐 Chrome `minimum_chrome_version`） |
 | `manifest_version` | 清单格式版本（对齐 Chrome `manifest_version`）：当前 `1`；`0`=未声明的旧清单按废弃面照读（**N/N-1 读取**）；未知/更高=显式跳过+告警 |
-| `version` | **插件自身版本**（=变更标识，semver 或内容 hash，安装器只做等值比较）——与 `manifest_version`（格式版本）**严格分工不许混**。升级语义（`cospi plugin upgrade <名>`，magpie bundle 同款）：同版本 no-op（零动作零重载）→ 低→升级 → 高→降级拒（`--force --yes` 人批才许）；三保=配置保留（`permissions`/`enabled` 不被覆盖）/快照回滚（坏包或装载失败自动回滚旧版照常跑）/热重载单例（每次升级至多一次 reload）；检测：`cospi plugin outdated` + doctor「过期插件」行 |
+| `version` | **插件自身版本**（=变更标识，semver 或内容 hash，安装器只做等值比较）——与 `manifest_version`（格式版本）**严格分工不许混**。升级语义（`cospi plugin upgrade <名>`，magpie 同款版本语义）：同版本 no-op（零动作零重载）→ 低→升级 → 高→降级拒（`--force --yes` 人批才许）；三保=配置保留（`permissions`/`enabled` 不被覆盖）/快照回滚（坏包或装载失败自动回滚旧版照常跑）/热重载单例（每次升级至多一次 reload）；检测：`cospi plugin outdated` + doctor「过期插件」行 |
 | `env` | 环境变量需求声明（issue #101）：`[{name, scope?, required?, desc, secret?}]`，`desc` **必填**（声明即文档）；**无节=无要求**（字段级演进，老插件天然兼容） |
 | `requires` / `provides` | 服务拓扑（`requires` 依赖插件的 `provides()` 导出，经 `api.deps` 注入；effect kind 自动命名 `<插件名>:<kind>`，跨插件劫持不可能） |
 
@@ -152,6 +152,15 @@ export default function setup(api: PluginApi) {
 - **turn 错误也是结果**:结果体带 `error: {kind, message}`(已脱敏);错误态卡(`kind: "error"`)必须显式渲染错误,不得空卡/静默;0 字静默不可接受。
 - **worker-report 事件(报告也是 Event)**:引擎报告回流处在单一事件总线发 `worker-report`(与 `api.onEvent` 同一条总线),事件体带 `ticketId`/`body`/`sessionKey` 归属;`api.channel` 的 `onWorkerReport` 把报告并入对应会话 live 卡,无归属退回独立卡(既有 notify 行为不回归)。
 
+## 输出契约(issue #127/#129)
+
+- **OutputDoc 单一真源**：`@cospi/core` 导出 Zod schema（`OutputDocSchema`，`version: 1`）与公共块词表 `Text / Table / KeyValue / ToolTrace / FourLine / Approval(actions) / Form / Divider`；字段 `.describe()` 随 `z.toJSONSchema()` 导出（AI 可读）。
+- **内置报表 spec**（core 只标准化这一类）：`report` / `approval` / `brief`（`{ id, description, schema }`）；插件额外注册的 format 走 `api.report.format()`，id 收口为 `<插件名>:<id>`，重复注册与坏 schema 装载期拒。
+- **可发现**：`cospi://output-formats.json` / `cospi://output-formats.md` 两个只读 MCP 资源导出注册表 + 当前工程 `config/output.json` 偏好（`"*"` 通配渠道 → 缺省 `report`）。
+- **流式帧协议**：`OutputFrame` = `start(seq 0, doc?) → update(快照整份 doc)* | delta(appendText/upsertBlock/removeBlock)* → final(全量 doc 兜底)`，`error` 收口；`applyDelta(doc, delta)` 纯 reducer；**seq 连续才 apply**（断号丢弃、等下一快照重同步）；`foldOutputFrame(s)` 把 delta 流折成快照序列。
+- **投递语义**：帧=best-effort（可丢，丢了等下一快照）；`final` 走 durable（复用 `deliver_report` + `effects.once_key`，不新造幂等键）；积压用 `OutputSnapshotCoalescer`（只留最新快照 + 节拍/429 `retry_after` 感知），`abortableOutputFrames` 支持跨 reload 中止（`AsyncIterator.return`）。
+- 纯文本降级用 `OutputDocToText(doc)`。
+
 ## 开发期热重载(issue #68/#86)
 - **开关**:仅 `COSPI_PLUGIN_WATCH=1` 时启用(生产默认零变化);手动面 `cospi plugin reload <名>` / `host.reload(name)`。
 - **语义**:拆旧副作用(cron/http 路由/channel/exec/事件/效果/stop 钩子)→ 新模块 setup 成功才替换;任一步失败**回滚旧实例**并告警;同版本不自动重试(等文件再变或手动 reload);`requires` 依赖者级联重载。
@@ -163,7 +172,7 @@ export default function setup(api: PluginApi) {
 1. **渠道**（照 `plugins/webapp.ts`/`qqbot.ts`）：`api.channel` 注册 `send` + 无状态身份翻译（`resolveSender`/`resolveTarget`），可选 `api.http` 挂 webhook。
 2. **观察源**（照 trigger 面）：外部事件 → `api.trigger` 进过滤队列（规则→廉价模型→Router，不直接烧大模型）；`key` 做"同一进展点只报一次"。
 3. **出站集成**（照 marketplace 的 `github-sync`，`cospi plugin install github-sync` 后看源码）：`api.onEvent` 监听 `stage.changed` → `api.effect` 幂等入队 → `api.onEffect` 发 HTTP；失败自动退避重试、不重复生效。
-4. **资源同步**（照 marketplace 的 `knowledge-sync` / `magpie-plugin`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
+4. **资源同步**（照 marketplace 的 `knowledge-sync`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
 5. **算力**（Runner 协议，#64）：`api.exec` 注册 `{name, capabilities, health, run, deploy?, invoke?, remove?}`，Router 直接消费 `remote_exec`（便宜计算不派 worker）；`deployed` 档承载 `cospi fn deploy/invoke` 固化函数。厂商后端（OpenCompute/CF/内网 FaaS）作为 marketplace 插件落地。
 
 ## 3. 完整最小示例：日报提醒插件
@@ -329,7 +338,7 @@ cospi plugin source use mine | remove mine                 # 设默认源 / 移�
 | trigger | `api.trigger` | 入过滤队列（可调用，零迁移）+ `rule` 注册分流规则（三出口/双轨窗口同一判据源） |
 | ticket | `api.ticket` | 票面读写 + `hold` 挂人工环节（转 waiting_human）/ `receipt` 卡片回执（人答回灌） |
 | executor | `api.executor` | 处理器注册（agent 扫描规则 #110 收编于此） |
-| report | `api.report` | 仅通知类推送（幂等出站效果 once 去重；`link` 深链回面板） |
+| report | `api.report` | 仅通知类推送（幂等出站效果 once 去重；`link` 深链回面板）；`api.report.format({ id, description, schema })` 注册自管输出 format（命名空间 `<插件>:<id>`，重复/坏 schema 装载期拒） |
 | env | `api.env` | 凭据自治：读自己 scope + `invalidate` 标记失效（manifest env 节=声明即给） |
 | model | `api.model` | 模型供给声明（`provide`；provides.model / ModelGW 接线面） |
 

@@ -24,7 +24,7 @@
   - 本地开发支持相对/绝对路径直接引入；已发布包名引用走工程 `node_modules`（如 `@cospi/magpie-plugin`），绝不依赖源码仓路径；
   - 日常管理：`npx @cospi/cli plugin market|inspect|install|enable|disable|remove|list`。
 - **Skill 商店**：`npx @cospi/cli skill market|inspect|install|update|remove|list`，落盘 `skills/` 并登记 `config/skills.lock.json`（整目录 sha256 校验，只含指示文档、不执行脚本）。
-- **MCP 与 magpie 分工**：让外部 MCP 客户端调 cospi 走 `config/mcp.json`（`@cospi/mcp` 四工具窄门）；让 cospi 接收 magpie 本地 bundle 走可选插件 `@cospi/magpie-plugin`（需显式安装并在 `plugins.json` 登记）。
+- **MCP 与 magpie 分工**：让外部 MCP 客户端调 cospi 走 `config/mcp.json`（`@cospi/mcp` 四工具窄门）；让 magpie 管理 cospi 实例走 magpie 侧插件 `@cospi/magpie-plugin`（Agents 页写 `~/.cospi/magpie.json` + page 加载 cospi 面板）。
 - **L2 固化函数与 ACP**：平台中立固化函数放 `functions/`（`npx @cospi/cli fn / runner`）；本地 IDE 接入走 `npx @cospi/cli acp`（仅限本机 stdio，跨机协同走 `agent-mesh` 插件）。
 
 ## 4. Hooks 与 workflow 规范

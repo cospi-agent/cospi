@@ -1,0 +1,8 @@
+{
+  "_说明": "场景路由组(#122):场景=路由与预算的唯一主体(任意命名)。members=有序 alias 候选链(gw.json aliases 的键名,内置 DEFAULTS 有 worker/local/router),routing 只认 \"order\",class_cap 可选(s/m/l/xl,与 alias.class 同词表),budget 可选({hard_cny,soft_cny?};soft_cny>hard_cny 只告警不报错)。缺省场景 default 即现行为(worker);加场景照 docs/routes.example.json。以 _ 开头的键是注释不参与解析;未知字段/坏形状一律 fail-closed 报错。scene 与 format(输出模板)正交:scene 不参与选格式。受管文件:升级不覆盖用户改写。",
+  "version": 1,
+  "scenes": {
+    "default": { "members": ["worker", "local"], "routing": "order" },
+    "ask": { "members": ["worker", "local"], "routing": "order", "class_cap": "m" }
+  }
+}

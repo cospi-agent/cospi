@@ -102,7 +102,9 @@ export function migrate(db: Db): void {
     transport TEXT, status TEXT, latency_ms INTEGER, http_status INTEGER,
     cost REAL NOT NULL DEFAULT 0,
     basis TEXT NOT NULL DEFAULT 'settled',
-    turn_ref TEXT
+    turn_ref TEXT,
+    scene TEXT,
+    format TEXT
   );
   CREATE TABLE IF NOT EXISTS trigger_queue (
     id TEXT PRIMARY KEY, ts TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL,
@@ -112,7 +114,9 @@ export function migrate(db: Db): void {
   CREATE INDEX IF NOT EXISTS idx_trigger_pending ON trigger_queue(status, next_ts);
   CREATE INDEX IF NOT EXISTS idx_assign_ticket ON assignment(ticket_id);
   CREATE INDEX IF NOT EXISTS idx_ledger_ticket ON usage_ledger(ticket);
+  -- issue#124 场景日预算:按 (scene, ts) 聚合当日 settled 花费;与 (user, ts) 人级索引并存(人只记录，不并口径)。
   CREATE INDEX IF NOT EXISTS idx_ledger_user_day ON usage_ledger(user, ts);
+  CREATE INDEX IF NOT EXISTS idx_ledger_scene_day ON usage_ledger(scene, ts);
   CREATE INDEX IF NOT EXISTS idx_effects_due ON effects(status, next_ts);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_effects_once ON effects(once_key);
   CREATE TABLE IF NOT EXISTS exec_leases (
@@ -206,6 +210,8 @@ export function migrate(db: Db): void {
     "ALTER TABLE worker_token ADD COLUMN assignment_id TEXT",
     "ALTER TABLE workspace_pending ADD COLUMN apply_error TEXT",
     "ALTER TABLE usage_ledger ADD COLUMN turn_ref TEXT",
+    "ALTER TABLE usage_ledger ADD COLUMN scene TEXT",
+    "ALTER TABLE usage_ledger ADD COLUMN format TEXT",
     "ALTER TABLE env_kv ADD COLUMN expires_ts TEXT",
     "ALTER TABLE ticket ADD COLUMN blocked_reason TEXT",
     "ALTER TABLE ticket ADD COLUMN external_ref TEXT",

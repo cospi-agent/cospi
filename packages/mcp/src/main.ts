@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { readLocalSecret, resolveCaller, type Caller, type TokenScope } from "./auth.ts";
 import { findSkill, listSkills } from "./skills.ts";
 import { auditMcp } from "./audit.ts";
+import { registerOutputFormatResources } from "./outputFormats.ts";
 
 /**
  * cospi MCP 门面(stdio)。工具面瘦身原则:只开少量门面工具——
@@ -126,6 +127,9 @@ const ticketVisible = (
 };
 
 const server = new McpServer({ name: "cospi", version: "0.1.0" });
+
+// issue#127 输出契约:format 注册表挂两个只读资源(output-formats.json / output-formats.md),工具表不动。
+registerOutputFormatResources(server, stateDir);
 
 server.registerTool(
   "submit_task",

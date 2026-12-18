@@ -38,7 +38,7 @@ A `plugins.json` entry *is* the plugin manifest; all six declaration kinds live 
 | `requires_host` | Host capability needs — **closed vocabulary of exactly three**: `long-connection` / `local-process` / `stdio` |
 | `min_core_version` | Minimum core version (numeric three-segment compare, pre-release suffixes ignored; mirrors Chrome `minimum_chrome_version`) |
 | `manifest_version` | Manifest format version (mirrors Chrome `manifest_version`): currently `1`; `0` = undeclared legacy manifest, still read on the deprecated surface (**N/N-1 reading**); unknown/higher = explicit skip + warning |
-| `version` | **Plugin's own version** (= change identifier, semver or content hash; the installer only compares for equality) — strictly separate from `manifest_version` (format version), never conflated. Upgrade semantics (`cospi plugin upgrade <name>`, magpie bundle style): same version = no-op (no overwrite, no reload) → lower = upgrade → higher = downgrade refused (`--force --yes`, human-approved only); three guarantees = config preserved (`permissions`/`enabled` never overwritten) / snapshot rollback (bad package or load failure auto-restores the old version, still runnable) / hot reload singleton (at most one reload per upgrade); detection: `cospi plugin outdated` + the doctor "过期插件" row |
+| `version` | **Plugin's own version** (= change identifier, semver or content hash; the installer only compares for equality) — strictly separate from `manifest_version` (format version), never conflated. Upgrade semantics (`cospi plugin upgrade <name>`, magpie version semantics): same version = no-op (no overwrite, no reload) → lower = upgrade → higher = downgrade refused (`--force --yes`, human-approved only); three guarantees = config preserved (`permissions`/`enabled` never overwritten) / snapshot rollback (bad package or load failure auto-restores the old version, still runnable) / hot reload singleton (at most one reload per upgrade); detection: `cospi plugin outdated` + the doctor "过期插件" row |
 | `env` | Environment-variable requirements (issue #101): `[{name, scope?, required?, desc, secret?}]`, `desc` is **required** (the declaration is the docs); **no section = no requirements** (field-level evolution, legacy plugins stay compatible) |
 | `requires` / `provides` | Service topology (`requires` consumes a dependency plugin's `provides()` export via `api.deps`; effect kinds are auto-namespaced as `<plugin>:<kind>`, so cross-plugin hijacking is impossible) |
 
@@ -152,6 +152,15 @@ No vocabulary additions; new entries declare `requires_host`/`note` per the tabl
 - **A turn error is also a result**: the result body carries `error: {kind, message}` (already redacted); an error-state card (`kind: "error"`) must render the error explicitly — never an empty card, never silence; a silent 0-char end is unacceptable.
 - **worker-report event (a report is also an Event)**: at the engine's report ingress a `worker-report` is emitted on the single event bus (the same bus `api.onEvent` uses), the event body carrying `ticketId`/`body`/`sessionKey` attribution; `api.channel`'s `onWorkerReport` merges the report into the corresponding session's live card — without attribution it falls back to the independent card (the existing notify behavior does not regress).
 
+## Output contract (issues #127/#129)
+
+- **OutputDoc single source of truth**: `@cospi/core` exports the Zod schema (`OutputDocSchema`, `version: 1`) and the shared block vocabulary `Text / Table / KeyValue / ToolTrace / FourLine / Approval(actions) / Form / Divider`; `.describe()` annotations travel through `z.toJSONSchema()` (AI-readable).
+- **Built-in report specs** (core standardises only this class): `report` / `approval` / `brief` (`{ id, description, schema }`); plugins register extra formats via `api.report.format()` — ids are namespaced `<plugin>:<id>`, duplicates and bad schemas are rejected at load time.
+- **Discoverability**: read-only MCP resources `cospi://output-formats.json` / `cospi://output-formats.md` export the registry plus the project preference in `config/output.json` (`"*"` wildcard channel → default `report`).
+- **Streaming frame protocol**: `OutputFrame` = `start (seq 0, doc?) → update (full-doc snapshot)* | delta (appendText/upsertBlock/removeBlock)* → final (full doc fallback)`, closed by `error`; `applyDelta(doc, delta)` is a pure reducer; **apply only on contiguous seq** (a gap is dropped and the consumer waits for the next snapshot); `foldOutputFrame(s)` folds a delta stream into snapshots.
+- **Delivery semantics**: frames are best-effort (droppable, await the next snapshot); `final` is durable (reuses `deliver_report` + `effects.once_key`, no new idempotency key); backlog is handled by `OutputSnapshotCoalescer` (latest snapshot only + pacing / 429 `retry_after` aware), and `abortableOutputFrames` supports abort across reload (`AsyncIterator.return`).
+- Plain-text degradation uses `OutputDocToText(doc)`.
+
 ## Hot reload during development (issue #68/#86)
 
 - **Switch**: active only with `COSPI_PLUGIN_WATCH=1` (zero change in production by default); manual surface: `cospi plugin reload <name>` / `host.reload(name)`.
@@ -164,7 +173,7 @@ No vocabulary additions; new entries declare `requires_host`/`note` per the tabl
 1. **Channel** (like `plugins/webapp.ts` / `qqbot.ts`): register `send` with `api.channel` plus stateless identity translation (`resolveSender`/`resolveTarget`), optionally mount a webhook via `api.http`.
 2. **Observation source** (like the trigger surface): external event → `api.trigger` into the filtering queue (rules → cheap model → Router; never burn the big model directly); `key` makes "report each progress point once".
 3. **Outbound integration** (like marketplace `github-sync`; `cospi plugin install github-sync`, then read the source): `api.onEvent` on `stage.changed` → `api.effect` idempotent enqueue → `api.onEffect` sends HTTP; failures retry with backoff without double effect.
-4. **Resource sync** (like marketplace `knowledge-sync` / `magpie-plugin`): `api.every` pulls the source on a timer (MCP stdio / HTTP) → `api.knowledge.upsert` into the index / write skills; `cursor/setCursor` for increments.
+4. **Resource sync** (like marketplace `knowledge-sync`): `api.every` pulls the source on a timer (MCP stdio / HTTP) → `api.knowledge.upsert` into the index / write skills; `cursor/setCursor` for increments.
 5. **Compute** (Runner protocol, #64): `api.exec` registers `{name, capabilities, health, run, deploy?, invoke?, remove?}`; the Router consumes `remote_exec` directly (cheap computation without dispatching a worker); the `deployed` tier backs `cospi fn deploy/invoke` for pinned functions. Vendor backends (OpenCompute / CF / internal FaaS) land as marketplace plugins.
 
 ## 3. Complete minimal example: a daily-brief plugin
@@ -332,7 +341,7 @@ The only naming for plugin capabilities is the **seven domains** (`api.<domain>`
 | trigger | `api.trigger` | enqueue into the filter queue (callable, zero migration) + `rule` registers dispatch rules |
 | ticket | `api.ticket` | ticket read/write + `hold` (→ waiting_human) / `receipt` (human answer back-fill) |
 | executor | `api.executor` | processor registration (agent scan rules fold in with #110) |
-| report | `api.report` | notification-only pushes (idempotent effect with once key; `link` deep-links back) |
+| report | `api.report` | notification-only pushes (idempotent effect with once key; `link` deep-links back); `api.report.format({ id, description, schema })` registers a plugin-owned output format (namespace `<plugin>:<id>`; duplicates / bad schemas rejected at load) |
 | env | `api.env` | credential autonomy: read own scope + `invalidate` (manifest env section is the gate) |
 | model | `api.model` | model supply declaration (`provide`; provides.model / ModelGW wiring) |
 

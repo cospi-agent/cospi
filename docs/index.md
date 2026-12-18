@@ -63,7 +63,7 @@ npx @cospi/cli doctor
 | 计量与可观测 | 五维台账、reconcile、OTLP、面板 SSE；`npx @cospi/cli usage` |
 | 插件与市场 | PluginHost 权限、requires、cron、HTTP/SSE、[官方市场](https://github.com/cospi-agent/marketplace)；[插件开发](./plugin-dev) |
 | MCP 门面 | submit_task / task_status / wiki_search / usage_query；[客户端接入](./integration) |
-| magpie 资源插件 | 本地 bundle 版本驱动的 providers / skills / MCP 快照同步，与 MCP 门面分开；[插件指南](./magpie) |
+| magpie 插件 | Agents 页管理 cospi（写入 `~/.cospi/magpie.json` 全局覆盖）+ page 加载 cospi 面板；[插件指南](./magpie) |
 | pi 执行期扩展 | 手工与插件声明合并、逐票授权、计划段收窄、required 预检；[开发指南](./plugin-dev) |
 | 知识与自我进化 | FTS5、ACL 知识源、memory / knowledge、curate → review、repofs 与受保护进化 |
 | Hooks 与主动性 | 文件夹热重载 Hooks、两级过滤 Trigger、Watchdog；[Hooks](./hooks) |

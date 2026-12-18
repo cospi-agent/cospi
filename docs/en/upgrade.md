@@ -13,6 +13,7 @@ state/
 ├── principals.json   # token → user / budgets (optional)
 ├── plugins.json      # plugin load manifest
 ├── plugins/          # user plugins (local / marketplace installs)
+├── magpie.json       # magpie agent managed override (~/.cospi/magpie.json; optional, absent on disconnect)
 ├── skills/           # skill files
 ├── workers/<ticket>/ # per-ticket work dir + session JSONL (auto-recycled)
 └── runtime/          # sessions / logs / cache / wiki + upgrade-backups/

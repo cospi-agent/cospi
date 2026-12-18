@@ -64,6 +64,38 @@ All configuration lives in the **state directory** (default `.cospi/`, override 
 
 - Effective: loaded at startup (`enabled=false` unloads); a load failure only affects that plugin. Full sample `docs/extensions.example.json`; write your own per the [plugin development guide (Chinese)](/plugin-dev).
 
+## config/routes.json —— scene routing groups (issue #122, optional)
+
+```jsonc
+{
+  "version": 1,
+  "scenes": {
+    "ask":     { "members": ["ask-cheap", "worker"], "routing": "order", "class_cap": "s" },
+    "coding":  { "members": ["coding-strong", "worker"], "routing": "order", "class_cap": "l" },
+    "wuyiwei": { "members": ["worker"], "routing": "order", "budget": { "hard_cny": 20, "soft_cny": 10 } }
+  },
+  "override": { "explicit_alias": "bypass_scene" }
+}
+```
+
+- **Location**: asset tree `config/routes.json` (asset-version layer — same tree as skills/workflows, pinnable by asset version; written by `cospi create`).
+- **A scene is the sole subject of routing and budget** (any name: a purpose name / a personal name = user name / a group name). A person is only recorded in `usage_ledger.user` and never blocked — to limit a person, create a personal scene with the same name; there is only one mechanism.
+- **Fields**:
+  - `version`: only `1` (required).
+  - `scenes`: the scene table (required; empty table = `{}`); key = scene name, value = scene config:
+    - `members` (required): ordered candidate chain (gw.json alias names, non-empty, no duplicates within the chain) — `routing: "order"` walks it hop by hop.
+    - `routing` (required): only `"order"` (closed vocabulary, open for extension).
+    - `class_cap` (optional): `"s" | "m" | "l" | "xl"` (same vocabulary and predicate as gw.json alias `class`: single source `isModelClass` in `@cospi/core`, reused by modelgw `isAliasConfig`) — candidate aliases whose class exceeds the cap are filtered out (not selectable).
+    - `budget` (optional): `{ "hard_cny": 20, "soft_cny": 10 }` scene daily budget cap (CNY / local day; `hard_cny` required and non-negative, `soft_cny` optional and should be ≤ `hard_cny` — above hard only warns, never errors; crossing hard = 429, crossing soft = `budget.soft` event — enforcement lands in #124).
+  - `override.explicit_alias` (optional): `"bypass_scene"` = built-in policy (explicit `--scene`/`--model-alias` bypasses chain selection while attribution still follows the resolution order, and still charged against the scene cap); it may also name a scene defined in `scenes` (explicit override is pinned to that scene and charged against its cap); a **dangling reference** (undefined scene / unknown policy) → error (fail-closed).
+  - Keys starting with `_` are comments (not parsed; `_说明`/`_字段说明` in the example can be kept as-is).
+- **Resolution order (four levels)**: explicit `--scene`/`--model-alias` > **personal scene** (user name hits `scenes`) > **purpose scene** (purpose name hits `scenes`) > `default` (`scenes.default`, otherwise gw.json `default_alias`, default `worker`). An explicit `--model-alias` bypasses the chain but still belongs to the resolved scene (bypass the chain, not the cap).
+- **Validation (fail-closed)**: invalid JSON / missing or non-1 `version` / missing `scenes` / missing or empty `members` / **duplicate member** (same alias repeated in one `members` chain) / bad `routing` / bad `class_cap` / negative `budget` / unknown fields / dangling `override.explicit_alias` → **error naming each scene**, never a silent fallback. A missing file, or `{"version":1,"scenes":{}}`, is an empty table = zero change to current behavior (everything goes to `default_alias`).
+- **Warning only, never blocks**: `budget.soft_cny > budget.hard_cny` (the soft line would never fire) **only warns** — parsing still succeeds and the warning is collected via `parseRoutes(text, warnings)`; `sceneBudgetOf`'s `warnings` share the same wording (including the compatibility principal fallback path). No throw, no silence (unlike a negative `budget`, which is fail-closed).
+- **Compatibility fallback**: when a scene has no `budget`, fall back to the same-named principal's `hard_cny/soft_cny` (existing `principals.json` budgets read as that user's personal-scene compatibility budget, so migration is smooth); when the scene has a `budget`, the scene wins.
+- **Orthogonal to format**: a `scene` decides routing and budget only and **never picks an output format** (output templates belong to `format`/`spec`, see #126 G4).
+- Template: `packages/cli/templates/config/routes.json` (managed file; upgrades never overwrite user edits; ships with two starter scenes `default`/`ask` whose members use the built-in DEFAULTS aliases `worker`/`local`). Annotated example: `docs/routes.example.json`.
+
 ## Other files
 
 - **market.json** —— plugin store URL (optional). Default is the built-in [official marketplace](https://github.com/cospi-agent/marketplace); this file records a switch (`cospi plugin market <url>` or the panel Plugins tab). `cospi plugin market --reset` deletes it.
