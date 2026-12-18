@@ -231,8 +231,9 @@ export class Supervisor {
       }
       // #135 G1 源端接流:kernel worker(pi)是唯一流式源——text_delta → 事件总线 output.delta
       // → 渠道面(ChannelManager.attachLiveOutputs)按派遣聚帧走 adapter.stream;无实时面/无源 → notify 整份投递。
+      // #140:走 emitEphemeral(只过总线不落 domain_events)——一条长回答几百条 delta,逐条落库=写放大 + 刷爆审计证据面。
       if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta" && event.assistantMessageEvent.delta) {
-        this.engine.emit("output.delta", `assignment:${spec.assignmentId}`, {
+        this.engine.emitEphemeral("output.delta", `assignment:${spec.assignmentId}`, {
           assignmentId: spec.assignmentId,
           ticketId: spec.ticketId,
           index: event.assistantMessageEvent.contentIndex,

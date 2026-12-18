@@ -643,7 +643,7 @@ export interface PluginChannelBus {
     resolveTarget?(target: string): { kind: "dm" | "group"; id: string };
   }): void;
   unregister?(adapterName: string): void;
-  /** #129 在途投递流清场口:重载/停机中断该渠道的投递流(会话级 key + global key 一并清,await 迭代器 return())。 */
+  /** #129/#143 在途投递流清场口:给渠道名=清该渠道全部会话级在途流(前缀匹配),不给=清全部;中断并 await 迭代器 return()。 */
   clearLive?(adapterName?: string): void | Promise<void>;
   ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }, ref?: string): Promise<void>;
 }
@@ -1024,7 +1024,7 @@ export class PluginHost {
   async stop(): Promise<void> {
     for (const n of this.cronNames) this.scheduler.remove(n); // 共享 Scheduler:只摘自己的 schedule,不动公共 timer
     this.cronNames.clear();
-    // #129 停机收口:先中断所有渠道在途投递流(会话级 key 与 global key 都不放过),再走插件 onStop。
+    // #129 停机收口:先中断所有渠道的在途投递流(不给 key=清全部),再走插件 onStop。
     await this.channels?.clearLive?.();
     // Reverse order: later plugins may depend on earlier ones (e.g. channel bus consumers).
     for (const fn of this.stopHooks.reverse()) {
@@ -1256,7 +1256,7 @@ export class PluginHost {
           return async () => {};
         }
         bus.register(def);
-        // #129 重载/拆卸先中断该渠道在途投递流(会话级 key + global key 一并清,await 迭代器 return()),再摘适配器。
+        // #129 重载/拆卸先中断该渠道(按适配器名前缀)全部在途投递流(await 迭代器 return()),再摘适配器。
         host.trackCleanup(name, async () => {
           await bus.clearLive?.(def.name);
           bus.unregister?.(def.name);

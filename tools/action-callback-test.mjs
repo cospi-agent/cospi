@@ -231,16 +231,16 @@ const merged = await next("doc.replace");
 ok(merged.doc.sessionKey === "web:tab1" && merged.doc.blocks.some((b) => b.type === "Text" && b.text === "并入 live 卡的增量报告"), "onWorkerReport 并入同 sessionKey live 文档(整份替换,不回归)");
 ok(merged.doc.docId === rep.doc.docId, `并入后仍是同一张 live 卡(docId=${merged.doc.docId})`);
 
-// (a2) 投递面带引用:ref 取不到 → output.degraded 域事件 + 回退纯文本(交互面不可用,内容不丢)
+// (a2) 投递面带引用:ref 取不到 = 交互面不可用 → 另发 action.error(kind=ref_unavailable,#142 不再借道三因词表)+ 回退纯文本(内容不丢)
 const badRef = "aref_111111111111111111111111";
 const degBefore = q(engine, "SELECT COUNT(*) AS n FROM domain_events WHERE type = 'output.degraded'").n;
 await channels.deliverOutput("web", "tab1", { version: 1, format: "brief", docId: "d_refbad", sessionKey: "web:tab1", blocks: [{ type: "Text", id: "t-body", text: "引用不可达时的降级正文" }], final: true }, { sessionKey: "web:tab1", ref: badRef });
 const degAfter = q(engine, "SELECT COUNT(*) AS n FROM domain_events WHERE type = 'output.degraded'").n;
-ok(degAfter === degBefore + 1, `投递面 ref 取不到 → output.degraded 落域事件(${degBefore}→${degAfter})`);
-const degEvent = qa(engine, "SELECT data FROM domain_events WHERE type = 'output.degraded' ORDER BY id DESC LIMIT 1")[0];
-ok(JSON.parse(degEvent.data).degradeTo === "text", `降级落点=text(${degEvent.data})`);
+ok(degAfter === degBefore, `投递面 ref 取不到不虚报降级:output.degraded ${degBefore}→${degAfter}(三因统计不被无关场景污染)`);
+const refErr = qa(engine, "SELECT data FROM domain_events WHERE type = 'action.error' ORDER BY id DESC LIMIT 1")[0];
+ok(!!refErr && JSON.parse(refErr.data).kind === "ref_unavailable", `引用不可用改落 action.error(kind=${refErr ? JSON.parse(refErr.data).kind : "无"})——非静默,但不进三因词表`);
 const fbMsg = await next("message");
-ok(fbMsg.text === "引用不可达时的降级正文", `回退纯文本投递到 webapp(SSE message:${fbMsg.text})`);
+ok(fbMsg.text === "引用不可达时的降级正文", `引用不可用仍回退纯文本投递(SSE message:${fbMsg.text})`);
 
 // (b) 群隔离脱敏:非 public 群票只发摘要,摘要与全文都不得出现在跨群面
 const groupSends = new Map(); // target → 收到的文本数组

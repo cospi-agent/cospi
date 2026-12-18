@@ -490,8 +490,9 @@ const errFrames = [
   const stop = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
   const sub12 = engine.submit({ text: "流式源工单", user: "alice", channel: "liveout:u12" });
   const tid12 = sub12.ticketId;
-  engine.emit("output.delta", "assignment:asg_live", { assignmentId: "asg_live", ticketId: tid12, index: 0, text: "第一段" });
-  engine.emit("output.delta", "assignment:asg_live", { assignmentId: "asg_live", ticketId: tid12, index: 0, text: "第二段" });
+  // #140:源端一律走 emitEphemeral(只过总线,不落 domain_events)——与 kernel supervisor 的 text_delta 出口同形
+  engine.emitEphemeral("output.delta", "assignment:asg_live", { assignmentId: "asg_live", ticketId: tid12, index: 0, text: "第一段" });
+  engine.emitEphemeral("output.delta", "assignment:asg_live", { assignmentId: "asg_live", ticketId: tid12, index: 0, text: "第二段" });
   engine.emit("assignment.process_closed", "assignment:asg_live", {});
   for (let i = 0; i < 50 && liveGot.length < 1; i++) await sleep(20);
   const doc12 = liveGot[0]?.doc;
@@ -499,13 +500,91 @@ const errFrames = [
     liveGot.length === 1 && doc12?.final === true && doc12?.docId === "live:asg_live" && doc12?.sessionKey === "liveout:u12" && doc12?.blocks?.[0]?.text === "第一段第二段",
     `⑫kernel worker text_delta 聚帧(start→delta×2→final)→ adapter.stream 收到完整终稿(文本 "${doc12?.blocks?.[0]?.text}")`,
   );
+  ok(
+    doc12?.context?.ticketId === tid12 && doc12?.context?.alias === "worker",
+    `⑫终稿带 context(footer 原料,与 notify 整份文档同源):${JSON.stringify(doc12?.context)}`,
+  );
+  // #140:一条长回答 = 几百段 delta。源端只走总线(不落 domain_events),但内容一段都不能丢。
+  const bigGot = [];
+  channels.register({
+    name: "livebig",
+    capabilities: ["dm"],
+    caps: { stream: true, formats: ["report", "brief", "approval"] },
+    send: async () => {},
+    stream: async (target, snapshots) => {
+      for await (const d of snapshots) bigGot.push({ target, doc: d });
+    },
+    resolveTarget: (t) => ({ kind: "dm", id: t }),
+  });
+  // 同一条订阅要能同时服务多个渠道:states 按派遣分键,不是按渠道分键
+  const sub17 = engine.submit({ text: "长回答流式票", user: "alice", channel: "livebig:u17" });
+  const n100 = Array.from({ length: 100 }, (_, i) => `片段${i}`);
+  for (const [i, t] of n100.entries()) engine.emitEphemeral("output.delta", "assignment:asg_u17", { assignmentId: "asg_u17", ticketId: sub17.ticketId, index: i, text: t });
+  engine.emit("assignment.process_closed", "assignment:asg_u17", {});
+  for (let i = 0; i < 80 && !(bigGot.length > 0 && bigGot.at(-1)?.doc?.final === true); i++) await sleep(20);
+  const deltaRows = engine.db.$client.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='output.delta'").get().n;
+  const last17 = bigGot.at(-1)?.doc;
+  ok(deltaRows === 0, `⑭100 段 delta 全走总线:domain_events 里 output.delta=${deltaRows} 行(不被挤爆)`);
+  ok(
+    bigGot.length > 0 && last17?.blocks?.[0]?.text === n100.join(""),
+    `⑭聚合不丢字:stream 终稿含全部 100 段(实收 ${bigGot.length} 份,终稿长度 ${last17?.blocks?.[0]?.text?.length ?? 0}/${n100.join("").length})`,
+  );
   // 无实时面的渠道不另开流(不重复投递;报告仍走 notify 整份投递)
   const sub13 = engine.submit({ text: "无实时面工单", user: "alice", channel: "bare:u13" });
   bareSends.length = 0;
-  engine.emit("output.delta", "assignment:asg_live2", { assignmentId: "asg_live2", ticketId: sub13.ticketId, index: 0, text: "无流式渠道的增量" });
+  events.length = 0;
+  engine.emitEphemeral("output.delta", "assignment:asg_live2", { assignmentId: "asg_live2", ticketId: sub13.ticketId, index: 0, text: "无流式渠道的增量" });
   engine.emit("assignment.process_closed", "assignment:asg_live2", {});
   await sleep(60);
-  ok(bareSends.length === 0, `⑫无实时面的渠道不另开流(不重复;报告仍走 notify,sends=${bareSends.length})`);
+  ok(
+    bareSends.length === 0 && events.filter((e) => e.type === "output.degraded").length === 0,
+    `⑫无实时面的渠道不另开流(不重复、不虚报降级;报告仍走 notify,sends=${bareSends.length},degraded=${events.filter((e) => e.type === "output.degraded").length})`,
+  );
+  stop();
+}
+
+// ───────────────────────── ⑬ #139 群隔离:非 public 群票不进直播面(全文出群=事故)─────────────────────────
+{
+  const grpGot = [];
+  channels.register({
+    name: "grp",
+    capabilities: ["dm", "group"], // 群面能力齐备:能流式,所以"不进直播面"这条决定真的有牙
+    caps: { stream: true, formats: ["report", "brief", "approval"] },
+    send: async () => {},
+    stream: async (target, snapshots) => {
+      for await (const d of snapshots) grpGot.push({ target, doc: d });
+    },
+    resolveTarget: (t) => ({ kind: t.startsWith("g") ? "group" : "dm", id: t }),
+  });
+  const stop = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
+  // ① 群 + owner(非 public)票:整条直播面不许开,降级事件也不虚报(摘要文档留给 notify 投)
+  const sub14 = engine.submit({ text: "群聊机密票", user: "alice", channel: "grp:g14" });
+  events.length = 0;
+  engine.emitEphemeral("output.delta", "assignment:asg_g14", { assignmentId: "asg_g14", ticketId: sub14.ticketId, index: 0, text: "机密全文-不应出群" });
+  engine.emitEphemeral("output.delta", "assignment:asg_g14", { assignmentId: "asg_g14", ticketId: sub14.ticketId, index: 1, text: "(续)" });
+  engine.emit("assignment.process_closed", "assignment:asg_g14", {});
+  await sleep(80);
+  ok(
+    grpGot.filter((x) => x.target === "g14").length === 0 && events.filter((e) => e.type === "output.degraded").length === 0,
+    `⑬群 + 非 public 票 → 直播面 0 调用且不虚报降级(实得 stream=${grpGot.filter((x) => x.target === "g14").length},degraded=${events.filter((e) => e.type === "output.degraded").length})`,
+  );
+  // ② 同群 public 票:照常开流(证明不是把整条流式面掐死)
+  const sub15 = engine.submit({ text: "群聊公开票", user: "alice", channel: "grp:g15", public: true });
+  engine.emitEphemeral("output.delta", "assignment:asg_g15", { assignmentId: "asg_g15", ticketId: sub15.ticketId, index: 0, text: "公开全文" });
+  engine.emit("assignment.process_closed", "assignment:asg_g15", {});
+  await sleep(80);
+  const got15 = grpGot.filter((x) => x.target === "g15");
+  ok(
+    got15.length === 1 && got15[0].doc?.blocks?.[0]?.text === "公开全文" && got15[0].doc?.context?.ticketId === sub15.ticketId,
+    `⑬public 群票照常开流且终稿带 context(stream=${got15.length},doc=${JSON.stringify(got15[0]?.doc?.blocks?.[0]?.text)})`,
+  );
+  // ③ 私聊 owner 票:不受影响(§33.5 只掐群面)
+  const sub16 = engine.submit({ text: "私聊票", user: "alice", channel: "grp:u16" });
+  engine.emitEphemeral("output.delta", "assignment:asg_u16", { assignmentId: "asg_u16", ticketId: sub16.ticketId, index: 0, text: "私聊全文" });
+  engine.emit("assignment.process_closed", "assignment:asg_u16", {});
+  await sleep(80);
+  const got16 = grpGot.filter((x) => x.target === "u16");
+  ok(got16.length === 1 && got16[0].doc?.blocks?.[0]?.text === "私聊全文", `⑬私聊 owner 票照常进直播面(stream=${got16.length})`);
   stop();
 }
 

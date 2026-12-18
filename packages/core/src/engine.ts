@@ -434,7 +434,10 @@ export class Engine implements ActionRefLedger {
     }
   }
 
-  /** 域事件:落 domain_events 行(outbox),总线投递事务内压后、COMMIT 后出——订阅方永远看不到被回滚的状态。 */
+  /**
+   * 域事件:落 domain_events 行(outbox),总线投递事务内压后、COMMIT 后出——订阅方永远看不到被回滚的状态。
+   * **不是审计事实**的瞬时事实请走 `emitEphemeral`(逐 delta 这类),别让事件表当传输缓冲用(#140)。
+   */
   emit(type: string, subject: string, data: unknown = {}): void {
     const ts = now();
     this.db.insert(schema.domainEvents).values({ ts, type, subject, data: JSON.stringify(data) }).run();
@@ -449,6 +452,26 @@ export class Engine implements ActionRefLedger {
     };
     if (this.txDepth > 0) this.txBusBuffer.push(ev);
     else void this.bus.emit(ev).catch(() => undefined); // #24 异步总线:订阅失败不外溢,emit 保持同步收口语义
+  }
+
+  /**
+   * 瞬时事件(#140):只过总线,不落 domain_events。
+   * 用于「不是审计事实」的高频事实:kernel worker 的逐 delta text_delta 就是典型——一条长回答几百上千条,
+   * 逐条 INSERT 既是写放大(每条一次 WAL commit),又把 auditBundle 的 output_events(500 条上限)刷满,
+   * 把真正的 output.degraded 挤出审计面。总线仍逐条投递,所以订阅方(渠道 live 流)拿到的内容一条不少。
+   * 无事务:这类事件不参与事务原子性,不进 domain_events 就没有「回滚后残留」的问题,故不压 txBusBuffer。
+   */
+  emitEphemeral(type: string, subject: string, data: unknown = {}): void {
+    const ev: SysEvent = {
+      type: "cospi",
+      action: type,
+      source: "domain",
+      sessionKey: subject,
+      context: { ...(data as Record<string, unknown>), subject, ts: now() },
+      timestamp: new Date(),
+      messages: [],
+    };
+    void this.bus.emit(ev).catch(() => undefined); // 同 #24:订阅者异常隔离,不外溢
   }
 
   /**

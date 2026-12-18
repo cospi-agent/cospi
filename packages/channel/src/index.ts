@@ -7,9 +7,11 @@
 //   ② 渠道真有实时面(stream 方法 + caps.stream + caps.formats 覆盖本 format + 平台 capabilities 含 scope,四条件齐备)
 //      → 走 stream,按 coalesceMs(默认 500ms)只投**最新一份整份快照**,绝不逐 delta 直发;
 //   ③ 其余 → send(能力内投整份文档,能力外投纯文本,不把 OutputDoc 对象塞给纯文本渠道);
-//   ④ 每次降级都 emit `output.degraded`{reason, degradeTo, sessionKey, at}(三因非静默);
-//   ⑤ 同一条通道上绝不让两条投递流交叠:新投递先清掉该会话级 key 与该渠道 global key(`<渠道>:*`)上的在途流,
-//      并 await 其迭代器 return();插件 reload 与 daemon stop 走同一条清场路径。
+//   ④ 每次降级都 emit `output.degraded`{reason, degradeTo, sessionKey, at}(三因非静默);三因词表只描述**流式降级**,
+//      与流式无关的失败(如 #142 actionRef 不可回溯)另发 `action.error`,不借道这里;
+//   ⑤ 同一条**会话**上绝不让两条投递流交叠:新投递先清掉该会话级 key(`<渠道>:<target>`)上的在途流,
+//      并 await 其迭代器 return();插件 reload 与 daemon stop 走同一条清场路径(给渠道名=清该渠道全部在途流)。
+//      跨会话不做互斥(#143):投递流按会话独立,不同会话各走各的,新会话的投递不会掐掉别的会话在途的流。
 // - 降级三因(#130,全非静默):① 源侧无流式 → send(reason=no-stream-source);② 渠道无流式/scope 或 format 不匹配
 //   → send(reason=channel-no-stream);③ 流式中途失败(超时/中断/错误帧/断号失步)→ error 形态收口(reason=stream-error)。
 // - 群隔离(§33.5)三态(public 全文 / 非 public 摘要 + 全文留面板 / 私聊全文)在 send/stream 两形态同样生效:
@@ -23,6 +25,7 @@ import {
   type Db,
   type TicketRow,
   type OutputDoc,
+  type OutputContext,
   type OutputBlock,
   type OutputFrame,
   type ChannelCapabilities,
@@ -161,7 +164,7 @@ export class ChannelManager implements ChannelBus {
   private readonly effects: OutputEffectQueue | undefined;
   private readonly emitFn: (type: string, subject: string, data: Record<string, unknown>) => void;
   private readonly coalesceMs: number;
-  /** #129 在途投递流(键=会话级 `<渠道>:<target>` 与该渠道 global key `<渠道>:*`):同一条通道上绝不允许两条流交叠。 */
+  /** #129/#143 在途投递流(键=会话级 `<渠道>:<target>`):同一条会话上绝不允许两条投递流交叠;跨会话各自独立,互不牵连。 */
   private readonly liveStreams = new Map<string, AbortableFrameStream>();
 
   constructor(opts: ChannelManagerOpts) {
@@ -193,7 +196,7 @@ export class ChannelManager implements ChannelBus {
    *  三个入口共用同一条路:同一条通道的新投递、插件 reload、daemon stop。 */
   async clearLive(...keys: (string | undefined)[]): Promise<void> {
     const wanted = keys.filter((k): k is string => typeof k === "string" && k.length > 0);
-    // 给渠道名=清该渠道全部键(会话级 `<渠道>:<target>` 与 global `<渠道>:*`);不给=清全部。
+    // 键只登记会话级 `<渠道>:<target>`(#143):给完整会话键=只清那一条;给渠道名=按前缀清该渠道全部在途流;不给=清全部。
     const hit = [...this.liveStreams.keys()].filter((k) => wanted.length === 0 || wanted.some((w) => k === w || k.startsWith(`${w}:`)));
     const streams = hit.map((k) => this.liveStreams.get(k)).filter((s): s is AbortableFrameStream => s !== undefined);
     for (const k of hit) this.liveStreams.delete(k);
@@ -216,27 +219,37 @@ export class ChannelManager implements ChannelBus {
       sessionKey: string;
       seq: number;
       text: string;
+      /** #144:终稿 footer 原料要按票/派遣取模型与花费,所以开流时把身份存下来。 */
+      ticketId: string;
     }
     const states = new Map<string, LiveState>();
+    /** #139/#140 已判定"这条派遣不开直播面"的派遣(无渠道归属/无实时面/非 public 群票):一次判定终身有效,逐 delta 不再重查票面。 */
+    const muted = new Set<string>();
     const close = (assignmentId: string): void => {
-      const st = states.get(assignmentId);
-      if (!st) return;
+      const q = states.get(assignmentId);
+      if (!q) {
+        muted.delete(assignmentId);
+        return;
+      }
       states.delete(assignmentId);
+      muted.delete(assignmentId);
       try {
-        st.queue.push({
+        q.queue.push({
           t: "final",
-          seq: ++st.seq,
+          seq: ++q.seq,
           doc: {
             version: 1,
             format: "report",
             docId: `live:${assignmentId}`,
-            sessionKey: st.sessionKey,
-            blocks: [{ type: "Text", id: "body", text: st.text }],
+            sessionKey: q.sessionKey,
+            blocks: [{ type: "Text", id: "body", text: q.text }],
             final: true,
+            // #144:终稿才带 context(中间快照不带)——与 notify 的整份文档同一份原料。
+            ...(q.ticketId ? { context: this.docContext(q.ticketId, assignmentId) } : {}),
           },
         });
       } finally {
-        st.queue.close();
+        q.queue.close();
       }
     };
     const off = onEvent((e) => {
@@ -249,30 +262,45 @@ export class ChannelManager implements ChannelBus {
               ? e.subject.slice(11)
               : "";
         const text = typeof data.text === "string" ? data.text : "";
-        if (!assignmentId || text === "") return;
+        if (!assignmentId || text === "" || muted.has(assignmentId)) return;
         let st = states.get(assignmentId);
         if (!st) {
           const ticketId = typeof data.ticketId === "string" ? data.ticketId : "";
-          const trow = ticketId ? this.db.select({ channel: schema.ticket.channel }).from(schema.ticket).where(eq(schema.ticket.id, ticketId)).get() : undefined;
+          const trow = ticketId
+            ? this.db.select({ channel: schema.ticket.channel, visibility: schema.ticket.visibility }).from(schema.ticket).where(eq(schema.ticket.id, ticketId)).get()
+            : undefined;
           const channel = typeof trow?.channel === "string" ? trow.channel : "";
           const sep = channel.indexOf(":");
-          if (sep <= 0) return;
+          if (sep <= 0) {
+            muted.add(assignmentId); // 没有渠道归属=没有直播面可开(逐 delta 别再重查)
+            return;
+          }
           const adapterName = channel.slice(0, sep);
           const target = channel.slice(sep + 1);
           const adapter = this.adapters.get(adapterName);
-          if (!adapter) return;
-          const scope = adapter.resolveTarget?.(target)?.kind ?? "dm";
+          const scope = adapter?.resolveTarget?.(target)?.kind ?? "dm";
+          const visibility = trow?.visibility ?? "owner";
+          // §33.5 群隔离(#139):非 public 群票的 assistant 全文**不许进直播面**。脱敏只在文档装配层做,管不到这条面——
+          //   逐 delta 喂的是 raw text,流出去就收不回;所以这里直接不开流,留给 notify() 走摘要文档(那条路两形态同一份脱敏文档)。
+          if (!adapter || (scope === "group" && visibility !== "public")) {
+            muted.add(assignmentId);
+            return;
+          }
           // 渠道真有实时面(fail-closed 四条件)才开流;无实时面的渠道保持 notify 整份投递(不另投一份,不回归三因降级)。
-          if (isRemote(adapter) || !this.streamCapable(adapter, scope, "report")) return;
+          if (isRemote(adapter) || !this.streamCapable(adapter, scope, "report")) {
+            muted.add(assignmentId);
+            return;
+          }
           const queue = new OutputFrameQueue();
           queue.push({
             t: "start",
             seq: 0,
             doc: { version: 1, format: "report", docId: `live:${assignmentId}`, sessionKey: channel, blocks: [{ type: "Text", id: "body", text: "" }] },
           });
-          st = { queue, sessionKey: channel, seq: 0, text: "" };
+          st = { queue, sessionKey: channel, seq: 0, text: "", ticketId: ticketId };
           states.set(assignmentId, st);
-          void this.deliverOutput(adapterName, target, queue, { sessionKey: channel, subject: `assignment:${assignmentId}`, format: "report" }).catch((err) => {
+          // 走到这里只剩两种情形:私聊(全文照出,收件人=票主)或 public 群票(显式公开)→ 票面 visibility 照实带上,别让缺省 owner 背锅。
+          void this.deliverOutput(adapterName, target, queue, { sessionKey: channel, subject: `assignment:${assignmentId}`, format: "report", visibility, redacted: false }).catch((err) => {
             console.warn(`channel ${adapterName} live output:`, err);
           });
         }
@@ -310,12 +338,17 @@ export class ChannelManager implements ChannelBus {
       ...(opts.format ? { format: opts.format } : {}),
       ...(opts.ref ? { ref: opts.ref } : {}),
     };
-    // issue#131 投递面收口:带引用(ref=触发本次投递的动作引用)时先只读反查(=getActionRef 一次,不消费)——
-    // 取不到(查无此引用/已收口/非 open)→ 写 output.degraded 域事件(非静默)并回退纯文本投递(交互面不可用,内容不能丢)。
+    // issue#131 投递面收口 + #142:带引用(ref=触发本次投递的动作引用)时先只读反查(=getActionRef 一次,不消费)——
+    // 取不到(查无此引用/已消费/非 open)= 交互面不可用 → 落 `action.error{kind:"ref_unavailable"}`(非静默)并回退纯文本(内容不能丢)。
+    // 引用失效与"渠道没有流式面"无关,故**不借道** output.degraded:三因词表只描述流式降级,混进来=审计统计被污染。
     if (ctx.ref !== undefined) {
       const row = this.refs?.getActionRef(ctx.ref);
       if (!row || row.state !== "open") {
-        this.emitDegraded(ctx, "channel-no-stream", "text");
+        this.emitFn("action.error", `actionRef:${ctx.ref}`, {
+          ref: ctx.ref,
+          kind: "ref_unavailable",
+          note: `引用 ${ctx.ref} 不可用(查无/已消费/非 open;交互面不可用,改投纯文本)`,
+        });
         const fallback = typeof src === "string" ? src : isAsyncIterable(src) ? "" : OutputDocToText(src);
         if (fallback !== "") await this.deliverSend(adapter, target, fallback, ctx);
         return;
@@ -326,16 +359,15 @@ export class ChannelManager implements ChannelBus {
 
   /**
    * 唯一的投递收口(#128 单形态 + #129 流式源端),四步:
-   * ① 先清该通道在途旧流(会话级 key + global key 都清,并 await 其迭代器 return())——绝不让两条流交叠;
+   * ① 先清该**会话**在途的旧流(会话级 key `<渠道>:<target>`,并 await 其迭代器 return())——同一条会话上绝不让两条流交叠;
    * ② 源侧形状交给 core `deliverOutput` 归一:帧流逐帧折叠(seq 连续才 apply;断号丢弃 → 失步 → 回落整份文档);
    * ③ 形态:渠道真有实时面(四条件齐备)→ stream(按 coalesceMs 只投最新一份整份快照);其余 → send(整份/纯文本);
    * ④ 每次降级 emit `output.degraded`(reason 三因 + degradeTo + sessionKey + at),不静默。
    */
   private async deliver(endpoint: ChannelEndpoint, target: string, src: DeliverSource, opts: DeliverOpts): Promise<void> {
     const chatKey = `${endpoint.name}:${target}`;
-    const globalKey = `${endpoint.name}:*`;
-    // ① 同一条通道上绝不让两条投递流交叠:会话级 key 与 global key 上在途的旧流先中断(await return())。
-    await this.clearLive(chatKey, globalKey);
+    // ① 同一条会话上绝不让两条投递流交叠(#143:只做会话级——跨会话的流彼此独立,串行化它们只会让别的会话白等)。
+    await this.clearLive(chatKey);
     try {
       // 纯文本(对话回复 / 引用回执)不是"降级输出":直投 send,不虚报 output.degraded。
       if (typeof src === "string") {
@@ -382,12 +414,42 @@ export class ChannelManager implements ChannelBus {
         r.degraded ?? (streamed ? (streamable ? undefined : "channel-no-stream") : streamable ? "no-stream-source" : "channel-no-stream");
       if (reason) this.emitDegraded(opts, reason, r.mode === "stream" ? "stream" : to);
     } finally {
-      await this.clearLive(chatKey, globalKey);
+      await this.clearLive(chatKey); // 这条投递自己的在途流收摊(reload/stop 的清场仍按渠道名前缀兜底)
     }
   }
 
+  /** #144 输出上下文(渠道 footer 原料;§33.5 脱敏文档不带):模型/票/tokens/花费,缺位=不填(不编数)。
+   *  两本账不相加(#31 口径):花费只算 usage_ledger 该派遣名下的 settled 账,一条 settled 都没有才回退
+   *  assignment.cost(kernel worker 恒传 0,所以必须先查账);没有 ledger 行(外派 executor 不经网关)就没有 model。 */
+  private docContext(ticketId: string, assignmentId: string | undefined): OutputContext | undefined {
+    const t = this.db.select({ model_alias: schema.ticket.model_alias }).from(schema.ticket).where(eq(schema.ticket.id, ticketId)).get();
+    const context: OutputContext = { ticketId, ...(t?.model_alias ? { alias: t.model_alias } : {}) };
+    if (!assignmentId || assignmentId === "-") return context; // 没有派遣身份=没有 tokens/花费可说
+    const asg = this.db
+      .select({ tokens_in: schema.assignment.tokens_in, tokens_out: schema.assignment.tokens_out, cost: schema.assignment.cost })
+      .from(schema.assignment)
+      .where(eq(schema.assignment.id, assignmentId))
+      .get();
+    if (!asg) return context;
+    const settled = this.db
+      .select({ model_id: schema.usageLedger.model_id, cost: schema.usageLedger.cost })
+      .from(schema.usageLedger)
+      .where(and(eq(schema.usageLedger.assignment, assignmentId), eq(schema.usageLedger.basis, "settled")))
+      .all();
+    const model = settled.at(-1)?.model_id;
+    const cost = settled.length > 0 ? Number(settled.reduce((s, r) => s + (r.cost ?? 0), 0).toFixed(6)) : asg.cost;
+    return {
+      ...context,
+      ...(model ? { model } : {}),
+      ...(asg.tokens_in > 0 ? { tokensIn: asg.tokens_in } : {}),
+      ...(asg.tokens_out > 0 ? { tokensOut: asg.tokens_out } : {}),
+      ...(cost > 0 ? { costCny: cost } : {}),
+    };
+  }
+
   /** #128 流式能力判定(fail-closed:缺任一即 false,绝不"差不多"走流式):
-   *  stream 方法在位 && caps.stream===true && caps.formats 含 format(缺省/["*"]=不限)&& 平台 capabilities 含 scope。 */
+   *  stream 方法在位 && caps.stream===true && caps.formats 含 format(缺省/["*"]=不限)&& 平台 capabilities 含 scope。
+   *  #139 起调用方还要另查 §33.5 群隔离(非 public 群票不进直播面)——这条只判能力,不判可见性。 */
   private streamCapable(adapter: ChannelAdapter, scope: string, formatId: string): boolean {
     return typeof adapter.stream === "function" && adapter.caps?.stream === true && channelSupportsFormat(adapter.caps, formatId) && (adapter.capabilities ?? []).includes(scope);
   }
@@ -617,6 +679,8 @@ export class ChannelManager implements ChannelBus {
       blocks,
       final: true,
       ...(turnErr ? { error: turnErr } : {}),
+      // #144:整份文档带 footer 原料(模型/票/tokens/花费);#139 起非 public 群票根本不开流,所以不存在"流式版掉了 context"。
+      context: this.docContext(t.id, assignmentId),
     };
   }
 }

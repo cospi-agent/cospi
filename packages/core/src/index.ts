@@ -151,6 +151,7 @@ export type {
   OutputBlock,
   OutputBlockType,
   OutputErrorBody,
+  OutputContext,
   OutputDoc,
   OutputFormatSpec,
   OutputDelta,

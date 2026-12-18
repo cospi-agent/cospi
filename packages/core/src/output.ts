@@ -153,6 +153,22 @@ export const OutputErrorSchema = z
   .describe("错误体:错误态必须显式呈现,不得空卡/静默");
 export type OutputErrorBody = z.infer<typeof OutputErrorSchema>;
 
+/**
+ * 输出上下文(#144):渠道 footer 的原料——本次调用的模型/票/上下文/花费。
+ * 刻意只有这些字段:身份(user/person)不进渠道面(§33.5);缺省字段=没这条事实,不编数。
+ */
+export const OutputContextSchema = z
+  .object({
+    model: z.string().min(1).optional().describe("实际模型 id(usage_ledger.model_id;多次调用取最近一条;无网关日志则缺省)"),
+    alias: z.string().min(1).optional().describe("路由别名(ticket.model_alias,如 worker)"),
+    ticketId: z.string().min(1).optional().describe("票 id(渠道据此回跳面板)"),
+    tokensIn: z.number().nonnegative().optional().describe("输入 tokens(assignment.tokens_in)"),
+    tokensOut: z.number().nonnegative().optional().describe("输出 tokens(assignment.tokens_out)"),
+    costCny: z.number().nonnegative().optional().describe("本次花费(元;usage_ledger 按派遣聚合 settled 口径)"),
+  })
+  .describe("输出上下文(渠道 footer 原料):模型/票/上下文/花费");
+export type OutputContext = z.infer<typeof OutputContextSchema>;
+
 // ---- OutputDoc:一条消息 = 一张可寻址文档 ----
 
 const versionField = z.literal(OUTPUT_PROTOCOL_VERSION).describe("输出协议版本(当前恒为 1;其他值拒)");
@@ -182,6 +198,7 @@ export const OutputDocSchema = z
     blocks: z.array(OutputBlockSchema).describe("块列表(文档主体)"),
     final: finalField,
     error: errorField,
+    context: OutputContextSchema.optional().describe("输出上下文(#144 渠道 footer 原料;缺省=不展示)"),
   })
   .superRefine(refineDoc)
   .describe("OutputDoc:一条消息 = 一张可寻址文档(version + format 身份 + 块;所有块字段已带 .describe() 供 AI 读)");
@@ -202,6 +219,7 @@ export const ReportDocSchema = z
     blocks: z.array(reportBlocks).describe("report 允许的块列表(Text/Table/KeyValue/ToolTrace/FourLine/Divider)"),
     final: finalField,
     error: errorField,
+    context: OutputContextSchema.optional().describe("输出上下文(模型/票/上下文/花费;脱敏文档不带)"),
   })
   .superRefine(refineDoc)
   .describe("报表文档(report):汇报类输出(Text/Table/KeyValue/ToolTrace/FourLine/Divider)");
@@ -215,6 +233,7 @@ export const ApprovalDocSchema = z
     blocks: z.array(approvalBlocks).describe("approval 允许的块列表(Text/KeyValue/Approval/Divider)"),
     final: finalField,
     error: errorField,
+    context: OutputContextSchema.optional().describe("输出上下文(模型/票/上下文/花费;脱敏文档不带)"),
   })
   .superRefine(refineDoc)
   .describe("审批文档(approval):待批输出(Text/KeyValue/Approval/Divider)");
@@ -228,6 +247,7 @@ export const BriefDocSchema = z
     blocks: z.array(briefBlocks).describe("brief 允许的块列表(FourLine/Text/KeyValue/Divider)"),
     final: finalField,
     error: errorField,
+    context: OutputContextSchema.optional().describe("输出上下文(模型/票/上下文/花费;脱敏文档不带)"),
   })
   .superRefine(refineDoc)
   .describe("简报文档(brief):短摘要输出(FourLine/Text/KeyValue/Divider)");
@@ -688,11 +708,13 @@ export function streamDoc(doc: OutputDoc, opts: { emptyFirst?: boolean; chunk?: 
 }
 
 async function* assembleDocFrames(doc: OutputDoc, emptyFirst: boolean, chunk: number): AsyncGenerator<OutputFrame, void, undefined> {
+  // #144:context 随信封带到每一帧(脱敏文档不带 = 这里没有它),否则流式折叠出的快照拿不到 footer 原料。
   const envelope = {
     version: doc.version,
     format: doc.format,
     ...(doc.docId ? { docId: doc.docId } : {}),
     ...(doc.sessionKey ? { sessionKey: doc.sessionKey } : {}),
+    ...(doc.context ? { context: doc.context } : {}),
   };
   const chunked = (b: OutputBlock): b is Extract<OutputBlock, { type: "Text" }> => b.type === "Text" && chunk > 0 && b.text.length > chunk;
   const frames: OutputFrame[] = emptyFirst ? [{ t: "start", seq: 0, doc: { ...envelope, blocks: [] } }] : [];
