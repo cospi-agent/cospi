@@ -22,8 +22,18 @@ jobs:
       # issue#56 发布前自检:密钥扫描(gitleaks 开源免账号;阈值=检出 0 条,基线豁免见 .gitleaks.toml)。
       - name: secret scan (gitleaks)
         run: |
-          # 二进制下载过 GitHub releases 的 CDN,偶发 5xx/504(实测 2026-12-16 一次 504 打红)——重试兜底,与扫描本体无关。
-          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 15 -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          # 二进制下载过 GitHub releases 的 CDN,偶发 5xx/504/慢传(2026-12-16 504、12-18 两轮 5xx 打红,25s 重试窗穿不穿=同一 CDN 持续降级)。
+          # 防线=时间预算制:单轮 8 次重试/4 分钟预算/5 分钟总超时/<50KB/s 持续 30s 断流快断 → 失败退避 30/60/90s 再 3 轮(总预算 ~20 分钟)。
+          # 语义不变:扫描本体 fail-closed——下载最终失败=红(非跳过);文案给"真故障 vs 抖动"判据,免得盲目 rerun。
+          ok=""
+          for round in 1 2 3 4; do
+            if curl -sSfL --retry 8 --retry-all-errors --retry-delay 15 --retry-max-time 240 --max-time 300 --speed-limit 51200 --speed-time 30 \
+              -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz; then
+              ok=1; break
+            fi
+            echo "gitleaks 下载第 ${round} 轮失败,退避重试…"; sleep $((30 * round))
+          done
+          if [ -z "$ok" ]; then echo "gitleaks 二进制 4 轮(~20 分钟)拿不到:CDN 真故障或 runner 出口不通(非秒级抖动,rerun 大概率同样红)——人工处理,勿盲重跑"; exit 1; fi
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks detect --source . --no-git -v
       # issue#56 依赖审计:生产依赖 high/critical 即 fail(阈值=high;low/moderate 记账不拦)。
@@ -80,6 +90,20 @@ jobs:
         run: node tools/pi-extension-plugin-test.mjs
       - name: multi-node primitives (issue #52: only_on gate / hop loop guard / sync permission / idempotent import)
         run: node tools/multi-node-primitives-test.mjs
+      - name: "ticket tree (#115: 父子派生/深度上限拒/取消传播无孤儿/预算树聚合防拆票逃预算/模型继承/失败升级)"
+        run: node tools/ticket-tree-test.mjs
+      - name: "subagent permissions (#116: on-behalf-of 贯穿链/单调降权父∩子/payload 自称忽略/rootPrincipal 审计回放)"
+        run: node tools/subagent-perm-test.mjs
+      - name: "processor lifecycle (#117: Agent Card 校验拒注册/pause-resume-retire 全链/优先级与预算帽/executor 归因对账)"
+        run: node tools/processor-lifecycle-test.mjs
+      - name: "agent-mesh A2A (#118: A2A 状态映射/ACP 回环红线/跨机 handoff 过网还原委托人/降权与信任分级)"
+        run: node tools/agent-mesh-a2a-test.mjs
+      - name: "token self-service (#119: 自助申请链/越权拒/TTL 三态含过期撤销/需批审批链/策略面 fail-closed)"
+        run: node tools/token-selfservice-test.mjs
+      - name: "panel agents view (#117: herdr 三态投影/lifecycle 动作生效/403 面/DB 态 roster)"
+        run: node tools/panel-agents-test.mjs
+      - name: "plugin upgrade (#121: 版本三态 no-op·升·降拒/三保配置保留·快照回滚·重载单例/outdated+doctor 行)"
+        run: node tools/plugin-upgrade-test.mjs
       - name: event unsubscribe (issue #62: onEvent 退订幂等 / stop() 统一清理 / onEffect kind 注销)
         run: node tools/event-unsubscribe-test.mjs
       - name: runner + functions (issue #64: Runner 协议两档能力 / fn:<name> 资源闸 / 生命周期 / 安全硬闸)
