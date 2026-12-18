@@ -28,28 +28,34 @@ ok(agent.dir === "~/.cospi" && agent.config === "~/.cospi/magpie.json" && agent.
 const conn = connect({ gateway: { v1: "http://127.0.0.1:3425/v1", key: "magpie-cospi" } });
 ok(conn.baseUrl === "http://127.0.0.1:3425/v1" && conn.apiKey === "magpie-cospi", "connect 返回 baseUrl/apiKey");
 
-// ③ page:HTML 含 panel iframe;app.js 按 options.panel_url 设置 src(非法值回退默认)
-const pageHtml = readFileSync(join(import.meta.dirname, "..", "packages", "magpie-plugin", "page", "index.html"), "utf8");
+// ③ page:HTML 含 panel iframe;app.js 按 options.panel_url 设置 src(非法/空值回退默认且有告警非静默)
+const pageDir = join(pkgDir, "page");
+const pageHtml = readFileSync(join(pageDir, "index.html"), "utf8");
 ok(pageHtml.includes('id="panel"') && pageHtml.includes("<iframe") && pageHtml.includes("_magpie/bridge.js"), "page 含 panel iframe 与 bridge");
-const appSrc = readFileSync(join(import.meta.dirname, "..", "packages", "magpie-plugin", "page", "app.js"), "utf8");
+ok(pkg.magpie?.page?.icon === "page/icon.svg" && existsSync(join(pageDir, "icon.svg")), "page 声明 icon 且文件在 page/ 内(issue#138②)");
+const appSrc = readFileSync(join(pageDir, "app.js"), "utf8");
 const runPage = async (opts) => {
-  const els = { panel: { src: "" }, open: { href: "" }, url: { textContent: "" } };
+  const warnings = [];
+  const els = { panel: { src: "" }, open: { href: "" }, url: { textContent: "" }, notice: { textContent: "", hidden: true } };
   const ctx = {
     globalThis: { magpie: { options: { get: async () => opts } } },
     document: { getElementById: (id) => els[id] },
+    console: { warn: (...a) => warnings.push(a.join(" ")) },
     URL,
   };
-  // document 同时挂到全局,匹配页面脚本里的 document 引用
-  ctx.document = ctx.document;
   const vm = await import("node:vm");
   vm.runInNewContext(appSrc, ctx);
   await new Promise((r) => setTimeout(r, 0));
-  return els;
+  return { els, warnings };
 };
 const withOpt = await runPage({ panel_url: "http://127.0.0.1:9999/panel" });
-ok(withOpt.panel.src === "http://127.0.0.1:9999/panel" && withOpt.open.href === withOpt.panel.src, "page 按 options.panel_url 加载 panel");
+ok(withOpt.els.panel.src === "http://127.0.0.1:9999/panel" && withOpt.els.open.href === withOpt.els.panel.src && withOpt.warnings.length === 0 && withOpt.els.notice.hidden, "page 按 options.panel_url 加载 panel(合法值无告警)");
 const badOpt = await runPage({ panel_url: "javascript:alert(1)" });
-ok(badOpt.panel.src === "http://127.0.0.1:3470/panel", "page panel_url 非法协议回退默认");
+ok(badOpt.els.panel.src === "http://127.0.0.1:3470/panel" && badOpt.warnings.length > 0 && !badOpt.els.notice.hidden, "page panel_url 非法协议回退默认+告警非静默");
+const emptyOpt = await runPage({ panel_url: "   " });
+ok(emptyOpt.els.panel.src === "http://127.0.0.1:3470/panel" && emptyOpt.warnings.length > 0 && !emptyOpt.els.notice.hidden, "page panel_url 空值回退默认+告警非静默");
+const noOpt = await runPage({});
+ok(noOpt.els.panel.src === "http://127.0.0.1:3470/panel" && noOpt.warnings.length === 0 && noOpt.els.notice.hidden, "page panel_url 未设置静默用默认");
 
 // ④ modelgw 覆盖:magpie.json 优先级高于 gw.json(覆盖 worker alias);断开回退原值
 const state = join(T, "state");

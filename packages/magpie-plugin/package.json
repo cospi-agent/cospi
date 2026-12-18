@@ -15,6 +15,7 @@
   "engines": { "node": ">=23.6" },
   "magpie": {
     "name": "cospi",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIiB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIHJ4PSI5NiIgZmlsbD0iIzExMTExMyIvPgogIDxnIHN0cm9rZT0iI0Q0QjQ3NSIgc3Ryb2tlLXdpZHRoPSIyNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICAgIDxwYXRoIGQ9Ik0gOTYgMjI2CiAgICAgICAgICAgICBDIDg4IDIxMiwgOTIgMTkyLCAxMDggMTg0CiAgICAgICAgICAgICBMIDExNiAxNDYgTCAxNDYgMTcyCiAgICAgICAgICAgICBDIDE1OCAxNjgsIDE3MCAxNjgsIDE4MiAxNzIKICAgICAgICAgICAgIEwgMjA0IDE0NiBMIDIxNCAxODYKICAgICAgICAgICAgIEMgMjQ2IDE5NiwgMzA2IDE5OCwgMzU4IDE5NAogICAgICAgICAgICAgQyAzOTQgMTkxLCA0MTggMTc0LCA0MTggMTQ4CiAgICAgICAgICAgICBDIDQxOCAxMzQsIDQwOCAxMjQsIDM5NiAxMjQiIC8+CiAgICA8cGF0aCBkPSJNIDk2IDIyNgogICAgICAgICAgICAgQyAxMTIgMjQwLCAxNDAgMjQyLCAxNjYgMjMyCiAgICAgICAgICAgICBDIDE4MiAyMjYsIDE5MiAyMzgsIDE5MiAyNTYKICAgICAgICAgICAgIEwgMTkyIDM3NiIgLz4KICAgIDxwYXRoIGQ9Ik0gMTkyIDI1NAogICAgICAgICAgICAgQyAyMjYgMjQ0LCAyODYgMjQ0LCAzMTYgMjU0CiAgICAgICAgICAgICBDIDMyNiAyNTgsIDMzMCAyNjgsIDMzMCAyODIKICAgICAgICAgICAgIEwgMzMwIDM3NiIgLz4KICA8L2c+Cjwvc3ZnPgo=",
     "summary": {
       "en": "Manage cospi from magpie's Agents page and open its panel inside magpie",
       "zh": "在 magpie 的 Agents 页管理 cospi 实例，并在 magpie 窗口里打开 cospi 面板"
@@ -22,7 +23,8 @@
     "agent": "./agent.js",
     "page": {
       "title": "cospi",
-      "file": "page/index.html"
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
     },
     "options": {
       "panel_url": "http://127.0.0.1:3470/panel"
