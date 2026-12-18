@@ -1,11 +1,12 @@
 {
   "name": "@cospi/mcp",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "type": "module",
   "exports": {
     ".": "./src/main.ts"
   },
   "dependencies": {
+    "@cospi/core": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "zod": "4.6.7"
   },
