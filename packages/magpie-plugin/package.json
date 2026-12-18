@@ -3,10 +3,7 @@
   "version": "0.6.1",
   "description": "magpie plugin for cospi: an Agents-page adapter that points cospi at magpie's gateway (Usage attributed as magpie-cospi) plus a page that loads the cospi panel",
   "type": "module",
-  "exports": {
-    ".": "./agent.ts"
-  },
-  "files": ["agent.ts", "page", "README.md"],
+  "files": ["agent.js", "page", "README.md"],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/cospi-agent/cospi.git"

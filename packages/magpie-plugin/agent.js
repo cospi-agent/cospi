@@ -2,6 +2,9 @@
 // magpie writes the managed connection into ~/.cospi/magpie.json; cospi's
 // modelgw reads it as a global override over gw.json (worker alias) and falls
 // back to the original config when magpie disconnects (file removed/restored).
+// Keep this file plain JavaScript: magpie's agent loader parses it as JS (no
+// TypeScript transform), and magpie only treats the package as an agent
+// adapter when package.json declares magpie.agent with no main/exports.
 export const agent = {
   id: "cospi",
   name: "cospi",
@@ -13,6 +16,7 @@ export const agent = {
 };
 
 // key is magpie-cospi: Usage attributes these calls under the cospi agent id.
-export function connect({ gateway }: { gateway: { v1: string; key: string } }): { baseUrl: string; apiKey: string } {
+/** @param {{ gateway: { v1: string, key: string } }} arg */
+export function connect({ gateway }) {
   return { baseUrl: gateway.v1, apiKey: gateway.key };
 }

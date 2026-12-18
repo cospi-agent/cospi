@@ -33,6 +33,15 @@ if (!existsSync(join(repo, "packages", "webview", "web"))) {
 }
 const build = sh("node", ["tools/build-packages.mjs"], { cwd: repo, timeout: 900_000 });
 ok(build.status === 0, `build-packages 暂存产物(${tail(build.stderr)})`);
+// issue#133:magpie-plugin 暂存面必须无 main/exports(否则被当 OpenCode 插件调用)且 agent 入口纯 JS。
+const magpieStage = "/tmp/cospi-publish/cospi-magpie-plugin";
+const magpieManifest = JSON.parse(readFileSync(join(magpieStage, "package.json"), "utf8"));
+ok(
+  !("exports" in magpieManifest) && !("main" in magpieManifest) && magpieManifest.magpie?.agent === "./dist/agent.js",
+  "magpie-plugin 暂存清单无 exports/main 且 magpie.agent=./dist/agent.js",
+);
+const magpieCheck = sh(process.execPath, ["--check", join(magpieStage, "dist", "agent.js")]);
+ok(magpieCheck.status === 0, `magpie-plugin 暂存 dist/agent.js 纯 JS 语法(${tail(magpieCheck.stderr)})`);
 
 const OLD = "0.4.0";
 const NEW = "0.4.1";

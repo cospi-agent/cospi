@@ -26,14 +26,14 @@ rmSync(outRoot, { recursive: true, force: true });
 for (const pkg of packages) {
   const src = join(repoRoot, "packages", pkg);
   const manifest = JSON.parse(readFileSync(join(src, "package.json"), "utf8"));
-  const compiled = join(buildDir, pkg, ...(pkg === "magpie-plugin" ? [] : ["src"]));
+  const compiled = join(buildDir, pkg, "src");
   const dest = join(outRoot, manifest.name.replace("@", "").replace("/", "-"));
   mkdirSync(join(dest, "dist"), { recursive: true });
-  cpSync(compiled, join(dest, "dist"), { recursive: true });
+  if (pkg === "magpie-plugin") cpSync(join(src, "agent.js"), join(dest, "dist", "agent.js"));
+  else cpSync(compiled, join(dest, "dist"), { recursive: true });
 
   // 清单改写:exports/bin 指向 dist;workspace:* → 精确实版本(issue#73:发出去的包绝不带范围符);
   // 只留运行所需。
-  manifest.exports = { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } };
   // provenance 校验要求 repository.url 与发布仓匹配(E422 教训):暂存清单统一钉正。
   manifest.repository = { type: "git", url: "git+https://github.com/cospi-agent/cospi.git" };
   manifest.bugs = { url: "https://github.com/cospi-agent/cospi/issues" };
@@ -77,11 +77,16 @@ for (const pkg of packages) {
     };
   }
   if (pkg === "magpie-plugin") {
-    manifest.exports = { ".": { types: "./dist/agent.d.ts", default: "./dist/agent.js" } };
-    if (manifest.magpie?.agent) manifest.magpie.agent = "./dist/agent.js";
+    // issue#133:magpie 按「声明 magpie.agent 且不声明 main/exports」识别 agent 适配包;
+    // 发布会话不得写入 exports/main(否则插件宿主把导出函数当 OpenCode 插件调用,gateway.v1 炸)。
+    delete manifest.exports;
+    delete manifest.main;
+    manifest.magpie = { ...manifest.magpie, agent: "./dist/agent.js" };
     cpSync(join(src, "page"), join(dest, "page"), { recursive: true });
     manifest.files = ["dist", "page", "README.md", "LICENSE"];
     cpSync(join(src, "LICENSE"), join(dest, "LICENSE"));
+  } else {
+    manifest.exports = { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } };
   }
   if (existsSync(join(src, "README.md"))) cpSync(join(src, "README.md"), join(dest, "README.md"));
   if (existsSync(join(repoRoot, "LICENSE"))) cpSync(join(repoRoot, "LICENSE"), join(dest, "LICENSE"));
