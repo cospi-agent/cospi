@@ -1,6 +1,6 @@
 {
   "name": "@cospi/magpie-plugin",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "description": "cospi/magpie 双侧资源分发单包:cospi 侧插件(providers 档位配置/skill 复制断硬链/mcp 合并)+ magpie 侧导出入口(exports ./server:读本地资源备 bundle,直推接收面,drop_dir 降级)",
   "type": "module",
   "exports": {
