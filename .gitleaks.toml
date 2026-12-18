@@ -12,6 +12,11 @@ paths = [
   '''tools/env-test\.mjs''',
   '''tools/template-test\.mjs''',
   '''tools/skill-store-test\.mjs''',
+  # 2026-12-18 补齐:同款合成夹具(同一虚构样本串,专供脱敏/透传行为断言),与上列同类型同理由。
+  '''tools/logs-tail-test\.mjs''',
+  '''tools/mcp-smoke-test\.mjs''',
+  '''tools/obs-features-test\.mjs''',
+  '''tools/observability-test\.mjs''',
 ]
 
 [[allowlists]]
