@@ -109,6 +109,25 @@ if (!magpieOk) {
     const lsOut = `${ls.stdout ?? ""}${ls.stderr ?? ""}`;
     ok(!lsOut.includes("didn't load"), "magpie ls 无 agent plugin didn't load");
     ok(/^\s*cospi\s/m.test(lsOut), "magpie ls 检测到 cospi 行(锚点 ~/.cospi)");
+    // issue#138 acceptance: `magpie cospi <model>` writes ~/.cospi/magpie.json; `magpie cospi default` resets to `{}` → gw.json fallback.
+    const set = spawnSync("magpie", ["cospi", "test/model"], { encoding: "utf8", env, timeout: 30_000 });
+    const written = JSON.parse(readFileSync(join(home, ".cospi", "magpie.json"), "utf8"));
+    ok(set.status === 0 && written.model === "test/model", `magpie cospi <model> 写入 ~/.cospi/magpie.json(model=${written.model})`);
+    const reset = spawnSync("magpie", ["cospi", "default"], { encoding: "utf8", env, timeout: 30_000 });
+    const resetJson = JSON.parse(readFileSync(join(home, ".cospi", "magpie.json"), "utf8"));
+    ok(reset.status === 0 && resetJson && typeof resetJson === "object" && !resetJson.model, `magpie cospi default 断开后无 model 覆盖(残余:${JSON.stringify(resetJson)})`);
+    const gwHome = join(home, "gw");
+    mkdirSync(gwHome, { recursive: true });
+    writeFileSync(join(gwHome, "gw.json"), JSON.stringify(baseGw));
+    const errs = [];
+    const origErr = console.error;
+    console.error = (...a) => errs.push(a.join(" "));
+    try {
+      const resetCfg = ensureGwConfig(join(gwHome, "gw.json"), join(home, ".cospi", "magpie.json"));
+      ok(resetCfg.aliases.worker.model === baseGw.aliases.worker.model && errs.length === 0, "magpie cospi default 后 modelgw 静默回退 gw.json(空对象不当坏文件)");
+    } finally {
+      console.error = origErr;
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

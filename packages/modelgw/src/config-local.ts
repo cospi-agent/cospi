@@ -15,8 +15,20 @@ export function magpieConfigPath(gwPath: string): string {
 
 function readMagpieConfig(path: string): MagpieConfig | null {
   if (!existsSync(path)) return null;
+  let raw: unknown;
   try {
-    return parseMagpieConfig(readFileSync(path, "utf8"));
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (e) {
+    console.error(`magpie.json 忽略(${path}): ${String((e as Error)?.message ?? e)}(回退 gw.json)`);
+    return null;
+  }
+  // issue#138:magpie `cospi default` 断开后残留 `{}` 或仅剩 `baseUrl/apiKey`(无 model)→ 视为未托管,静默回退 gw.json,不误报坏文件。
+  if (raw !== null && typeof raw === "object") {
+    const o = raw as Record<string, unknown>;
+    if (Object.keys(o).length === 0 || typeof o.model !== "string" || o.model.trim() === "") return null;
+  }
+  try {
+    return parseMagpieConfig(JSON.stringify(raw));
   } catch (e) {
     console.error(`magpie.json 忽略(${path}): ${String((e as Error)?.message ?? e)}(回退 gw.json)`);
     return null;
