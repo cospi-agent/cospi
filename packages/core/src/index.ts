@@ -152,6 +152,7 @@ export type {
   OutputBlockType,
   OutputErrorBody,
   OutputContext,
+  ChatTurnContext,
   OutputDoc,
   OutputFormatSpec,
   OutputDelta,

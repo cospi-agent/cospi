@@ -30,7 +30,8 @@ const router = createServer((req, res) => {
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ reply: "pong", tickets: [] }));
+    // #145:daemon 随回复带 footer 原料(本地 opts / 远端信封同字段,都不拼进 text)
+    res.end(JSON.stringify({ reply: "pong", tickets: [], context: { alias: "router", model: "deepseek/deepseek-c", tokensIn: 150, tokensOut: 30, costCny: 0.002 } }));
   });
 });
 await new Promise((r) => router.listen(0, "127.0.0.1", r));
@@ -61,7 +62,7 @@ const channels = new ChannelManager({
   emit: (type, subject, data) => engine.emit(type, subject, data),
 });
 const localSent = [];
-channels.register({ name: "local", send: async (target, text) => localSent.push({ target, text }), resolveTarget: (t) => ({ kind: "dm", id: t }) });
+channels.register({ name: "local", send: async (target, text, opts) => localSent.push({ target, text, opts }), resolveTarget: (t) => ({ kind: "dm", id: t }) });
 channels.register({
   name: "tg",
   endpointUrl: `http://127.0.0.1:${remote.address().port}/push`,
@@ -72,6 +73,11 @@ channels.register({
 
 await channels.ingest("local", "u1", "alice", "hi");
 ok(localSent.length === 1 && localSent[0].text === "pong", "本地适配器入站回路照旧(本地/远端同构注册共存)");
+// #145:本地 opts.context / 远端信封 context 同源同字段;两处都不拼进 text
+ok(localSent[0]?.opts?.context?.model === "deepseek/deepseek-c" && localSent[0].opts.context.alias === "router" && localSent[0].opts.context.costCny === 0.002, `#145 本地入站:footer 原料随 opts 带出(${JSON.stringify(localSent[0]?.opts?.context)})`);
+await channels.ingest("tg", "u1", "alice", "hi");
+const lastEnv = envelopes.at(-1)?.body;
+ok(lastEnv?.text === "pong" && lastEnv?.context?.model === "deepseek/deepseek-c" && lastEnv?.context?.tokensIn === 150, `#145 远端信封同带 footer 原料且不混正文(${JSON.stringify({ text: lastEnv?.text, context: lastEnv?.context })})`);
 
 const ticket = (over) => ({
   id: over.id ?? `tkt_${envelopes.length}_${Math.random().toString(36).slice(2, 8)}`,

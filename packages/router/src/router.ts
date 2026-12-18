@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Agent } from "@mastra/core/agent";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ModelMessage } from "ai";
-import { resolveRoute, type Db, type Engine, type RoutesConfig, type RouteSelection } from "@cospi/core";
+import { resolveRoute, type ChatTurnContext, type Db, type Engine, type RoutesConfig, type RouteSelection } from "@cospi/core";
 import { RouterStore, type RouterMessage } from "./store.ts";
 import { createRouterTools, type ExecToolBus, type RouteToolOptions, type ToolAuditEntry } from "./tools.ts";
 
@@ -40,6 +40,14 @@ export interface ChatReply {
   toolCalls: ToolAuditEntry[];
   /** issue#87 A2:本回合关联键——每笔网关调用按它入 usage_ledger.turn_ref,对账「调用↔回合」。 */
   turn: string;
+  /**
+   * issue#145 渠道 footer 原料(与 #144 的 `OutputDoc.context` 同词表,但**另起一栏、不进 reply 正文**):
+   * 把「这次回答用了什么模型、烧了多少 token/钱」交给渠道自己渲染。
+   * 三件刻意的事:① 一笔网关账都没有 → **整个 context 缺省**(不给 0 与「无调用」编数);
+   * ② 只聚合模型侧账(`usage_ledger` 里 `purpose='router' AND turn_ref=<turn>`),路由侧那笔 `purpose='router'` 汇总账不参与(#31 两本账不相加);
+   * ③ 身份字段(user/person)一律不进渠道面(§33.5)。
+   */
+  context?: ChatTurnContext;
 }
 
 export interface RouterOptions {
@@ -160,6 +168,34 @@ export class Router {
         }),
       toolCalls: audit,
       turn,
+      context: this.turnContext(turn, alias),
+    };
+  }
+
+  /**
+   * #145 本回合的 footer 原料(只读聚合,随 #144 同口径):**两本账不相加**——
+   * 模型侧账(usage_ledger,`turn_ref = <本回合 turn>`)给模型/tokens/花费;路由侧另有一笔 `purpose='router'`
+   * 的记账(不带 turn_ref,见 engine 的 router_chat 口径)不参与聚合,免得把「一次对话」算成两遍花费。
+   * 一笔模型侧账都没有(没打网关,或网关日志未记)→ 返回 undefined:footer 缺省,不编数。
+   */
+  private turnContext(turn: string, alias: string): ChatTurnContext {
+    const rows = this.opts.db.$client
+      .prepare("SELECT model_id, tokens_in, tokens_out, cost FROM usage_ledger WHERE purpose = 'router' AND basis = 'settled' AND turn_ref = ? ORDER BY id ASC")
+      .all(turn) as { model_id: string | null; tokens_in: number | null; tokens_out: number | null; cost: number | null }[];
+    // 别名是**路由解析的事实**(与网关账无关):一笔账都没有时照样给别名;账里才有的字段(模型/tokens/花费)一个都不编。
+    if (rows.length === 0) return { alias };
+    const model = rows.at(-1)?.model_id ?? undefined; // 一次回合多笔调用:模型取**最后**一条(#144 口径)
+    const sum = (pick: (r: { tokens_in: number | null; tokens_out: number | null; cost: number | null }) => number | null): number =>
+      Number(rows.reduce((s, r) => s + (pick(r) ?? 0), 0).toFixed(6)); // 浮点累加先归位,别让 1e-17 的尾巴进展示面
+    const tokensIn = sum((r) => r.tokens_in);
+    const tokensOut = sum((r) => r.tokens_out);
+    const costCny = sum((r) => r.cost);
+    return {
+      alias,
+      ...(model ? { model } : {}),
+      ...(tokensIn > 0 ? { tokensIn } : {}),
+      ...(tokensOut > 0 ? { tokensOut } : {}),
+      ...(costCny > 0 ? { costCny } : {}),
     };
   }
 

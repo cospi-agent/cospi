@@ -119,6 +119,12 @@ const chatSrv = createServer((req, res) => {
       res.end(JSON.stringify({ reply: "", tickets: [] }));
       return;
     }
+    if (chatMode === "with-context") {
+      // #145:daemon 随回复带 footer 原料(context)——渠道收到 opts.context,正文里一个字都不掺
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ reply: "带 footer 原料的回复", context: { model: "deepseek/deepseek-c", alias: "router", tokensIn: 150, tokensOut: 30, costCny: 0.002 } }));
+      return;
+    }
     const body = JSON.parse(raw);
     chatRouter
       .chat({ session: body.session, user: body.user, channel: body.channel }, body.message)
@@ -146,7 +152,7 @@ const chatChannels = new ChannelManager({
 const chatGot = [];
 chatChannels.register({
   name: "im",
-  send: async (target, text) => chatGot.push({ target, text }),
+  send: async (target, text, opts) => chatGot.push({ target, text, opts }),
 });
 
 chatMode = "router";
@@ -168,6 +174,17 @@ chatMode = "empty";
 await chatChannels.ingest("im", "u1", "alice", "空回复场景");
 const emptyErr = chatGot.at(-1)?.text ?? "";
 ok(emptyErr.includes("执行出错(empty_result):"), `0 字静默不可接受→错误态:${emptyErr.slice(0, 120)}`);
+
+// #145:chat 回复带 footer 原料 → 渠道收到 opts.context;原料**不入正文**(分栏,不拼文本)
+chatMode = "with-context";
+await chatChannels.ingest("im", "u1", "alice", "带 footer 的回复");
+const withCtx = chatGot.at(-1);
+ok(withCtx?.text === "带 footer 原料的回复" && !withCtx.text.includes("deepseek") && !withCtx.text.includes("0.002"), `#145 footer 原料不入正文:${JSON.stringify(withCtx?.text)}`);
+ok(
+  withCtx?.opts?.context?.model === "deepseek/deepseek-c" && withCtx.opts.context.alias === "router" && withCtx.opts.context.tokensIn === 150 && withCtx.opts.context.tokensOut === 30 && withCtx.opts.context.costCny === 0.002,
+  `#145 渠道收到 footer 原料(opts.context):${JSON.stringify(withCtx?.opts?.context)}`,
+);
+ok(chatGot.filter((g) => g.opts?.context === undefined).length >= 3, `无 context 回复老行为不回归(前 3 条错误态 opts.context 皆缺省,共 ${chatGot.filter((g) => g.opts?.context === undefined).length} 条)`);
 
 // ───────────────────────── ④ worker-report 并入 session live 文档(真 webapp 渲染面,#128 doc 整份替换) ─────────────────────────
 const stateWeb = join(box, "state-web"); // plugins/webapp.ts 声明 manifest_version:2 + caps{stream,formats,callbacks} + capabilities(dm/group/media)

@@ -154,6 +154,21 @@ export const OutputErrorSchema = z
 export type OutputErrorBody = z.infer<typeof OutputErrorSchema>;
 
 /**
+ * 对话回合的 footer 原料(#145,与 `OutputContext` 同一词表)。chat 回复不走 OutputDoc(它是**流式源**契约),
+ * 所以这份原料另起一栏随回复带出:① `/v1/chat` 响应原样带(面板/CLI 自己渲染);② 渠道 `ingest` 拿它填 `MessageOpts.context`。
+ * 刻意不含身份字段(user/person 不进渠道面,§33.5);缺省字段=没这条事实,不编数。
+ */
+export type ChatTurnContext = {
+  /** 实际模型 id(usage_ledger.model_id 本回合最后一条;一笔账都没有=整个 context 缺省)。 */
+  model?: string;
+  /** 本回合解析出的路由别名(与模型侧账分列,不相加——#31 口径)。 */
+  alias: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  costCny?: number;
+};
+
+/**
  * 输出上下文(#144):渠道 footer 的原料——本次调用的模型/票/上下文/花费。
  * 刻意只有这些字段:身份(user/person)不进渠道面(§33.5);缺省字段=没这条事实,不编数。
  */

@@ -152,6 +152,25 @@ async function harness(script, opts = {}) {
   ok(h.captured[0].attr.scene === "wuyiwei", `⑥ ModelGW 归因头带解析出的 scene(got ${JSON.stringify(h.captured[0].attr)})`);
   ok(ev.length === 1 && ev[0].subject === "scene:wuyiwei" && ev[0].scene === "wuyiwei" && Array.isArray(ev[0].chain) && ev[0].chain.join(",") === "wuyiwei-mid,worker" && ev[0].hop === 0 && ev[0].user === "wuyiwei", `⑥ route.selected 含 scene+候选+命中跳+user(got ${JSON.stringify(ev[0])})`);
   ok(r.reply === "好的", "⑥ Router 应答正常");
+  // #145:无网关账的回合——alias 照样给(路由解析出的事实,此处=个人场景链首),账里来的字段一个都不编
+  ok(r.context?.alias === "wuyiwei-mid" && r.context.model === undefined && r.context.tokensIn === undefined && r.context.costCny === undefined, `⑥+#145 无账回合 context 只给路由别名、不编数(got ${JSON.stringify(r.context)})`);
+  await h.close();
+}
+
+// ⑥+⑤ #145 chat 回复带 footer 原料:按 usage_ledger.turn_ref 聚合本回合模型侧账(两本账不相加)
+{
+  const h = await harness([textResp("带 footer")], { routes: cfg });
+  const ins = h.engine.db.$client.prepare("INSERT INTO usage_ledger (gw_request_id, ts, user, purpose, model_id, tokens_in, tokens_out, cost, basis, turn_ref) VALUES (?,?,?,?,?,?,?,?,?,?)");
+  const ts = new Date().toISOString();
+  ins.run("gw_1", ts, "wuyiwei", "router", "deepseek/deepseek-c", 100, 20, 0.0012, "settled", "trn_seed");
+  ins.run("gw_2", ts, "wuyiwei", "router", "moonshot/kimi-k2", 50, 10, 0.0008, "settled", "trn_seed");
+  ins.run("gw_est", ts, "wuyiwei", "router", "x/estimated", 999, 999, 9.9, "estimated", "trn_seed"); // 非 settled 不许混入
+  ins.run("gw_worker", ts, "wuyiwei", "worker", "x/worker-account", 999, 999, 9.9, "settled", "trn_seed"); // 别的 purpose 不许混入
+  const r = await h.router.chat({ session: "s", user: "wuyiwei", channel: "cli", ref: "trn_seed" }, "带 footer");
+  ok(
+    r.context?.alias === "wuyiwei-mid" && r.context?.model === "moonshot/kimi-k2" && r.context?.tokensIn === 150 && r.context?.tokensOut === 30 && r.context?.costCny === 0.002,
+    `⑤+#145 本回合按 turn_ref 聚合:模型取最后一条 + tokens/花费求和 + 非 settled / 非本账不混入(got ${JSON.stringify(r.context)})`,
+  );
   await h.close();
 }
 // ⑥+② Router purpose 场景(无个人场景的 user):"router" 场景 class_cap=s → router-cheap

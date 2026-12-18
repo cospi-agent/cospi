@@ -26,6 +26,7 @@ import {
   type TicketRow,
   type OutputDoc,
   type OutputContext,
+  type ChatTurnContext,
   type OutputBlock,
   type OutputFrame,
   type ChannelCapabilities,
@@ -50,11 +51,15 @@ export type ChannelCaps = ChannelCapabilities;
  */
 export interface ChannelAdapter {
   readonly name: string;
-  /** 整份投递(单形态,OutputDoc 或纯文本)。旧 sendCard 中间形已删(issue#128):富渲染由 OutputDoc 块词表表达。 */
-  send(target: string, output: OutputDoc | string, opts?: { sessionKey?: string }): Promise<void>;
+  /**
+   * 整份投递(单形态,OutputDoc 或纯文本)。旧 sendCard 中间形已删(issue#128):富渲染由 OutputDoc 块词表表达。
+   * `opts.context`(#145)= 这一回合的 footer 原料,与正文**分栏**随投递带出:渠道爱怎么渲染怎么渲染,
+   * 核心不猜它要不要 footer、也不替它把 footer 拼进正文(混进正文就再也分不开,而且 429/审计只看到整条文本)。
+   */
+  send(target: string, output: OutputDoc | string, opts?: { sessionKey?: string; context?: ChatTurnContext }): Promise<void>;
   /** 实时面(可选,issue#128/#129):只消费**整份快照**(核心已逐帧折叠 + 按 coalesceMs 合并成最新一份,绝不逐 delta 直发);
    *  同 (target, sessionKey) 的后续快照=同一张 live 文档的整份替换(upsert),渲染自理。 */
-  stream?(target: string, snapshots: AsyncIterable<OutputDoc>, opts?: { sessionKey?: string }): Promise<void>;
+  stream?(target: string, snapshots: AsyncIterable<OutputDoc>, opts?: { sessionKey?: string; context?: ChatTurnContext }): Promise<void>;
   /** 输出能力位(stream/formats/callbacks;#128)。 */
   caps?: ChannelCaps;
   /** 平台能力串(dm/group/media);缺省=空数组(未声明任何平台能力→投递降级为纯文本)。 */
@@ -128,6 +133,8 @@ interface DeliverOpts {
   degraded?: DegradeReason;
   /** 触发本次投递的动作引用(#131;只读反查取不到 → 显式降级为纯文本)。 */
   ref?: string;
+  /** 本回合 footer 原料(#145):chat 回复/回执走纯文本形态时,原料随 opts 与远端信封带出,不拼进正文。 */
+  context?: ChatTurnContext;
   /** #136 durable 收口要素(票/派遣身份;与 ChannelManagerOpts.effects 齐备才入队 once_key)。 */
   ticketId?: string;
   assignmentId?: string;
@@ -389,7 +396,7 @@ export class ChannelManager implements ChannelBus {
         send: async (t, output) => {
           to = (await this.deliverSend(endpoint, t, output, opts)) === "doc" ? "send" : "text";
         },
-        ...(streamFn ? { stream: (t: string, snapshots: AsyncIterable<OutputDoc>) => streamFn(t, snapshots, { sessionKey: opts.sessionKey }) } : {}),
+        ...(streamFn ? { stream: (t: string, snapshots: AsyncIterable<OutputDoc>) => streamFn(t, snapshots, { sessionKey: opts.sessionKey, ...(opts.context ? { context: opts.context } : {}) }) } : {}),
         capabilities: { stream: streamable, formats: local?.caps?.formats, callbacks: local?.caps?.callbacks === true },
       };
       // ④ 形态选择交给 core:能流式就把帧流交给它折叠 + 按 coalesceMs 合并成最新一份整份快照喂 stream。
@@ -499,6 +506,11 @@ export class ChannelManager implements ChannelBus {
    */
   private async deliverSend(endpoint: ChannelEndpoint, target: string, src: OutputDoc | string, opts: DeliverOpts): Promise<"doc" | "text"> {
     const scope = endpoint.resolveTarget?.(target)?.kind ?? "dm";
+    // #145:footer 原料与正文**分栏**随投递带出(本地 opts / 远端信封同字段),核心从不把它拼进 text。
+    const sendOpts = {
+      ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),
+      ...(opts.context ? { context: opts.context } : {}),
+    };
     if (isRemote(endpoint)) {
       const text = typeof src === "string" ? src : OutputDocToText(src);
       await this.deliverRemote(endpoint, target, {
@@ -510,19 +522,20 @@ export class ChannelManager implements ChannelBus {
         redacted: opts.redacted,
         ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),
         ...(opts.degraded ? { degraded: opts.degraded } : {}),
+        ...(opts.context ? { context: opts.context } : {}), // #145:远端信封同带,不留"本地有 footer、远端查不到"的黑洞
       });
       return "text";
     }
     if (typeof src === "string") {
-      await endpoint.send(target, src, opts.sessionKey ? { sessionKey: opts.sessionKey } : undefined);
+      await endpoint.send(target, src, Object.keys(sendOpts).length > 0 ? sendOpts : undefined);
       return "text";
     }
     const asDoc = (endpoint.capabilities ?? []).includes(scope) && channelSupportsFormat(endpoint.caps, src.format);
     if (asDoc) {
-      await endpoint.send(target, src, opts.sessionKey ? { sessionKey: opts.sessionKey } : undefined);
+      await endpoint.send(target, src, Object.keys(sendOpts).length > 0 ? sendOpts : undefined);
       return "doc";
     }
-    await endpoint.send(target, OutputDocToText(src), opts.sessionKey ? { sessionKey: opts.sessionKey } : undefined);
+    await endpoint.send(target, OutputDocToText(src), Object.keys(sendOpts).length > 0 ? sendOpts : undefined);
     return "text";
   }
 
@@ -571,14 +584,18 @@ export class ChannelManager implements ChannelBus {
         headers: { "content-type": "application/json", ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) },
         body: JSON.stringify({ message: text, session: channel, user, channel, ...(identity ? { identity } : {}) }),
       });
-      const data = (await res.json()) as { reply?: string; error?: string | { kind?: string; message?: string } };
+      // #145:daemon 随回复带出 context(本回合模型/别名/tokens/花费);没有=这一回合没打网关,不编数。
+      const data = (await res.json()) as { reply?: string; error?: string | { kind?: string; message?: string }; context?: ChatTurnContext };
+      const ctx = data.context && typeof data.context === "object" ? data.context : undefined;
       const err = turnErrorOf(data.error);
-      if (err) return await fail(err);
+      if (err) return await fail({ ...err, ...(ctx ? { context: ctx } : {}) });
       const reply = typeof data.reply === "string" && data.reply.trim() ? data.reply : "";
       // issue#86 #3:0 字静默不可接受——空正文也走错误态(显式),不发空回复。
-      if (!reply) return await fail({ kind: "empty_result", message: `本轮回复正文为空(HTTP ${res.status})` });
-      // 普通回复=纯文本消息(非降级输出):直走 send(纯文本),不包装、不因流式缺位误报降级。
-      await this.deliverSend(adapter, target, reply, { visibility: "owner", redacted: false, sessionKey: channel }).catch((e) => console.error(`channel ${adapterName} send:`, e));
+      if (!reply) return await fail({ kind: "empty_result", message: `本轮回复正文为空(HTTP ${res.status})`, ...(ctx ? { context: ctx } : {}) });
+      // 普通回复=纯文本消息(非降级输出):直走 send(纯文本),不包装、不因流式缺位误报降级;footer 原料随 opts 带出。
+      await this.deliverSend(adapter, target, reply, { visibility: "owner", redacted: false, sessionKey: channel, ...(ctx ? { context: ctx } : {}) }).catch((e) =>
+        console.error(`channel ${adapterName} send:`, e),
+      );
     } catch (e) {
       await fail(turnErrorOf(e) ?? { kind: "channel_error", message: String(e) });
     }
