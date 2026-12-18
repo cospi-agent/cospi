@@ -214,3 +214,12 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.6.6] - 2026-12-18
+
+### 变更(issues)
+- #138 [bug] @cospi/magpie-plugin 实测三残留：Windows 端口范围限制下 page 访问 panel 被屏蔽（倾向包装代理层+多实例切换）/ 图标默认 / magpie 里看不到运行实例（Mac 两台 0.6.2 未重装）
+- #137 [fix] #128 review 余项：channel-remote 信封带 OutputDoc/format + sessionKey 缺省从 OutputDoc 取
+- #136 [feat] 输出契约 ⑧：G3 投递语义收口——final durable（im_notify/once_key）+ 429 retry_after 退让 + stream 取消 abort
+- #135 [feat] 输出契约 ⑦：G1 源端接流——pi message_update(text_delta) → OutputFrame → channel deliverOutput 生产链路接通
+- #134 [feat] 输出契约 ⑥：G5 工具面补齐——output_format.list/get 暴露为真工具（MCP/worker）+ 按票渠道过滤 + 真 workerPrompt 反向断言
