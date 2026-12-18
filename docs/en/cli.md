@@ -42,6 +42,13 @@ Single entry: `cospi <command>` (run from the workspace root; this page writes `
 | `cospi triage ask --ticket <id> --question q --options a,b [--default a]` | Candidate question (options required) |
 | `cospi triage reply --ticket <id> --choice x` | Human reply (includes approval turns: "批准执行" / reject) |
 
+## Output contracts (output format)
+
+| Command | Notes |
+| --- | --- |
+| `cospi format list [--ticket <id>\|--channel <ch>]` | List output formats available to the ticket/channel (id + one-line description, no schema); `--ticket` takes the ticket's channel, `--channel` names it directly, neither = full table (#134) |
+| `cospi format get <id> [--ticket <id>\|--channel <ch>]` | Fetch one format's description + full JSON Schema (outside the channel / unregistered = error, no guessing) |
+
 ## Approval chain (curate → review)
 
 | Command | Notes |

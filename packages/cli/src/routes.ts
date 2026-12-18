@@ -5,7 +5,7 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, type Engine, type TicketRow, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
+import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import type { Router } from "@cospi/router";
@@ -418,6 +418,41 @@ function webMcpObjSchema(properties: Record<string, unknown>): Record<string, un
   return { type: "object", properties, additionalProperties: false };
 }
 
+/** issue#134 G5: 按渠道收窄后的输出契约清单(exec-claim payload 与 web 面 format_list/get 共用的形状)。 */
+interface FormatCatalog {
+  default: string;
+  formats: { id: string; description: string; builtin: boolean }[];
+}
+
+/** issue#134 G5: 读 <stateDir>/config/output.json(缺文件=出厂默认全表;非法=抛)。 */
+function readOutputText(engine: Engine): string | null {
+  try {
+    return readFileSync(join(engine.stateDir, "config", "output.json"), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * issue#134 G5: 按票渠道取可用输出 format 清单(exec-claim payload 与 web 面 format_list 共用)。
+ * 两步:resolveChannelOutput(渠道偏好,精确覆盖 "*" 通配)→ formatsForCapabilities(能力位 ∩ 注册表);渠道未声明能力位=全表。
+ */
+function formatCatalogForChannel(engine: Engine, channel: string | undefined): FormatCatalog {
+  const config = parseOutputConfig(readOutputText(engine));
+  const resolved = resolveChannelOutput(config, channel ?? "*");
+  return { default: resolved.format, formats: listFormatsForChannel(channel, config) };
+}
+
+/** exec-claim payload 用:查不到票或 config 非法=不发契约块(fail-closed,执行体按全表自行处理,不猜偏好)。 */
+function formatCatalogForTicket(engine: Engine, ticket: TicketRow | undefined): FormatCatalog | undefined {
+  if (!ticket) return undefined;
+  try {
+    return formatCatalogForChannel(engine, ticket.channel);
+  } catch {
+    return undefined;
+  }
+}
+
 const WEB_MCP_TOOLS: WebMcpToolDef[] = [
   {
     name: "ticket_query",
@@ -486,6 +521,28 @@ const WEB_MCP_TOOLS: WebMcpToolDef[] = [
     description: "触发一次工程目录漂移巡检(写:按模式保底/清理/转 MR,产 asset.drift 域事件)。admin-only:非 admin 一律 403。",
     write: true,
     inputSchema: webMcpObjSchema({}),
+  },
+  {
+    name: "format_list",
+    title: "查询输出契约(format 清单)",
+    description:
+      "查可用的输出 format 清单(id+简介,无 schema;#134)。缺省=全表;给 channel 或可查的 ticket_id(取其票面渠道)时按该渠道 config/output.json 偏好与 capabilities.formats 收窄。",
+    write: false,
+    inputSchema: webMcpObjSchema({
+      channel: { type: "string", description: "按该渠道的 output 配置收窄" },
+      ticket_id: { type: "string", description: "取该票面渠道收窄(非 admin 仅本人票,跨票 404)" },
+    }),
+  },
+  {
+    name: "format_get",
+    title: "读取单个输出契约(带 schema)",
+    description: "取单个输出 format 的 description + 完整 JSON Schema(#134)。渠道收窄同 format_list:未注册或在该渠道能力位/偏好外=404(不泄漏渠道外契约)。",
+    write: false,
+    inputSchema: webMcpObjSchema({
+      id: { type: "string", description: "format id(report/brief/approval 或 <plugin>:<id>;见 format_list)" },
+      channel: { type: "string", description: "按该渠道的 output 配置收窄" },
+      ticket_id: { type: "string", description: "取该票面渠道收窄(非 admin 仅本人票,跨票 404)" },
+    }),
   },
 ];
 
@@ -637,6 +694,28 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
     case "drift_inspect": {
       if (!drift) return webMcpErr(503, "drift guard 未接线(装配点由调度者接线)");
       return { payload: drift.scan() };
+    }
+    case "format_list":
+    case "format_get": {
+      // issue#134 G5: 输出契约查询(只读;与 stdio 门面 format_list/format_get 同形制)。渠道解析:显式 channel 优先 > ticket_id 查票(跨主体 404 同形)。
+      const tid = str("ticket_id");
+      if (tid) {
+        const t = engine.getTicket(tid);
+        if (!t || (!admin && t.user !== subject && t.person !== subject)) return webMcpErr(404, "no such ticket (for this principal)");
+      }
+      const channel = str("channel") ?? (tid ? engine.getTicket(tid)?.channel : undefined);
+      let config: OutputConfig;
+      try {
+        config = parseOutputConfig(readOutputText(engine)); // 每请求热读;非法=400(fail-closed:不发不可信的契约表)
+      } catch (e) {
+        return webMcpErr(400, `config/output.json 非法,不发契约表(fail-closed): ${String((e as Error)?.message ?? e)}`);
+      }
+      if (name === "format_list") {
+        return { payload: { channel: channel ?? null, default: resolveChannelOutput(config, channel ?? "*").format, formats: listFormatsForChannel(channel, config) } };
+      }
+      const fmt = getFormatForChannel(String(args.id ?? ""), channel, config);
+      if (!fmt) return webMcpErr(404, `unknown output format "${String(args.id ?? "")}" (未注册,或被该渠道能力位/配置偏好筛掉)`);
+      return { payload: fmt };
     }
     default:
       return webMcpErr(404, `unknown tool: ${name}`);
@@ -914,7 +993,11 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     );
     if (r.ok) {
       // P0-5:claim 随租约发 worker 票面(scope 只到任务面)——执行体此后不再持宽票(daemon.secret 只归 CLI/面板/admin)。
-      sendJson(res, 200, { ...r, token: engine.mintWorkerToken(executor, r.leaseId) });
+      // issue#134 G5: 租约 payload 同链接通输出契约——带该票渠道可用的输出 format 清单(id+一句话简介,**无 JSON Schema**:prompt/payload 不塞 schema)。
+      // 与 worker CLI、MCP 门面同一套读接口:config/output.json 渠道偏好(精确渠道覆盖 "*" 通配)→ capabilities.formats 能力位收窄。
+      // config/output.json 非法=省略 format 块(fail-closed:不发不可信的契约说明;租约照发)。
+      const tk = engine.getTicket(String(raw.ticket_id ?? ""));
+      sendJson(res, 200, { ...r, token: engine.mintWorkerToken(executor, r.leaseId), format: formatCatalogForTicket(engine, tk) });
     } else {
       sendJson(res, 409, r);
     }

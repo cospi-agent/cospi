@@ -138,7 +138,7 @@ npx @cospi/cli plugin list
 
 这两条路径用途不同，不要求同时启用。
 
-**让 magpie 调用 cospi**：cospi 提供窄门四工具 stdio 门面，生成工程的 `config/mcp.json` 是客户端接入片段。将其 `mcpServers` 配置添加到 magpie 的 MCP 客户端配置中，确保工程依赖已安装、工作目录和 `@cospi/mcp` 入口正确；配置 `COSPI_TOKEN`（启用鉴权时）及 `COSPI_MCP_USER`，验证 `wiki_search` / `submit_task` / `task_status` / `usage_query`。详情见 [接入测试指南 §2](./integration)。
+**让 magpie 调用 cospi**：cospi 提供窄门工具面（登记表见 DESIGN §4.2）的 stdio 门面，生成工程的 `config/mcp.json` 是客户端接入片段。将其 `mcpServers` 配置添加到 magpie 的 MCP 客户端配置中，确保工程依赖已安装、工作目录和 `@cospi/mcp` 入口正确；配置 `COSPI_TOKEN`（启用鉴权时）及 `COSPI_MCP_USER`，验证 `wiki_search` / `submit_task` / `task_status` / `usage_query` / `format_list`。详情见 [接入测试指南 §2](./integration)。
 
 **让 magpie 管理 cospi（agent 适配）**：在 magpie 里执行 `magpie plugin add @cospi/magpie-plugin`，Agents 页出现 cospi 行；`magpie cospi <model>` 写入 `~/.cospi/magpie.json`，cospi ModelGW 优先于 `gw.json` 覆盖 `worker` alias，`magpie cospi default` 断开并回退。插件同时提供 page 在 magpie 窗口里加载 cospi 面板（`panel_url` 可配）。说明见 [magpie 插件](./magpie)。cospi 不自建 MCP 商店。
 

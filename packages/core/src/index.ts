@@ -135,6 +135,7 @@ export {
   recordFinalOutput,
   observeFinalFrames,
   abortableOutputFrames,
+  OutputFrameQueue,
   outputRetryAfterMs,
   OutputSnapshotCoalescer,
   OutputConfigSchema,
@@ -142,6 +143,8 @@ export {
   parseOutputConfig,
   resolveChannelOutput,
 } from "./output.ts";
+// issue#134 G5:按渠道过滤的 format 目录读接口(工具面共用:渠道偏好→能力位两步收窄)。
+export { listFormatsForChannel, getFormatForChannel } from "./outputCatalog.ts";
 export type {
   OutputField,
   FourLine,

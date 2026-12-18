@@ -1,5 +1,5 @@
 // issue#75 + issue#128/#130 验收:Channel 双形(本地 + 远端/Webhook Worker)+ 输出契约/降级证据。
-//   ① 本地与远端适配器同构注册;远端 notify() 经签名 HTTP 投递信封 { target, text, scope, visibility, redacted, sessionKey?, degraded? };
+//   ① 本地与远端适配器同构注册;远端 notify() 经签名 HTTP 投递信封 { target, text, doc?, format?, scope, visibility, redacted, sessionKey?, degraded? };
 //   ② 群聊非 public 票:发出前完成摘要降级——远端拿不到未脱敏全文(报告/工具名都不出信封);
 //   ③ 远端投递失败=释放 im_notify 占位并抛错交 Effects 退避重试(同派遣重试不重发;恢复后恰好一次);
 //   ④ serviceBinding 形(Workers 装配代打)在本地装配=可行动报错,不静默吞;
@@ -12,7 +12,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, EventBus, PURE_HOST, openDb } from "../packages/core/src/index.ts";
+import { Engine, EventBus, PURE_HOST, openDb, OutputDocToText } from "../packages/core/src/index.ts";
 import { ChannelManager } from "../packages/channel/src/index.ts";
 
 let fails = 0;
@@ -43,6 +43,11 @@ const remote = createServer((req, res) => {
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     envelopes.push({ sign: req.headers["x-sign"] ?? null, body: JSON.parse(body) });
+    if (remoteMode === "429") {
+      res.writeHead(429, { "content-type": "application/json", "retry-after": "30" });
+      res.end(JSON.stringify({ error: "rate limited" }));
+      return;
+    }
     res.writeHead(remoteMode === "ok" ? 200 : 500, { "content-type": "application/json" });
     res.end(remoteMode === "ok" ? JSON.stringify({ ok: true }) : JSON.stringify({ error: "boom" }));
   });
@@ -102,7 +107,12 @@ const pub = envelopes[0];
 ok(pub.sign === "sig-v1", `签名头随信封(${pub.sign})`);
 ok(
   pub.body.target === "g1" && pub.body.redacted === false && pub.body.visibility === "public" && pub.body.scope === "group",
-  `信封载荷形 { target, text, scope, visibility, redacted, sessionKey?, degraded? }:${JSON.stringify(Object.keys(pub.body))}`,
+  `信封载荷形 { target, text, doc?, format?, scope, visibility, redacted, sessionKey?, degraded? }:${JSON.stringify(Object.keys(pub.body))}`,
+);
+// #137 跨形态一致:doc/format 随信封(远端可自行渲染),text 保留本地渲染兜底且与 doc 同源。
+ok(
+  pub.body.doc && pub.body.doc.format === "report" && pub.body.format === "report" && pub.body.text === OutputDocToText(pub.body.doc),
+  `#137 信封携带整份 doc/format 且 text=本地渲染(跨形态一致):format=${pub.body.format} docBlocks=${pub.body.doc?.blocks?.length}`,
 );
 ok(!("card" in pub.body), "信封无 card 中间形(issue#128 单形态)");
 ok(pub.body.text.includes("SECRET FULL REPORT"), "public 票群内全文(降级不误伤)");
@@ -117,6 +127,11 @@ await channels.notify(t2);
 const red = envelopes[0];
 ok(red.body.redacted === true && red.body.visibility === "owner", "非 public 票标 redacted");
 ok(!JSON.stringify(red.body).includes("SECRET FULL REPORT"), "远端信封零全文(报告不出信封)");
+// #137 脱敏后文档同形随信封(doc 内无未脱敏全文,text 与 doc 渲染一致 → 群隔离不退化)。
+ok(
+  red.body.doc && !JSON.stringify(red.body.doc).includes("SECRET FULL REPORT") && red.body.text === OutputDocToText(red.body.doc) && red.body.format === red.body.doc.format,
+  `#137 脱敏文档同形信封且 text=渲染(doc.format=${red.body.doc?.format})`,
+);
 ok(hasDegraded(outEvents(t2.id), "channel-no-stream") && red.body.degraded === "channel-no-stream", `②非 public 群票降级可见(output.degraded,0→1 + 信封 degraded 标注):${JSON.stringify(outEvents(t2.id).map((e) => e.data))}`);
 ok(red.body.text.includes("完整报告见面板"), "降级摘要指向面板");
 
@@ -139,6 +154,17 @@ await channels.notify(t3); // 同票同派遣重试:首次送达
 await channels.notify(t3); // 再试:不重发
 ok(envelopes.length === 1 && claimRows(t3.id).length === 1, "恢复后恰好一次(同派遣重试不重发)");
 ok(outEvents(t3.id).length === 1, "重试恢复后降级证据恰好一次(不随重试重复)");
+
+// ③b #136 429 退让:远端回 429 + Retry-After(秒) → 错误带 retryAfterMs=30000(effects 队列退避按它排期,不快速重试)
+remoteMode = "429";
+let retryMsSeen;
+try {
+  await channels.notify(ticket({ channel: "tg:g429", visibility: "public" }));
+} catch (e) {
+  retryMsSeen = e?.retryAfterMs;
+}
+ok(retryMsSeen === 30000, `③b 429 Retry-After 头解析为 retryAfterMs(得 ${retryMsSeen})`);
+remoteMode = "ok";
 
 // ⑤ 结构化 toolTrace(issue#86 #4):经 OutputDoc ToolTrace 块渲染 {tool,ok,durationMs};未知时长=null 不伪 0
 const t5 = ticket({ channel: "tg:g5", visibility: "public" });

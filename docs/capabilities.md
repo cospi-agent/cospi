@@ -135,6 +135,14 @@
 
 > 拉取面边界：拉取面 + 两本账 + 呈现面 + ExecRegistry 名册 + **owner 归属硬闸/健康过期降级 + human 执行体回执面**均已落地——02 单实现面收口。名册**不是白名单**：无名册文件时闸门关闭，ad-hoc 执行体仍按当场校验（fail-closed）通行。**剩余**：owner 与 identity/person 统一身份表（03 单）挂钩后人-机绑定才算闭环；通道推送通知（人回合提醒推到 IM）归渠道插件。
 
+### 输出契约（#127/#134）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 按需输出契约查询 | `format_list`（id+一句话简介，无 schema）/`format_get`（description + 完整 JSON Schema，含 `z.toJSONSchema()` 描述）在两个 MCP 面（stdio 门面、daemon `/v1/mcp`）与 worker CLI（`cospi format list|get`）同形制；按票/渠道偏好与 `capabilities.formats` 能力位从 `config/output.json` 收窄 | `output-test.mjs` ③、`mcp-smoke-test.mjs`（两渠道夹具）、`mcp-auth-test.mjs` |
+| worker prompt 极简指引 | 真 `workerPrompt()` 只带「结构化输出前查输出契约」一句，**不含任何 JSON Schema**（反向断言打真 prompt，注入回去必红） | `output-test.mjs` ③（真 `workerPrompt`） |
+| external executor 同链接通 | `/v1/exec/claim` 租约 payload 带 `format` 块（该票渠道可用 format 的 `default` + `formats: [{id, description}]`，无 schema；config 非法=不发，fail-closed） | `exec-live-test.mjs`、`mcp-smoke-test.mjs` |
+
 ### 对话与渠道
 
 | 能力 | 说明 | 证据 |

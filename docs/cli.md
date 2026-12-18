@@ -42,6 +42,13 @@
 | `cospi triage ask --ticket <id> --question q --options a,b [--default a]` | 候选反问（必须给候选） |
 | `cospi triage reply --ticket <id> --choice x` | 人回执（含审批回合的"批准执行/拒绝"） |
 
+## 输出契约（output format）
+
+| 命令 | 说明 |
+| --- | --- |
+| `cospi format list [--ticket <id>\|--channel <ch>]` | 按该票/渠道的渠道偏好与能力位列出可用输出 format（id + 一句话简介，无 schema）；`--ticket` 取票面渠道，`--channel` 显式给渠道，都不给=全表（#134） |
+| `cospi format get <id> [--ticket <id>\|--channel <ch>]` | 取单个 format 的 description + 完整 JSON Schema（渠道外/未注册=报错，不猜契约） |
+
 ## 审批链（curate → review）
 
 | 命令 | 说明 |

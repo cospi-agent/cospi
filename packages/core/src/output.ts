@@ -908,6 +908,55 @@ export function abortableOutputFrames(source: AsyncIterable<OutputFrame>): Abort
   };
 }
 
+/**
+ * 可推帧队列(#135 G1 源端接流):生产者 push 帧 / close 收口,消费者按 AsyncIterable<OutputFrame> 消费
+ * (交给 core `deliverOutput` 折叠,或直接喂 channel 流式面)。背压=不阻塞(帧 best-effort/ephemeral,
+ * 丢了等下一快照/final 自愈);close/return 后 next() 一律 done(无悬挂)。
+ */
+export class OutputFrameQueue implements AsyncIterable<OutputFrame> {
+  private readonly buf: OutputFrame[] = [];
+  private waiter: ((r: IteratorResult<OutputFrame>) => void) | null = null;
+  private closed = false;
+
+  push(frame: OutputFrame): void {
+    if (this.closed) return;
+    if (this.waiter) {
+      const w = this.waiter;
+      this.waiter = null;
+      w({ done: false, value: frame });
+    } else {
+      this.buf.push(frame);
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.waiter) {
+      const w = this.waiter;
+      this.waiter = null;
+      w({ done: true, value: undefined });
+    }
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<OutputFrame> {
+    return {
+      next: (): Promise<IteratorResult<OutputFrame>> => {
+        const f = this.buf.shift();
+        if (f !== undefined) return Promise.resolve({ done: false, value: f });
+        if (this.closed) return Promise.resolve({ done: true, value: undefined });
+        const { promise, resolve } = Promise.withResolvers<IteratorResult<OutputFrame>>();
+        this.waiter = resolve;
+        return promise;
+      },
+      return: (): Promise<IteratorResult<OutputFrame>> => {
+        this.close();
+        return Promise.resolve({ done: true, value: undefined });
+      },
+    };
+  }
+}
+
 /** 429/限流回执感知:从错误对象读 retry_after(秒)或 retryAfterMs(毫秒);读不出=undefined。 */
 export function outputRetryAfterMs(error: unknown): number | undefined {
   if (!error || typeof error !== "object") return undefined;

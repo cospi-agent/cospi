@@ -127,6 +127,14 @@
 
 > Pull-surface boundary: pull surface + two books + presentation + ExecRegistry roster + **owner attribution hard gate / health-expiry degradation + human executor receipt surface** are all landed — the 02 ticket's implementation closes. The roster is **not an allowlist**: with no roster file the gate is open and ad-hoc executors pass per-call checks (fail-closed). **Remaining**: owner ties into the identity/person unified table (ticket 03) for the human-machine binding to close; channel push notifications (human-turn reminders to IM) belong to channel plugins.
 
+### Output contracts (#127/#134)
+
+| Capability | Description | Evidence |
+| --- | --- | --- |
+| On-demand contract query | `format_list` (id + one-line description, no schema) / `format_get` (description + full JSON Schema with `z.toJSONSchema()` annotations) share one shape across both MCP faces (stdio facade, daemon `/v1/mcp`) and the worker CLI (`cospi format list|get`); narrowed per ticket/channel preferences and `capabilities.formats` from `config/output.json` | `output-test.mjs` ③, `mcp-smoke-test.mjs` (two-channel fixture), `mcp-auth-test.mjs` |
+| Minimal worker prompt guidance | The real `workerPrompt()` carries only one line telling the worker to query output contracts before structured output — **no JSON Schema anywhere** (reverse assertion runs against the real prompt; stuffing schema back turns it red) | `output-test.mjs` ③ (real `workerPrompt`) |
+| External executor on the same link | The `/v1/exec/claim` lease payload carries a `format` block (that ticket channel's `default` + `formats: [{id, description}]`, no schema; invalid config = omitted, fail-closed) | `exec-live-test.mjs`, `mcp-smoke-test.mjs` |
+
 ### Conversation & channels
 
 | Capability | Description | Evidence |

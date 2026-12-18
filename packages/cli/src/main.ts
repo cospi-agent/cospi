@@ -5,10 +5,11 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { openEngine, envEntries, envDeclKey, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig } from "@cospi/core";
+import { openEngine, envEntries, envDeclKey, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
+import { workerPrompt } from "./workerPrompt.ts"; // issue#134 G5:worker prompt 组装拆出(tests/output-test.mjs ③ 断真实形状)
 import { mountPanel } from "@cospi/webview";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
@@ -86,42 +87,6 @@ function gwFilePort(): number | null {
   return existsSync(gwPath) ? readGwPort() : null;
 }
 
-function workerPrompt(brief: string, ticketId: string, kind: string | null | undefined, dryrun: string | null | undefined, plan: string | null | undefined, skills: string): string {
-  let base = `You are a cospi worker for ticket ${ticketId}.
-
-Task:
-${brief}
-
-Complete the task autonomously in the current directory. When done, reply with a final report: what was done, which files changed, how you verified it.`;
-  base += skills; // P0-4:技能清单按票过滤(skills.ts,与共享技能目录同一收口)
-  if (dryrun === "plan") {
-    // M18 不可逆档 dry-run(§46):报告即清单——先清单后人批,批了才准动。
-    base += `
-
-【dry-run(不可逆档,只准计划)】只输出"我将会做什么"完整清单:步骤/涉及文件/将执行命令/风险/回滚方式。禁止执行任何改动。清单即交付,人批后另派执行。`;
-  } else if (dryrun === "approved" && plan) {
-    base += `
-
-【已批准的执行计划(按此执行,偏离需说明)】
-${plan}`;
-  }
-  if (kind !== "triage") return base;
-  return base + `
-
-【排障契约(本票是排障票,收口按此铁律)】
-1. 回路:提假设 → 取证据(日志行号/代码文件:行号/查询结果) → 评估;每轮先问宿主再继续:
-   \`bin/cospi triage decide --ticket ${ticketId} --json '{"symptoms_total":N,"symptoms_covered":N,"retained":N,"excluded":N,"excluded_evidenced":N}'\`
-   返回 continue|conclude|escalate(宿主裁决,必须遵守;calls/tokens 以台账为准,票级硬顶由网关强制超限 429)。
-2. 最终回复=单个 JSON 对象(不要任何周围文字):
-   {"symptoms":[{"text":"症状","evidence":["log:文件:起-止行"]}],
-    "findings":[{"claim":"结论","status":"confirmed","evidence":[{"type":"log|code|query","ref":"文件:行 或 tpl:<模板id>","quote":"原文摘句"}]}],
-    "pending_hypotheses":[{"claim":"待验证假设","missing":"缺什么证据"}],
-    "excluded":N,"retained":N,"assumed":false}
-3. 没有证据的结论只能进 pending_hypotheses——宿主落库前会把无证据 claim 机械降级,写在 findings 里也会被降级并留痕。
-4. 信息不足允许反问(最多 2 次,必须给候选):
-   \`bin/cospi triage ask --ticket ${ticketId} --question "..." --options "候选A,候选B" --default "候选A"\`
-   人选默认或超时按默认继续并在报告标 assumed=true。`;
-}
 
 
 function fmtMs(ms: number | null): string {
@@ -340,7 +305,10 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // 渠道即插件:kernel 只提供总线,具体协议由 plugins/*.ts 经 api.channel 注册。
   // issue#130 降级三因非静默:输出降级事件 emit output.degraded(落 domain_events 可审计 + 总线可订阅);coalesceMs 缺省 500ms。
   // issue#131 回执链:ChannelManager 直拿 engine 做引用反查+建票(入站面与事件面共用同一条闸 Engine.actionReply)。
-  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: localSecret, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine });
+  // #136 终稿 durable:effects 接 engine.addEffect(once_key `deliver:<ticketId>:<assignmentId>` 幂等入队,重复/重放一行)。
+  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: localSecret, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine, effects: engine });
+  // #135 G1 源端接流:kernel worker 的 output.delta → 渠道实时面 adapter.stream(无实时面 → 报告仍走 notify 整份投递)。
+  const stopLiveOutputs = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
   // 资产生命周期(资产系统):boot 后稍后一扫,此后每日——归档/删除不靠人记。
   const assetStore = new LocalAssetStore(join(stateDir, "assets"));
   const sweepAssets = (): void => {
@@ -653,6 +621,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     closing = true;
     // issue#17(d) 收口顺序:先停接单 → 停消费 → 插件/订阅关停(await)→ 最后关库——迟到的插件写不得见「数据库已关闭」。
     server.close();
+    stopLiveOutputs(); // #135:先摘实时输出订阅,不再对着将关的库聚帧
     engine.stopLoop();
     triage.stop();
     driftGuard.stop(); // issue#36:周期巡检随关停摘掉(与 start 成对)
@@ -1210,6 +1179,57 @@ function cmdReconcile(flags: Record<string, string>): void {
     if (exceeded) process.exitCode = 1;
   } finally {
     engine.db.$client.close();
+  }
+}
+
+/**
+ * issue#134 G5: worker/人侧的输出契约查询(cospi format list|get)——与 MCP 面 format_list/format_get(stdio 门面 + /v1/mcp)同一对工具。
+ * 取 CLI 子命令而非另立 pi 工具集:worker 会话本就经 shell 跑 bin/cospi(triage 契约先例),子命令面 diff 更小、不新增工具管道与 scope 白名单;
+ * 直读本地 stateDir(--ticket 走只读 engine,同 triage decide),按票/渠道渠道过滤口径与 daemon 面同源(core listFormatsForChannel/getFormatForChannel)。
+ */
+function cmdFormat(args: string[], flags: Record<string, string>): void {
+  const sub = args[0] ?? "";
+  const wantId = args[1] ?? "";
+  if ((sub !== "list" && sub !== "get") || (sub === "get" && !wantId)) {
+    console.error("usage: cospi format list [--ticket <id>|--channel <ch>] | cospi format get <id> [--ticket <id>|--channel <ch>]");
+    process.exitCode = 1;
+    return;
+  }
+  let config: OutputConfig;
+  try {
+    const configPath = join(stateDir, "config", "output.json");
+    config = parseOutputConfig(existsSync(configPath) ? readFileSync(configPath, "utf8") : null);
+  } catch (e) {
+    console.error(String((e as Error)?.message ?? e)); // 非法偏好=不猜契约(fail-closed,与 core parseOutputConfig 同口径)
+    process.exitCode = 1;
+    return;
+  }
+  let engine: Engine | undefined;
+  try {
+    let channel: string | undefined = flags.channel;
+    if (flags.ticket) {
+      engine = openEngine(stateDir, { readOnly: true });
+      const ticket = engine.getTicket(flags.ticket);
+      if (!ticket) {
+        console.error("无此票(--ticket 取本地票 id 查其渠道;查任意渠道用 --channel <ch>)");
+        process.exitCode = 1;
+        return;
+      }
+      channel = ticket.channel;
+    }
+    if (sub === "list") {
+      console.log(JSON.stringify({ channel: channel ?? null, formats: listFormatsForChannel(channel, config) }, null, 2));
+    } else {
+      const fmt = getFormatForChannel(wantId, channel, config);
+      if (!fmt) {
+        console.error(`未知输出 format:${wantId}(未注册,或被渠道 ${channel ?? "(未给)"} 的能力位/配置偏好筛掉;先跑 cospi format list 看可用清单)`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(JSON.stringify(fmt, null, 2));
+    }
+  } finally {
+    engine?.db.$client.close();
   }
 }
 
@@ -2276,6 +2296,9 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
   case "wiki":
     await cmdWiki(positional.join(" "), flags);
     break;
+  case "format":
+    cmdFormat(positional, flags);
+    break;
   case "repo":
     cmdRepo(positional, flags);
     break;
@@ -2340,7 +2363,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdSkill(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 

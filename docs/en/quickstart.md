@@ -131,7 +131,7 @@ See the [plugin development guide (Chinese)](/plugin-dev) for daemon plugins and
 
 These are separate integrations; neither requires the other.
 
-**Call cospi from magpie** using the four-tool stdio MCP facade. The generated `config/mcp.json` is a client configuration snippet. Install workspace dependencies, verify its working directory and `@cospi/mcp` entry, configure `COSPI_TOKEN` when authentication is enabled and `COSPI_MCP_USER`, and test `wiki_search`, `submit_task`, `task_status`, and `usage_query`. See the [integration guide (Chinese)](/integration).
+**Call cospi from magpie** using the narrow-gate stdio MCP facade (tool list: DESIGN §4.2 registry table). The generated `config/mcp.json` is a client configuration snippet. Install workspace dependencies, verify its working directory and `@cospi/mcp` entry, configure `COSPI_TOKEN` when authentication is enabled and `COSPI_MCP_USER`, and test `wiki_search`, `submit_task`, `task_status`, `usage_query`, and `format_list`. See the [integration guide (Chinese)](/integration).
 
 **Let magpie manage cospi (agent adapter)**: run `magpie plugin add @cospi/magpie-plugin`; the Agents page shows a cospi row. `magpie cospi <model>` writes `~/.cospi/magpie.json`, and cospi ModelGW overrides the `worker` alias ahead of `gw.json`; `magpie cospi default` disconnects and restores the original values. The plugin also adds a page that loads the cospi panel inside magpie's window (`panel_url` configurable). See [magpie plugin](./magpie). cospi does not operate an MCP store.
 

@@ -2,7 +2,7 @@
 //   ① 一票通行:同一张自助票(packages/cli/src/tokens.ts issueToken 造)打 REST(/v1/chat、/v1/usage、/v1/auth/check)
 //      与 MCP 工具双通道均生效;具名票身份贯穿两通道(自报 user 作废,票面 user 强制);他票两通道同 404(不可见与不存在同形);
 //   ② scope 准入矩阵(DESIGN §4.2 登记表):worker 调 submit_task/skill_run 被拒(错误文案含所需 scope),
-//      worker task_status 仅本人票;chat 可派单且归属=票面 user;
+//      worker task_status 仅本人票;worker 可调输出契约只读查询 format_list/format_get(#134,四档全开);chat 可派单且归属=票面 user;
 //   ③ skill_list 可见性:admin 票见全部、chat 票不见 admin-only skill(未授权 skill 不可见);
 //   ④ skill_run 链:daily-brief → { ticket_id }(票面 person/user=token 用户,简报=SKILL.md 指示文档)→
 //      finishAssignment 模拟 worker → task_status/票面 report 含场景产物(调用→出结果);
@@ -254,6 +254,11 @@ try {
     // worker 白名单面自证:/v1/exec/* 与模型端点可用(403 之外通道本身通)。
     const execList = await rest("/v1/exec/health", workerTok);
     ok(execList.status !== 403, `②worker 打 exec 面白名单不被 scope 闸拦(got ${execList.status})`);
+    // issue#134:输出契约只读查询(门面侧计算,不走 daemon 转发)四档全开——worker 产出前要查契约,可调(本 stateDir 无 config/output.json=出厂全表)。
+    const fl = await w.call("format_list", {});
+    ok(!fl.isError && JSON.parse(fl.text).formats.length === 3 && !fl.text.includes("$schema"), "②worker 可调 format_list(只读输出契约查询,四档准入): " + fl.text.slice(0, 100));
+    const fg = await w.call("format_get", { id: "report" });
+    ok(!fg.isError && fg.text.includes("$schema") && fg.text.includes("文本块(Text)"), "②worker 可调 format_get(完整 JSON Schema): " + fg.text.slice(0, 80));
     w.close();
     // chat 可派单(矩阵 admin/panel/chat):归属=票面 user,自报 user 作废(on-behalf-of 不换人)。
     const s = await chat.call("submit_task", { text: "chat 派单", user: "mallory" });

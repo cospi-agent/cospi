@@ -33,8 +33,10 @@ import {
   deliverOutput,
   streamDoc,
   OutputDocToText,
+  OutputFrameQueue,
+  outputRetryAfterMs,
 } from "@cospi/core";
-import type { ActionRefService } from "@cospi/core";
+import type { ActionRefService, OutputEffectQueue } from "@cospi/core";
 
 /** 渠道输出能力位(issue#128;与 core `ChannelCapabilitiesSchema` 同形):stream=消费实时快照;formats=支持的 format id 列表(缺省/["*"]=不限);callbacks=交互回调(#131)。 */
 export type ChannelCaps = ChannelCapabilities;
@@ -103,6 +105,8 @@ export interface ChannelManagerOpts {
   emit?: (type: string, subject: string, data: Record<string, unknown>) => void;
   /** #128/#129 实时面快照合并节拍(ms):最新一份整份快照至多每此间隔发一次;缺省 500。 */
   coalesceMs?: number;
+  /** #136 终稿 durable 收口队列(Engine.addEffect 结构子集):final 经 once_key `deliver:<ticketId>:<assignmentId>` 幂等入队(重复/重放只一行);缺省=不接线(只用 im_notify claim)。 */
+  effects?: OutputEffectQueue;
 }
 
 /** 投递源(#129 流式源端):纯文本 / 整份文档 / 增量帧流(源侧真有流式时才是流)。 */
@@ -121,12 +125,19 @@ interface DeliverOpts {
   degraded?: DegradeReason;
   /** 触发本次投递的动作引用(#131;只读反查取不到 → 显式降级为纯文本)。 */
   ref?: string;
+  /** #136 durable 收口要素(票/派遣身份;与 ChannelManagerOpts.effects 齐备才入队 once_key)。 */
+  ticketId?: string;
+  assignmentId?: string;
 }
 
-/** 远端投递载荷(#128 统一形,无 card 中间形):text 已由本地完成渲染/脱敏,远端拿不到未脱敏全文;degraded=本轮降级原因(可选)。 */
+/** 远端投递载荷(#128 统一形 + #137 跨形态一致,无 card 中间形):text 已由本地完成渲染/脱敏(兜底);doc/format=同一份已脱敏整份文档与 format 身份(远端同步认;纯文本源无此二字段);degraded=本轮降级原因(可选)。 */
 interface RemoteEnvelope {
   target: string;
   text: string;
+  /** #137:整份已脱敏文档(跨形态一致,远端接收方同步认;列表渲染/能力判定与本地 send 同源)。 */
+  doc?: OutputDoc;
+  /** #137:format 身份(取自 doc.format,跨形态一致)。 */
+  format?: string;
   scope: "dm" | "group";
   visibility: string;
   redacted: boolean;
@@ -147,6 +158,7 @@ export class ChannelManager implements ChannelBus {
   private readonly token?: string; // 内部凭据(daemon.secret):/v1/chat 闸必开,ingest 必须携带(issue#9 P0)
   private readonly db: Db;
   private readonly refs: ActionRefService | undefined;
+  private readonly effects: OutputEffectQueue | undefined;
   private readonly emitFn: (type: string, subject: string, data: Record<string, unknown>) => void;
   private readonly coalesceMs: number;
   /** #129 在途投递流(键=会话级 `<渠道>:<target>` 与该渠道 global key `<渠道>:*`):同一条通道上绝不允许两条流交叠。 */
@@ -157,6 +169,7 @@ export class ChannelManager implements ChannelBus {
     this.db = opts.db;
     this.token = opts.token;
     this.refs = opts.refs;
+    this.effects = opts.effects;
     this.emitFn = opts.emit ?? ((type, subject, data) => console.warn(`[${type}] ${subject} ${JSON.stringify(data)}`));
     this.coalesceMs = Math.max(0, opts.coalesceMs ?? 500);
     // im_notify v3(中危#10):PK=(ticket_id,assignment_id)——dry-run 重跑=新派遣=第二份报告照发;同派遣重试不重发。
@@ -190,6 +203,93 @@ export class ChannelManager implements ChannelBus {
     }
   }
 
+  /**
+   * #135 G1 源端接流:订阅总线的 `output.delta`(kernel worker 的 pi message_update text_delta)与
+   * `assignment.process_closed`(流收口)→ 按派遣聚帧 `start → delta… → final` → 渠道真有实时面(四条件齐备)时
+   * 经 `deliverOutput`(核心折叠 + coalesceMs 合并 + 三因降级)走 `adapter.stream`;无实时面的渠道不另开流
+   * (整份报告仍走 notify 投递 + 降级三因,不重复也不回归)。external executor 无 delta 源 → 不触发(照旧 no-stream-source)。
+   * 返回退订函数(issue#62 同款);`onEvent` 传 `engine.onEvent`。
+   */
+  attachLiveOutputs(onEvent: (fn: (e: { ts?: string; type: string; subject: string; data: unknown }) => void) => () => void): () => void {
+    interface LiveState {
+      queue: OutputFrameQueue;
+      sessionKey: string;
+      seq: number;
+      text: string;
+    }
+    const states = new Map<string, LiveState>();
+    const close = (assignmentId: string): void => {
+      const st = states.get(assignmentId);
+      if (!st) return;
+      states.delete(assignmentId);
+      try {
+        st.queue.push({
+          t: "final",
+          seq: ++st.seq,
+          doc: {
+            version: 1,
+            format: "report",
+            docId: `live:${assignmentId}`,
+            sessionKey: st.sessionKey,
+            blocks: [{ type: "Text", id: "body", text: st.text }],
+            final: true,
+          },
+        });
+      } finally {
+        st.queue.close();
+      }
+    };
+    const off = onEvent((e) => {
+      const data = (e.data ?? {}) as Record<string, unknown>;
+      if (e.type === "output.delta") {
+        const assignmentId =
+          typeof data.assignmentId === "string" && data.assignmentId !== ""
+            ? data.assignmentId
+            : e.subject.startsWith("assignment:") && e.subject.length > 11
+              ? e.subject.slice(11)
+              : "";
+        const text = typeof data.text === "string" ? data.text : "";
+        if (!assignmentId || text === "") return;
+        let st = states.get(assignmentId);
+        if (!st) {
+          const ticketId = typeof data.ticketId === "string" ? data.ticketId : "";
+          const trow = ticketId ? this.db.select({ channel: schema.ticket.channel }).from(schema.ticket).where(eq(schema.ticket.id, ticketId)).get() : undefined;
+          const channel = typeof trow?.channel === "string" ? trow.channel : "";
+          const sep = channel.indexOf(":");
+          if (sep <= 0) return;
+          const adapterName = channel.slice(0, sep);
+          const target = channel.slice(sep + 1);
+          const adapter = this.adapters.get(adapterName);
+          if (!adapter) return;
+          const scope = adapter.resolveTarget?.(target)?.kind ?? "dm";
+          // 渠道真有实时面(fail-closed 四条件)才开流;无实时面的渠道保持 notify 整份投递(不另投一份,不回归三因降级)。
+          if (isRemote(adapter) || !this.streamCapable(adapter, scope, "report")) return;
+          const queue = new OutputFrameQueue();
+          queue.push({
+            t: "start",
+            seq: 0,
+            doc: { version: 1, format: "report", docId: `live:${assignmentId}`, sessionKey: channel, blocks: [{ type: "Text", id: "body", text: "" }] },
+          });
+          st = { queue, sessionKey: channel, seq: 0, text: "" };
+          states.set(assignmentId, st);
+          void this.deliverOutput(adapterName, target, queue, { sessionKey: channel, subject: `assignment:${assignmentId}`, format: "report" }).catch((err) => {
+            console.warn(`channel ${adapterName} live output:`, err);
+          });
+        }
+        st.text += text;
+        st.queue.push({ t: "delta", seq: ++st.seq, delta: { op: "appendText", blockId: "body", text } });
+        return;
+      }
+      if (e.type === "assignment.process_closed" && e.subject.startsWith("assignment:") && e.subject.length > 11) {
+        close(e.subject.slice(11));
+      }
+    });
+    return () => {
+      for (const id of [...states.keys()]) close(id);
+      off();
+    };
+  }
+
   /** #128/#130 统一对外投递口(单形态):帧流(流式源)/ 整份 OutputDoc / 纯文本走同一条 deliver 路径。
    *  notify/ingest 内部同源;模型侧输出(流式或整份)也可直接喂这里(降级三因 + 脱敏 + stream/send 选择在此收口)。 */
   async deliverOutput(
@@ -200,10 +300,12 @@ export class ChannelManager implements ChannelBus {
   ): Promise<void> {
     const adapter = this.adapters.get(adapterName);
     if (!adapter) throw new Error(`channel ${adapterName}: 未注册(拒绝投递,不静默丢输出)`);
+    // #137:sessionKey 缺省从 OutputDoc 取(opts.sessionKey → doc.sessionKey → `<adapter>:<target>`;stream/live 卡 upsert 同键归属)。
+    const docKey = typeof src !== "string" && !isAsyncIterable(src) ? src.sessionKey : undefined;
     const ctx: DeliverOpts = {
       visibility: opts.visibility ?? "owner",
       redacted: opts.redacted ?? false,
-      sessionKey: opts.sessionKey ?? `${adapterName}:${target}`,
+      sessionKey: opts.sessionKey ?? docKey ?? `${adapterName}:${target}`,
       ...(opts.subject ? { subject: opts.subject } : {}),
       ...(opts.format ? { format: opts.format } : {}),
       ...(opts.ref ? { ref: opts.ref } : {}),
@@ -265,9 +367,13 @@ export class ChannelManager implements ChannelBus {
       } else if (!streamable) {
         opts.degraded = "channel-no-stream";
       }
-      const r = await deliverOutput(shim, target, streamed ? (frames as AsyncIterable<OutputFrame>) : src, {
+      const r = await deliverOutput(shim, target, streamed ? (frames as AbortableFrameStream) : src, {
         sessionKey: opts.sessionKey,
         coalesceMs: this.coalesceMs,
+        // #136 终稿 durable:票/派遣身份齐备 + effects 接线的才入队(once_key `deliver:<ticketId>:<assignmentId>`,幂等一行)。
+        ...(this.effects && opts.ticketId && opts.assignmentId
+          ? { durable: { queue: this.effects, ticketId: opts.ticketId, assignmentId: opts.assignmentId } }
+          : {}),
         onWarn: (msg) => console.warn(`channel ${endpoint.name} output: ${msg}`),
       });
       // ⑤ 非静默:三因取 core 折叠/流式判定给出的值(no-stream-source / channel-no-stream / stream-error);
@@ -307,7 +413,21 @@ export class ChannelManager implements ChannelBus {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) throw new Error(`remote channel ${rem.name}: HTTP ${res.status}`);
+    if (!res.ok) {
+      // #136 429 退让:读 Retry-After 头(秒)/retry_after 体,把等待时长挂在错误上 → effects 队列退避按它排期(不快速重试)。
+      if (res.status === 429) {
+        const hdr = res.headers.get("retry-after");
+        const sec = hdr !== null && hdr.trim() !== "" ? Number(hdr) : NaN;
+        let retryMs: number | undefined = Number.isFinite(sec) ? Math.max(0, sec * 1000) : undefined;
+        if (retryMs === undefined) {
+          try {
+            retryMs = outputRetryAfterMs((await res.json()) as unknown);
+          } catch { /* 坏响应体不挡 429 退让标注 */ }
+        }
+        if (retryMs !== undefined) throw Object.assign(new Error(`remote channel ${rem.name}: HTTP 429 (retry_after ${retryMs}ms)`), { retryAfterMs: retryMs });
+      }
+      throw new Error(`remote channel ${rem.name}: HTTP ${res.status}`);
+    }
   }
 
   /**
@@ -322,6 +442,7 @@ export class ChannelManager implements ChannelBus {
       await this.deliverRemote(endpoint, target, {
         target,
         text,
+        ...(typeof src === "string" ? {} : { doc: src, format: src.format }), // #137:整份文档原样随信封,text 留本地渲染兜底
         scope,
         visibility: opts.visibility,
         redacted: opts.redacted,
@@ -441,6 +562,9 @@ export class ChannelManager implements ChannelBus {
         sessionKey: ticket.channel,
         subject: `ticket:${ticket.id}`,
         format: doc.format,
+        // #136 终稿 durable 要素(与 deliver_report 的 once_key 同键 `deliver:<ticketId>:<assignmentId>`)。
+        ticketId: ticket.id,
+        assignmentId,
       });
       confirm();
     } catch (e) {

@@ -2,8 +2,8 @@
 //   ① 登记表一致性:DESIGN §4.2「MCP 工具登记表」解析出 stdio/web 面工具名,两面 tools/list 各自与登记表行集合相等(多出/少了都红);
 //   ② stdio 窄门(@cospi/mcp):回环 mock daemon(仅 5 个端点)+ spawn packages/mcp/src/main.ts(stdio)。
 //      走真实 MCP JSON-RPC:initialize → tools/list(登记表 stdio 行)→ tools/call
-//      wiki_search/task_status/submit_task/usage_query/skill_list/skill_run,断言归属默认值(user=mcp)与透传、
-//      sandbox→envTier=l1、usage 范围参数、skill 面空清单/未知 skill=404、daemon 不可达时 isError。
+//      wiki_search/task_status/submit_task/usage_query/skill_list/skill_run/format_list/format_get,断言归属默认值(user=mcp)与透传、
+//      sandbox→envTier=l1、usage 范围参数、skill 面空清单/未知 skill=404、format 按票渠道过滤(两渠道夹具)、daemon 不可达时 isError。
 //      门面 stateDir 隔离到临时 COSPI_HOME(无票表=开放面,零机器态依赖)。无需真 daemon;
 //   ③ web 工具面(daemon /v1/mcp,HTTP/SSE):真 Engine + createGwServer + 真鉴权闸 + adminRouter——
 //      逐工具覆盖查票/查账/查事件/查注册面/effect 队列/触发漂移巡检;分权:admin/legacy 全量、
@@ -12,7 +12,7 @@
 // 自含、确定性,CI 常跑。
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +33,8 @@ const REG = {
 
 const seen = []; // mock daemon 收到的请求
 let wikiHits = 0;
+// mock 票 → 渠道(issue#134 format_list/format_get 按票渠道过滤用):tkt_chA=chat-a(只 brief),其余=chat-b(report+approval)。
+const mockTicketChannel = (id) => (id === "tkt_chA" ? "chat-a" : "chat-b");
 
 const daemon = createServer((req, res) => {
   let body = "";
@@ -46,7 +48,7 @@ const daemon = createServer((req, res) => {
     } else if (url.pathname === "/v1/admin/tickets") {
       res.end(JSON.stringify({ tickets: [{ id: "tkt_mock1", stage: "ready", title: "x", visibility: "public" }] }));
     } else if (url.pathname === "/v1/admin/ticket") {
-      res.end(JSON.stringify({ ticket: { id: url.searchParams.get("id"), stage: "ready", visibility: "public" } }));
+      res.end(JSON.stringify({ ticket: { id: url.searchParams.get("id"), stage: "ready", visibility: "public", channel: mockTicketChannel(url.searchParams.get("id")) } }));
     } else if (url.pathname === "/v1/wiki/search") {
       wikiHits = 1;
       res.end(JSON.stringify({ query: url.searchParams.get("q"), hits: [{ repo: "demo", path: "overview.md", title: "t", snippet: "s" }] }));
@@ -72,6 +74,19 @@ daemon.listen(0, "127.0.0.1", async () => {
   const base = `http://127.0.0.1:${daemon.address().port}/v1`;
   // 门面 stateDir 隔离(无 principals.json/daemon.secret=开放面;归属钉死,不吃机器/CI 环境态)。
   const facadeHome = mkdtempSync(join(tmpdir(), "cospi-mcp-stdio-"));
+  // issue#134:门面 stateDir 的 config/output.json 两渠道夹具——chat-a 只准 brief;chat-b 准 report/approval。
+  mkdirSync(join(facadeHome, "config"), { recursive: true });
+  writeFileSync(
+    join(facadeHome, "config", "output.json"),
+    JSON.stringify({
+      version: 1,
+      channels: {
+        "*": { format: "report" },
+        "chat-a": { format: "brief", capabilities: { formats: ["brief"] } },
+        "chat-b": { format: "report", capabilities: { formats: ["report", "approval"] } },
+      },
+    }),
+  );
   const child = spawn(process.execPath, ["packages/mcp/src/main.ts"], {
     env: { ...process.env, COSPI_URL: base, COSPI_HOME: facadeHome, COSPI_TOKEN: "", COSPI_MCP_USER: "mcp", COSPI_MCP_PERSON: "" },
     stdio: ["pipe", "pipe", "inherit"],
@@ -163,6 +178,29 @@ daemon.listen(0, "127.0.0.1", async () => {
   const sr = await rpc("tools/call", { name: "skill_run", arguments: { skill: "nope" } });
   assert(sr.result.isError && textOf(sr).startsWith("404"), "skill_run 未知 skill=404: " + textOf(sr).slice(0, 80));
 
+  // issue#134 G5: format_list/format_get —— 按票渠道过滤(两渠道两 format 夹具各一断言)+ list 无 schema / get 含完整 schema(z.toJSONSchema 描述在位)。
+  const flAll = await rpc("tools/call", { name: "format_list", arguments: {} });
+  const flAllJson = JSON.parse(textOf(flAll));
+  assert(
+    !flAll.result.isError && flAllJson.formats.map((f) => f.id).join(",") === "report,approval,brief" && !textOf(flAll).includes("$schema"),
+    "format_list 未给渠道=全表 3 个且不带 schema: " + textOf(flAll).slice(0, 140),
+  );
+  const flA = await rpc("tools/call", { name: "format_list", arguments: { channel: "chat-a" } });
+  assert(!flA.result.isError && JSON.parse(textOf(flA)).formats.map((f) => f.id).join(",") === "brief", "format_list 渠道夹具 chat-a:只 brief: " + textOf(flA).slice(0, 140));
+  const flB = await rpc("tools/call", { name: "format_list", arguments: { channel: "chat-b" } });
+  assert(!flB.result.isError && JSON.parse(textOf(flB)).formats.map((f) => f.id).join(",") === "report,approval", "format_list 渠道夹具 chat-b:report+approval: " + textOf(flB).slice(0, 140));
+  const flT = await rpc("tools/call", { name: "format_list", arguments: { ticket_id: "tkt_mock1" } });
+  assert(!flT.result.isError && JSON.parse(textOf(flT)).formats.map((f) => f.id).join(",") === "report,approval", "format_list 按 ticket_id 取票面渠道(chat-b)收窄: " + textOf(flT).slice(0, 140));
+  assert(seen.some((r) => r.path === "/v1/admin/ticket" && r.query.id === "tkt_mock1"), "format_list(ticket_id) 查票取渠道");
+  const flTA = await rpc("tools/call", { name: "format_list", arguments: { ticket_id: "tkt_chA" } });
+  assert(!flTA.result.isError && JSON.parse(textOf(flTA)).formats.map((f) => f.id).join(",") === "brief", "format_list 按 ticket_id=tkt_chA 取到 chat-a: " + textOf(flTA).slice(0, 140));
+  const fg = await rpc("tools/call", { name: "format_get", arguments: { id: "report", channel: "chat-b" } });
+  assert(!fg.result.isError && textOf(fg).includes("$schema") && textOf(fg).includes("文本块(Text)"), "format_get 含完整 JSON Schema 与 z.toJSONSchema 描述: " + textOf(fg).slice(0, 140));
+  const fgX = await rpc("tools/call", { name: "format_get", arguments: { channel: "chat-b", id: "brief" } });
+  assert(fgX.result.isError && textOf(fgX).startsWith("404"), "format_get 渠道外=404 同形: " + textOf(fgX).slice(0, 80));
+  const fgU = await rpc("tools/call", { name: "format_get", arguments: { id: "nope" } });
+  assert(fgU.result.isError && textOf(fgU).startsWith("404"), "format_get 未注册=404 同形: " + textOf(fgU).slice(0, 80));
+
   child.stdin.end();
   child.kill();
   daemon.close();
@@ -172,6 +210,19 @@ daemon.listen(0, "127.0.0.1", async () => {
   const SECRET = "sk-TESTSECRET1234567890abcdef";
   const stateDir = mkdtempSync(join(tmpdir(), "cospi-mcp-web-"));
   const engine = new Engine(stateDir);
+  // issue#134:daemon stateDir 的 config/output.json 两渠道夹具(chat-a 只 brief;chat-b report+approval)。
+  mkdirSync(join(stateDir, "config"), { recursive: true });
+  writeFileSync(
+    join(stateDir, "config", "output.json"),
+    JSON.stringify({
+      version: 1,
+      channels: {
+        "*": { format: "report" },
+        "chat-a": { format: "brief", capabilities: { formats: ["brief"] } },
+        "chat-b": { format: "report", capabilities: { formats: ["report", "approval"] } },
+      },
+    }),
+  );
   const iso = () => new Date().toISOString();
   const a = engine.submit({ text: `alice 排障任务 ${SECRET}`, user: "alice", channel: "im", alias: "worker" });
   const b = engine.submit({ text: "bob 的任务", user: "bob", channel: "im", alias: "worker" });
@@ -250,6 +301,22 @@ daemon.listen(0, "127.0.0.1", async () => {
     assert(!td.body.result.isError && td.text.includes(a.ticketId), "③本人票详情可查");
     const tf = await call("ticket_query", { ticket_id: b.ticketId }, "chat-tok");
     assert(tf.body.result.isError && tf.text.startsWith("404"), "③他票详情=404: " + tf.text.slice(0, 80));
+  }
+
+  // 输出契约(#134):format_list/format_get 按渠道过滤两夹具各一断言;list 无 schema,get 含完整 schema;普通票他票 ticket_id=404 同形。
+  {
+    const fa = await call("format_list", { channel: "chat-a" });
+    assert(!fa.body.result.isError && JSON.parse(fa.text).formats.map((f) => f.id).join(",") === "brief", "③chat-a 渠道夹具:只 brief: " + fa.text.slice(0, 140));
+    const fb = await call("format_list", { channel: "chat-b" });
+    assert(!fb.body.result.isError && JSON.parse(fb.text).formats.map((f) => f.id).join(",") === "report,approval", "③chat-b 渠道夹具:report+approval: " + fb.text.slice(0, 140));
+    const ft = await call("format_list", {});
+    assert(!ft.body.result.isError && JSON.parse(ft.text).formats.length === 3 && !ft.text.includes("$schema"), "③format_list 全表 3 个且无 schema: " + ft.text.slice(0, 140));
+    const fg = await call("format_get", { id: "report", channel: "chat-b" });
+    assert(!fg.body.result.isError && fg.text.includes("$schema") && fg.text.includes("文本块(Text)"), "③format_get 含完整 JSON Schema 与 z.toJSONSchema 描述");
+    const fgx = await call("format_get", { channel: "chat-b", id: "brief" });
+    assert(fgx.body.result.isError && fgx.text.startsWith("404"), "③format_get 渠道外=404 同形: " + fgx.text.slice(0, 80));
+    const fx = await call("format_list", { ticket_id: b.ticketId }, "chat-tok");
+    assert(fx.body.result.isError && fx.text.startsWith("404"), "③普通票查他票(ticket_id)渠道=404 同形: " + fx.text.slice(0, 80));
   }
 
   // 查账:普通票只见本人;跨 user 查询/聚合面一律 403(拒绝并说明,不模糊裁剪)

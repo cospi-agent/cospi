@@ -91,11 +91,15 @@ flowchart TB
 | `usage_query` | stdio | 读 | 仅本人台账行（具名 admin 显式 user= 可查他人，同 REST /v1/usage） |
 | `skill_list` | stdio | 读 | 场景 skill 清单（name/描述/分类）：按票面 scope 过滤可见性，未授权 skill 不可见（#119） |
 | `skill_run` | stdio | 写 | 以票面身份建票派发场景 skill（简报=SKILL.md 指示文档），回 ticket_id；结果经 task_status/票面 report 取（#119） |
+| `format_list` | stdio | 读 | 输出契约清单（id+一句话简介，无 schema）：按票/渠道偏好与能力位过滤（config/output.json），未给 channel/ticket_id=全表；worker 档可调（#134） |
+| `format_get` | stdio | 读 | 单个输出 format 的 description + 完整 JSON Schema（z.toJSONSchema 导出）：渠道外/未注册=同形 404；worker 档可调（#134） |
 | `ticket_query` | web | 读 | admin/legacy 全量；普通票仅本人票（buildState 降权裁剪同口径） |
 | `usage_query` | web | 读 | admin/legacy 全量或指定 user；普通票仅本人——跨 user 查询与聚合 403 |
 | `event_query` | web | 读 | admin/legacy 全量；普通票仅本人票事件（面板 eventsPage 同口径） |
 | `registry_query` | web | 读 | 注册面（cron/trigger/hook/channel，与 `/panel/registry` 同源）：admin/legacy 全量；普通票 403（配置聚合面无本人切面） |
 | `effect_query` | web | 读 | admin/legacy 全量；普通票仅本人票效果行（effect 队列只读） |
+| `format_list` | web | 读 | 输出契约清单（id+简介，无 schema）：缺省全表；给 channel 或 ticket_id（取其票面渠道）按渠道偏好/能力位收窄；普通票仅本人票（跨票 404 同形，#134） |
+| `format_get` | web | 读 | 单个输出 format 的 description + 完整 JSON Schema；渠道外/未注册=404 同形；普通票仅本人票可查（跨票 404，#134） |
 | `drift_inspect` | web | 写 | admin-only（触发漂移巡检）：非 admin 403 |
 
 web 面（`/v1/mcp`，MCP Streamable HTTP 子集）：写工具一律 admin-only；读工具回包统一过 `vault.redact` 出口脱敏。

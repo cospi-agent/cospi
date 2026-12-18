@@ -291,13 +291,15 @@ export const OPENAPI_SPEC = {
         ops: ["POST /v1/mcp", "GET /v1/mcp"],
         note: "工具级分权:读工具按票收窄、写工具 admin-only;未登记工具 -32602;回包过出口脱敏",
       },
-      // ---- MCP 工具面(窄门四工具族;另一实现,照权威矩阵原表登记,不挂 spec operation) ----
+      // ---- MCP 工具面(窄门工具族;另一实现,照权威矩阵原表登记,不挂 spec operation) ----
       { capability: "MCP: submit_task", external: true, mcp_tools: ["submit_task"], cells: { admin: "full", panel: "full", chat: "full", worker: "deny" } },
       { capability: "MCP: task_status", external: true, mcp_tools: ["task_status"], cells: { admin: "full", panel: "full", chat: "full", worker: "self" }, note: "worker 仅本人任务" },
       { capability: "MCP: wiki_search", external: true, mcp_tools: ["wiki_search"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" } },
       { capability: "MCP: usage_query(仅本人行)", external: true, mcp_tools: ["usage_query"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "非 admin 收窄到本人账(admin 全量)" },
       { capability: "MCP: skill_list(可见性过滤)", external: true, mcp_tools: ["skill_list"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "按可见性过滤" },
       { capability: "MCP: skill_run", external: true, mcp_tools: ["skill_run"], cells: { admin: "full", panel: "full", chat: "full", worker: "deny" } },
+      { capability: "MCP: format_list(输出契约清单)", external: true, mcp_tools: ["format_list"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "按票/渠道收窄,无 schema(#134)" },
+      { capability: "MCP: format_get(输出契约+schema)", external: true, mcp_tools: ["format_get"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "渠道外/未注册同形 404(#134)" },
     ],
   },
   paths: {
@@ -2169,7 +2171,7 @@ export const OPENAPI_SPEC = {
           "MCP Streamable HTTP 子集:POST JSON-RPC 2.0(initialize / ping / tools/list / tools/call)," +
           "Accept 含 text/event-stream 时以 SSE 帧(event: message)回包,否则 application/json;通知(无 id 或 notifications/*)回 202 空体。" +
           "工具面=DESIGN §4.2 MCP 工具登记表,仅出登记清单内工具:" +
-          "ticket_query(查票)/ usage_query(查账)/ event_query(查事件)/ registry_query(查注册面)/ effect_query(effect 队列只读)/ drift_inspect(触发漂移巡检)。" +
+          "ticket_query(查票)/ usage_query(查账)/ event_query(查事件)/ registry_query(查注册面)/ effect_query(effect 队列只读)/ format_list(输出契约清单,无 schema)/ format_get(单个输出契约+schema)/ drift_inspect(触发漂移巡检)。" +
           "分权随 token(#77):admin/legacy 全量;普通票(chat/panel/worker)仅本人——票/账/事件/效果与 buildState 降权裁剪同口径," +
           "注册面为配置聚合面(与 /panel/registry 同源,无本人切面)归 admin/legacy,普通票 403;" +
           "写工具(drift_inspect)admin-only,非 admin 一律 403(isError 文本带 403)。" +

@@ -7,12 +7,16 @@ import { resolve } from "node:path";
 import { readLocalSecret, resolveCaller, type Caller, type TokenScope } from "./auth.ts";
 import { findSkill, listSkills } from "./skills.ts";
 import { auditMcp } from "./audit.ts";
-import { registerOutputFormatResources } from "./outputFormats.ts";
+import { registerOutputFormatResources, readProjectOutputConfig } from "./outputFormats.ts";
+// issue#134 G5: 输出契约查询工具面共用的 core 读接口(按渠道收窄:config/output.json 偏好 + 能力位)。
+import { listFormatsForChannel, getFormatForChannel } from "@cospi/core";
 
 /**
  * cospi MCP 门面(stdio)。工具面瘦身原则:只开少量门面工具——
  * 派单 submit_task / 查询 task_status / 项目检索 wiki_search / 只读台账 usage_query /
- * 场景技能 skill_list、skill_run(#119 skills over MCP),全部转发给 daemon HTTP(§32.1 受控扩展:加件须同步登记表)。
+ * 场景技能 skill_list、skill_run(#119 skills over MCP),全部转发给 daemon HTTP(§32.1 受控扩展:加件须同步登记表);
+ * 输出契约查询 format_list/format_get(#134)在门面侧计算(读 stateDir 的 config/output.json + 进程内 format 注册表,
+ * daemon 不可达也可用;带 ticket_id 时仅查票取渠道,可见性过滤同 task_status)。worker 档可调这两件(读工具,worker 产出前要用)。
  * 平台的其余能力走 `cospi` CLI(零 schema token);这里只给 MCP 系客户端一个窄门。
  * daemon 地址:COSPI_URL(默认 http://127.0.0.1:3470/v1);归属:COSPI_MCP_USER/CHANNEL;服务对象:COSPI_MCP_PERSON(§33.5 主体,随每笔请求显式上行)。
  *
@@ -71,6 +75,9 @@ const TOOL_SCOPES: Record<string, TokenScope[]> = {
   usage_query: ["admin", "panel", "chat", "worker"], // 仅本人台账行
   skill_list: ["admin", "panel", "chat", "worker"], // 按 scope 过滤可见性
   skill_run: ["admin", "panel", "chat"], // worker ✗
+  // issue#134 G5: 输出契约只读查询(门面侧计算,无 daemon 转发——四档全开;worker 产出结构化输出前要用)。
+  format_list: ["admin", "panel", "chat", "worker"],
+  format_get: ["admin", "panel", "chat", "worker"],
 };
 
 /**
@@ -128,7 +135,7 @@ const ticketVisible = (
 
 const server = new McpServer({ name: "cospi", version: "0.1.0" });
 
-// issue#127 输出契约:format 注册表挂两个只读资源(output-formats.json / output-formats.md),工具表不动。
+// issue#127 输出契约:format 注册表挂两个只读资源(output-formats.json / output-formats.md);#134 另起 format_list/format_get 两个真工具(见文件末)。
 registerOutputFormatResources(server, stateDir);
 
 server.registerTool(
@@ -267,6 +274,60 @@ server.registerTool(
       channel: DEFAULT_CHANNEL,
     })) as { ticketId?: string };
     return ok({ ticket_id: r.ticketId });
+  }),
+);
+
+/**
+ * issue#134 G5: 输出契约查询——与 worker CLI `cospi format list|get` 同一对工具(#127 定论:prompt 不塞 schema,按需查询)。
+ * list 只回 id+一句话简介(无 schema);get 回 description + 完整 JSON Schema。可选 ticket_id/channel 入参 → 按该渠道收窄。
+ */
+async function formatChannelOf(caller: Caller, ticketId: string): Promise<string | undefined> {
+  const qs = new URLSearchParams({ id: ticketId });
+  const lens = personLens(caller);
+  if (lens) qs.set("person", lens);
+  const show = (await api("/admin/ticket?" + qs)) as { ticket?: { user?: string | null; person?: string | null; visibility?: string; channel?: string } };
+  // 同 task_status 口径:不可见与不存在同形(404,不透出他票信息)。
+  if (!ticketVisible(show?.ticket, caller)) throw new Error("404 no such ticket (for this principal)");
+  return show.ticket?.channel;
+}
+
+server.registerTool(
+  "format_list",
+  {
+    title: "查询输出契约(format 清单)",
+    description:
+      "List the output contracts (formats) available to a channel: id + one-line description, WITHOUT schemas (fetch one via format_get). Given channel=<name>, or ticket_id=<tkt_xxx> whose channel is looked up (worker tickets see own only), the list is narrowed to that channel's output preferences/capabilities; without both, the full registry table is returned.",
+    inputSchema: {
+      ticket_id: z.string().optional().describe("Ticket id like tkt_xxx (its channel filters the list)"),
+      channel: z.string().optional().describe("Channel name to narrow by (takes precedence over ticket_id)"),
+    },
+  },
+  gate("format_list", async (caller, { ticket_id, channel }: { ticket_id?: string; channel?: string }) => {
+    let ch = channel;
+    if (ch === undefined && ticket_id !== undefined) ch = await formatChannelOf(caller, ticket_id);
+    return ok({ channel: ch ?? null, formats: listFormatsForChannel(ch, readProjectOutputConfig(stateDir)) });
+  }),
+);
+
+server.registerTool(
+  "format_get",
+  {
+    title: "读取单个输出契约(带 schema)",
+    description:
+      "Fetch one output contract by id: description + full JSON Schema (generated from the Zod source of truth). Channel narrowing works like format_list: an id outside the looked-up channel's available set, or an unregistered id, returns 404-style isError (no cross-channel contract leakage).",
+    inputSchema: {
+      id: z.string().describe("Format id like 'report' or '<plugin>:<id>' (see format_list)"),
+      channel: z.string().optional().describe("Channel name to check availability against"),
+      ticket_id: z.string().optional().describe("Ticket id like tkt_xxx (its channel is checked)"),
+    },
+  },
+  gate("format_get", async (caller, { id, channel, ticket_id }: { id: string; channel?: string; ticket_id?: string }) => {
+    let ch = channel;
+    if (ch === undefined && ticket_id !== undefined) ch = await formatChannelOf(caller, ticket_id);
+    const fmt = getFormatForChannel(id, ch, readProjectOutputConfig(stateDir));
+    // 未注册或被渠道能力位/配置偏好筛掉 = 同形(不泄漏渠道外契约)。
+    if (!fmt) return err(new Error(`404 unknown output format for this channel: ${id}`));
+    return ok(fmt);
   }),
 );
 

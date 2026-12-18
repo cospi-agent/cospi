@@ -6,6 +6,10 @@
 //   ⑤ coalescer 500ms 合并:积压只留最新一份整份快照(不逐 delta 直发);
 //   ⑥ 空 capabilities → renderDoc(doc, []) 走纯文本(不把 OutputDoc 对象塞给纯文本渠道);
 //   ⑦ 同 scope 两次 deliver 两条 effects 行(once_key 独立;同派遣重复排=去重一行)。
+//   ⑨ sessionKey 缺省链(opts → doc.sessionKey → `<adapter>:<target>`,send/stream同键,#137);
+//   ⑩ final durable:once_key `deliver:<ticket>:<assignment>` 幂等一行(#136);
+//   ⑪ 429 retry_after 退让(effects 重排取 max(退避, retry_after))+ clearLive 中止收口(#136);
+//   ⑫ kernel worker text_delta → 帧流 start→delta…→final → adapter.stream(非实时面不另开流,#135)。
 // 用法: node tools/output-channel-test.mjs
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -318,6 +322,191 @@ const errFrames = [
   // 同派遣再 notify:im_notify 认领已确认 → 不重发(幂等收口)
   await channels.notify(engine.getTicket(ticketId), asg1);
   ok(imSent.length === 2, "⑦同派遣重投不重发(im_notify 恰好一次)");
+}
+
+// ───────────────────────── ⑨ #137 sessionKey 缺省链(opts → doc.sessionKey → `<adapter>:<target>`)─────────────────────────
+{
+  liveSends.length = 0;
+  liveStreams.length = 0;
+  const docWithKey = mkDoc("带归属文档", { docId: "sk-doc", sessionKey: "sk:from-doc" });
+  await channels.deliverOutput("live", "u11", docWithKey, {}); // 不给 opts.sessionKey → 取 doc.sessionKey
+  ok(liveSends.at(-1)?.sessionKey === "sk:from-doc", `⑨sessionKey 缺省取 doc.sessionKey(适配器 opts 实收 ${liveSends.at(-1)?.sessionKey})`);
+  const docNoKey = mkDoc("无归属文档", { docId: "sk-none" });
+  delete docNoKey.sessionKey;
+  await channels.deliverOutput("live", "u11", docNoKey, {});
+  ok(liveSends.at(-1)?.sessionKey === "live:u11", `⑨doc 亦无 sessionKey → 缺省 <adapter>:<target>(实收 ${liveSends.at(-1)?.sessionKey})`);
+  await channels.deliverOutput("live", "u11", frames(okFrames2), { sessionKey: "sk:stream-key" });
+  ok(liveStreams.at(-1)?.sessionKey === "sk:stream-key", `⑨stream 同口径 sessionKey 落到 adapter stream opts(live 卡 upsert 同键,实收 ${liveStreams.at(-1)?.sessionKey})`);
+}
+
+// ───────────────────────── ⑩ #136 final durable:once_key deliver:<ticket>:<assignment> 幂等收口 ─────────────────────────
+{
+  const effDb = openDb(join(box, "cospi-dur.db"));
+  const e10 = new Engine(join(box, "e-dur"), { db: effDb, host: PURE_HOST, bus: new EventBus() });
+  const qCalls = [];
+  const q = {
+    addEffect: (kind, payload, onceKey) => {
+      const r = e10.addEffect(kind, payload, onceKey);
+      qCalls.push({ kind, payload, onceKey, deduped: r.deduped });
+      return r;
+    },
+  };
+  const ch10 = new ChannelManager({ baseUrl: "http://127.0.0.1:1/v1", db: effDb, effects: q });
+  const sent10 = [];
+  ch10.register({ name: "im2", send: async (t, txt, o) => sent10.push({ t, txt, sk: o?.sessionKey }), resolveTarget: (t) => ({ kind: "dm", id: t }) });
+  e10.onReport = async (t, asg) => { await ch10.notify(t, asg ?? undefined); };
+  const sub10 = e10.submit({ text: "durable 终稿", user: "alice", channel: "im2:u10" });
+  const tid10 = sub10.ticketId;
+  const aid10 = "asg_dur_1";
+  e10.db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)").run(aid10, tid10, new Date().toISOString(), "done");
+  e10.addEffect("deliver_report", { ticketId: tid10, assignmentId: aid10 }, `deliver:${tid10}:${aid10}`);
+  for (let i = 0; i < 80 && sent10.length < 1; i++) {
+    e10.tick();
+    await sleep(20);
+  }
+  ok(sent10.length === 1, `⑩deliver_report 投递一次(sent ${sent10.length})`);
+  ok(
+    qCalls.length === 1 && qCalls[0].kind === "deliver_report" && qCalls[0].onceKey === `deliver:${tid10}:${aid10}` && qCalls[0].deduped === true,
+    `⑩final durable 收口走 once_key deliver:<ticket>:<assignment> 且幂等(得 ${JSON.stringify(qCalls.map((c) => ({ onceKey: c.onceKey, deduped: c.deduped })))})`,
+  );
+  await ch10.notify(e10.getTicket(tid10), aid10);
+  await ch10.notify(e10.getTicket(tid10), aid10);
+  const rows10 = effDb.$client.prepare("SELECT * FROM effects WHERE once_key=?").all(`deliver:${tid10}:${aid10}`);
+  ok(sent10.length === 1 && rows10.length === 1, `⑩重复投递去重:消息 ${sent10.length} 条, effects once_key 行 ${rows10.length} 条`);
+  e10.stopLoop();
+  effDb.$client.close();
+}
+
+// ───────────────────────── ⑪ #136 429 retry_after 退让 + abort 收口 ─────────────────────────
+{
+  // ⑪-a 429:send 抛带 retryAfterMs 的错误 → effects 重排 next_ts 至少推后 retry_after(不快速重试);窗口后照常投递一次
+  const effDb = openDb(join(box, "cospi-429.db"));
+  const e11 = new Engine(join(box, "e-429"), { db: effDb, host: PURE_HOST, bus: new EventBus() });
+  const ch11 = new ChannelManager({ baseUrl: "http://127.0.0.1:1/v1", db: effDb, effects: e11 });
+  let tries = 0;
+  const sent11 = [];
+  ch11.register({
+    name: "rl",
+    resolveTarget: (t) => ({ kind: "dm", id: t }),
+    send: async (t, out) => {
+      tries++;
+      if (tries === 1) throw Object.assign(new Error("HTTP 429 retry_after"), { retryAfterMs: 120_000 });
+      sent11.push(out);
+    },
+  });
+  e11.onReport = async (t, asg) => { await ch11.notify(t, asg ?? undefined); };
+  const sub11 = e11.submit({ text: "429 退让", user: "alice", channel: "rl:u11" });
+  const tid11 = sub11.ticketId;
+  const aid11 = "asg_429_1";
+  e11.db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)").run(aid11, tid11, new Date().toISOString(), "done");
+  e11.addEffect("deliver_report", { ticketId: tid11, assignmentId: aid11 }, `deliver:${tid11}:${aid11}`);
+  for (let i = 0; i < 30 && tries < 1; i++) {
+    e11.tick();
+    await sleep(20);
+  }
+  for (let i = 0; i < 20; i++) await sleep(20); // 等失败分支写回 effects 行
+  const row11 = effDb.$client.prepare("SELECT status, next_ts, last_error FROM effects WHERE once_key=?").get(`deliver:${tid11}:${aid11}`);
+  const wait11 = Date.parse(row11?.next_ts ?? "") - Date.now();
+  ok(
+    tries === 1 && row11?.status === "pending" && wait11 > 100_000 && String(row11?.last_error).includes("429"),
+    `⑪429 retry_after 退让:pending 重排 next_ts 推后 ≥120s(wait=${wait11}ms, 不快速重试)`,
+  );
+  // 退让窗口后:照常送达,且同派遣重投不重发(恰好一次)
+  effDb.$client.prepare("UPDATE effects SET next_ts=? WHERE once_key=?").run(new Date(Date.now() - 1000).toISOString(), `deliver:${tid11}:${aid11}`);
+  for (let i = 0; i < 40 && sent11.length < 1; i++) {
+    e11.tick();
+    await sleep(20);
+  }
+  await ch11.notify(e11.getTicket(tid11), aid11);
+  ok(tries === 2 && sent11.length === 1, `⑪退让后 final 照常送达且恰好一次(tries=${tries}, sent=${sent11.length})`);
+  e11.stopLoop();
+  effDb.$client.close();
+}
+{
+  // ⑪-b abort 收口:在途流被 clearLive 中断 → 源迭代器 return 被调 + 投递收口不悬挂
+  let returned = false;
+  let releasePending = () => {};
+  const src = {
+    [Symbol.asyncIterator]() {
+      let sent = false;
+      return {
+        async next() {
+          if (!sent) {
+            sent = true;
+            return { done: false, value: { t: "start", seq: 0, doc: mkDoc("流式开始", { docId: "ab1" }) } };
+          }
+          const { promise, resolve } = Promise.withResolvers();
+          releasePending = resolve;
+          await promise;
+          return { done: true, value: undefined };
+        },
+        async return() {
+          returned = true;
+          releasePending?.();
+          return { done: true, value: undefined };
+        },
+      };
+    },
+  };
+  events.length = 0;
+  const p = channels.deliverOutput("live", "u-ab", src, { sessionKey: "sk:ab", subject: "ticket:ab" });
+  await sleep(30);
+  await channels.clearLive("live:u-ab");
+  const settled = await Promise.race([p.then(() => true, () => true), sleep(1000).then(() => false)]);
+  ok(settled && returned, `⑪abort 后 stream 停止并收口(源 return=${returned}, 投递 settled=${settled})`);
+  ok(lastDeg()?.reason === "stream-error" && lastDeg()?.degradeTo === "stream", `⑪abort 收口非静默(降级事件 ${JSON.stringify(lastDeg())})`);
+}
+{
+  // ⑪-c 帧丢弃不重试:流源中途断号 → reducer 丢帧不重试,靠 final 全量快照重同步(adapter.stream 只收终稿一份)
+  const gapFrames = [
+    { t: "start", seq: 0, doc: mkDoc("起", { docId: "gap1" }) },
+    { t: "delta", seq: 1, delta: { op: "appendText", blockId: "body", text: "+1" } },
+    { t: "delta", seq: 3, delta: { op: "appendText", blockId: "body", text: "+丢" } },
+    { t: "final", seq: 4, doc: mkDoc("重同步终稿", { docId: "gap1" }) },
+  ];
+  liveStreams.length = 0;
+  events.length = 0;
+  await channels.deliverOutput("live", "u-gap", frames(gapFrames), { sessionKey: "sk:gap" });
+  const gapGot = liveStreams[0]?.got ?? [];
+  ok(
+    liveStreams.length === 1 && gapGot.length === 1 && gapGot[0]?.blocks?.[0]?.text === "重同步终稿",
+    `⑪断号帧丢弃不重试:adapter.stream 只收终稿一份重同步快照(实收 ${gapGot.length} 份:${gapGot[0]?.blocks?.[0]?.text})`,
+  );
+}
+
+// ───────────────────────── ⑫ #135 G1 源端接流:kernel worker text_delta → 帧流(start→delta…→final)→ adapter.stream ─────────────────────────
+{
+  const liveGot = [];
+  channels.register({
+    name: "liveout",
+    capabilities: ["dm"],
+    caps: { stream: true, formats: ["report", "brief", "approval"] },
+    send: async () => {},
+    stream: async (target, snapshots) => {
+      for await (const d of snapshots) liveGot.push({ target, doc: d });
+    },
+    resolveTarget: (t) => ({ kind: "dm", id: t }),
+  });
+  const stop = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
+  const sub12 = engine.submit({ text: "流式源工单", user: "alice", channel: "liveout:u12" });
+  const tid12 = sub12.ticketId;
+  engine.emit("output.delta", "assignment:asg_live", { assignmentId: "asg_live", ticketId: tid12, index: 0, text: "第一段" });
+  engine.emit("output.delta", "assignment:asg_live", { assignmentId: "asg_live", ticketId: tid12, index: 0, text: "第二段" });
+  engine.emit("assignment.process_closed", "assignment:asg_live", {});
+  for (let i = 0; i < 50 && liveGot.length < 1; i++) await sleep(20);
+  const doc12 = liveGot[0]?.doc;
+  ok(
+    liveGot.length === 1 && doc12?.final === true && doc12?.docId === "live:asg_live" && doc12?.sessionKey === "liveout:u12" && doc12?.blocks?.[0]?.text === "第一段第二段",
+    `⑫kernel worker text_delta 聚帧(start→delta×2→final)→ adapter.stream 收到完整终稿(文本 "${doc12?.blocks?.[0]?.text}")`,
+  );
+  // 无实时面的渠道不另开流(不重复投递;报告仍走 notify 整份投递)
+  const sub13 = engine.submit({ text: "无实时面工单", user: "alice", channel: "bare:u13" });
+  bareSends.length = 0;
+  engine.emit("output.delta", "assignment:asg_live2", { assignmentId: "asg_live2", ticketId: sub13.ticketId, index: 0, text: "无流式渠道的增量" });
+  engine.emit("assignment.process_closed", "assignment:asg_live2", {});
+  await sleep(60);
+  ok(bareSends.length === 0, `⑫无实时面的渠道不另开流(不重复;报告仍走 notify,sends=${bareSends.length})`);
+  stop();
 }
 
 // ───────────────────────── ⑧ 渠道契约装载闸(manifest_version,#128)─────────────────────────

@@ -1,7 +1,8 @@
 // issue#127 输出契约①验收(OutputDoc/Zod 单一真源 + 内置报表类 spec + format 注册表):
 //   ① 合法/非法 OutputDoc:缺块字段 / 未知 block type / version !== 1 / 重复块 id / Table 列数不符;
 //   ② z.toJSONSchema() 导出含 .describe() 描述;内置 report/approval/brief 三 spec 在位且 description 非空;
-//   ③ G5 按需工具:output_format.list 只给 id+简介,prompt 里不含 JSON Schema;output_format.get 给 description+JSON Schema;
+//   ③ G5 按需工具:output_format.list 只给 id+简介,get 给 description+JSON Schema;按票渠道过滤(2 渠道夹具各一断言);
+//      真 workerPrompt(...) 反向断言:不含 JSON Schema(注入回去必红)+ 含极简指引(#134);
 //   ④ format 注册表:插件命名空间 <plugin>:<id>、重复注册拒、坏 schema/空 description 装载期拒(插件装载失败)、
 //      越权(无 report 域)拒、宿主关停/重载注销;工程偏好 config/output.json 通配 "*" 与 fail-closed。
 import assert from "node:assert/strict";
@@ -26,6 +27,8 @@ import {
   qualifyFormatId,
   outputFormatList,
   outputFormatGet,
+  listFormatsForChannel,
+  getFormatForChannel,
   renderOutputFormatsJson,
   renderOutputFormatsMd,
   OutputDocToText,
@@ -35,6 +38,7 @@ import {
   channelSupportsFormat,
 } from "../packages/core/src/index.ts";
 import { PluginHost, StaticPluginLoader, detectCoreVersion } from "../packages/plugin/src/index.ts";
+import { workerPrompt } from "../packages/cli/src/workerPrompt.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -161,11 +165,33 @@ const allBlocksDoc = () => ({
   ok(list.length === 3 && list.every((f) => f.id && f.description && f.builtin === true), "output_format.list:3 个内置 format(id+简介)");
   ok(list.every((f) => !("schema" in f)), "output_format.list 不带 schema(省上下文)");
 
-  // mock prompt:只放极简指引 + list 摘要(不含 JSON Schema)。
-  const prompt = ["按需调 output_format.list / output_format.get 取输出契约;常用 format:", ...list.map((f) => `- ${f.id}: ${f.description}`)].join("\n");
-  ok(prompt.includes("报表") && prompt.includes("审批") && prompt.includes("简报"), "mock prompt 含内置 spec 的 description 关键词");
-  ok(!prompt.includes("$schema") && !prompt.includes('"properties"') && !prompt.includes("additionalProperties"), "G5 反向断言:prompt 不含 JSON Schema");
-  ok(prompt.length < 1200, `prompt 精简(${prompt.length} 字符)`);
+  // issue#134:两渠道两 format 夹具(chat-a 只准 brief;chat-b 准 report/approval),各一断言。过滤 = 渠道偏好(精确覆盖 "*" 通配)→ 能力位 ∩ 注册表。
+  const cfg2 = parseOutputConfig(
+    JSON.stringify({
+      version: 1,
+      channels: {
+        "*": { format: "report" },
+        "chat-a": { format: "brief", capabilities: { formats: ["brief"] } },
+        "chat-b": { format: "report", capabilities: { formats: ["report", "approval"] } },
+      },
+    }),
+  );
+  const listA = listFormatsForChannel("chat-a", cfg2);
+  ok(listA.map((f) => f.id).join(",") === "brief" && listA.every((f) => !("schema" in f)), "渠道过滤 chat-a:只 brief(且不带 schema)");
+  ok(listFormatsForChannel("chat-b", cfg2).map((f) => f.id).join(",") === "report,approval", "渠道过滤 chat-b:report+approval");
+  ok(listFormatsForChannel(undefined, cfg2).length === 3, "未给渠道=全表(不过滤)");
+  const gotB = getFormatForChannel("report", "chat-b", cfg2);
+  ok(!!gotB?.schema?.properties?.blocks && JSON.stringify(gotB.schema).includes("文本块(Text)"), "get 按渠道:完整 JSON Schema 含 z.toJSONSchema() 描述");
+  ok(getFormatForChannel("brief", "chat-b", cfg2) === undefined && getFormatForChannel("report", "chat-a", cfg2) === undefined && getFormatForChannel("nope", undefined, cfg2) === undefined, "get 渠道外/未注册=查无(fail-closed,不泄漏渠道外契约)");
+
+  // 真 workerPrompt(packages/cli/src/workerPrompt.ts)反向断言:有牙——把 schema 文本塞回真实 prompt,下面的不含断言必红。
+  const realPrompt = workerPrompt("修复登录限流", "tkt_real1", null, null, null, "");
+  const triagePrompt = workerPrompt("排障", "tkt_real2", "triage", null, null, "");
+  ok(realPrompt.includes("format list") && realPrompt.includes("format get"), "真 workerPrompt:含极简指引(按需查输出契约)");
+  ok(realPrompt.length < 1200, `真 workerPrompt 精简(${realPrompt.length} 字符,无 schema 膨胀)`);
+  for (const [label, p] of [["plain", realPrompt], ["triage", triagePrompt]]) {
+    ok(!p.includes("$schema") && !p.includes('"properties"') && !p.includes("additionalProperties"), `G5 反向断言(真 workerPrompt/${label}):不含 JSON Schema`);
+  }
 
   const got = outputFormatGet("report");
   ok(got.id === "report" && got.schema && got.schema.$schema && got.schema.properties?.blocks, "output_format.get:完整 description + JSON Schema");
@@ -180,7 +206,7 @@ const allBlocksDoc = () => ({
   ok(parsedCatalog.channels["*"].format === "report", "output-formats.json 含工程偏好通配项");
   const md = renderOutputFormatsMd(formatRegistry(), parseOutputConfig(null));
   ok(md.includes("# cospi 输出 format 目录") && md.includes("### report") && md.includes("文本块(Text)") && md.includes("公共块词表"), "output-formats.md:人/AI 可读目录");
-  console.log("③ G5 list/get 与 output-formats.json/.md: OK");
+  console.log("③ G5 list/get、按票渠道过滤、真 workerPrompt 反向断言与 output-formats.json/.md: OK");
 }
 
 // ④ format 注册表:命名空间 / 重复 / 坏 schema / 权限闸 / 关停注销

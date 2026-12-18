@@ -212,6 +212,21 @@ try {
 
   const c1 = await post("/v1/exec/claim", { executor: "late-runner", caps: ["net"], ticket_id: bid, ttl_ms: 1200 });
   ok(c1.status === 200 && c1.data.leaseId.startsWith("lse_"), "能力匹配 claim 成功发租约");
+  // issue#134 G5: 外部执行体同链接通输出契约——claim payload 带该票渠道可用 format 的 id+一句话简介,不含 JSON Schema(无 config = 出厂全表 report)。
+  {
+    const fmt = c1.data.format;
+    const raw = JSON.stringify(fmt ?? {});
+    ok(
+      fmt?.default === "report" &&
+        Array.isArray(fmt?.formats) &&
+        fmt.formats.length === 3 &&
+        fmt.formats.every((f) => typeof f.id === "string" && typeof f.description === "string" && f.description.length > 0) &&
+        !raw.includes("$schema") &&
+        !raw.includes('"properties"') &&
+        !raw.includes("additionalProperties"),
+      "claim payload 带输出契约块(format: default+formats,id+简介,无 schema): external 同链接通(#134)",
+    );
+  }
   const c2 = await post("/v1/exec/claim", { executor: "other-runner", caps: ["net"], ticket_id: bid });
   ok(c2.status === 409 && c2.data.conflict === "taken", "并发二次 claim=409 taken(唯一成功者)");
   ok((await get(`/panel/state?ticket=${bid}`)).data.detail.ticket.stage === "working", "claim 后 working");

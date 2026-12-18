@@ -15,6 +15,7 @@ import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
 import { SecretVault } from "./secrets.ts";
 import { resolveActionRef, type ActionRefOutcome, type ActionRefLedger } from "./action.ts";
+import { outputRetryAfterMs } from "./output.ts";
 
 export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended" | "reopened";
 
@@ -1287,7 +1288,9 @@ export class Engine implements ActionRefLedger {
           .where(eq(schema.effects.id, row.id)).run())
         .catch((err: unknown) => {
           const busy = err instanceof BusyError;
-          const backoffMs = busy ? 2000 : Math.min(2 ** Math.min(row.attempts + 1, 5) * 1000, 60_000);
+          // #136 429/限流退让:平台回执带 retry_after 时按其等待(下限,只拉长不缩短)→ 不快速重试;final 仍保证送达(原子重排)。
+          const retryMs = outputRetryAfterMs(err) ?? 0;
+          const backoffMs = busy ? 2000 : Math.max(Math.min(2 ** Math.min(row.attempts + 1, 5) * 1000, 60_000), retryMs);
           this.db.update(schema.effects)
             .set({ status: "pending", next_ts: new Date(Date.now() + backoffMs).toISOString(), last_error: String((err as Error)?.message ?? err) })
             .where(eq(schema.effects.id, row.id))

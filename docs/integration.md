@@ -24,7 +24,7 @@ cospi doctor
 
 ## 2. magpie / 任意 MCP 客户端
 
-**MCP 首选 [magpie](https://github.com/earendil-works/magpie)**（Library→MCP 聚合配置、密钥走其本地存储）——cospi **不自建 MCP 商店**，只提供窄门四工具的 stdio 门面（`@cospi/mcp`，产物 `dist/main.js`）。
+**MCP 首选 [magpie](https://github.com/earendil-works/magpie)**（Library→MCP 聚合配置、密钥走其本地存储）——cospi **不自建 MCP 商店**，只提供窄门工具面的 stdio 门面（`@cospi/mcp`，产物 `dist/main.js`；工具清单=DESIGN §4.2 登记表 stdio 行）。
 
 **接（四步）**：
 
@@ -35,11 +35,11 @@ cospi doctor
 
 **外部 MCP server**（知识源等）同样从 magpie Library→MCP 接入，cospi 不代管它们的配置存储。
 
-**验**：调 `wiki_search {"query":"架构"}`、`submit_task {"text":"..."}`、`task_status`、`usage_query` 四工具。
+**验**：调 `wiki_search {"query":"架构"}`、`submit_task {"text":"..."}`、`task_status`、`usage_query`、`format_list`（其余工具见 DESIGN §4.2 登记表）。
 
 **预期**：`wiki_search` 返回命中（带 `repo/path/source`）；`submit_task` 返回 `ticket_id`；`usage_query` 只见你自己的账（chat scope）。
 
-**排查**：401 → token 没透传；工具名对不上 → 服务端是四工具窄门（`submit_task/task_status/wiki_search/usage_query`）；`wiki_search` 空 → 还没同步过 wiki（跑 `cospi wiki`（生成侧待插件））。
+**排查**：401 → token 没透传；工具名对不上 → 服务端是窄门（只出 DESIGN §4.2 登记表 stdio 行）；`wiki_search` 空 → 还没同步过 wiki（跑 `cospi wiki`（生成侧待插件））。
 
 ## 3. 知识源（飞书/Notion，MCP 复用）
 

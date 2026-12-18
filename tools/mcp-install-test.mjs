@@ -119,6 +119,6 @@ setTimeout(() => finish(undefined), 30000);
   await rpc("notifications/initialized", {}, ++seq);
   const list = await rpc("tools/list", {}, ++seq);
   const names = (list?.result?.tools ?? []).map((t) => t.name).sort();
-  ok(JSON.stringify(names) === JSON.stringify(["skill_list", "skill_run", "submit_task", "task_status", "usage_query", "wiki_search"]), `tools/list 返回窄门工具面(登记表 stdio 行):${names.join(",") || "(空)"}`);
+  ok(JSON.stringify(names) === JSON.stringify(["format_get", "format_list", "skill_list", "skill_run", "submit_task", "task_status", "usage_query", "wiki_search"]), `tools/list 返回窄门工具面(登记表 stdio 行):${names.join(",") || "(空)"}`);
   finish(0);
 })();
