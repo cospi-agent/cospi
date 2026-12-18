@@ -261,6 +261,14 @@ jobs:
         run: node tools/output-test.mjs
       - name: "输出契约③(#129:applyDelta reducer、seq 断号重同步、start→delta×3→update→delta→final 混合流、final 全量兜底)"
         run: node tools/output-frame-test.mjs
+      - name: "输出契约④(#128/#130:渠道 send/stream 单形态、降级三因 output.degraded、coalescer 500ms 合并、空 capabilities 纯文本兜底、同 scope 两次 deliver 两行 effects)"
+        run: node tools/output-channel-test.mjs
+      - name: "输出契约④b(#129 流式源端 + 真 webapp 适配器验收:整份 send/stream 缺省与 false→send/流式中途失败 error 收口/三因 degraded 载荷/500ms 合并只 1 帧/非 public 群隔离两形态/两次 deliver 两行 effects/seq 断号丢弃重同步)"
+        run: node tools/output-webapp-test.mjs
+      - name: "输出契约⑤(#131:actionRef 不透明回调引用——once_key 幂等/单连接 20 路并发恰好一次消费、过期→null+action.error、满 max_uses 自动失效、双 Engine 隔离、巡检 TTL 清理)"
+        run: node tools/output-action-test.mjs
+      - name: "输出契约⑥(#131 回执链端到端:真 webapp channel + api.channel 回执反查——20 路并发只 1 条落账/过期拒+action.error/满 max_uses 自动失效不再建票/onWorkerReport live 卡 upsert/群隔离脱敏)"
+        run: node tools/action-callback-test.mjs
 
   smoke:
     runs-on: ubuntu-latest

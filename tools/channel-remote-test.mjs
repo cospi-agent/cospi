@@ -1,15 +1,18 @@
-// issue#75 验收:Channel 双形(本地 + 远端/Webhook Worker)。
-//   ① 本地与远端适配器同构注册;远端 notify() 经签名 HTTP 投递 { target, text, card?, visibility, redacted };
-//   ② 群聊非 public 票:发出前完成摘要降级——远端拿不到未脱敏全文(报告/进度/工具名都不出信封);
+// issue#75 + issue#128/#130 验收:Channel 双形(本地 + 远端/Webhook Worker)+ 输出契约/降级证据。
+//   ① 本地与远端适配器同构注册;远端 notify() 经签名 HTTP 投递信封 { target, text, scope, visibility, redacted, sessionKey?, degraded? };
+//   ② 群聊非 public 票:发出前完成摘要降级——远端拿不到未脱敏全文(报告/工具名都不出信封);
 //   ③ 远端投递失败=释放 im_notify 占位并抛错交 Effects 退避重试(同派遣重试不重发;恢复后恰好一次);
-//   ④ serviceBinding 形(Workers 装配代打)在本地装配=可行动报错,不静默吞。
-//   ⑤ 卡契约(issue#86):sessionKey 归属(同源 ticket.channel)+ toolTrace 结构化 {tool,ok,durationMs}(未知=null)。
+//   ④ serviceBinding 形(Workers 装配代打)在本地装配=可行动报错,不静默吞;
+//   ⑤ 输出契约(#128):单形态 send(OutputDoc|string) 无 card 中间形;sessionKey 同源 ticket.channel;
+//      toolTrace 经 OutputDoc ToolTrace 块渲染 {tool,ok,durationMs}(未知时长=null 不伪 0);
+//   ⑥ 降级三因(#130):每次降级 emit `output.degraded` {reason, degradeTo, sessionKey, at},
+//      落 domain_events 审计面(auditBundle.output_events 三入口 0→1)。
 // 用法: node tools/channel-remote-test.mjs
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../packages/core/src/sqlite-node.ts";
+import { Engine, EventBus, PURE_HOST, openDb } from "../packages/core/src/index.ts";
 import { ChannelManager } from "../packages/channel/src/index.ts";
 
 let fails = 0;
@@ -19,6 +22,7 @@ const ok = (c, m) => {
 };
 const box = mkdtempSync(join(tmpdir(), "channel-remote-"));
 const db = openDb(join(box, "cospi.db"));
+const engine = new Engine(join(box, "e1"), { db, host: PURE_HOST, bus: new EventBus() });
 
 // 假 Router(/v1/chat)——ingest 入站回路;本地适配器=同进程函数对象(双形对照组)。
 const router = createServer((req, res) => {
@@ -45,7 +49,12 @@ const remote = createServer((req, res) => {
 });
 await new Promise((r) => remote.listen(0, "127.0.0.1", r));
 
-const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${router.address().port}/v1`, db });
+// #130 降级证据走 Engine.emit(domain_events 可审计 + 总线可订阅)。
+const channels = new ChannelManager({
+  baseUrl: `http://127.0.0.1:${router.address().port}/v1`,
+  db,
+  emit: (type, subject, data) => engine.emit(type, subject, data),
+});
 const localSent = [];
 channels.register({ name: "local", send: async (target, text) => localSent.push({ target, text }), resolveTarget: (t) => ({ kind: "dm", id: t }) });
 channels.register({
@@ -75,25 +84,40 @@ const ticket = (over) => ({
   env_tier: "l0",
   ...over,
 });
+const outEvents = (id) => engine.auditBundle(id).output_events;
+const hasDegraded = (evs, reason) => {
+  const rows = evs.filter((e) => e.type === "output.degraded");
+  if (rows.length === 0) return false;
+  const d = JSON.parse(rows.at(-1).data ?? "{}");
+  return typeof d.at === "string" && typeof d.sessionKey === "string" && (reason === undefined || d.reason === reason) && typeof d.degradeTo === "string";
+};
 
-// ① 群聊 public:全文 + 卡随信封投递
+// ① 群聊 public:整份文档渲染全文随信封投递(无 card 中间形)
+const t1 = ticket({ channel: "tg:g1", visibility: "public" });
+ok(outEvents(t1.id).length === 0, "①投递前 ticket 审计面零 output.degraded(计数 0)");
 envelopes.length = 0;
-await channels.notify(ticket({ channel: "tg:g1", visibility: "public" }));
+await channels.notify(t1);
 ok(envelopes.length === 1, "远端投递一次");
 const pub = envelopes[0];
 ok(pub.sign === "sig-v1", `签名头随信封(${pub.sign})`);
-ok(pub.body.target === "g1" && pub.body.redacted === false && pub.body.visibility === "public", "信封载荷形 { target, text, card?, visibility, redacted }");
+ok(
+  pub.body.target === "g1" && pub.body.redacted === false && pub.body.visibility === "public" && pub.body.scope === "group",
+  `信封载荷形 { target, text, scope, visibility, redacted, sessionKey?, degraded? }:${JSON.stringify(Object.keys(pub.body))}`,
+);
+ok(!("card" in pub.body), "信封无 card 中间形(issue#128 单形态)");
 ok(pub.body.text.includes("SECRET FULL REPORT"), "public 票群内全文(降级不误伤)");
-ok(pub.body.card && pub.body.card.body.includes("SECRET FULL REPORT"), "public 票卡面全文");
-ok(pub.body.card && pub.body.card.sessionKey === "tg:g1", "卡带 sessionKey 归属(issue#86 #1,同源 ticket.channel)");
+ok(pub.body.sessionKey === "tg:g1", `sessionKey 归属同源 ticket.channel(issue#86 #1):${pub.body.sessionKey}`);
+ok(pub.body.degraded === "channel-no-stream", `远端(无 stream)降级标注 degraded=${pub.body.degraded}`);
+ok(outEvents(t1.id).length === 1 && hasDegraded(outEvents(t1.id), "channel-no-stream"), `①降级事件落审计面且 0→1:${JSON.stringify(outEvents(t1.id).map((e) => e.data))}`);
 
-// ② 群聊非 public:发出前摘要降级——远端拿不到未脱敏全文
+// ② 群聊非 public:发出前摘要降级——远端拿不到未脱敏全文(报告/工具名都不出信封)
+const t2 = ticket({ channel: "tg:g2" });
 envelopes.length = 0;
-await channels.notify(ticket({ channel: "tg:g2" }));
+await channels.notify(t2);
 const red = envelopes[0];
 ok(red.body.redacted === true && red.body.visibility === "owner", "非 public 票标 redacted");
 ok(!JSON.stringify(red.body).includes("SECRET FULL REPORT"), "远端信封零全文(报告不出信封)");
-ok(red.body.card && red.body.card.progressLines.length === 0 && red.body.card.toolTrace.length === 0, "卡面进度/工具痕迹清空(群隔离)");
+ok(hasDegraded(outEvents(t2.id), "channel-no-stream") && red.body.degraded === "channel-no-stream", `②非 public 群票降级可见(output.degraded,0→1 + 信封 degraded 标注):${JSON.stringify(outEvents(t2.id).map((e) => e.data))}`);
 ok(red.body.text.includes("完整报告见面板"), "降级摘要指向面板");
 
 // ③ 失败=释放占位抛错(Effects 退避重试);恢复后同派遣恰好一次(同票同派遣重试语义)
@@ -108,26 +132,35 @@ try {
 const claimRows = (id) => db.$client.prepare("SELECT * FROM im_notify WHERE ticket_id = ?").all(id);
 ok(threw, "远端投递失败抛错交 Effects 退避重试");
 ok(claimRows(t3.id).length === 0, "失败释放 im_notify 占位(不留死锁占位)");
+ok(outEvents(t3.id).length === 0, "失败轮不冒记输出降级(降级证据只在投递成功后落)");
 remoteMode = "ok";
 envelopes.length = 0;
 await channels.notify(t3); // 同票同派遣重试:首次送达
 await channels.notify(t3); // 再试:不重发
 ok(envelopes.length === 1 && claimRows(t3.id).length === 1, "恢复后恰好一次(同派遣重试不重发)");
+ok(outEvents(t3.id).length === 1, "重试恢复后降级证据恰好一次(不随重试重复)");
 
-// ⑤ 结构化 toolTrace(issue#86 #4):{tool,ok,durationMs} 渲染归渠道;未知时长=null 不伪 0
+// ⑤ 结构化 toolTrace(issue#86 #4):经 OutputDoc ToolTrace 块渲染 {tool,ok,durationMs};未知时长=null 不伪 0
 const t5 = ticket({ channel: "tg:g5", visibility: "public" });
 db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)").run("asg_t5", t5.id, "2026-01-01T00:00:00.000Z", "done");
 db.$client.prepare("INSERT INTO tool_history (assignment_id, seq, tool, ok, duration_ms, ts) VALUES (?,?,?,?,?,?)").run("asg_t5", 1, "write", 1, 123, "2026-01-01T00:00:01.000Z");
 db.$client.prepare("INSERT INTO tool_history (assignment_id, seq, tool, ok, duration_ms, ts) VALUES (?,?,?,?,?,?)").run("asg_t5", 2, "bash", 0, null, "2026-01-01T00:00:02.000Z");
 envelopes.length = 0;
 await channels.notify(t5);
-const trace = envelopes[0]?.body.card?.toolTrace;
+const out5 = envelopes[0]?.body.text ?? "";
 ok(
-  Array.isArray(trace) && trace.length === 2
-    && trace[0].tool === "write" && trace[0].ok === true && trace[0].durationMs === 123
-    && trace[1].tool === "bash" && trace[1].ok === false && trace[1].durationMs === null,
-  `toolTrace 结构化 {tool,ok,durationMs}(issue#86 #4):${JSON.stringify(trace)}`,
+  out5.includes("✓ write (123ms)") && out5.includes("✗ bash") && !out5.includes("✗ bash (") && !out5.includes("(0ms)"),
+  `toolTrace 块渲染 {tool,ok,durationMs}(issue#86 #4,未知时长=null 不伪 0):${out5}`,
 );
+
+// ⑥ 降级三因之流式中途失败(error 形态):report_json 带 turn 错误 → 显式错误文案 + reason=stream-error
+const tErr = ticket({ channel: "tg:g6", visibility: "public", report_json: JSON.stringify({ error: { kind: "StreamProviderError", message: "boom at line 9" } }) });
+ok(outEvents(tErr.id).length === 0, "⑥投递前零 output.degraded");
+envelopes.length = 0;
+await channels.notify(tErr);
+const errBody = envelopes[0]?.body;
+ok(!!errBody && errBody.text.includes("执行出错(StreamProviderError): boom at line 9") && errBody.degraded === "stream-error", `流式中途失败(错误态)显式收口:${errBody?.text}`);
+ok(outEvents(tErr.id).length === 1 && hasDegraded(outEvents(tErr.id), "stream-error"), `⑥流式失败降级事件 reason=stream-error 且 0→1:${JSON.stringify(outEvents(tErr.id).map((e) => e.data))}`);
 
 // ④ serviceBinding 形在本地装配=可行动报错
 channels.register({ name: "bind-only", serviceBinding: "TG", resolveTarget: (t) => ({ kind: "dm", id: t }) });
@@ -141,6 +174,7 @@ ok(threw, "serviceBinding 形(Workers 代打)在本地装配=可行动报错,不
 
 router.close();
 remote.close();
+engine.stopLoop();
 db.$client.close();
 rmSync(box, { recursive: true, force: true });
 console.log(fails ? `channel-remote-test: ${fails} 项失败` : "channel-remote-test: 双形契约 ✓");

@@ -3,7 +3,7 @@
 //   ② seq 断号:delta 拒 apply、synced=false,后续 delta 继续丢,等下一快照(update/final)重同步;
 //   ③ 混合流实测:start → delta×3 → update(快照) → delta → final(final 全量断言);
 //   ④ final 全量兜底:即使断号也收终稿、done 收口、后续帧丢弃;error 帧收口;
-//   ⑤ 帧折叠喂快照 + #128/#129 地基:capabilities.stream 真实调用路径(deliverOutput:stream vs 折叠 send);
+//   ⑤ 帧折叠喂快照 + #128/#129 流式面真实调用路径(deliverOutput:stream 收的是**折叠 + 合并后的整份文档**,不是逐 delta 透传);
 //   ⑥ G3 投递分层(final=durable 复用 deliver_report+once_key;帧=ephemeral 不重试)/ latest-snapshot coalescing(节拍+429 retry_after)/
 //      流生命周期跨 plugin reload 可 abort(AsyncIterator.return)。
 import assert from "node:assert/strict";
@@ -170,7 +170,7 @@ const base = () => doc([{ type: "Text", id: "t1", text: "起" }]);
   console.log("④ final 全量兜底 / error 收口 / 非法帧: OK");
 }
 
-// ⑤ 帧折叠喂快照 + capabilities.stream 预留位的真实调用路径(deliverOutput)
+// ⑤ 帧折叠喂快照 + 流式面真实调用路径(deliverOutput:stream 只吃**整份文档**快照,与 @cospi/channel 的适配器契约同形)
 {
   // ⑤-1 帧流 → 渠道无 stream:核心折叠成整份 OutputDoc 后 send(degraded 显式理由)
   const frames = async function* () {
@@ -185,20 +185,20 @@ const base = () => doc([{ type: "Text", id: "t1", text: "起" }]);
   ok(r1.mode === "send" && r1.degraded === "channel-no-stream" && r1.doc.blocks[0].text === "终稿", "渠道只吃快照:核心折叠后喂整份快照 send");
   ok(sent.length === 1 && sent[0].target === "target-1" && sent[0].output.blocks[0].text === "终稿" && sent[0].output.final === true, "send 收到折叠后的全量 OutputDoc");
 
-  // ⑤-2 帧流 + capabilities.stream=true + stream 方法:走 stream 帧通道
+  // ⑤-2 帧流 + capabilities.stream=true + stream 方法:走 stream 快照通道(整份文档,不是逐 delta 直发)
   const streamed = [];
   const streamChannel = {
     capabilities: { stream: true, formats: ["*"], callbacks: false },
     send: async () => { throw new Error("不应走 send"); },
     stream: async (target, it, opts) => {
-      streamed.push({ target, opts });
-      for await (const f of it) streamed.push({ t: f.t, seq: f.seq });
+      streamed.push({ opts });
+      for await (const d of it) streamed.push({ docId: d.docId, text: d.blocks[0].text, final: d.final === true });
     },
   };
   ok(canStreamOutput(streamChannel) === true, "capabilities.stream=true && stream 在位:canStreamOutput=true");
   const r2 = await deliverOutput(streamChannel, "target-2", frames(), { sessionKey: "sk:2" });
-  ok(r2.mode === "stream" && r2.doc === null, "stream 模式:交给渠道逐帧消费");
-  ok(JSON.stringify(streamed.map((x) => x.t ?? "opt")) === JSON.stringify(["opt", "start", "delta", "final"]), "stream 收到原始帧序列 start→delta→final");
+  ok(r2.mode === "stream" && r2.doc !== null && r2.doc.blocks[0].text === "终稿", "stream 模式:核心折叠 + 合并后把整份文档交给渠道");
+  ok(streamed.length === 2 && streamed[1].text === "终稿" && streamed[1].final === true, `stream 只收到合并后的最新一份整份文档(实收 ${streamed.length - 1} 份,不含逐 delta 碎片帧)`);
   ok(streamed[0].opts.sessionKey === "sk:2", "opts.sessionKey 透传给 stream(#128 身份位)");
 
   // ⑤-3 stream 方法在位但能力位未声明 stream=true:fail-closed 不走流式(降级 send)
@@ -264,9 +264,9 @@ const base = () => doc([{ type: "Text", id: "t1", text: "起" }]);
   const streamCh = {
     capabilities: { stream: true },
     send: async () => {},
-    stream: async (_target, frames) => {
-      for await (const _f of frames) {
-        /* 渠道逐帧消费(ephemeral) */
+    stream: async (_target, snapshots) => {
+      for await (const _d of snapshots) {
+        /* 渠道逐份消费整份快照(ephemeral) */
       }
     },
   };

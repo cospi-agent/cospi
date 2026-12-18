@@ -338,7 +338,9 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     : undefined;
   const timeoutMs = Number(process.env.COSPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   // 渠道即插件:kernel 只提供总线,具体协议由 plugins/*.ts 经 api.channel 注册。
-  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: localSecret });
+  // issue#130 降级三因非静默:输出降级事件 emit output.degraded(落 domain_events 可审计 + 总线可订阅);coalesceMs 缺省 500ms。
+  // issue#131 回执链:ChannelManager 直拿 engine 做引用反查+建票(入站面与事件面共用同一条闸 Engine.actionReply)。
+  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: localSecret, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine });
   // 资产生命周期(资产系统):boot 后稍后一扫,此后每日——归档/删除不靠人记。
   const assetStore = new LocalAssetStore(join(stateDir, "assets"));
   const sweepAssets = (): void => {

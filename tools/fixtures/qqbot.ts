@@ -1,5 +1,5 @@
 // 测试快照(#63 插件迁 marketplace 后的主仓夹具;非发布产物,行为以 marketplace 仓为准)。
-import type { PluginApi } from "@cospi/plugin";
+import { OutputDocToText, type PluginApi } from "@cospi/plugin";
 
 /**
  * QQ 机器人渠道插件(官方 OpenAPI v2)。
@@ -64,6 +64,7 @@ export default function setup(api: PluginApi, config: QqbotConfig): void {
 
   const ingest = api.channel({
     name: "qqbot",
+    manifest_version: 2, // issue#128 渠道输出契约 v2
     // openid 是 QQ 唯一人称(c2c/群同一人);翻译结果交中心映射,昵称只做展示归 user 字段。
     resolveSender: (e) => {
       const openid = String((e.raw as { openid?: unknown } | undefined)?.openid ?? "");
@@ -74,7 +75,8 @@ export default function setup(api: PluginApi, config: QqbotConfig): void {
       return { kind: t.slice(0, at) === "group" ? "group" : "dm", id: t.slice(at + 1) };
     },
     capabilities: ["dm", "group"],
-    async send(target, text) {
+    async send(target, output) {
+      const text = typeof output === "string" ? output : OutputDocToText(output);
       const at = target.indexOf(":");
       if (at <= 0) throw new Error(`qqbot: bad target "${target}" (want c2c:<openid>|group:<gid>)`);
       const kind = target.slice(0, at);

@@ -97,9 +97,9 @@ const OutputActionSchema = z
     actionId: z.string().min(1).describe("动作 id(块内唯一;回调按它还原动作)"),
     label: z.string().min(1).describe("按钮/动作文案"),
     style: z.enum(["default", "primary", "danger"]).optional().describe("展示样式"),
-    payload: z.record(z.string(), z.string()).optional().describe("动作附带上行载荷(仅非敏感短文本;#131 建 actionRef 记录)"),
+    payload: z.record(z.string(), z.string()).optional().describe("动作附带上行载荷(仅非敏感短文本;消费键是发送侧铸的不透明 actionRef,见 Engine.createActionRef/consumeActionRef,#131)"),
   })
-  .describe("可交互动作(按钮):只带 actionId/文案/载荷,不透明 actionRef 由发送侧生成(#131)");
+  .describe("可交互动作(按钮):只带 actionId/文案/载荷,不透明 actionRef 由发送侧生成(#131);actionId 非回调键,回调一律带 actionRef");
 
 export const ApprovalBlockSchema = z
   .object({
@@ -645,24 +645,72 @@ export interface OutputFoldResult extends OutputFoldState {
 }
 
 /** 消费整条帧流(同步或异步可迭代):折叠出快照序列与终态文档。 */
+/**
+ * 消费整条帧流(同步或异步可迭代):折叠出快照序列与终态文档。
+ * 源中途抛错(超时/断流)= 显式错误收口,不往上抛(抛出去=这一轮输出静默丢失);已折叠出的半程内容保留。
+ */
 export async function foldOutputFrames(
   frames: AsyncIterable<OutputFrame> | Iterable<OutputFrame>,
   opts: { onWarn?: (msg: string) => void; onSnapshot?: (doc: OutputDoc, frame: OutputFrame) => void } = {},
 ): Promise<OutputFoldResult> {
+  const warn = opts.onWarn ?? warnDefault;
   let state = initialOutputFoldState();
   const snapshots: OutputDoc[] = [];
-  for await (const frame of frames as AsyncIterable<OutputFrame>) {
-    const out = foldOutputFrame(state, frame, opts.onWarn ?? warnDefault);
-    state = out.state;
-    if (out.snapshot) {
-      snapshots.push(out.snapshot);
-      opts.onSnapshot?.(out.snapshot, frame);
+  try {
+    for await (const frame of frames as AsyncIterable<OutputFrame>) {
+      const out = foldOutputFrame(state, frame, warn);
+      state = out.state;
+      if (out.snapshot) {
+        snapshots.push(out.snapshot);
+        opts.onSnapshot?.(out.snapshot, frame);
+      }
     }
+  } catch (e) {
+    const msg = `输出流中断:${String((e as Error)?.message ?? e).slice(0, 120)}`;
+    warn(msg);
+    state = { ...state, done: true, error: { kind: "stream_error", message: String((e as Error)?.message ?? e).slice(0, 200) } };
   }
   return { ...state, snapshots };
 }
 
-// ---- 纯文本降级(#130 显式降级到 send/纯文本用) ----
+// ---- 流式源端(#129):文档 → 增量帧流(源侧收口);消费侧一律经 foldOutputFrame,不另立第二套 delta 语义 ----
+
+/**
+ * 把一份**已组装好**的文档摊成增量帧流:`start(seq 0) → delta*(seq 1..n) → final(seq n+1)`。
+ * - seq 逐帧 +1;块定位照 `applyDelta` 的 blockId 词表(upsertBlock 建/换块,appendText 续写),不自创 op。
+ * - `emptyFirst=true`:先出一帧空文档 start,再逐块 delta 长出来(2..n+1 帧);缺省 false:只 1 帧(final 带全量)。
+ * - `chunk`:长 Text 块的摊分粒度(字符),超出即"先建块、再续写";缺省 0=不摊分(1 块 1 帧)。
+ * - 终稿帧必带全量(断号时消费侧靠它自愈);带 `error` 的文档改以 `error` 帧收口(错误态不静默)。
+ * 折叠回原形:`foldOutputFrames(streamDoc(doc, …))` 的终稿 === doc(缺帧只丢内容,永不改变形状)。
+ */
+export function streamDoc(doc: OutputDoc, opts: { emptyFirst?: boolean; chunk?: number } = {}): AsyncGenerator<OutputFrame, void, undefined> {
+  return assembleDocFrames(doc, opts.emptyFirst === true, Math.max(0, opts.chunk ?? 0));
+}
+
+async function* assembleDocFrames(doc: OutputDoc, emptyFirst: boolean, chunk: number): AsyncGenerator<OutputFrame, void, undefined> {
+  const envelope = {
+    version: doc.version,
+    format: doc.format,
+    ...(doc.docId ? { docId: doc.docId } : {}),
+    ...(doc.sessionKey ? { sessionKey: doc.sessionKey } : {}),
+  };
+  const chunked = (b: OutputBlock): b is Extract<OutputBlock, { type: "Text" }> => b.type === "Text" && chunk > 0 && b.text.length > chunk;
+  const frames: OutputFrame[] = emptyFirst ? [{ t: "start", seq: 0, doc: { ...envelope, blocks: [] } }] : [];
+  let seq = emptyFirst ? 1 : 0;
+  for (const b of doc.blocks) {
+    if (chunked(b)) {
+      frames.push({ t: "delta", seq: seq++, delta: { op: "upsertBlock", block: { ...b, text: b.text.slice(0, chunk) } } });
+      for (let at = chunk; at < b.text.length; at += chunk) {
+        frames.push({ t: "delta", seq: seq++, delta: { op: "appendText", blockId: b.id, text: b.text.slice(at, at + chunk) } });
+      }
+    } else {
+      frames.push({ t: "delta", seq: seq++, delta: { op: "upsertBlock", block: b } });
+    }
+  }
+  // 带错误态的文档以 error 帧收口(不再补 final);其余以 final 帧带全量终稿兜底收口。
+  frames.push(doc.error ? { t: "error", seq, error: doc.error } : { t: "final", seq, doc: doc });
+  for (const f of frames) yield f;
+}
 
 /** OutputDoc → 纯文本(delta 已折叠的整份文档渲染;不丢错误态,不静默)。 */
 export function OutputDocToText(doc: OutputDoc): string {
@@ -750,8 +798,9 @@ export function channelSupportsFormat(capabilities: ChannelCapabilities | undefi
 /** #128 渠道输出结构形(send 必注册,stream? 可选,capabilities? 声明能力;核心不依赖插件包,按结构匹配)。 */
 export interface OutputChannel {
   send(target: string, output: OutputDoc | string, opts?: { sessionKey?: string }): Promise<void>;
-  /** 流式帧通道(可选,#128):仅 capabilities.stream === true 且实现本方法时投递走它。 */
-  stream?(target: string, frames: AsyncIterable<OutputFrame>, opts?: { sessionKey?: string }): Promise<void>;
+  /** 实时面(可选,#128/#129):只吃**整份快照**——核心逐帧折叠 + 按 coalesceMs 合并成最新一份,绝不逐 delta 直发;
+   *  仅 capabilities.stream === true 且实现本方法时投递才走它(单看其一都不放行)。 */
+  stream?(target: string, snapshots: AsyncIterable<OutputDoc>, opts?: { sessionKey?: string }): Promise<void>;
   capabilities?: ChannelCapabilities;
 }
 
@@ -958,30 +1007,39 @@ export class OutputSnapshotCoalescer {
 
 export interface DeliverResult {
   mode: "stream" | "send";
-  /** 投递给渠道的文档(send 模式必有;stream 模式为 null,由渠道逐帧处理) */
+  /** 实投给渠道的内容:send=折叠后的整份文档;stream=合并后**实投的最后一份快照**(没产出快照=null) */
   doc: OutputDoc | null;
-  /** 降级原因(仅"帧源但渠道无 stream"时填;显式落事件由 #130 Reporter 负责) */
-  degraded?: "channel-no-stream";
+  /** 实投的快照序列(stream 模式=合并后真投出去的那几份;send 模式=折叠出的快照序列) */
+  snapshots: OutputDoc[];
+  /** 被合并丢弃的中间快照数(积压只留最新) */
+  coalesced: number;
+  /** 降级原因(显式非静默;落事件由调用方负责):源不是流式但渠道能流式=no-stream-source;帧流+渠道不能流式=channel-no-stream;帧流以 error 收口=stream-error */
+  degraded?: "no-stream-source" | "channel-no-stream" | "stream-error";
   /** 折叠过程告警 */
   warnings: string[];
-  /** 终稿 durable 收口结果(调用方给了 durable 且帧流到达合法 final 时填;once_key 幂等) */
+  /** 终稿 durable 收口结果(调用方给了 durable 且到达合法 final/终稿时填;once_key 幂等) */
   durableFinal?: DurableFinalResult | null;
   /** 帧流中止句柄(跨 plugin reload 主动 abort → AsyncIterator.return;非帧源不提供) */
   abort?: () => void;
+  /** 折叠失步(断号丢弃后到收口都没再对齐):真机据此回落整份快照,不信任残缺形 */
+  desynced: boolean;
 }
 
 /**
- * 投递选择(#129 帧折叠 → 快照 / #128 stream 通道的真实调用路径):
- * - 单份 OutputDoc → 校验后 `send`(非流式);
- * - 帧流 + 渠道声明 capabilities.stream && 有 stream 方法 → `stream(target, frames)`(帧=ephemeral;final 到达落 durable);
- * - 帧流 + 渠道无流式 → 核心折叠成快照,取终态整份文档 `send`(显式降级理由 `channel-no-stream`;final 到达落 durable)。
- * 传 `durable` 时:final 帧(或折叠到的终稿)额外经 recordFinalOutput 入既有 effects 队列(once_key 幂等,重放不重复)。
+ * 投递选择(#129 帧折叠 → 快照 / #128 stream 通道的真实调用路径;@cospi/channel 的适配器实现经此收口):
+ * - 单份 OutputDoc → 校验后 `send`(源侧本来就没有流式;渠道能流式则记 `no-stream-source`);
+ * - 帧流 → 核心先**逐帧折叠**成快照序列(seq 连续才 apply;断号丢弃并置失步,失步到收口即回落整份 send);
+ * - 渠道 `capabilities.stream === true` 且 `stream` 在位 → `stream(target, snapshots)`:按 `coalesceMs`(缺省 500ms)
+ *   节拍只投**最新一份整份快照**——积压被覆盖的中间快照丢弃,绝不逐 delta 直发;
+ * - 其余 → `send(target, 整份文档)`(显式降级理由 `channel-no-stream`)。
+ * 三种落点全非静默:`degraded` 必取到值(no-stream-source / channel-no-stream / stream-error),落事件由调用方负责。
+ * 传 `durable` 时:final 帧(或整份终稿)额外经 recordFinalOutput 入既有 effects 队列(once_key 幂等,重放不重复)。
  */
 export async function deliverOutput(
   channel: OutputChannel,
   target: string,
   source: OutputDoc | AsyncIterable<OutputFrame>,
-  opts: { sessionKey?: string; onWarn?: (msg: string) => void; durable?: OutputDurableClose } = {},
+  opts: { sessionKey?: string; onWarn?: (msg: string) => void; durable?: OutputDurableClose; coalesceMs?: number } = {},
 ): Promise<DeliverResult> {
   const warnings: string[] = [];
   const warn = (msg: string): void => {
@@ -989,16 +1047,8 @@ export async function deliverOutput(
     opts.onWarn?.(msg);
   };
   const sendOpts = opts.sessionKey !== undefined ? { sessionKey: opts.sessionKey } : undefined;
-  if (!isAsyncIterable(source)) {
-    const doc = source as OutputDoc;
-    const check = OutputDocSchema.safeParse(doc);
-    if (!check.success) throw new Error(`输出文档非法,拒绝投递(${check.error.issues[0]?.path.join(".") ?? ""}: ${check.error.issues[0]?.message ?? "schema 不通过"})`);
-    await channel.send(target, check.data, sendOpts);
-    return { mode: "send", doc: check.data, warnings };
-  }
-  const frames = abortableOutputFrames(source);
   let durableFinal: DurableFinalResult | null = null;
-  const markFinal = (): void => {
+  const closeDurable = (): void => {
     if (opts.durable && durableFinal === null) {
       try {
         durableFinal = recordFinalOutput(opts.durable.queue, opts.durable);
@@ -1008,20 +1058,112 @@ export async function deliverOutput(
       }
     }
   };
-  if (canStreamOutput(channel)) {
-    const out = opts.durable ? observeFinalFrames(frames, () => markFinal(), warn) : frames;
-    await channel.stream!(target, out, sendOpts);
-    return { mode: "stream", doc: null, warnings, durableFinal, abort: () => frames.abort() };
+  const streamCap = canStreamOutput(channel);
+  // ---- 整份文档/纯文本源:源侧没有流式可言 → 整份 send(渠道能流式也记 no-stream-source,不做假的流式)----
+  if (!isAsyncIterable(source)) {
+    const check = OutputDocSchema.safeParse(source as OutputDoc);
+    if (!check.success) throw new Error(`输出文档非法,拒绝投递(${check.error.issues[0]?.path.join(".") ?? ""}: ${check.error.issues[0]?.message ?? "schema 不通过"})`);
+    const doc = check.data;
+    await channel.send(target, doc, sendOpts);
+    closeDurable(); // 整份文档本身就是终稿:durable 当场收口
+    return { mode: "send", doc, snapshots: [doc], coalesced: 0, degraded: doc.error ? "stream-error" : streamCap ? "no-stream-source" : undefined, warnings, durableFinal, desynced: false };
   }
-  const folded = await foldOutputFrames(frames, {
-    onWarn: warn,
-    onSnapshot: (_doc, frame) => {
-      if (frame.t === "final") markFinal();
-    },
-  });
-  if (!folded.doc) throw new Error("帧流未产出可投递的 OutputDoc(缺快照/终稿),拒绝静默丢输出");
-  await channel.send(target, folded.doc, sendOpts);
-  return { mode: "send", doc: folded.doc, degraded: "channel-no-stream", warnings, durableFinal, abort: () => frames.abort() };
+  const frames = abortableOutputFrames(source);
+  const abort = (): void => frames.abort();
+  // ---- 渠道不能消费快照(无 stream / caps.stream 未声明 / scope 或 format 不匹配)→ 折叠成整份文档走 send ----
+  if (!streamCap || !channel.stream) {
+    const folded = await foldOutputFrames(frames, {
+      onWarn: warn,
+      onSnapshot: (_doc, frame) => {
+        if (frame.t === "final" || frame.t === "error") closeDurable();
+      },
+    });
+    const doc = folded.error ? withError(folded.doc, folded.error, opts.sessionKey) : folded.doc;
+    if (!doc) throw new Error("帧流未产出可投递的 OutputDoc(缺快照/终稿),拒绝静默丢输出");
+    await channel.send(target, doc, sendOpts);
+    return {
+      mode: "send",
+      doc,
+      snapshots: folded.snapshots,
+      coalesced: 0,
+      degraded: folded.error || !folded.synced ? "stream-error" : "channel-no-stream",
+      warnings,
+      durableFinal,
+      abort,
+      desynced: !folded.synced,
+    };
+  }
+  // ---- 流式面(懒折叠 + 节拍合并):逐帧 applyDelta(reducer),断号 delta 丢弃、等下一快照重同步;
+  //      每次只交出**最新一份整份快照**(500ms 节拍内新快照覆盖旧快照),绝不逐 delta 直发。
+  //      终稿证据只在终稿真被交付后才落 durable:渠道提前 return 的半条流不留下"已完整送达"的证据。
+  const pump = new OutputSnapshotCoalescer({ minGapMs: Math.max(0, opts.coalesceMs ?? 500) });
+  let state = initialOutputFoldState();
+  let delivered: OutputDoc | null = null;
+  let latest: OutputDoc | null = null;
+  async function* pacedSnapshots(): AsyncGenerator<OutputDoc> {
+    try {
+      for await (const frame of frames) {
+        const out = foldOutputFrame(state, frame, warn);
+        state = out.state;
+        if (out.snapshot) {
+          latest = out.snapshot;
+          pump.put(out.snapshot);
+        }
+        if (pump.pending && out.state.done && !out.state.error) {
+          // 终稿帧:交出槽里最新一份(已被覆盖的中间快照不投),收口后不再有帧。
+          const doc = await pump.take();
+          if (doc) {
+            delivered = doc;
+            yield doc;
+          }
+        }
+        if (state.done) break;
+      }
+    } catch (e) {
+      // 源中途抛错(超时/断流)= 显式错误收口,不往上抛(抛出去=这一轮输出静默丢失)。
+      const msg = String((e as Error)?.message ?? e).slice(0, 200);
+      warn(`输出流中断:${msg.slice(0, 120)}`);
+      state = { ...state, done: true, error: { kind: "stream_error", message: msg } };
+    }
+    // 收口:错误帧只投一份 error 形态(半程内容并入它);正常终稿补最后一份(若节拍期间一直被覆盖就只剩它)。
+    if (!state.error) {
+      const tail = await pump.take();
+      if (tail) {
+        delivered = tail;
+        yield tail;
+      }
+    } else {
+      delivered = withError(latest, state.error, opts.sessionKey);
+      yield delivered;
+    }
+    if (state.done || state.error) closeDurable();
+  }
+  await channel.stream(target, pacedSnapshots(), sendOpts);
+  const errored = state.error !== undefined;
+  // 渠道没收完就返回(半条流)= 流被中断:同样算流式中途失败,非静默。
+  const incomplete = !state.done && !errored;
+  return {
+    mode: "stream",
+    doc: delivered,
+    snapshots: delivered ? [delivered] : [],
+    coalesced: pump.coalesced,
+    degraded: errored || incomplete ? "stream-error" : undefined,
+    warnings,
+    durableFinal,
+    abort,
+    desynced: incomplete || (state.done && !state.synced),
+  };
+}
+
+/** 错误形态收口(#130 ③):半程内容(若有)保留 + 显式错误正文(既不是空卡,也不是静默丢弃)。 */
+function withError(doc: OutputDoc | null, err: OutputErrorBody, sessionKey: string | undefined): OutputDoc {
+  const base: OutputDoc = doc ?? { version: OUTPUT_PROTOCOL_VERSION, format: "brief", blocks: [], final: true, ...(sessionKey ? { sessionKey } : {}) };
+  return {
+    ...base,
+    blocks: [...base.blocks, { type: "Text", id: "stream-error", text: `执行出错(${err.kind}): ${err.message}` }],
+    error: err,
+    final: true,
+  };
 }
 
 /** 异步可迭代守卫(帧源 vs 单份文档判别)。 */

@@ -5,6 +5,7 @@ import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { validatePermissions, type Permission, type Domain } from "./perms.ts";
 import { Scheduler, parseEvery, cronMatches, type EventBus, type SysEvent, type ScheduleStore } from "./events.ts";
+import { actionRefOf, resolveActionRef, type ActionRefLedger } from "./action.ts";
 
 const execAsync = promisify(exec);
 
@@ -24,8 +25,8 @@ export type SubHandler = (event: SysEvent, ctx: SubCtx) => void | Promise<void>;
 /** handler 上下文:只含已声明能力;写口在超时(abort)后一律拒绝——超时后不再执行任何写。 */
 export interface SubCtx {
   signal: AbortSignal;
-  /** permission: submit */
-  submit?: (input: { text: string; user?: string; channel?: string; origin?: string; public?: boolean }) => { ticketId: string };
+  /** permission: submit(issue#131:带 actionRef=「按钮被点」这类回执建票,引用反查在建票前,失败不建票) */
+  submit?: (input: { text: string; user?: string; channel?: string; origin?: string; public?: boolean; actionRef?: string; cost?: number }) => { ticketId: string };
   /** permission: effect */
   effect?: (kind: string, payload: unknown, once?: string) => { effectId: number; deduped: boolean };
   /** permission: events */
@@ -54,7 +55,9 @@ export interface Subscription {
 
 /** handler 可触达的引擎面(结构化最小接口;测试可桩)。 */
 export interface SubEngine {
-  submit(input: { text: string; user?: string; channel?: string; origin?: string; public?: boolean }): { ticketId: string };
+  submit(input: { text: string; user?: string; channel?: string; origin?: string; public?: boolean; actionRef?: string; cost?: number }): { ticketId: string };
+  /** issue#131 回执链(事件面):引用反查+消费的唯一一条闸(与入站面共用 action.ts 的 resolveActionRef)。 */
+  consumeActionRef?(input: { ref: string; channel?: string; userId?: string; cost?: number }): { issue_id: string | null; kind: string | null } | null;
   addEffect(kind: string, payload: unknown, onceKey?: string): { effectId: number; deduped: boolean };
   onEvent(fn: (e: { ts: string; type: string; subject: string; data: unknown }) => void): void;
   addTrigger(input: { source: string; kind: string; text: string; key?: string }): { triggerId: string; deduped: boolean };
@@ -283,6 +286,24 @@ export class Subscriptions {
    */
   async dispatch(ev: SysEvent): Promise<number> {
     if (this.config.enabled === false) return 0;
+    // issue#131 回执链(事件面入口):事件体带不透明引用=「按钮被点」这类回执——与入站面共用同一条反查+审计闸,
+    // 不另写一份查重。反查失败(查无此引用/已耗尽/已过期/非 open)→ 不派发(不进模型、不建票;action.error 已落账)。
+    // 通过=引用已消费一次;订阅方拿到的仍是同一份上下文(按 ref 可把回执记进随之产生的票面归属)。
+    const ref = actionRefOf(ev.context);
+    if (ref !== "") {
+      const ledger: ActionRefLedger | undefined = this.engine?.consumeActionRef
+        ? { consumeActionRef: (input) => this.engine!.consumeActionRef!(input) }
+        : undefined;
+      const outcome = resolveActionRef(ledger, ref, {
+        channel: ev.sessionKey,
+        userId: typeof ev.context.user === "string" ? ev.context.user : undefined,
+        cost: typeof ev.context.cost === "number" ? ev.context.cost : undefined,
+      });
+      if (!outcome.ok) {
+        this.log(`sub: 回执引用拒(不派发):${outcome.note}`);
+        return 0;
+      }
+    }
     const hit = this.match(ev);
     const budget = this.config.timeoutMs ?? 15_000;
     await Promise.all(
@@ -390,9 +411,11 @@ const SUB_FAMILIES: Record<string, true> = {
   cospi: true, cron: true, command: true, session: true, agent: true, gateway: true, message: true,
 };
 const DOMAIN_EVENT_TYPES = [
+  "action.confirm", "action.error", "action.expired",
   "approval.created", "assignment.recovered", "budget.soft", "exec.abandoned", "exec.claimed", "exec.late_report",
   "exec.lease_reclaimed", "exec.reported", "exec.resumed", "exec.unavailable", "human.answered", "human.requested",
   "human.timeout", "identity.auto", "identity.claim", "identity.claim_issued", "identity.revoke",
+  "output.degraded",
   "report.deliver_attempt", "report.deliver_failed", "report.delivered",
   "route.selected", "selfdev.candidate", "stage.changed", "ticket.created", "triage.demoted", "triage.report_unstructured",
   "trigger.enqueued", "trigger.received", "trigger.triaged", "worker-report",
@@ -408,23 +431,4 @@ function eventKnown(ev: string): boolean {
   return SUB_FAMILIES[fam] === true; // 兼容族精确名由渠道/桥在运行期派发
 }
 
-/**
- * 卡片载荷(issue#9 P2;单一真源,channel/plugin 再导出):渠道自行渲染;progress=执行中、final=完成、error=失败。
- *
- * **仅整卡、无流式传输面(issue#86 #1)**:契约不提供增量/流式更新设施;长任务进展以整卡多次投递表达。
- * **live 卡更新协议**:同一 (target, sessionKey) 的后续 sendCard/notify 卡就是同一张 live 卡的更新帧——
- * upsert 语义、整卡替换(即 card.replace:新卡全量顶替旧卡,无合并/无增量);渠道渲染自理。
- * sessionKey 与会话归属同源(ticket.channel,如 `web:tab1`),无 sessionKey 的卡=独立卡(既有行为)。
- */
-export interface ChannelCard {
-  kind: "progress" | "final" | "error";
-  body: string;
-  /** 稳定会话键(issue#86 #1):与会话归属同源(ticket.channel)——live 卡去重/合并键。 */
-  sessionKey?: string;
-  progressLines?: string[];
-  /** 结构化工具轨迹(issue#86 #4):渲染(符号/耗时格式)归各渠道,不再预拼字符串。 */
-  toolTrace?: { tool: string; ok: boolean; durationMs: number | null }[];
-  /** turn 级错误(issue#86 #3):结果体带 error 形 {kind,message}(已脱敏);错误态卡必带,渲染方必须显式呈现,不得空卡/静默。 */
-  error?: { kind: string; message: string };
-  footer?: string;
-}
+

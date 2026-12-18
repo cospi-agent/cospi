@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, not, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, not, or, sql } from "drizzle-orm";
 import type { Db } from "./db.ts";
 import type { AssetStore } from "./assets.ts";
 import type { DecisionInput, DecisionResult } from "./decision.ts";
@@ -14,6 +14,7 @@ import { envExpired, ENV_EXPIRING_LEAD_MS, SECRET_ENV_HINT } from "./envdecl.ts"
 import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
 import { SecretVault } from "./secrets.ts";
+import { resolveActionRef, type ActionRefOutcome, type ActionRefLedger } from "./action.ts";
 
 export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended" | "reopened";
 
@@ -117,6 +118,13 @@ export interface SubmitInput {
   subPolicy?: { aggregation?: "all" | "veto" | "weighted"; onFail?: "waiting_human" | "redispatch" };
   /** issue#116 on-behalf-of:委托人 person_id + 有效 scope + 请求 id(只认传输层身份,任务正文自称一律不读)。 */
   onBehalfOf?: { person: string; scope?: string[]; request?: string };
+  /**
+   * issue#131 回执链:本票由「按钮被点」这类回执建单时带上那条动作的不透明引用(`aref_` 前缀 24 位十六进制)。
+   * 形状不合法(长度/字符集不符)= 按「引用不可回溯」拒建单;合法但查无此引用/已耗尽/已过期 = 引用已被消费或作废,同样拒。
+   */
+  actionRef?: string;
+  /** issue#131 回执链:本次提交烧掉的额度(元;缺省 0=不烧)。计费口径:一条引用至多记一笔,重放不重记。 */
+  cost?: number;
 }
 
 /** issue#96 进程内执行体当轮回包(与 finishAssignment 同形;ok=false 走 #86 turn 错误态)。 */
@@ -199,6 +207,8 @@ export interface TicketRow {
   sub_policy: string | null;
   /** issue#116 on-behalf-of(JSON:{person,scope?,request?}):委托人身份贯穿派生链,防 confused deputy。 */
   on_behalf_of: string | null;
+  /** issue#131 回执链:派生本票的那条动作回执引用(可空;空=非回执建单)。 */
+  action_ref: string | null;
 }
 
 export interface AssignmentRow {
@@ -216,6 +226,8 @@ export interface AssignmentRow {
   tokens_in: number;
   tokens_out: number;
   cost: number;
+  /** issue#131 回执链:触发本派遣的那条动作回执引用(可空)。 */
+  action_ref: string | null;
 }
 
 export interface TriggerQueueRow {
@@ -252,6 +264,15 @@ const envHint = (v: string): string => `••••${v.slice(-4)}(${v.length}�
 /** issue#101 过期巡检节流:daemon 循环里 sweepEnvExpiry 至多这个间隔跑一次。 */
 const ENV_SWEEP_INTERVAL_MS = 15 * 60_000;
 
+/** issue#131 actionRef 缺省时效(ms;= docs config/output.json 的 `ttl` 缺省,0/null=不过期须显式声明)。 */
+const ACTION_REF_TTL_MS = 24 * 3_600_000;
+
+/** issue#131 actionRef 终态(consumed/failed)清账保留窗(ms):超龄删行;事件存 domain_events 可回放,不留无限增殖的引用行。 */
+const ACTION_REF_RETENTION_MS = 24 * 3_600_000;
+
+/** issue#131 actionRef 行(exec_action_ref 行形;state 词表 open/consumed/failed 真源在写入方)。 */
+export type ActionRefRow = typeof schema.execActionRef.$inferSelect;
+
 /** 惰性入档入参:外部原始事件进 trigger_queue(status 'routed',永不 triage)。 */
 export interface RecordEventInput {
   source: EventSource;
@@ -271,7 +292,7 @@ export interface EngineOpts {
   host?: EngineHost;
 }
 
-export class Engine {
+export class Engine implements ActionRefLedger {
   db: Db;
   stateDir: string;
   workersDir: string;
@@ -826,7 +847,30 @@ export class Engine {
     return r;
   }
 
+  /**
+   * issue#131 回执链(「按钮被点」这类反馈建单的唯一入口;HTTP 式入站与事件面共用同一条闸):
+   * 引用反查先于建票——反查失败(查无此引用/已耗尽/已过期/非 open)一律拒:不建票、不派工、不进模型
+   * (`action.error` 由引用闸落账,不静默);成功 → 消费后落 used_by/count,并把引用记进随之产生的票/派遣归属面。
+   */
+  actionReply(input: { ref: string; text: string; channel?: string; user?: string; cost?: number }):
+    | { ok: true; ticketId: string; triggerId: string; assignmentId: string; format: string | null }
+    | { ok: false; refused: true; kind: string; note: string } {
+    const ref = resolveActionRef(this, input.ref, { channel: input.channel, userId: input.user, cost: input.cost });
+    if (!ref.ok) return { ok: false, refused: true, kind: ref.kind, note: ref.note };
+    const r = this.submitChecked({ text: input.text, user: input.user, channel: input.channel, actionRef: input.ref, cost: input.cost }, ref);
+    return { ok: true, ...r, format: ref.format };
+  }
+
+  /**
+   * 建票(issue#131 归属面:input.actionRef 只登记、不反查——反查闸在回执入口 `actionReply` / `resolveActionRef`,
+   * 一条回执只过一条闸,建票这里再查一遍=同一引用被双查双扣)。要引用的回执请走 `actionReply`。
+   */
   submit(input: SubmitInput): { ticketId: string; triggerId: string; assignmentId: string } {
+    return this.submitChecked(input, null);
+  }
+
+  /** 建票本体(回执链经 `actionReply` 过闸后进来;`ref` 只用来补记引用账)。 */
+  private submitChecked(input: SubmitInput, ref: ActionRefOutcome | null): { ticketId: string; triggerId: string; assignmentId: string } {
     // issue#52 跨节点委派防环:hop_count 超上限直接 fail-closed 拒建单并留审计事件——
     // 循环委派(A→B→A→…)在建单口就断,不靠下游自觉(上限 COSPI_MAX_HOPS,缺省 3)。
     const maxHops = Number(process.env.COSPI_MAX_HOPS ?? "3");
@@ -939,6 +983,8 @@ export class Engine {
         budget_calls: parentRow ? (input.maxCalls ?? parentRow.budget_calls ?? null) : (input.maxCalls ?? null),
         budget_tokens: parentRow ? (input.maxTokens ?? parentRow.budget_tokens ?? null) : (input.maxTokens ?? null),
         person, visibility: input.public ? "public" : "owner",
+        // issue#131 回执链归属面:引用与"哪条派遣因它而派"同键(查重/审计都按这两列反查;不另建幂等表)。
+        action_ref: input.actionRef ?? null,
         origin: input.origin ?? null, destructive: input.destructive ?? "readonly", review_of: input.reviewOf ?? null,
         dryrun: input.destructive === "irreversible" ? "plan" : null, asset_sha: input.assetSha ?? null,
         hop_count: hops, origin_node: input.origin_node ?? null,
@@ -950,8 +996,19 @@ export class Engine {
       }).run();
       this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage: "open", from_stage: null, ts: now(), note: null }).run();
       if (!noLocalWorker) {
-        this.db.insert(schema.assignment).values({ id: assignmentId, ticket_id: ticketId, created_ts: now(), status: "pending" }).run();
+        this.db.insert(schema.assignment).values({ id: assignmentId, ticket_id: ticketId, created_ts: now(), status: "pending", action_ref: input.actionRef ?? null }).run();
         this.addEffect("launch_worker", { assignmentId, ticketId });
+      }
+      // issue#131 回执链落账:引用通过闸即记一笔(与"引用已扣一次消费"同一事务,不给"消费了但没账"的空账面)。
+      // 20 路并发只有 1 路过得了引用闸 → 账也恰 1 行(重放=拒,不重记);不新建幂等表(去重靠 exec_action_ref 的 (once_key, action_type))
+      if (ref?.ok) {
+        this.db.insert(schema.usageLedger).values({
+          gw_request_id: `aref:${input.actionRef}`, ts: now(), user, channel, purpose: ref.format,
+          ticket: ticketId, assignment: assignmentId || "-", provider: null, model_id: null, model_class: null,
+          tokens_in: null, tokens_out: null, cache_read: null, reasoning: null,
+          transport: "action-ref", status: "consumed", latency_ms: 0, http_status: null,
+          cost: Math.max(0, input.cost ?? 0), basis: "settled", turn_ref: `aref:${input.actionRef}`, format: ref.format,
+        }).run();
       }
     });
     this.setStage(ticketId, "queued");
@@ -1204,6 +1261,7 @@ export class Engine {
     this.recoverExecLeases();
     this.recoverLocalAssignments();
     this.recoverHumanTimeouts();
+    this.sweepActionRefs();
     const due = this.db
       .select({ id: schema.effects.id, kind: schema.effects.kind, payload: schema.effects.payload, attempts: schema.effects.attempts })
       .from(schema.effects)
@@ -1236,6 +1294,124 @@ export class Engine {
             .run();
         });
     }
+  }
+
+
+  // ------- actionRef(issue#131:可交互动作的不透明引用) -------
+
+  /**
+   * 铸一个 actionRef(发送侧):把「可交互动作(按钮/提交)的一次可回调引用」入账,返回不透明 ref。
+   * 回调面(入站 HTTP/事件)只带 ref 回来,不带 actionId——actionId 是块内展示 id,可预测可伪造,不作回调键。
+   * 幂等:(once_key, action_type) 组合唯一,重放=复用原行(崩溃重放/重复投递不重铸,与 addEffect 同款语义)。
+   * fail-closed:actionType/onceKey 缺一即抛;maxUses 只许正整数;ttlMs null=显式声明不过期(缺省 24h,过期仍可点=事故)。
+   */
+  createActionRef(input: {
+    actionType: string;
+    onceKey: string;
+    kind?: string | null;
+    issueId?: string | null;
+    sessionKey?: string | null;
+    maxUses?: number;
+    ttlMs?: number | null;
+  }): { actionRef: string; deduped: boolean } {
+    if (!input.actionType.trim() || !input.onceKey.trim()) throw new Error("createActionRef: actionType/onceKey 必填(缺幂等键=回调无法溯源,拒铸)");
+    const maxUses = input.maxUses ?? 1;
+    if (!Number.isInteger(maxUses) || maxUses < 1) throw new Error(`createActionRef: max_uses 必须为正整数(得 ${maxUses})`);
+    return this.tx(() => {
+      const dup = this.db.select({ action_ref: schema.execActionRef.action_ref }).from(schema.execActionRef)
+        .where(and(eq(schema.execActionRef.once_key, input.onceKey), eq(schema.execActionRef.action_type, input.actionType)))
+        .limit(1).get();
+      if (dup) return { actionRef: dup.action_ref, deduped: true };
+      const ttl = input.ttlMs ?? ACTION_REF_TTL_MS;
+      if (ttl < 0) throw new Error(`createActionRef: ttlMs 不得为负(得 ${ttl};不过期请显式给 null)`);
+      const ref = `aref_${randomBytes(12).toString("hex")}`;
+      this.db.insert(schema.execActionRef).values({
+        action_ref: ref,
+        issue_id: input.issueId ?? null,
+        action_type: input.actionType,
+        once_key: input.onceKey,
+        state: "open",
+        count: 0,
+        max_uses: maxUses,
+        used_by: null,
+        cost: 0,
+        kind: input.kind ?? null,
+        error: null,
+        session_key: input.sessionKey ?? null,
+        ts: now(),
+        expires_ts: ttl === null ? null : new Date(Date.now() + ttl).toISOString(),
+      }).run();
+      return { actionRef: ref, deduped: false };
+    }, " IMMEDIATE");
+  }
+
+  /** 读引用(面板/审计/回调判别用):不存在=undefined(未知 ref 同样查不到,不泄露存在性)。 */
+  getActionRef(ref: string): ActionRefRow | undefined {
+    return this.db.select().from(schema.execActionRef).where(eq(schema.execActionRef.action_ref, ref)).get() as ActionRefRow | undefined;
+  }
+
+  /**
+   * 消费一个 actionRef(一个 tx 内完成):「已批的按钮再点」与「过期按钮」两个洞的总闸。
+   * ref 判空/判态/判时效:查无此引用(null + action.error,kind=unknown_ref)→ 非 open 或 count≥max_uses 拒(null,kind=already_consumed/failed;重复点=重放,恒拒)→ 过期拒(null,kind=expired)。
+   * 成功:count+1(满 max_uses 自动转 consumed=点一次后自动失效),记 used_by(消费面+用户,审计「谁点的」),发 action.confirm,回消费后行。
+   */
+  consumeActionRef(input: { ref: string; channel?: string; userId?: string; cost?: number }): ActionRefRow | null {
+    return this.tx(() => {
+      const row = this.db.select().from(schema.execActionRef).where(eq(schema.execActionRef.action_ref, input.ref)).get() as ActionRefRow | undefined;
+      const by = [input.channel, input.userId].filter(Boolean).join(":") || null;
+      const refuse = (kind: string, note: string): null => {
+        this.emit("action.error", `actionRef:${input.ref}`, { ref: input.ref, kind, note, by });
+        return null;
+      };
+      if (!row) return refuse("unknown_ref", `查无引用 ${input.ref}(回调键未知,拒:不猜测、不静默)`);
+      if (row.state !== "open" || row.count >= row.max_uses) return refuse(row.state === "consumed" || row.count >= row.max_uses ? "already_consumed" : row.state === "failed" ? "failed" : "exhausted", `引用 ${input.ref} 不可用(state=${row.state},count=${row.count}/${row.max_uses};重复点=拒,不再触发)`);
+      if (row.expires_ts !== null && row.expires_ts <= now()) return refuse("expired", `引用 ${input.ref} 已过期(过期按钮不可再点)`);
+      const cost = Number((Math.max(0, input.cost ?? 0) + row.cost).toFixed(6));
+      const next = row.count + 1;
+      this.db.update(schema.execActionRef)
+        .set({ count: next, state: next >= row.max_uses ? "consumed" : "open", used_by: by, cost })
+        .where(eq(schema.execActionRef.action_ref, input.ref))
+        .run();
+      const after = this.getActionRef(input.ref)!;
+      this.emit("action.confirm", `actionRef:${input.ref}`, { ref: input.ref, consumed: next, maxUses: row.max_uses, by });
+      return after;
+    }, " IMMEDIATE");
+  }
+
+  /** 显式作废(降级/拒绝/撤回共用):非 open 不动(幂等);作废必发 action.error(非静默,可审计)。 */
+  actionFail(ref: string, error: string): boolean {
+    return this.tx(() => {
+      const row = this.db.select().from(schema.execActionRef).where(eq(schema.execActionRef.action_ref, ref)).get() as ActionRefRow | undefined;
+      if (!row || row.state !== "open") return false;
+      this.db.update(schema.execActionRef).set({ state: "failed", error }).where(eq(schema.execActionRef.action_ref, ref)).run();
+      this.emit("action.error", `actionRef:${ref}`, { ref, kind: "action_failed", note: error });
+      return true;
+    }, " IMMEDIATE");
+  }
+
+  /**
+   * 巡检收口(tick 每轮;与 exec 租约/人回合巡检同族):
+   * ① 过期未消费的 open 行 → state=failed + error=expired,并发 action.expired(订阅面可接);
+   * ② consumed/failed 且超龄(保留窗 ACTION_REF_RETENTION_MS 外)→ 删行(事件证据已在 domain_events,引用行不放任增殖)。
+   */
+  sweepActionRefs(nowIso = now()): { expired: number; pruned: number } {
+    return this.tx(() => {
+      let expired = 0;
+      let pruned = 0;
+      const stale = this.db.select().from(schema.execActionRef)
+        .where(and(eq(schema.execActionRef.state, "open"), isNotNull(schema.execActionRef.expires_ts), lte(schema.execActionRef.expires_ts, nowIso)))
+        .all() as ActionRefRow[];
+      for (const r of stale) {
+        this.db.update(schema.execActionRef).set({ state: "failed", error: "expired" }).where(and(eq(schema.execActionRef.state, "open"), eq(schema.execActionRef.action_ref, r.action_ref))).run();
+        this.emit("action.expired", `actionRef:${r.action_ref}`, { ref: r.action_ref, kind: "expired", note: `引用 ${r.action_ref} 时效届满(巡检自动作废)` });
+        expired++;
+      }
+      const horizon = new Date(Date.parse(nowIso) - ACTION_REF_RETENTION_MS).toISOString();
+      pruned = Number(this.db.delete(schema.execActionRef)
+        .where(and(inArray(schema.execActionRef.state, ["consumed", "failed"]), lte(schema.execActionRef.ts, horizon)))
+        .run().changes);
+      return { expired, pruned };
+    });
   }
 
   // ------- 预算(M9) -------
@@ -2671,6 +2847,10 @@ export class Engine {
     timeline: { stage: Stage; ts: string; note: string | null }[];
     ledger: Record<string, unknown>[];
     events: { ts: string; type: string; subject: string; data: string | null }[];
+    /** issue#130 输出降级证据面:type LIKE 'output.%'(subject=ticket:<id>/assignment:<id>/挂该票的 actionRef),500 条上限。 */
+    output_events: { ts: string; type: string; subject: string; data: string | null }[];
+    /** issue#131 回执链证据面:该票(及下属派遣)的 action_ref 名下 action.confirm/action.error/action.expired,500 条上限。 */
+    action_events: { ts: string; type: string; subject: string; data: string | null }[];
   } {
     const ticket = this.getTicket(ticketId);
     const assignments = this.db.select().from(schema.assignment)
@@ -2688,11 +2868,38 @@ export class Engine {
       .all();
     const subjects = [`ticket:${ticketId}`, ...assignments.map((a) => `assignment:${a.id}`)];
     if (ticket?.origin_trigger) subjects.push(`trigger:${ticket.origin_trigger}`);
+    // issue#131 回执链:本票由哪条动作回执派生(ticket.action_ref / assignment.action_ref)→ 那条引用的
+    // action.confirm/action.error 事件一并收口进来,审计能顺着"票 → 回执"反查到"谁点的、点了几次"。
+    const ticketRefs = new Set<string>();
+    if (ticket?.action_ref) ticketRefs.add(ticket.action_ref);
+    for (const a of assignments) if (a.action_ref) ticketRefs.add(a.action_ref);
     const events = this.db.select({ ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
       .from(schema.domainEvents)
       .where(inArray(schema.domainEvents.subject, subjects))
       .orderBy(schema.domainEvents.id)
       .all() as { ts: string; type: string; subject: string; data: string | null }[];
-    return { exported_ts: now(), ticket, assignments, timeline, ledger, events };
+    // issue#130:降级输出事件专面(`output.%`)+ 挂该票的 actionRef(#131)名下事件,500 条上限(不整包兜底)。
+    const refs = this.db.select({ action_ref: schema.execActionRef.action_ref }).from(schema.execActionRef)
+      .where(eq(schema.execActionRef.issue_id, ticketId))
+      .limit(500)
+      .all();
+    const outputSubjects = [...subjects, ...refs.map((r) => `actionRef:${r.action_ref}`)];
+    const outputEvents = this.db.select({ ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
+      .from(schema.domainEvents)
+      .where(and(like(schema.domainEvents.type, "output.%"), inArray(schema.domainEvents.subject, outputSubjects)))
+      .orderBy(schema.domainEvents.id)
+      .limit(500)
+      .all() as { ts: string; type: string; subject: string; data: string | null }[];
+    // issue#131:回执链证据面(该票由哪条引用派生 → 那条引用名下的 action.* 事件;票/派遣两列任一命中)。
+    const refSubjects = [...new Set([...refs.map((r) => r.action_ref), ...ticketRefs])].map((r) => `actionRef:${r}`);
+    const actionEvents = refSubjects.length
+      ? (this.db.select({ ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
+        .from(schema.domainEvents)
+        .where(and(like(schema.domainEvents.type, "action.%"), inArray(schema.domainEvents.subject, refSubjects)))
+        .orderBy(schema.domainEvents.id)
+        .limit(500)
+        .all() as { ts: string; type: string; subject: string; data: string | null }[])
+      : [];
+    return { exported_ts: now(), ticket, assignments, timeline, ledger, events, output_events: outputEvents, action_events: actionEvents };
   }
 }

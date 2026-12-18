@@ -175,6 +175,22 @@
 - **与 format 正交**：`scene` 只决定路由与预算，**不参与选格式**（输出模板归 `format`/`spec`，见 #126 G4）。
 - 模板：`packages/cli/templates/config/routes.json`（受管文件，升级不覆盖用户改写；含 `default`/`ask` 两个入门场景，成员只用内置 DEFAULTS 的 `worker`/`local`）；注释版示例：`docs/routes.example.json`。
 
+## config/output.json —— 输出格式与 actionRef 回调（issue #127/#131，可选）
+
+```jsonc
+{
+  "version": 1,
+  "channels": {
+    "*": { "format": "report" },
+    "web:hook": { "format": "approval", "capabilities": { "stream": true, "callbacks": true } }
+  }
+}
+```
+
+- **位置**：state 目录下 `config/output.json`（缺文件 = 出厂默认 `{"version":1,"channels":{"*":{"format":"report"}}}`）；`"*"` 为通配缺省，精确渠道名覆盖。load 入口 fail-closed：非法 JSON/形状或引用未注册 format → 抛错，不静默回退。
+- **键**：`channels.<渠道>.format`（须在 format 注册表内，缺省 `report`）；`capabilities.stream`（渠道是否消费流式帧，**缺省 `false`**——未声明即关，且须渠道 `stream` 方法在位）；`capabilities.formats`（支持的 format 列表，缺省/`["*"]`=不限）；`capabilities.callbacks`（渠道是否回传交互回调，**缺省 `false`**，见 #131）。
+- **actionRef 缺省**（issue #131，引擎级缺省、非本文件键；由 `createActionRef` 的 `maxUses`/`ttlMs` 逐引用覆盖）：`max_uses` 缺省 `1`（单次按钮，点一次即自动失效）；`ttl` 缺省 `86400s`（24 小时，过期按钮不可再点；显式传 `null` 才不过期）。
+
 ## triage.json —— 主动性/排障行为（可选）
 
 - Trigger 两级过滤（规则 ignore → 廉价模型 YES/NO → Router 复核）、watchdog 停顿阈值、反问预算等。

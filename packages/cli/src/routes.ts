@@ -779,6 +779,18 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
         return true;
       }
     }
+    // issue#131 回执链(HTTP 式入站面):带 actionRef=「按钮被点」这类回执 → 引用反查先于建票(与事件面同一条闸
+    // Engine.actionReply);反查失败=不建票、不派工、不进模型(引用侧 action.error 已落账),409 可行动报错不冒充 500。
+    const actionRef = str(raw.actionRef) ?? "";
+    if (actionRef !== "") {
+      const rr = engine.actionReply({ ref: actionRef, text, channel: str(raw.channel), user, ...(typeof raw.cost === "number" && raw.cost >= 0 ? { cost: raw.cost } : {}) });
+      if (!rr.ok) {
+        sendJson(res, 409, { error: rr.note, refused: rr.kind });
+        return true;
+      }
+      sendJson(res, 201, { ok: true, ticketId: rr.ticketId, triggerId: rr.triggerId, assignmentId: rr.assignmentId });
+      return true;
+    }
     const r = engine.submit({
       text, user, channel: str(raw.channel), alias,
       envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),

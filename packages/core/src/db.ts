@@ -55,7 +55,10 @@ export function migrate(db: Db): void {
     person TEXT, visibility TEXT NOT NULL DEFAULT 'owner', origin TEXT,
     destructive TEXT NOT NULL DEFAULT 'readonly', review_of TEXT, dryrun TEXT,
     asset_sha TEXT, asset_dirty INTEGER NOT NULL DEFAULT 0, plan_hash TEXT,
-    hop_count INTEGER NOT NULL DEFAULT 0, origin_node TEXT
+    hop_count INTEGER NOT NULL DEFAULT 0, origin_node TEXT,
+    sub_policy TEXT, on_behalf_of TEXT,
+    -- issue#131 回执链:派生本票的那条动作回执引用(与 schema.ts 逐列对齐)。
+    action_ref TEXT
   );
   CREATE TABLE IF NOT EXISTS assignment (
     id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL,
@@ -63,7 +66,8 @@ export function migrate(db: Db): void {
     status TEXT NOT NULL, cwd TEXT, session_dir TEXT, pid INTEGER,
     result TEXT, error TEXT,
     tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
-    cost REAL NOT NULL DEFAULT 0
+    cost REAL NOT NULL DEFAULT 0,
+    action_ref TEXT
   );
   CREATE TABLE IF NOT EXISTS stage_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL,
@@ -126,6 +130,16 @@ export function migrate(db: Db): void {
   );
   CREATE INDEX IF NOT EXISTS idx_lease_ticket ON exec_leases(ticket_id, status);
   CREATE INDEX IF NOT EXISTS idx_lease_expiry ON exec_leases(status, expires_ts);
+  -- M19/issue#131 actionRef(可交互动作的不透明回调引用):幂等(once_key+action_type 组合唯一)+ 时效(expires_ts)两道闸。
+  -- 与 packages/core/src/schema.ts execActionRef 逐列对齐(真相源);老库经此 IF NOT EXISTS 建齐,新库同路。
+  CREATE TABLE IF NOT EXISTS exec_action_ref (
+    action_ref TEXT PRIMARY KEY, issue_id TEXT, action_type TEXT NOT NULL, once_key TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open', count INTEGER NOT NULL DEFAULT 0, max_uses INTEGER NOT NULL DEFAULT 1,
+    used_by TEXT, cost REAL NOT NULL DEFAULT 0, kind TEXT, error TEXT, session_key TEXT,
+    ts TEXT NOT NULL, expires_ts TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_action_ref_once ON exec_action_ref(once_key, action_type);
+  CREATE INDEX IF NOT EXISTS idx_action_ref_expiry ON exec_action_ref(state, expires_ts);
   CREATE TABLE IF NOT EXISTS exec_health (
     executor TEXT PRIMARY KEY, last_seen TEXT NOT NULL
   );
@@ -220,6 +234,8 @@ export function migrate(db: Db): void {
   "ALTER TABLE ticket ADD COLUMN parent_id TEXT",
   "ALTER TABLE ticket ADD COLUMN sub_policy TEXT",
   "ALTER TABLE ticket ADD COLUMN on_behalf_of TEXT",
+  "ALTER TABLE ticket ADD COLUMN action_ref TEXT",
+  "ALTER TABLE assignment ADD COLUMN action_ref TEXT",
   "ALTER TABLE resource_catalog ADD COLUMN state TEXT",
   "ALTER TABLE resource_catalog ADD COLUMN card TEXT",
  ]) {

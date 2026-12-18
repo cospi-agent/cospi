@@ -2,6 +2,8 @@ export { drizzleFrom, migrate } from "./db.ts";
 export type { SqliteDriver, SqliteStmt, SqlParam } from "./db.ts";
 export { openDb } from "./sqlite-node.ts";
 export { openEngine } from "./local.ts";
+export { ACTION_REF_PREFIX, ACTION_REF_KEY, actionRefOf, isActionRef, resolveActionRef } from "./action.ts";
+export type { ActionRefLedger, ActionRefLike, ActionRefOutcome, ActionRefService } from "./action.ts";
 export { Engine, BusyError, DEFAULT_STAGE_TRANSITIONS } from "./engine.ts";
 export type { EngineOpts } from "./engine.ts";
 export { runDecision, DECISION_POINTS, decisionSlotWarnings } from "./decision.ts";
@@ -44,7 +46,7 @@ export type { VfsKind, CurateKind, VfsNodeRow, WorkspaceHit, PendingRow } from "
 export { EventBus, Scheduler, parseEvery, cronMatches, isEventSource, ROUTE_SELECTED_EVENT } from "./events.ts";
 export type { SysEvent, EventSource, Schedule, OccurrenceState, OccurrenceJournal, OverlapPolicy, ScheduleStore, Subscriber, BusStats, RouteSelectedData } from "./events.ts";
 export { Subscriptions } from "./subscription.ts";
-export type { SubHandler, SubCtx, SubEngine, SubConfig, Subscription, ChannelCard } from "./subscription.ts";
+export type { SubHandler, SubCtx, SubEngine, SubConfig, Subscription } from "./subscription.ts";
 export { loadResources, resourceId, fileVersion } from "./catalog.ts";
 export type { Resource } from "./catalog.ts";
 // issue#97 分类词表单一真源(webview/插件/CLI/生成期共用;镜像对账见 marketplace/skills 仓 tools/validate.mjs)
@@ -123,6 +125,7 @@ export {
   initialOutputFoldState,
   foldOutputFrame,
   foldOutputFrames,
+  streamDoc,
   OutputDocToText,
   ChannelCapabilitiesSchema,
   formatsForCapabilities,

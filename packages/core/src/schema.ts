@@ -58,6 +58,8 @@ export const ticket = sqliteTable("ticket", {
   sub_policy: text(),
   // issue#116 on-behalf-of(防 confused deputy):委托人 person_id+有效 scope+请求 id,签名授权上下文贯穿派生链;权威只来自传输层。
   on_behalf_of: text(),
+  // issue#131 回执链:派生/触发本票的那条动作回执引用;按它反查"这条回执是不是已经生效过"(同引用重发=查重)。
+  action_ref: text(),
 });
 
 export const assignment = sqliteTable(
@@ -77,6 +79,8 @@ export const assignment = sqliteTable(
     tokens_in: integer().notNull().default(0),
     tokens_out: integer().notNull().default(0),
     cost: real().notNull().default(0),
+    // issue#131 回执链:本派遣由哪条动作回执触发(审计反查与 usage_ledger 计费反推都用它)。
+    action_ref: text(),
   },
   (t) => [index("idx_assign_ticket").on(t.ticket_id)],
 );
@@ -208,6 +212,32 @@ export const execLeases = sqliteTable(
     status: text().notNull().default("active"),
   },
   (t) => [index("idx_lease_ticket").on(t.ticket_id, t.status), index("idx_lease_expiry").on(t.status, t.expires_ts)],
+);
+
+// issue#131 actionRef:可交互动作(Approval/Form 动作)的不透明回调引用。两道闸——
+// ① 幂等:once_key 非空 + (once_key, action_type) 组合唯一(同键重放=复用原行,不重铸);
+// ② 时效:expires_ts(null=不过期)。state: open/consumed/failed——consumed=用满失效,failed=作废/过期收口。
+// count=已消费次数;cost=该引用累计花费(与 usage_ledger 两本账分列,不在此混算);kind=指向的产出格式(#127 的 format)。
+export const execActionRef = sqliteTable(
+  "exec_action_ref",
+  {
+    action_ref: text().primaryKey(),
+    // 挂票 id(ticket.id;可空=不挂票):auditBundle.output_events(issue#130/#131)按它把该票的 actionRef 事件收口进来。
+    issue_id: text(),
+    action_type: text().notNull(),
+    once_key: text().notNull(),
+    state: text().notNull().default("open"),
+    count: integer().notNull().default(0),
+    max_uses: integer().notNull().default(1),
+    used_by: text(),
+    cost: real().notNull().default(0),
+    kind: text(),
+    error: text(),
+    session_key: text(),
+    ts: text().notNull(),
+    expires_ts: text(),
+  },
+  (t) => [uniqueIndex("idx_action_ref_once").on(t.once_key, t.action_type), index("idx_action_ref_expiry").on(t.state, t.expires_ts)],
 );
 
 export const execHealth = sqliteTable("exec_health", {

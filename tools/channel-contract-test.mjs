@@ -1,11 +1,12 @@
 // issue#86 channel 面收口聚焦验收(契约 #1/#2/#3/#4/#6):
-//   ① turn 报错 → channel 错误态(worker 报告面):注入 StreamProviderError 形错误 → 渠道收到 kind:"error"
-//      卡(结果体 error 形 {kind,message} 已脱敏、正文显式非空),Report 数据(report_json)带同一错误,
+//   ① turn 报错 → channel 错误态(worker 报告面):注入 StreamProviderError 形错误 → 渠道收到显式错误态
+//      (OutputDoc error 形 {kind,message} 已脱敏、正文显式非空),Report 数据(report_json)带同一错误,
 //      worker-report 事件体带 ticketId/body/sessionKey 归属;纯文本适配器收到显式错误文案(不空卡不静默);
+//      #128/#130:单形态 send(OutputDoc|string) 无 card 中间形;每次降级 emit output.degraded(reason+degradeTo+sessionKey+at);
 //   ② 构造注入失败 provider(真 Router + 死端点)→ chat turn 报错 → channel 错误态;
 //      生产形(error: string)与空回复(0 字)同样走错误态,不再静默;
 //   ③ toolTrace 新结构渲染:{tool,ok,durationMs},未知时长=null 不伪 0;
-//   ④ worker-report 并入 session live 卡(同 sessionKey=同一张 live 卡更新帧,card.replace);
+//   ④ worker-report 并入 session live 文档(同 sessionKey=同一张 live 文档整份替换帧,doc.replace,#128);
 //   ⑥ reload 压测:连续 N 次(含并发)零双投递(事件/worker-report/路由)、零端口占用、onStop 每实例恰好一次。
 // 用法: node tools/channel-contract-test.mjs
 import { createServer } from "node:http";
@@ -33,14 +34,20 @@ const freePort = async () => {
   return p;
 };
 
-// ───────────────────────── ①/③ worker turn 报错 → 错误态卡 + 结构化 toolTrace ─────────────────────────
+// ───────────────────────── ①/③ worker turn 报错 → 错误态 + 结构化 toolTrace ─────────────────────────
 const engine = new Engine(join(box, "e1"));
 const delivered = [];
-const channels = new ChannelManager({ baseUrl: "http://127.0.0.1:1/v1", db: engine.db });
+const degraded = []; // #130 降级事件捕获(reason+degradeTo+sessionKey+at)
+const channels = new ChannelManager({
+  baseUrl: "http://127.0.0.1:1/v1",
+  db: engine.db,
+  emit: (type, subject, data) => {
+    if (type === "output.degraded") degraded.push({ subject, ...data });
+  },
+});
 channels.register({
   name: "im",
   send: async (target, text) => delivered.push({ target, text }),
-  sendCard: async (target, card) => delivered.push({ target, card }),
   resolveTarget: (t) => ({ kind: "dm", id: t }),
 });
 channels.register({ name: "imtext", send: async (target, text) => delivered.push({ target, text }) });
@@ -60,21 +67,22 @@ engine.logTool("asg_c1", 1, "write", true, 123);
 engine.logTool("asg_c1", 2, "bash", false, null); // 起点没见到=未知时长,不伪 0(issue#86 #4)
 // turn 报错(issue#86 #3):注入 StreamProviderError 形错误(失败 provider 的错误形态)
 engine.finishAssignment("asg_c1", false, { error: "XML syntax error on line 101: unexpected EOF", errorKind: "StreamProviderError" });
-for (let i = 0; i < 20 && !delivered.some((d) => d.card); i++) {
+for (let i = 0; i < 20 && !delivered.some((d) => (d.text ?? "").includes("XML syntax error")); i++) {
   engine.tick();
   await sleep(20);
 }
-const card = delivered.find((d) => d.card)?.card;
-ok(!!card, "失败 turn 也回流渠道(不再静默)");
-ok(card?.kind === "error", `错误态卡 kind=error:${card?.kind}`);
-ok(!!card?.error && card.error.kind === "StreamProviderError" && card.error.message === "XML syntax error on line 101: unexpected EOF", `结果体 error 形 {kind,message}:${JSON.stringify(card?.error)}`);
-ok(typeof card?.body === "string" && card.body.includes("XML syntax error") && card.body.trim().length > 0, `错误正文显式非空(不再 0 字空卡):${card?.body}`);
-ok(card?.sessionKey === "im:u1", `sessionKey 归属同源 ticket.channel:${card?.sessionKey}`);
+const errHit = delivered.find((d) => (d.text ?? "").includes("XML syntax error"));
+const errText = errHit?.text ?? "";
+ok(!!errHit, "失败 turn 也回流渠道(不再静默)");
+ok(errText.includes("执行出错(StreamProviderError): XML syntax error on line 101: unexpected EOF"), `错误态显式渲染 {kind,message}:${errText.slice(0, 120)}`);
+ok(errText.includes("XML syntax error") && errText.trim().length > 0, `错误正文显式非空(不再 0 字空卡):${errText.slice(0, 120)}`);
+const errDeg = degraded.find((d) => d.subject === `ticket:${ticketId}`);
+ok(errDeg?.sessionKey === "im:u1", `sessionKey 归属同源 ticket.channel:${errDeg?.sessionKey}`);
+ok(errDeg?.reason === "stream-error" && typeof errDeg?.degradeTo === "string" && typeof errDeg?.at === "string", `降级事件 output.degraded {reason,degradeTo,sessionKey,at}(#130):${JSON.stringify(errDeg)}`);
+// 结构化 toolTrace:经 OutputDoc ToolTrace 块渲染 {tool,ok,durationMs};未知时长=null 不伪 0(issue#86 #4)
 ok(
-  Array.isArray(card?.toolTrace) && card.toolTrace.length === 2
-    && card.toolTrace[0].tool === "write" && card.toolTrace[0].ok === true && card.toolTrace[0].durationMs === 123
-    && card.toolTrace[1].tool === "bash" && card.toolTrace[1].ok === false && card.toolTrace[1].durationMs === null,
-  `toolTrace 新结构渲染 {tool,ok,durationMs}:${JSON.stringify(card?.toolTrace)}`,
+  errText.includes("✓ write (123ms)") && errText.includes("✗ bash") && !errText.includes("✗ bash (") && !errText.includes("(0ms)"),
+  `toolTrace 新结构渲染 {tool,ok,durationMs}(未知时长=null 不伪 0):${errText}`,
 );
 const reportJson = JSON.parse(engine.getTicket(ticketId).report_json ?? "{}");
 ok(!!reportJson.error && reportJson.error.kind === "StreamProviderError" && reportJson.error.message.includes("XML syntax"), `turn 错误成为 Report 数据一部分:${JSON.stringify(reportJson.error)}`);
@@ -91,7 +99,7 @@ for (let i = 0; i < 20 && !delivered.some((d) => d.text?.includes("boom at line 
 }
 const textHit = delivered.find((d) => d.text?.includes("boom at line 2"));
 ok(!!textHit && textHit.text.includes("执行出错(StreamProviderError)"), `纯文本渠道显式错误:${textHit?.text}`);
-ok(delivered.every((d) => (d.card ? d.card.body.trim().length > 0 : (d.text ?? "").trim().length > 0)), "零 0 字投递(卡/文本正文皆非空)");
+ok(delivered.every((d) => (d.text ?? "").trim().length > 0), "零 0 字投递(正文皆非空;无 card 中间形)");
 
 // ───────────────────────── ② 注入失败 provider → chat turn 报错 → 错误态 ─────────────────────────
 let chatMode = "router";
@@ -127,34 +135,42 @@ const chatSrv = createServer((req, res) => {
 });
 await new Promise((r) => chatSrv.listen(0, "127.0.0.1", r));
 const chatBase = `http://127.0.0.1:${chatSrv.address().port}/v1`;
-const chatChannels = new ChannelManager({ baseUrl: chatBase, db: engine.db });
+const chatDegraded = [];
+const chatChannels = new ChannelManager({
+  baseUrl: chatBase,
+  db: engine.db,
+  emit: (type, subject, data) => {
+    if (type === "output.degraded") chatDegraded.push({ subject, ...data });
+  },
+});
 const chatGot = [];
 chatChannels.register({
   name: "im",
   send: async (target, text) => chatGot.push({ target, text }),
-  sendCard: async (target, card) => chatGot.push({ target, card }),
 });
 
 chatMode = "router";
 await chatChannels.ingest("im", "u1", "alice", "查一下任务");
-const errCard = chatGot.at(-1)?.card;
-ok(errCard?.kind === "error", `注入失败 provider → channel 错误态卡:${JSON.stringify(chatGot.at(-1))}`);
-ok(!!errCard?.error && errCard.error.kind.length > 0 && /fetch|connect|ECONNREFUSED/i.test(errCard.error.message), `错误态结果带 {kind,message}:${JSON.stringify(errCard?.error)}`);
-ok(errCard.body.trim().length > 0, "错误正文显式非空(不再 0 字)");
-ok(chatGot.every((g) => (g.card ? g.card.body.trim().length > 0 : (g.text ?? "").trim().length > 0)), "chat 回路零 0 字投递");
+const firstErr = chatGot.at(-1)?.text ?? "";
+const firstErrMatch = /^执行出错\(([^)]+)\): ([\s\S]+)$/.exec(firstErr);
+ok(firstErr.startsWith("执行出错("), `注入失败 provider → channel 错误态显式:${JSON.stringify(chatGot.at(-1))}`);
+ok(!!firstErrMatch && firstErrMatch[1].length > 0 && /fetch|connect|ECONNREFUSED/i.test(firstErrMatch[2]), `错误态正文带 {kind,message}:${firstErr.slice(0, 160)}`);
+ok(firstErr.trim().length > 0, "错误正文显式非空(不再 0 字)");
+ok(chatGot.every((g) => (g.text ?? "").trim().length > 0), "chat 回路零 0 字投递");
+ok(chatDegraded.some((d) => d.reason === "stream-error" && d.sessionKey === "im:u1" && typeof d.degradeTo === "string"), `chat 错误态降级事件 output.degraded(stream-error):${JSON.stringify(chatDegraded.at(-1))}`);
 
 chatMode = "string-error";
 await chatChannels.ingest("im", "u1", "alice", "再问一次");
-const strErr = chatGot.at(-1)?.card;
-ok(strErr?.kind === "error" && strErr.error?.kind === "turn_error" && strErr.error?.message === "StreamProviderError: boom", `生产形 error:string 同样归一 {kind,message}:${JSON.stringify(strErr?.error)}`);
+const strErr = chatGot.at(-1)?.text ?? "";
+ok(strErr.includes("执行出错(turn_error): StreamProviderError: boom"), `生产形 error:string 同样归一 {kind,message}:${strErr.slice(0, 120)}`);
 
 chatMode = "empty";
 await chatChannels.ingest("im", "u1", "alice", "空回复场景");
-const emptyErr = chatGot.at(-1)?.card;
-ok(emptyErr?.kind === "error" && emptyErr.error?.kind === "empty_result", `0 字静默不可接受→错误态:${JSON.stringify(emptyErr?.error)}`);
+const emptyErr = chatGot.at(-1)?.text ?? "";
+ok(emptyErr.includes("执行出错(empty_result):"), `0 字静默不可接受→错误态:${emptyErr.slice(0, 120)}`);
 
-// ───────────────────────── ④ worker-report 并入 session live 卡(真 webapp 渲染面) ─────────────────────────
-const stateWeb = join(box, "state-web");
+// ───────────────────────── ④ worker-report 并入 session live 文档(真 webapp 渲染面,#128 doc 整份替换) ─────────────────────────
+const stateWeb = join(box, "state-web"); // plugins/webapp.ts 声明 manifest_version:2 + caps{stream,formats,callbacks} + capabilities(dm/group/media)
 mkdirSync(stateWeb, { recursive: true });
 writeFileSync(join(stateWeb, "plugins.json"), JSON.stringify([{ module: join(process.cwd(), "plugins/webapp.ts"), name: "webapp", enabled: true, permissions: ["channel", "http"], config: { user: "webuser" } }]));
 const httpReg = new PluginHttpRegistry();
@@ -199,24 +215,27 @@ const sub3 = engine.submit({ text: "web 票", user: "webuser", channel: "web:tab
 engine.db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)").run("asg_c3", sub3.ticketId, new Date().toISOString(), "running");
 engine.logTool("asg_c3", 1, "read", true, 7);
 await webChannels.notify({ id: sub3.ticketId, channel: "web:tab9", stage: "ready", title: "web 票", report: "整卡内容", user: "webuser" }, "asg_c3");
-const live1 = await nextFrame("card.replace");
-ok(live1.card.sessionKey === "web:tab9" && live1.card.body === "整卡内容", `live 卡首帧:${live1.card.body}`);
-ok(live1.card.toolTrace?.[0]?.tool === "read" && live1.card.toolTrace[0].durationMs === 7, `渲染方拿到结构化 toolTrace:${JSON.stringify(live1.card.toolTrace)}`);
+const live1 = await nextFrame("doc.replace");
+const live1Text = live1.doc?.blocks?.find((b) => b.type === "Text")?.text ?? "";
+ok(live1.doc?.sessionKey === "web:tab9" && live1Text.includes("整卡内容"), `live 文档首帧(#128 doc.replace 整份替换):${live1Text}`);
+const live1Trace = live1.doc?.blocks?.find((b) => b.type === "ToolTrace")?.entries?.[0];
+ok(live1Trace?.tool === "read" && live1Trace.ok === true && live1Trace.durationMs === 7, `渲染方拿到结构化 toolTrace(#128 OutputDoc ToolTrace 块):${JSON.stringify(live1Trace)}`);
 
 engine.emit("worker-report", "ticket:wr", { ticketId: "wr", assignmentId: "asg_wr", sessionKey: "web:tab9", ok: true, body: "并入 live 卡的报告" });
-const merged = await nextFrame("card.replace");
-ok(merged.card.sessionKey === "web:tab9" && merged.card.body === "并入 live 卡的报告", `worker-report 并入 session live 卡:${merged.card.body}`);
+const merged = await nextFrame("doc.replace");
+const mergedText = merged.doc?.blocks?.find((b) => b.type === "Text")?.text ?? "";
+ok(merged.doc?.sessionKey === "web:tab9" && mergedText === "并入 live 卡的报告", `worker-report 并入 session live 文档:${mergedText}`);
 
 // 无归属退回独立卡(既有行为不回归):sessionKey 缺 `<渠道>:` 前缀不加帧
 let leaked = false;
 engine.emit("worker-report", "ticket:x", { ticketId: "x", assignmentId: null, sessionKey: "", ok: true, body: "无归属" });
 try {
-  await nextFrame("card.replace", 400);
+  await nextFrame("doc.replace", 400);
   leaked = true;
 } catch {
-  /* 期望超时:无归属不并卡 */
+  /* 期望超时:无归属不并文档 */
 }
-ok(!leaked, "无归属 worker-report 退回独立卡(不并卡不加帧)");
+ok(!leaked, "无归属 worker-report 不并入 live 文档(不加帧)");
 
 // ───────────────────────── ⑥ reload 压测:零双投递、零端口占用 ─────────────────────────
 const fxPort = await freePort();
@@ -232,7 +251,7 @@ export default function setup(api) {
   const server = createServer((req, res) => { mark("http"); res.end("ok"); });
   server.on("error", (e) => mark("listen-error:" + (e.code ?? e.message)));
   server.listen(${fxPort}, "127.0.0.1");
-  api.channel({ name: "fx", send: async () => {}, onWorkerReport: () => { mark("report"); } });
+  api.channel({ name: "fx", manifest_version: 2, send: async () => {}, onWorkerReport: () => { mark("report"); } });
   api.http({ method: "GET", path: "p", handler: (req, res) => { mark("route"); res.end("v"); return true; } });
   api.onEvent(() => { mark("evt"); });
   api.onStop(() => new Promise((resolve) => { mark("stop"); server.close(() => resolve()); }));

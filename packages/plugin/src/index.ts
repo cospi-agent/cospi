@@ -5,9 +5,9 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isFlatName } from "@cospi/core";
 import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
-import { resolveSecrets, validatePermissions, effectiveDomains, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, ProcessorRegistry, ProcessorScanner, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, qualifyFormatId, formatRegistry, type Db, type Engine, type Permission, type Domain, type EventSource, type OccurrenceJournal, type ChannelCard, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl, type ProcessorDef } from "@cospi/core";
-export { principalOf } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份,不必直依赖 core
-export type { ChannelCard } from "@cospi/core"; // 卡片载荷型(单一真源 core):渠道插件 sendCard 直接可用
+import { resolveSecrets, validatePermissions, effectiveDomains, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, ProcessorRegistry, ProcessorScanner, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, qualifyFormatId, formatRegistry, type Db, type Engine, type Permission, type Domain, type EventSource, type OccurrenceJournal, type OutputDoc, type ChannelCapabilities, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl, type ProcessorDef } from "@cospi/core";
+export { principalOf, BUILTIN_OUTPUT_FORMATS, OutputDocToText } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份、内置输出 format 表与 OutputDoc 纯文本渲染,不必直依赖 core
+export type { OutputDoc, ChannelCapabilities } from "@cospi/core"; // issue#128 输出契约型(单一真源 core):渠道插件 send/stream 直接可用
 export type { NodeIdentity, SyncRecord, SyncCursor, SyncDelta, SyncImportResult } from "@cospi/core"; // issue#52:节点身份与同步原语型(单一真源 core)
 export type { LogSink } from "@cospi/core"; // issue#87 A7②:daemon 日志流出库 sink 契约(单一真源 core)
 export type { PluginEnvDecl, EnvEntryView } from "@cospi/core"; // issue#101:manifest env 声明形(单一真源 core)
@@ -89,6 +89,15 @@ export function hostGateReason(entry: PluginEntry, provides: readonly string[], 
 export const MANIFEST_VERSION = 1;
 /** 可读面 N/N-1:0=未声明的旧清单(废弃面,照读),1=当前格式;未知/更高=显式跳过+告警(绝不静默降级)。 */
 export const MANIFEST_VERSION_MIN = MANIFEST_VERSION - 1;
+
+/** issue#128 渠道输出契约版本(api.channel 的 def.manifest_version):2=当前(单形态 send(OutputDoc|string) + 可选 stream + caps 能力位);1=旧 sendCard 契约(已删,装载期显式跳过)。 */
+export const CHANNEL_MANIFEST_VERSION = 2;
+
+/** issue#128 纯函数:清单声明了 manifest_version 且 >= n 才通过;未声明=新旧契约无法区分 → fail-closed(false)。 */
+export function manifestVersionAtLeast(source: { manifest_version?: number } | null | undefined, n: number = CHANNEL_MANIFEST_VERSION): boolean {
+  const v = source?.manifest_version;
+  return typeof v === "number" && Number.isFinite(v) && v >= n;
+}
 
 export function manifestGateReason(entry: PluginEntry): string | null {
   const v = entry.manifest_version ?? 0;
@@ -481,25 +490,32 @@ export interface PluginApi {
    * permission "channel". Register an IM transport (channel plugin). The returned ingest
    * pushes inbound messages into Router chat and answers back through `send`. The plugin
    * owns its own lifecycle: connect during setup, teardown via onStop.
+   * issue#128:输出契约 v2(manifest_version=2)——单形态 send(target, OutputDoc|string)、可选 stream 实时面、
+   * caps 能力位与 capabilities 平台能力串;sendCard 已删,旧契约/未声明版本装载期跳过并告警。
    */
   channel(def: {
     name: string;
-    send(target: string, text: string): Promise<void>;
-    /** 富卡片(可选):实现则 notify 发卡,未实现降级纯文本零回归;载荷型 ChannelCard 由 @cospi/plugin 再导出。
-     *  仅整卡、无流式传输面(issue#86 #1):同 (target, sessionKey) 的后续卡=同一张 live 卡的更新帧(upsert/整卡替换)。 */
-    sendCard?(target: string, card: ChannelCard): Promise<void>;
+    /** issue#128 渠道输出契约版本(必声明:>= CHANNEL_MANIFEST_VERSION 才装载;缺失/旧 v1 装载期显式跳过 + 可行动告警,daemon 不崩)。 */
+    manifest_version?: number;
+    /** 整份投递(单形态,issue#128):OutputDoc 或纯文本。旧 sendCard 卡片中间形已删。 */
+    send(target: string, output: OutputDoc | string, opts?: { sessionKey?: string }): Promise<void>;
+    /** 实时面(可选,issue#128):只消费整份快照(核心已折叠 + 每 coalesceMs(默认 500ms)合并为最新一份,不逐 delta 直发);同 (target, sessionKey) 后续快照=同一张 live 文档的整份替换(upsert)。 */
+    stream?(target: string, snapshots: AsyncIterable<OutputDoc>, opts?: { sessionKey?: string }): Promise<void>;
     /**
      * worker 报告事件面(issue#86 #2):报告也是 Event——引擎报告回流处在单一事件总线发 `worker-report`
      * (与 api.onEvent 同一条总线),宿主按 sessionKey 归属 `<name>:` 前缀派给本渠道,把报告并入对应会话
-     * live 卡(upsert,见 ChannelCard 更新协议);无归属不派发=退回独立卡(既有 notify 行为不回归)。
+     * live 文档(upsert,整份替换);无归属不派发=退回独立投递(既有 notify 行为不回归)。
      */
     onWorkerReport?(ev: ChannelWorkerReport): void | Promise<void>;
     /** 无状态翻译(§33.4):入站事件 → 渠道身份;映射归中心 identity 表。返回 null=本事件无人称(系统消息)。 */
     resolveSender?(e: { target: string; user: string; text: string; raw?: unknown }): { provider: string; external_id: string } | null;
     /** target 形态翻译:dm=私聊、group=群(输出侧隔离 33.5 的输入)。 */
     resolveTarget?(target: string): { kind: "dm" | "group"; id: string };
-    capabilities?: ("dm" | "group" | "media")[];
-  }): (e: { target: string; user: string; text: string; raw?: unknown }) => Promise<void>;
+    /** 输出能力位(issue#128,与 core ChannelCapabilitiesSchema 同形):stream=消费实时快照;formats=支持的 format id 列表(缺省/["*"]=不限);callbacks=交互回调(#131)。 */
+    caps?: { stream?: boolean; formats?: string[]; callbacks?: boolean };
+    /** 平台能力串(dm/group/media):缺省=空数组(未声明任何平台能力→投递降级为纯文本)。 */
+    capabilities?: string[];
+  }): (e: { target: string; user: string; text: string; raw?: unknown; ref?: string }) => Promise<void>;
   /** permission "exec". Register a worker-type remote-compute provider (consumed as Router remote_exec). */
   exec(provider: ExecProvider): void;
   /**
@@ -617,9 +633,19 @@ export type ChannelReportHook = (ev: ChannelWorkerReport) => void | Promise<void
  * satisfies it structurally; typing it narrowly keeps ext free of a channel dependency.
  */
 export interface PluginChannelBus {
-  register(adapter: { name: string; send(target: string, text: string): Promise<void>; sendCard?(target: string, card: ChannelCard): Promise<void> }): void;
+  register(adapter: {
+    name: string;
+    send(target: string, output: OutputDoc | string, opts?: { sessionKey?: string }): Promise<void>;
+    stream?(target: string, snapshots: AsyncIterable<OutputDoc>, opts?: { sessionKey?: string }): Promise<void>;
+    caps?: ChannelCapabilities;
+    capabilities?: string[];
+    resolveSender?(e: unknown): { provider: string; external_id: string } | null;
+    resolveTarget?(target: string): { kind: "dm" | "group"; id: string };
+  }): void;
   unregister?(adapterName: string): void;
-  ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }): Promise<void>;
+  /** #129 在途投递流清场口:重载/停机中断该渠道的投递流(会话级 key + global key 一并清,await 迭代器 return())。 */
+  clearLive?(adapterName?: string): void | Promise<void>;
+  ingest(adapterName: string, target: string, user: string, text: string, identity?: { provider: string; external_id: string }, ref?: string): Promise<void>;
 }
 
 export class PluginHost {
@@ -998,6 +1024,8 @@ export class PluginHost {
   async stop(): Promise<void> {
     for (const n of this.cronNames) this.scheduler.remove(n); // 共享 Scheduler:只摘自己的 schedule,不动公共 timer
     this.cronNames.clear();
+    // #129 停机收口:先中断所有渠道在途投递流(会话级 key 与 global key 都不放过),再走插件 onStop。
+    await this.channels?.clearLive?.();
     // Reverse order: later plugins may depend on earlier ones (e.g. channel bus consumers).
     for (const fn of this.stopHooks.reverse()) {
       try {
@@ -1215,13 +1243,31 @@ export class PluginHost {
         if (!granted.has("channel")) deny("channel");
         const bus = host.channels;
         if (!bus) throw new Error(`ext ${name}: channel bus unavailable (daemon bug)`);
+        // issue#128 渠道输出契约装载闸:仍带已删除的 sendCard(旧 v1 契约),或未声明 manifest_version(新旧无法区分)→ 显式跳过该渠道 + 可行动告警;
+        // 跳过≠失败,daemon 不崩,绝不静默降级放行(旧 send(target, text) 拿到 OutputDoc 会渲染成垃圾/把 [object Object] 发出)。
+        const legacyCard = "sendCard" in def && typeof def.sendCard === "function";
+        if (legacyCard || !manifestVersionAtLeast(def, CHANNEL_MANIFEST_VERSION)) {
+          const why = legacyCard
+            ? "仍带已删除的 sendCard(issue#128 渠道输出契约 v2 已删卡片中间形)"
+            : `manifest_version 缺失或低于 ${CHANNEL_MANIFEST_VERSION}(新旧契约无法区分,fail-closed 跳过)`;
+          console.warn(
+            `ext ${name}: channel "${def.name}" skipped(${why})——迁移:api.channel({ name, manifest_version: ${CHANNEL_MANIFEST_VERSION}, send(target, OutputDoc|string), stream?(target, snapshots), caps: { stream, formats, callbacks }, capabilities: ["dm","group","media"] });旧契约不静默降级`,
+          );
+          return async () => {};
+        }
         bus.register(def);
-        host.trackCleanup(name, () => bus.unregister?.(def.name));
+        // #129 重载/拆卸先中断该渠道在途投递流(会话级 key + global key 一并清,await 迭代器 return()),再摘适配器。
+        host.trackCleanup(name, async () => {
+          await bus.clearLive?.(def.name);
+          bus.unregister?.(def.name);
+        });
         if (def.onWorkerReport) {
           host.setReportHook(def.name, def.onWorkerReport);
           host.trackCleanup(name, () => host.setReportHook(def.name, undefined)); // issue#86 #6:重载零双投递
         }
-        return (e) => bus.ingest(def.name, e.target, e.user, e.text, def.resolveSender ? def.resolveSender(e) ?? undefined : undefined);
+        // issue#131 回执链:入站信封可带不透明引用 ref(「按钮被点」这类回执);原样交 ChannelManager.ingest 过引用闸
+        // (反查失败=不建票不进模型;成功=消费后建票并把引用记进票面归属)。
+        return (e) => bus.ingest(def.name, e.target, e.user, e.text, def.resolveSender ? def.resolveSender(e) ?? undefined : undefined, e.ref);
       },
       exec(provider) {
         if (!granted.has("exec")) deny("exec");

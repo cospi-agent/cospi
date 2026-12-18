@@ -96,6 +96,23 @@ All configuration lives in the **state directory** (default `.cospi/`, override 
 - **Orthogonal to format**: a `scene` decides routing and budget only and **never picks an output format** (output templates belong to `format`/`spec`, see #126 G4).
 - Template: `packages/cli/templates/config/routes.json` (managed file; upgrades never overwrite user edits; ships with two starter scenes `default`/`ask` whose members use the built-in DEFAULTS aliases `worker`/`local`). Annotated example: `docs/routes.example.json`.
 
+## config/output.json —— output format and actionRef callbacks (issues #127/#131, optional)
+
+```jsonc
+{
+  "version": 1,
+  "channels": {
+    "*": { "format": "report" },
+    "web:hook": { "format": "approval", "capabilities": { "stream": true, "callbacks": true } }
+  }
+}
+```
+
+- **Location**: `config/output.json` under the state directory (missing file = factory default `{"version":1,"channels":{"*":{"format":"report"}}}`); `"*"` is the wildcard default, exact channel names override. Load is fail-closed: bad JSON/shape or an unregistered format throws — never a silent fallback.
+- **Keys**: `channels.<channel>.format` (must be registered; default `report`); `capabilities.stream` (whether the channel consumes streaming frames — **default `false`**, undeclared = off, and a `stream` method must exist); `capabilities.formats` (supported formats, default/`["*"]` = unrestricted); `capabilities.callbacks` (whether the channel reports interactive callbacks — **default `false`**, see #131).
+- **actionRef defaults** (issue #131, engine-level defaults, not keys of this file; overridden per reference via `createActionRef`'s `maxUses`/`ttlMs`): `max_uses` defaults to `1` (one-shot button, invalid after one click); `ttl` defaults to `86400s` (24 hours — expired buttons cannot be clicked; only an explicit `null` means non-expiring).
+- Full Chinese guide: [配置手册](/config).
+
 ## Other files
 
 - **market.json** —— plugin store URL (optional). Default is the built-in [official marketplace](https://github.com/cospi-agent/marketplace); this file records a switch (`cospi plugin market <url>` or the panel Plugins tab). `cospi plugin market --reset` deletes it.

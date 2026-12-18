@@ -31,17 +31,17 @@ const settle = async (pred, ms = 3000) => {
 const box = mkdtempSync(join(tmpdir(), "chan-audit-"));
 const engine = new Engine(join(box, "e1"));
 
-// 渠道 mock:故障可控;live 卡按 (target,sessionKey) upsert(同键=同一张卡的更新帧,#86 语义)。
+// 渠道 mock:故障可控;live 帧按 (target,sessionKey) 归属(#128 单形态 send(OutputDoc|string):同键=同一 live 文档整份替换)。
 const wire = []; // 上轨道帧
-const liveCards = new Map(); // `${target}|${sessionKey}` → card
-let failMode = "pre-wire"; // pre-wire=抛错且卡不上轨道;wire-then-throw=卡上轨道后抛错;ok=正常(各故障模式只让第一次抛错,第二次成功)
+const liveCards = new Map(); // `${target}|${sessionKey}` → 帧(#128:同 sessionKey 整份替换)
+let failMode = "pre-wire"; // pre-wire=抛错且帧不上轨道;wire-then-throw=帧上轨道后抛错;ok=正常(各故障模式只让第一次抛错,第二次成功)
 const deliverFrame = (target, frame) => {
   if (failMode === "pre-wire") {
     failMode = "ok";
     throw new Error("send transport fail");
   }
   wire.push({ target, ...frame });
-  if (frame.card) liveCards.set(`${target}|${frame.card.sessionKey ?? ""}`, frame.card);
+  if (frame.sessionKey !== undefined) liveCards.set(`${target}|${frame.sessionKey}`, frame);
   if (failMode === "wire-then-throw") {
     failMode = "ok";
     throw new Error("send transport fail");
@@ -50,8 +50,8 @@ const deliverFrame = (target, frame) => {
 const channels = new ChannelManager({ baseUrl: "http://127.0.0.1:1/v1", db: engine.db });
 channels.register({
   name: "im",
-  send: async (target, text) => deliverFrame(target, { text }),
-  sendCard: async (target, card) => deliverFrame(target, { card }),
+  // #128 单形态 send(target, OutputDoc|string, opts{sessionKey}):无 caps/capabilities → 纯文本投递(无 card 中间形)。
+  send: async (target, text, opts) => deliverFrame(target, { text, sessionKey: opts?.sessionKey }),
   resolveTarget: (t) => ({ kind: "dm", id: t }),
 });
 engine.onReport = async (t, asg) => {
@@ -114,8 +114,8 @@ const runEffect = async (ticketId) => {
   ok(engine.getTicket(ticketId).report_ts !== null, "①成功后 report_ts=送达时刻才写");
   const im = imRow(ticketId);
   ok(!!im && im.sent_ts !== null, "①im_notify 恰好一次确认(sent_ts)");
-  ok(wire.length === 1 && liveCards.size === 1, `②渠道收卡恰好一次(帧 ${wire.length}、live 卡 ${liveCards.size})`);
-  ok(liveCards.get("u1|im:u1")?.sessionKey === "im:u1" && liveCards.get("u1|im:u1")?.body.includes("干完了"), `②卡归属与内容:${liveCards.get("u1|im:u1")?.body}`);
+  ok(wire.length === 1 && liveCards.size === 1, `②渠道收盘恰好一次(帧 ${wire.length}、live 文档 ${liveCards.size})`);
+  ok(liveCards.get("u1|im:u1")?.sessionKey === "im:u1" && (liveCards.get("u1|im:u1")?.text ?? "").includes("干完了"), `②帧归属与内容:${liveCards.get("u1|im:u1")?.text}`);
   ok(await settle(() => globalThis.__sentLog.length >= 1, 2000), "message:sent 订阅者成功后收到信号");
   await sleep(50);
   ok(globalThis.__sentLog.length === 1 && globalThis.__sentLog[0].subject === `ticket:${ticketId}`, `①message:sent 成功后恰好一次(${globalThis.__sentLog.length})`);
@@ -126,7 +126,7 @@ const runEffect = async (ticketId) => {
   engine.tick();
   ok(await settle(() => effRow(ticketId)?.status === "done"), "重放收口");
   await sleep(50);
-  ok(wire.length === 1 && liveCards.size === 1, "②重放不双投(渠道收卡仍恰好一次)");
+  ok(wire.length === 1 && liveCards.size === 1, "②重放不双投(渠道收盘仍恰好一次)");
   ok(bundleEvents(ticketId, "report.delivered").length === 1, "②重放不记第二条 delivered");
   ok(bundleEvents(ticketId, "report.deliver_attempt").length === 2, "②重放不加 attempt 记录(已送达即收口)");
   ok(imRow(ticketId).sent_ts === sentTs, "②重放不再触碰 im_notify(确认时刻不变)");
@@ -153,8 +153,8 @@ const runEffect = async (ticketId) => {
   const u2frames = wire.filter((w) => w.target === "u2");
   ok(u2frames.length === 2, `②b 失败后重投保留(宁重勿丢,帧 ${u2frames.length})`);
   const u2cards = [...liveCards.keys()].filter((k) => k.startsWith("u2|"));
-  ok(u2cards.length === 1 && liveCards.get("u2|im:u2")?.body.includes("第二份报告"),
-    `②b 重试不产生第二张卡(同 (target,sessionKey) live 卡 upsert,更新帧语义,${u2cards.length} 张)`);
+  ok(u2cards.length === 1 && (liveCards.get("u2|im:u2")?.text ?? "").includes("第二份报告"),
+    `②b 重试不产生第二份文档(同 (target,sessionKey) live 文档 upsert,整份替换语义,${u2cards.length} 份)`);
   ok(bundleEvents(ticketId, "report.delivered").length === 1, `②b 重试成功 delivered 恰好一次(${bundleEvents(ticketId, "report.delivered").length})`);
   ok(!!imRow(ticketId) && imRow(ticketId).sent_ts !== null, "②b im_notify 恰好一次确认");
 }
@@ -169,11 +169,12 @@ const runEffect = async (ticketId) => {
   const sub = engine.submit({ text: "失败 turn", user: "alice", channel: "im:u3" });
   engine.finishAssignment(sub.assignmentId, false, { error: "XML syntax error on line 101: unexpected EOF", errorKind: "StreamProviderError" });
   await runEffect(sub.ticketId);
-  const card = wire.find((w) => w.target === "u3")?.card;
-  ok(card?.kind === "error", `③turn 报错回流渠道错误态卡:${card?.kind}`);
-  ok(card?.error?.kind === "StreamProviderError" && card.error.message.includes("XML syntax error"), `③结果体 error 形 {kind,message}:${JSON.stringify(card?.error)}`);
-  ok(typeof card?.body === "string" && card.body.includes("XML syntax error") && card.body.trim().length > 0, "③错误正文显式非空(不空卡不静默)");
-  ok(card?.sessionKey === "im:u3", `③卡 sessionKey 归属同源 ticket.channel:${card?.sessionKey}`);
+  const frame = wire.find((w) => w.target === "u3");
+  const frameText = frame?.text ?? "";
+  ok(frameText.includes("执行出错(StreamProviderError): XML syntax error on line 101: unexpected EOF"), `③turn 报错回流渠道错误态显式(#128 单形态无卡):${frameText.slice(0, 120)}`);
+  ok(frameText.includes("StreamProviderError") && frameText.includes("XML syntax error"), "③错误正文带 {kind,message}(显式 error 形)");
+  ok(frameText.trim().length > 0, "③错误正文显式非空(不空卡不静默)");
+  ok(frame?.sessionKey === "im:u3", `③帧 sessionKey 归属同源 ticket.channel:${frame?.sessionKey}`);
   const wr = wrEvents.at(-1);
   ok(wr?.data.ticketId === sub.ticketId && wr.data.sessionKey === "im:u3" && wr.data.ok === false && wr.data.error?.kind === "StreamProviderError",
     `③worker-report 事件体带 ticketId/body/sessionKey 归属:${JSON.stringify(wr?.data)}`);

@@ -127,7 +127,7 @@ export default function setup(api: PluginApi) {
 | `findTicket(origin)` / `getTicket(id)` / `closeTicket(id, note)` | `submit` | 外部来源归并、回写定位、联动关单（仅未落地票可关） |
 | `trigger({kind, text, source?, key?, sameSince?})` | `trigger` | 事件入主动队列（两级过滤），`key` 去重 |
 | `every(seconds, job)` | `cron` | 定时任务；下次触发时刻持久化（重启不重复触发、逾期补跑一次） |
-| `channel({name, send, sendCard?, onWorkerReport?, resolveSender?, resolveTarget?, capabilities?})` | `channel` | 注册 IM 渠道；返回 ingest 函数把入站消息推进对话（卡契约与 worker 报告面见「渠道卡契约」） |
+| `channel({name, manifest_version, send, stream?, onWorkerReport?, resolveSender?, resolveTarget?, caps?, capabilities?})` | `channel` | 注册 IM 渠道；返回 ingest 函数把入站消息推进对话（输出契约 v2 与降级三因见「渠道输出契约与 worker 报告事件面」） |
 | `exec(provider)` | `exec` | 注册远程算力（Router 出现 `remote_exec` 工具） |
 | `http({method, path, handler})` | `http` | 挂 `/v1/plugin/<name>/<path>` 路由（webhook 入站面） |
 | `logSink(sink)` | `log_sink` | daemon 运行日志流可插拔出库（LogSink 契约 `append(batch)`/`flush`）：多 sink 并存、失败统一指数退避（超上限丢弃并计数）、单 sink 失败不拖垮 daemon；行出进程前统一脱敏（`vault.redact` 同口径），凭据不出去；sink 名自动命名空间 `<插件名>:<name>` |
@@ -144,15 +144,18 @@ export default function setup(api: PluginApi) {
 
 **权限词表演进（manifest_version 同款纪律）**：词表封闭、只增不改，新增词必须带版本语义说明；`log_sink`（issue#87 A7②，`api.logSink` 注册日志流出库 sink）为新增词，不进默认组、必须显式声明——旧插件不声明即不受影响，旧 core 读到新词=装载失败显式报错（fail-closed，绝不静默降级）。
 
-## 渠道卡契约与 worker 报告事件面(issue #86)
+## 渠道输出契约与 worker 报告事件面(issue #86 / #128 / #130)
 
-- **仅整卡、无流式传输面**:`ChannelCard` 契约不提供增量/流式更新设施;长任务进展以整卡多次投递表达。
-- **live 卡更新协议**:同一 `(target, sessionKey)` 的后续 `sendCard`/`notify` 卡是同一张 live 卡的更新帧——upsert 语义、整卡替换(即 card.replace,无合并/无增量),渠道渲染自理。`sessionKey` 与会话归属同源(`ticket.channel`,如 `web:tab1`);无 sessionKey 的卡=独立卡(既有行为)。
-- **toolTrace 结构化**:`toolTrace: {tool, ok, durationMs}[]`(未知时长为 `null`,不伪 0);符号/耗时等渲染格式归各渠道,契约不再预拼字符串。
-- **turn 错误也是结果**:结果体带 `error: {kind, message}`(已脱敏);错误态卡(`kind: "error"`)必须显式渲染错误,不得空卡/静默;0 字静默不可接受。
-- **worker-report 事件(报告也是 Event)**:引擎报告回流处在单一事件总线发 `worker-report`(与 `api.onEvent` 同一条总线),事件体带 `ticketId`/`body`/`sessionKey` 归属;`api.channel` 的 `onWorkerReport` 把报告并入对应会话 live 卡,无归属退回独立卡(既有 notify 行为不回归)。
+- **单形态 `send(target, OutputDoc|string)`**:`ChannelCard`/`sendCard` 卡片中间形已删(issue #128)——富渲染由 `OutputDoc` 块词表表达,渠道不再收预转换的卡。`manifest_version: 2` 必声明:旧契约(仍带 `sendCard`)或未声明版本的渠道装载期显式跳过 + 可行动告警(`manifestVersionAtLeast(src, n)` 纯函数判版本;跳过≠失败,daemon 不崩,绝不静默降级放行)。
+- **可选实时面 `stream?(target, snapshots)`**:只吃整份快照——同一 `(target, sessionKey)` 的后续快照=同一张 live 文档的整份替换(upsert,无增量合并),渲染自理;`sessionKey` 与会话归属同源(`ticket.channel`,如 `web:tab1`)。默认关:须 `caps.stream === true`、`stream` 方法在位、`caps.formats` 含文档 format、平台 `capabilities`(dm/group/media)含目标 scope 四项同时成立才走(缺任一 fail-closed 走 `send`)。
+- **流式源端(issue #129)**:报告回流口(`ChannelManager.notify`)在渠道真有实时面时,把已组装文档用 `streamDoc(doc, {emptyFirst, chunk})` 摊成**增量帧流**(`start` → `delta(upsertBlock/appendText)`* → `final` 全量),经 `deliverOutput` 的懒折叠 + 节拍合并投出——真机投递因此不再永远落在整份 `send`。`stream` 收的仍是**整份快照**,不是逐 delta 帧。
+- **跨 reload 中止 + 同通道不交叠(issue #129)**:`clearLive(会话级 key, global key)` 对在途投递流 `abort()` 并 **await 迭代器 `return()`**;新投递先清该会话级 key 与渠道 global key(`<渠道>:*`),插件 `reload`/`teardown` 与宿主 `stop` 走同一条清场路径(半条流不会吊到新实例上)。
+- **真适配器参与验收(issue #129)**:`tools/output-webapp-test.mjs` 用真 `packages/cli/builtin/webapp.ts`(与 `plugins/webapp.ts` 同源,非 mock)+ 真 `ChannelManager` + 真 `Engine` + 真 HTTP SSE 跑完①整份 send ②`caps.stream` 缺省/false→send ③流式中途失败→error 形态 ④三因 `output.degraded` ⑤500ms 合并只 1 帧 ⑥非 public 群隔离两形态(SSE 帧与纯文本兜底都不含未脱敏全文)⑦同 scope 两次 deliver=两行 `deliver_report` effects ⑧seq 断号丢弃靠下一快照重同步;mock 适配器那套留在 `tools/output-channel-test.mjs`。
+- **toolTrace 结构化**:`OutputDoc` 的 `ToolTrace` 块 `{tool, ok, durationMs}[]`(未知时长为 `null`,不伪 0);符号/耗时等渲染格式归各渠道,契约不再预拼字符串。
+- **turn 错误也是结果**:错误文档带 `error: {kind, message}`(已脱敏);错误态必须显式渲染错误正文,不得空/静默;0 字静默不可接受。
+- **worker-report 事件(报告也是 Event)**:引擎报告回流处在单一事件总线发 `worker-report`(与 `api.onEvent` 同一条总线),事件体带 `ticketId`/`body`/`sessionKey` 归属;`api.channel` 的 `onWorkerReport` 把报告并入对应会话 live 文档,无归属不并入(既有 notify 行为不回归)。
 
-## 输出契约(issue #127/#129)
+## 输出契约(issue #127/#129/#131)
 
 - **OutputDoc 单一真源**：`@cospi/core` 导出 Zod schema（`OutputDocSchema`，`version: 1`）与公共块词表 `Text / Table / KeyValue / ToolTrace / FourLine / Approval(actions) / Form / Divider`；字段 `.describe()` 随 `z.toJSONSchema()` 导出（AI 可读）。
 - **内置报表 spec**（core 只标准化这一类）：`report` / `approval` / `brief`（`{ id, description, schema }`）；插件额外注册的 format 走 `api.report.format()`，id 收口为 `<插件名>:<id>`，重复注册与坏 schema 装载期拒。
@@ -160,6 +163,17 @@ export default function setup(api: PluginApi) {
 - **流式帧协议**：`OutputFrame` = `start(seq 0, doc?) → update(快照整份 doc)* | delta(appendText/upsertBlock/removeBlock)* → final(全量 doc 兜底)`，`error` 收口；`applyDelta(doc, delta)` 纯 reducer；**seq 连续才 apply**（断号丢弃、等下一快照重同步）；`foldOutputFrame(s)` 把 delta 流折成快照序列。
 - **投递语义**：帧=best-effort（可丢，丢了等下一快照）；`final` 走 durable（复用 `deliver_report` + `effects.once_key`，不新造幂等键）；积压用 `OutputSnapshotCoalescer`（只留最新快照 + 节拍/429 `retry_after` 感知），`abortableOutputFrames` 支持跨 reload 中止（`AsyncIterator.return`）。
 - 纯文本降级用 `OutputDocToText(doc)`。
+- **stream 默认关**(issue #128):只有 `caps.stream === true` + `stream` 方法在位 + `caps.formats` 含文档 format + 平台 `capabilities` 含目标 scope 四项齐备才走 `stream`;否则一律整份 `send`(空 `capabilities` 走 `renderDoc(doc, [])` 纯文本兜底,不把 `OutputDoc` 对象塞给纯文本渠道)。
+- **500ms coalescer**:流式快照经 `OutputSnapshotCoalescer` 合并——积压只留最新一份整份快照,默认每 500ms(可配 `coalesceMs`)至多投一次,不逐 delta 直发;懒折叠下**只在终稿真被交付后**才落 `durable`(渠道提前 `return` 的半条流不留"已完整送达"的证据)。
+- **源端收口(issue #129)**:`streamDoc(doc, {emptyFirst, chunk})` 把已组装文档摊成增量帧流(空档 `start` → 逐块 `delta` → 全量 `final`;`appendText` 续写长 `Text` 块),消费侧一律 `applyDelta`/`foldOutputFrame`——不自创第二套 delta 语义;断号 delta 被 reducer 丢弃并告警,等下一快照(`update`/`final`)重同步。
+- **降级三因全非静默**(issue #130):① 模型侧无流式(`no-stream-source`)→ 组装完整 `OutputDoc` 后 `send`;② 渠道无 `stream` / `caps.stream=false` / scope-format 不匹配(`channel-no-stream`)→ 核心折叠后 `send`;③ 流式中途失败(错误帧/超时/中断,`stream-error`)→ 渠道流式形态在位经 `stream` 发 error 快照收口,否则 `send` 一份 error 文档。每因都 `emit('output.degraded', {reason, degradeTo, sessionKey, at})`(主装配接 `engine.emit`,落 `domain_events` + 总线;远端信封另带 `degraded` 标记)。
+- **两形态可查**:订阅面 `cospi:output.degraded`(`DOMAIN_EVENT_TYPES` 词表已收录);审计面 `auditBundle(ticketId).output_events`(`type LIKE 'output.%'`,subject=`ticket:<id>`/`assignment:<id>`/挂该票的 `actionRef:<ref>`,500 条上限)。
+- **幂等唯一收口**:`effects.once_key` 形状 `deliver:<ticketId>:<assignmentId>`(mr 链接为 `deliver:mr:<ticketId>`;同派遣重放/重复入队=唯一索引兜底一行);渠道侧 `im_notify` 认领键 `(ticket_id, assignment_id)` 保证同派遣重试不重发、失败释放占位交 effects 退避重试(issue #130 投递面不再另起幂等形参)。
+- **actionRef 回执链**(issue #127/#129/#131):`Approval` 块的 `actions` 只带 `actionId`/文案/`payload`(`actionId` 是块内展示 id,**不作回调键**;可预测可伪造);发送侧用 `engine.createActionRef({ actionType, onceKey, kind?, issueId?, sessionKey?, maxUses?, ttlMs? })` 为可交互动作铸**不透明 `actionRef`**(形如 `aref_<24 位十六进制>`;`issueId` 填所属票 id,`auditBundle(ticketId)` 据此收口该票的 actionRef 事件)(默认 `max_uses=1`、`ttl=24h`;`once_key` **恒非空**——动作引用由调用方给的 `onceKey` 派生,投递面复用既有 `deliver:<ticketId>:<assignmentId>` / `deliver:mr:<ticketId>` 形状;去重靠 `(once_key, action_type)` 组合唯一索引,同键重放=复用原行,不另建幂等表)。
+  - **反查闸(唯一一条)**:`resolveActionRef(ledger, ref, { channel?, userId?, cost? })`(值取信封/事件体的 `ref` 位,形状不符=`malformed`);内部经 `consumeActionRef` 一次事务内 `getActionRef` 反查——取不到(`getActionRef` 返 `undefined`)/已耗尽(`count>=max_uses`)/已过期(`expires_ts` 过)/非 `open` → 拒(`ok:false`),引用侧 `consumeActionRef` 已落 `action.error`(不静默);成功 → `count+1`(用满自动转 `consumed` 永久失效)、记 `used_by`、发 `action.confirm`。
+  - **两个入口共用同一条闸**:① HTTP 式入站——`ChannelManager.ingest(..., identity?, ref?)`(渠道插件经 `api.channel` 的 `ingest({target,user,text,ref})` 传入;默认 webapp 渠道为 `POST /v1/plugin/webapp/inbound {session,text,ref}`);② 事件面——`Subscriptions.dispatch(ev)` 见 `ev.context.ref` 先过闸。反查失败=**不建票、不进模型**(不 POST `/v1/chat`、不派发订阅;拒绝显式回渠道),成功=`Engine.actionReply({ ref, text, channel?, user?, cost? })` 建票并把引用记进 `ticket.action_ref` / `assignment.action_ref` 归属面(同事务记一笔 `usage_ledger`, `transport="action-ref"`, 20 路并发只过闸一次 → 账也恰 1 行);`auditBundle(ticketId).action_events` 由 `ticket.action_ref` / `assignment.action_ref` / `exec_action_ref.issue_id` 反查该引用的 `action.*` 事件。
+  - **投递面**:`deliverOutput(..., { ref })` 带引用时先只读反查(`getActionRef` 一次,不消费),取不到(查无/已收口/非 `open`)→ 写 `output.degraded` 域事件并回退纯文本(内容不丢);`deliver_report` 的 `once_key` 恒非空(见上);`sessionKey` 会话隔离=优先调用方给的会话键,否则 `<adapter>:<target>`(与 `ticket.channel` 同源);群聊非 `public` 票只发摘要,摘要与全文都不得出现在跨群面。
+  - **巡检与作废**:`sweepActionRefs` 把过期未消费收口为 `failed`(`error=expired`,发 `action.expired`),超龄终态行可清(事件证据留存 `domain_events`);`actionFail(ref, error)` 显式作废。三个事件名 `action.confirm` / `action.expired` / `action.error` 已入 `DOMAIN_EVENT_TYPES`,可 `cospi:action.*` 订阅;渠道能力位 `capabilities.callbacks`(缺省 `false`)声明能否回传回调。
 
 ## 开发期热重载(issue #68/#86)
 - **开关**:仅 `COSPI_PLUGIN_WATCH=1` 时启用(生产默认零变化);手动面 `cospi plugin reload <名>` / `host.reload(name)`。
