@@ -223,3 +223,14 @@
 - #136 [feat] 输出契约 ⑧：G3 投递语义收口——final durable（im_notify/once_key）+ 429 retry_after 退让 + stream 取消 abort
 - #135 [feat] 输出契约 ⑦：G1 源端接流——pi message_update(text_delta) → OutputFrame → channel deliverOutput 生产链路接通
 - #134 [feat] 输出契约 ⑥：G5 工具面补齐——output_format.list/get 暴露为真工具（MCP/worker）+ 按票渠道过滤 + 真 workerPrompt 反向断言
+
+## [0.6.7] - 2026-12-18
+
+### 变更(issues)
+- #145 [feat] chat 回复也带 context footer：#144 延伸——/v1/chat 响应补 context(model+alias/tokens/cost)，ingest 投递带 footer 原料
+- #144 [feat] OutputDoc 增 context 字段：渠道 footer 原料（model+alias / ticketId / tokens / cost），daemon 组装时填充
+- #143 [bug] liveStreams 的 globalKey 从未登记 → clearLive(chatKey, `${adapter}:*`) 全局清场是 no-op
+- #142 [bug] 未知 actionRef 借 output.degraded reason=channel-no-stream：三因词表被无关场景污染
+- #141 [design] actionRef「错人操作 → 拒」未实现：exec_action_ref 无 owner 列，consumeActionRef 不校验 userId（#131 验收项悬空）
+- #140 [bug] output.delta 逐 delta 落 domain_events：每个 text_delta 一行 INSERT（写放大 / 审计面被撑爆）
+- #139 [bug] live 流绕过群隔离：attachLiveOutputs 不查 ticket.visibility，非 public 群票的 assistant 全文流进群（实测 LEAKED）
