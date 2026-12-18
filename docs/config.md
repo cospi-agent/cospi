@@ -80,6 +80,16 @@
 - 内置插件（随包）：`webapp`（面板渠道）、`console`（最小渠道样例）。#63 起 `archive`/`feishu`/`qqbot`/`github-sync`/`git-mr`/`knowledge-sync` 等迁至 marketplace，经 `cospi plugin install <名>` 按需安装后配置；#64 起算力 Runner 后端（原 `cfworker`）同样以 marketplace 插件落地（`cospi fn`/`cospi runner` 为中立入口）；`@cospi/magpie-plugin` 是装在 magpie 里的 agent 适配 + page 插件（不是 cospi daemon 插件），独立发包。
 - 生效：启动时装载（`enabled=false` 即卸）；装载失败只影响该插件。完整样例 `docs/extensions.example.json`；**自己写插件见 [插件开发指南](./plugin-dev)**。
 
+## L2 算力面：`cospi runner` / `cospi fn`（issue #64，可选）
+
+- **平台中立**：主仓只维护 Runner **协议**与 `functions/` 资产契约，零厂商名；厂商后端（OpenCompute / Cloudflare / 内网 FaaS）一律作为 marketplace 插件落地（`cospi plugin install <名>` 后按需配置），`cospi runner` / `cospi fn` 是中立入口。
+- **命令面**：`cospi runner health|list` 列已注册 Runner 的能力档与探活结果；`cospi fn list|run <名> [--args '<json>'] [--person x]|deploy <名> [--runner r]|invoke <名> [--args '<json>']|remove <名> [--runner r]` 走固化函数面。两面都只在 CLI 进程内装载**声明 `exec` 权限**的插件（`only:["exec"]`）；`plugins.json` 缺失或为空=直接报 `plugins.json 缺失或为空(Runner 由插件注册)`，不自建沙箱、不静默降级。
+- **Runner 协议**（`ExecProvider`，core 侧同形名 `RunnerLike`）：`{name, capabilities?, health(), run(input), deploy?, invoke?, remove?}`；`capabilities` 缺省 `["ephemeral"]`。`ephemeral`=一次性轻量执行（`cospi fn run`，以及 Router 的 `remote_exec` 工具：便宜计算不派 worker）；**`deployed` 档**才需要 `deploy/invoke/remove`，承载 `cospi fn deploy/invoke/remove`（固化函数的部署 / 按名调用 / 下线）。
+- **Runner 选取（fail-closed）**：`function.json` 的 `runner` 字段或 `--runner` 指名目标 Runner，未注册=报错并列出可选项；缺省取**第一个声明了所需能力档**的 Runner，一个都没有=报错。指名到了但没有 `invoke` 而要 `fn invoke`=显式报错，绝不静默换后端。
+- **`functions/<name>/function.json`**（state 目录下，Git 为唯一真源）：`{name, version, entry, runtime, runner?, description?, inputSchema?, allowHosts?, timeoutMs, maxArtifactBytes, triggers?}`。`allowHosts` 缺省空=**零外呼**；`entry` 禁 `..` 与绝对路径；符号链接 / 敏感文件名 / 明文密钥 / 超 `maxArtifactBytes` 任一命中即记 `issues` → 禁部署禁调用，且**不登记为资源**（因而连授权都拿不到）。
+- **授权与记账**：函数登记成 `fn:<name>` 资源，调用先过 `use` 闸（未授权=回 `fn:<name> 未授权(use 闸拒绝)`）；每次执行记 `usage_ledger`（`channel=runner`、`purpose=function`、`transport=runner`、`cost=0`）并发 `fn.executed`/`fn.failed`，`deploy` 另发 `fn.deployed`、`remove` 发 `fn.removed`。
+- **脚手架消费面（写 Runner 插件时要的三样）**：`cospi create [dir] --template plain|personal|team|<spec>`（`team` kit 与其余两档同放 `packages/cli/templates/kits/`，是 `--template` 的取值，不是 `--kit` flag）；**非 TTY 即非交互**（脚本 / `CI=true` / 管道都算：`!stdin.isTTY || !stdout.isTTY`），此时不提问、按 flag 全参数确定性落盘，包管理器按 lockfile 探测且**不自动 install**（要装就显式 `--install`），`--remote` 在非交互下必须给完整 git URL。
+
 ## market.json —— 插件商店地址（可选）
 
 ```jsonc

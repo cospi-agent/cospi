@@ -1,6 +1,6 @@
 # 插件开发指南
 
-cospi 的能力全部是插件：内核里没有一件专属代码，你自己写的插件和内置插件（webapp/qqbot/knowledge-sync/github-sync…）走完全相同的面。本文讲**怎么写一个自己的插件**。
+cospi 的能力全部是插件：内核里没有一件专属代码，你自己写的插件和内置插件（随包的 `webapp` / `console`）以及 marketplace 插件（qqbot / knowledge-sync / github-sync…，`cospi plugin install <名>` 后看源码）走完全相同的面。本文讲**怎么写一个自己的插件**。
 
 ## 0. 模型总览
 
@@ -147,7 +147,7 @@ export default function setup(api: PluginApi) {
 ## 渠道输出契约与 worker 报告事件面(issue #86 / #128 / #130)
 
 - **单形态 `send(target, OutputDoc|string)`**:`ChannelCard`/`sendCard` 卡片中间形已删(issue #128)——富渲染由 `OutputDoc` 块词表表达,渠道不再收预转换的卡。`manifest_version: 2` 必声明:旧契约(仍带 `sendCard`)或未声明版本的渠道装载期显式跳过 + 可行动告警(`manifestVersionAtLeast(src, n)` 纯函数判版本;跳过≠失败,daemon 不崩,绝不静默降级放行)。
-- **可选实时面 `stream?(target, snapshots)`**:只吃整份快照——同一 `(target, sessionKey)` 的后续快照=同一张 live 文档的整份替换(upsert,无增量合并),渲染自理;`sessionKey` 与会话归属同源(`ticket.channel`,如 `web:tab1`)。默认关:须 `caps.stream === true`、`stream` 方法在位、`caps.formats` 含文档 format、平台 `capabilities`(dm/group/media)含目标 scope 四项同时成立才走(缺任一 fail-closed 走 `send`)。
+- **可选实时面 `stream?(target, snapshots, opts?)`**:只吃整份快照——同一 `(target, sessionKey)` 的后续快照=同一张 live 文档的整份替换(upsert,无增量合并),渲染自理;`sessionKey` 与会话归属同源(`ticket.channel`,如 `web:tab1`),第三个入参 `opts` 只带它(`{sessionKey}`,由 `deliverOutput` 透传)。默认关:须 `stream` 方法在位 + `caps.stream === true` + `caps.formats` 含文档 format + 平台 `capabilities`(dm/group/media)含目标 scope 四项同时成立才走(缺任一 fail-closed 走 `send`)。
 - **流式源端(issue #129)**:报告回流口(`ChannelManager.notify`)在渠道真有实时面时,把已组装文档用 `streamDoc(doc, {emptyFirst, chunk})` 摊成**增量帧流**(`start` → `delta(upsertBlock/appendText)`* → `final` 全量),经 `deliverOutput` 的懒折叠 + 节拍合并投出——真机投递因此不再永远落在整份 `send`。`stream` 收的仍是**整份快照**,不是逐 delta 帧。
 - **跨 reload 中止 + 同通道不交叠(issue #129)**:`clearLive(会话级 key, global key)` 对在途投递流 `abort()` 并 **await 迭代器 `return()`**;新投递先清该会话级 key 与渠道 global key(`<渠道>:*`),插件 `reload`/`teardown` 与宿主 `stop` 走同一条清场路径(半条流不会吊到新实例上)。
 - **真适配器参与验收(issue #129)**:`tools/output-webapp-test.mjs` 用真 `packages/cli/builtin/webapp.ts`(与 `plugins/webapp.ts` 同源,非 mock)+ 真 `ChannelManager` + 真 `Engine` + 真 HTTP SSE 跑完①整份 send ②`caps.stream` 缺省/false→send ③流式中途失败→error 形态 ④三因 `output.degraded` ⑤500ms 合并只 1 帧 ⑥非 public 群隔离两形态(SSE 帧与纯文本兜底都不含未脱敏全文)⑦同 scope 两次 deliver=两行 `deliver_report` effects ⑧seq 断号丢弃靠下一快照重同步;mock 适配器那套留在 `tools/output-channel-test.mjs`。
@@ -163,7 +163,7 @@ export default function setup(api: PluginApi) {
 - **流式帧协议**：`OutputFrame` = `start(seq 0, doc?) → update(快照整份 doc)* | delta(appendText/upsertBlock/removeBlock)* → final(全量 doc 兜底)`，`error` 收口；`applyDelta(doc, delta)` 纯 reducer；**seq 连续才 apply**（断号丢弃、等下一快照重同步）；`foldOutputFrame(s)` 把 delta 流折成快照序列。
 - **投递语义**：帧=best-effort（可丢，丢了等下一快照）；`final` 走 durable（复用 `deliver_report` + `effects.once_key`，不新造幂等键）；积压用 `OutputSnapshotCoalescer`（只留最新快照 + 节拍/429 `retry_after` 感知），`abortableOutputFrames` 支持跨 reload 中止（`AsyncIterator.return`）。
 - 纯文本降级用 `OutputDocToText(doc)`。
-- **stream 默认关**(issue #128):只有 `caps.stream === true` + `stream` 方法在位 + `caps.formats` 含文档 format + 平台 `capabilities` 含目标 scope 四项齐备才走 `stream`;否则一律整份 `send`(空 `capabilities` 走 `renderDoc(doc, [])` 纯文本兜底,不把 `OutputDoc` 对象塞给纯文本渠道)。
+- **stream 默认关**(issue #128):只有 `caps.stream === true` + `stream` 方法在位 + `caps.formats` 含文档 format + 平台 `capabilities` 含目标 scope 四项齐备才走 `stream`;否则一律整份 `send`(空 `capabilities` 走 `OutputDocToText(doc)` 纯文本兜底,不把 `OutputDoc` 对象塞给纯文本渠道)。
 - **500ms coalescer**:流式快照经 `OutputSnapshotCoalescer` 合并——积压只留最新一份整份快照,默认每 500ms(可配 `coalesceMs`)至多投一次,不逐 delta 直发;懒折叠下**只在终稿真被交付后**才落 `durable`(渠道提前 `return` 的半条流不留"已完整送达"的证据)。
 - **源端收口(issue #129)**:`streamDoc(doc, {emptyFirst, chunk})` 把已组装文档摊成增量帧流(空档 `start` → 逐块 `delta` → 全量 `final`;`appendText` 续写长 `Text` 块),消费侧一律 `applyDelta`/`foldOutputFrame`——不自创第二套 delta 语义;断号 delta 被 reducer 丢弃并告警,等下一快照(`update`/`final`)重同步。
 - **降级三因全非静默**(issue #130):① 模型侧无流式(`no-stream-source`)→ 组装完整 `OutputDoc` 后 `send`;② 渠道无 `stream` / `caps.stream=false` / scope-format 不匹配(`channel-no-stream`)→ 核心折叠后 `send`;③ 流式中途失败(错误帧/超时/中断,`stream-error`)→ 渠道流式形态在位经 `stream` 发 error 快照收口,否则 `send` 一份 error 文档。每因都 `emit('output.degraded', {reason, degradeTo, sessionKey, at})`(主装配接 `engine.emit`,落 `domain_events` + 总线;远端信封另带 `degraded` 标记)。
@@ -183,7 +183,7 @@ export default function setup(api: PluginApi) {
 
 ## 2. 五个典型模式（照内置插件抄）
 
-1. **渠道**（照 `plugins/webapp.ts`/`qqbot.ts`）：`api.channel` 注册 `send` + 无状态身份翻译（`resolveSender`/`resolveTarget`），可选 `api.http` 挂 webhook。
+1. **渠道**（照随包的 `plugins/webapp.ts`；marketplace 的 `qqbot` 是同款形态，`cospi plugin install qqbot` 后看源码）：`api.channel` 注册 `send` + 无状态身份翻译（`resolveSender`/`resolveTarget`），可选 `api.http` 挂 webhook。
 2. **观察源**（照 trigger 面）：外部事件 → `api.trigger` 进过滤队列（规则→廉价模型→Router，不直接烧大模型）；`key` 做"同一进展点只报一次"。
 3. **出站集成**（照 marketplace 的 `github-sync`，`cospi plugin install github-sync` 后看源码）：`api.onEvent` 监听 `stage.changed` → `api.effect` 幂等入队 → `api.onEffect` 发 HTTP；失败自动退避重试、不重复生效。
 4. **资源同步**（照 marketplace 的 `knowledge-sync`）：`api.every` 定时拉源（MCP stdio / HTTP）→ `api.knowledge.upsert` 落索引 / 写 skills；游标 `cursor/setCursor` 做增量。
