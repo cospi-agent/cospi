@@ -190,3 +190,12 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.6.2] - 2026-12-18
+
+### 变更(issues)
+- #133 [bug] @cospi/magpie-plugin 在 magpie 里加载失败：agent 入口带 exports 入口点被当 OpenCode 插件调用 + agent.ts 类型注解 agent loader 解析不了（AB 复现）
+- #125 [feat] 场景路由组 ④：降级链（routing=order 组内 fallback）+ #101 健康监护联动 + 全链尽 fail-closed
+- #124 [feat] 场景路由组 ③：按场景记账 + 场景预算帽执法（hard 429/soft 事件；人只记录不拦；兼容回退）
+- #123 [feat] 场景路由组 ②：派发接线（解析顺序 显式>个人场景>purpose>默认；触发人只记录）
+- #122 [feat] 场景路由组 ①：config/routes.json 场景表+解析器（scenes 任意命名/budget 可选属性/兼容回退/fail-closed）
