@@ -17,14 +17,15 @@
     "node": ">=23.6"
   },
   "dependencies": {
-    "@cospi/core": "workspace:*",
     "@cospi/channel": "workspace:*",
-    "@cospi/plugin": "workspace:*",
-    "@cospi/modelgw": "workspace:*",
-    "@cospi/repofs": "workspace:*",
+    "@cospi/core": "workspace:*",
     "@cospi/kernel": "workspace:*",
+    "@cospi/modelgw": "workspace:*",
+    "@cospi/plugin": "workspace:*",
+    "@cospi/repofs": "workspace:*",
     "@cospi/router": "workspace:*",
-    "@cospi/webview": "workspace:*"
+    "@cospi/webview": "workspace:*",
+    "@simplewebauthn/server": "14.2.1"
   },
   "repository": {
     "type": "git",

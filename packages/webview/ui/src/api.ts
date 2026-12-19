@@ -667,6 +667,33 @@ export async function claimInvite(code: string, person: string): Promise<LoginRe
   return postAuth("/v1/auth/claim", { code, person });
 }
 
+/** issue#161:本地 passkey(WebAuthn)注册/登录——仅 http://localhost:<port> 可用(RP ID=localhost)。 */
+export async function passkeyRegisterOptions(person: string): Promise<Record<string, unknown>> {
+  const r = await fetch("/v1/auth/passkey/register/options", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ person }) });
+  const j = (await r.json()) as Record<string, unknown>;
+  if (!r.ok) throw new Error(typeof j.error === "string" ? j.error : `passkey options ${r.status}`);
+  return j;
+}
+
+export async function passkeyRegisterVerify(person: string, response: unknown): Promise<LoginResult> {
+  const r = await fetch("/v1/auth/passkey/register/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ person, response }) });
+  const j = (await r.json()) as { ok?: boolean; error?: string };
+  return r.ok && j.ok ? { ok: true } : { ok: false, error: j.error ?? `passkey verify ${r.status}` };
+}
+
+export async function passkeyLoginOptions(person?: string): Promise<Record<string, unknown>> {
+  const r = await fetch("/v1/auth/passkey/login/options", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(person ? { person } : {}) });
+  const j = (await r.json()) as Record<string, unknown>;
+  if (!r.ok) throw new Error(typeof j.error === "string" ? j.error : `passkey options ${r.status}`);
+  return j;
+}
+
+export async function passkeyLoginVerify(response: unknown): Promise<LoginResult> {
+  const r = await fetch("/v1/auth/passkey/login/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ response }) });
+  const j = (await r.json()) as { ok?: boolean; user?: string; scope?: string; error?: string };
+  return r.ok && j.ok ? { ok: true, user: j.user, scope: j.scope } : { ok: false, error: j.error ?? `passkey login ${r.status}` };
+}
+
 /** issue#112 已信任设备面(admin):票面=设备(cookie 本体);吊销即 401。 */
 export interface DeviceRow {
   token: string;

@@ -39,7 +39,7 @@ npx @cospi/cli service start
 npx @cospi/cli doctor
 ```
 
-前台调试可用 `npx @cospi/cli start`。自检通过后，打开控制面板：`http://127.0.0.1:3470/panel`。
+前台调试可用 `npx @cospi/cli start`。自检通过后，打开控制面板：`http://localhost:3470/panel`（用 passkey 登录时必须走 `localhost`，`127.0.0.1` 在 Chrome 下不可用）。
 
 ### 鉴权：个人单机 / 对外服务
 
@@ -64,7 +64,7 @@ npx @cospi/cli token revoke bob                               # 作废
 
 ## 面板一览
 
-打开 `http://127.0.0.1:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）——10 个 Tab：
+打开 `http://localhost:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）——10 个 Tab：
 
 | Tab | 一行 |
 | --- | --- |

@@ -56,6 +56,8 @@ jobs:
         run: node tools/repofs-test.mjs
       - name: auth gate (COSPI_TOKEN bearer/cookie surface)
         run: node tools/auth-test.mjs
+      - name: "passkey 本地登录（#161:/v1/auth/passkey/* + CSRF Origin 防线；challenge 一次性/counter 回退/吊销）"
+        run: node tools/passkey-test.mjs
       - name: ext v2 permissions/DI/exec (in-process + stub CF runner)
         run: node tools/plugin-v2-test.mjs
       - name: router history fold (digest + last-12 raw, fake gw)

@@ -71,7 +71,7 @@ npx @cospi/cli service start
 npx @cospi/cli doctor
 ```
 
-Use `npx @cospi/cli start` for foreground logs. Open `http://127.0.0.1:3470/panel` after diagnostics pass.
+Use `npx @cospi/cli start` for foreground logs. Open `http://localhost:3470/panel` after diagnostics pass.
 
 ### 4. Chat and dispatch tasks
 
@@ -165,7 +165,7 @@ Deploy cospi using published npm packages (Node.js >= 23.6, npm, Git):
 5. Run npx @cospi/cli service start, then npx @cospi/cli doctor.
 6. Submit a task with npx @cospi/cli submit "Summarize this workspace" --user me --channel cli.
 7. Inspect npx @cospi/cli ls, npx @cospi/cli show TICKET_ID, and npx @cospi/cli usage.
-8. Verify the panel at http://127.0.0.1:3470/panel.
+8. Verify the panel at http://localhost:3470/panel.
 9. External-facing access always uses tokens: npx @cospi/cli token issue --user me --scope admin
    issues an admin ticket (admin = full read + approvals/management; panel/chat/worker are narrower),
    and every request carries Authorization: Bearer tk_... Rotate with

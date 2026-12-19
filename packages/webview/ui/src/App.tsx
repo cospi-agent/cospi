@@ -51,6 +51,10 @@ login,
 exchangeLogin,
 pairLogin,
 claimInvite,
+passkeyRegisterOptions,
+passkeyRegisterVerify,
+passkeyLoginOptions,
+passkeyLoginVerify,
 fetchDevices,
 revokeDevice,
 fetchInvites,
@@ -1682,12 +1686,42 @@ function AskCard({ onOpenTicket, onChanged }: { onOpenTicket: (id: string) => vo
 
 /** issue#113 #8 员工档案:soul.md(性格)/AGENTS.md(运行约束)只读上墙,统一渲染器富文本;改文件刷新即见。 */
 /** issue#112 身份管理面(admin):已信任设备(查/吊销)+ 受邀邀请(生成一次性认领码)。 */
+/** issue#161:本地 passkey(WebAuthn)浏览器侧——仅 http://localhost 可用;不支持时返回可行动提示文本。 */
+function passkeyUnavailableReason(): string | null {
+  if (typeof window === "undefined") return "无浏览器环境";
+  if (window.location.hostname !== "localhost") return `passkey 只支持 http://localhost:${window.location.port || "3470"}(不能用 IP/127.0.0.1)`;
+  if (typeof window.PublicKeyCredential !== "function" || !window.isSecureContext) return "当前浏览器不支持 WebAuthn";
+  return null;
+}
+
+/** 浏览器侧 WebAuthn create/get → JSON(用 native 的 parse*OptionsFromJSON / toJSON;缺=明确报错不静默)。 */
+async function passkeyCreateCredential(options: Record<string, unknown>): Promise<unknown> {
+  const pkc = window.PublicKeyCredential as unknown as { parseCreationOptionsFromJSON?: (o: unknown) => PublicKeyCredentialCreationOptions };
+  if (typeof pkc.parseCreationOptionsFromJSON !== "function") throw new Error("浏览器不支持 parseCreationOptionsFromJSON(请用新版 Chrome/Safari)");
+  const cred = (await navigator.credentials.create({ publicKey: pkc.parseCreationOptionsFromJSON(options) })) as PublicKeyCredential | null;
+  if (!cred) throw new Error("注册被取消");
+  const json = (cred as unknown as { toJSON?: () => unknown }).toJSON;
+  if (typeof json !== "function") throw new Error("浏览器不支持 credential.toJSON()");
+  return json.call(cred);
+}
+
+async function passkeyGetCredential(options: Record<string, unknown>): Promise<unknown> {
+  const pkc = window.PublicKeyCredential as unknown as { parseRequestOptionsFromJSON?: (o: unknown) => PublicKeyCredentialRequestOptions };
+  if (typeof pkc.parseRequestOptionsFromJSON !== "function") throw new Error("浏览器不支持 parseRequestOptionsFromJSON(请用新版 Chrome/Safari)");
+  const cred = (await navigator.credentials.get({ publicKey: pkc.parseRequestOptionsFromJSON(options) })) as PublicKeyCredential | null;
+  if (!cred) throw new Error("登录被取消");
+  const json = (cred as unknown as { toJSON?: () => unknown }).toJSON;
+  if (typeof json !== "function") throw new Error("浏览器不支持 credential.toJSON()");
+  return json.call(cred);
+}
+
 function IdentityPanel(): React.ReactElement {
   const [devices, setDevices] = React.useState<DeviceRow[]>([]);
   const [invites, setInvites] = React.useState<InviteRow[]>([]);
   const [ext, setExt] = React.useState("");
   const [msg, setMsg] = React.useState("");
   const [issued, setIssued] = React.useState("");
+  const [pkPerson, setPkPerson] = React.useState("");
   const reload = React.useCallback(() => {
     fetchDevices().then(setDevices).catch((e: unknown) => setMsg(String(e)));
     fetchInvites().then(setInvites).catch(() => undefined);
@@ -1697,6 +1731,43 @@ function IdentityPanel(): React.ReactElement {
   }, [reload]);
   return (
     <div className="grid gap-4">
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">Passkey（仅本机 http://localhost）</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 p-4 pt-0">
+          {passkeyUnavailableReason() !== null ? (
+            <p className="text-xs text-warning">{passkeyUnavailableReason()}</p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <input value={pkPerson} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPkPerson(e.target.value)} placeholder="绑定到 person（如 alice）" className="h-9 w-56 rounded-md border bg-background px-3 text-sm" />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  void (async () => {
+                    const person = pkPerson.trim();
+                    if (!person) {
+                      setMsg("先填要绑定的 person");
+                      return;
+                    }
+                    try {
+                      const options = await passkeyRegisterOptions(person);
+                      const response = await passkeyCreateCredential(options);
+                      const r = await passkeyRegisterVerify(person, response);
+                      setMsg(r.ok ? `passkey 已绑定 ${person}` : (r.error ?? "passkey 注册失败"));
+                    } catch (e) {
+                      setMsg(String((e as Error)?.message ?? e));
+                    }
+                  })()
+                }
+              >
+                注册 passkey
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
       <Card>
         <CardHeader className="p-4 pb-2">
           <CardTitle className="text-sm">已信任设备(票面=cookie 本体;吊销即 401)</CardTitle>
@@ -2109,6 +2180,32 @@ export function App() {
             <Button className="w-full" onClick={() => void login(token).then((ok) => (ok ? refresh() : setError("登录失败:token 不对"))).catch((e) => setError(`登录失败:${String(e)}`))}>
               登录
             </Button>
+            <div className="grid gap-2 border-t pt-3">
+              <p className="text-xs text-muted-foreground">Passkey 登录（仅本机 http://localhost）</p>
+              {passkeyUnavailableReason() !== null ? (
+                <p className="text-xs text-warning">{passkeyUnavailableReason()}</p>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void (async () => {
+                      try {
+                        const options = await passkeyLoginOptions();
+                        const response = await passkeyGetCredential(options);
+                        const r = await passkeyLoginVerify(response);
+                        if (r.ok) refresh();
+                        else setAuthMsg(r.error ?? "passkey 登录失败");
+                      } catch (e) {
+                        setAuthMsg(String((e as Error)?.message ?? e));
+                      }
+                    })()
+                  }
+                >
+                  用 passkey 登录
+                </Button>
+              )}
+            </div>
             <div className="grid gap-2 border-t pt-3">
               <div className="flex gap-2">
                 <input

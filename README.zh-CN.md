@@ -71,7 +71,7 @@ npx @cospi/cli service start
 npx @cospi/cli doctor
 ```
 
-前台调试用 `npx @cospi/cli start`。自检通过后打开面板：`http://127.0.0.1:3470/panel`。
+前台调试用 `npx @cospi/cli start`。自检通过后打开面板：`http://localhost:3470/panel`。
 
 ### 4. 对话与派单
 
@@ -162,7 +162,7 @@ Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.m
 5. 运行 npx @cospi/cli service start，再运行 npx @cospi/cli doctor。
 6. 用 npx @cospi/cli submit "整理当前目录结构" --user me --channel cli 派单。
 7. 检查 npx @cospi/cli ls、npx @cospi/cli show TICKET_ID 和 npx @cospi/cli usage。
-8. 检查 http://127.0.0.1:3470/panel。
+8. 检查 http://localhost:3470/panel。
 9. 对外场景一律 token 鉴权：npx @cospi/cli token issue --user me --scope admin 发管理员票
    （admin = 全量读 + 审批与管理；panel/chat/worker 逐级收窄），请求带 Authorization: Bearer tk_...；
    轮换 npx @cospi/cli token rotate <用户>（发新作旧、旧票即刻拒），作废 npx @cospi/cli token revoke <用户>。

@@ -148,6 +148,8 @@ The panel's **Skills** tab uses the same data surface: `GET /panel/skills` (inst
 
 **A credential is the identity — no account system.** Access tokens (tickets) define identity and permissions directly and are registered in `<stateDir>/principals.json` (0600, token→{user,scope,hard_cny,soft_cny}).
 
+**Local passkey (WebAuthn, issue#161)**: the panel/local login can use a passkey; **only `http://localhost:<port>` works** (RP ID=localhost; `127.0.0.1` / LAN IP cannot be used for WebAuthn in Chrome, and the panel shows an actionable hint). An admin registers a credential for a person in the panel's Identity page (public key only); login goes through `POST /v1/auth/passkey/login/options|verify` and issues the same chat ticket as `/v1/auth/*` plus an HttpOnly `cospi_token` cookie. Challenges are one-time with short TTL (2 min login / 5 min registration); forged origin, challenge replay, counter rollback, and revoked credentials all return 401; mutating requests with a cross-origin `Origin` header return 403 (CSRF guard).
+
 | Command | Notes |
 | --- | --- |
 | `cospi token list` | Ticket list (always masked: `tk_...****last4`) |

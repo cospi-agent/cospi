@@ -39,7 +39,7 @@ npx @cospi/cli service start
 npx @cospi/cli doctor
 ```
 
-For foreground logs use `npx @cospi/cli start`. Open the control panel at `http://127.0.0.1:3470/panel` after diagnostics pass.
+For foreground logs use `npx @cospi/cli start`. Open the control panel at `http://localhost:3470/panel` after diagnostics pass (passkey login requires `localhost`; `127.0.0.1` does not work for WebAuthn in Chrome).
 
 ### Authentication: personal machine / shared service
 
@@ -60,7 +60,7 @@ npx @cospi/cli token revoke bob                               # revoke
 
 ### Panel overview
 
-Open `http://127.0.0.1:3470/panel` for the full audited view (one SPA, data scoped by ticket/principal) — 10 tabs:
+Open `http://localhost:3470/panel` for the full audited view (one SPA, data scoped by ticket/principal) — 10 tabs:
 
 | Tab | One line |
 | --- | --- |

@@ -13,6 +13,7 @@ import { workerPrompt } from "./workerPrompt.ts"; // issue#134 G5:worker prompt 
 import { mountPanel } from "@cospi/webview";
 import { makePanelSkills } from "./skillspanel.ts";
 import { handleMcpProxy, parseMcpServerConfig, proxyMcpEntry } from "./mcpproxy.ts";
+import { handlePasskey } from "./passkey.ts";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
@@ -595,7 +596,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       // issue#123:派发面共享同一份场景表(aliasClasses 每请求现算,热改 gw.json 的档位即时生效)。
-      (await handleMcpProxy(req, res, url, { engine, resolver, stateDir })) || panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard, { ...(routes ? { routes } : {}), aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias }), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面
+      (await handlePasskey(req, res, url, { engine, port: config.port })) || (await handleMcpProxy(req, res, url, { engine, resolver, stateDir })) || panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard, { ...(routes ? { routes } : {}), aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias }), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {

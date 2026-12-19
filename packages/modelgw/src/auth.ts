@@ -106,6 +106,16 @@ export function makeAuthGate(
       return (localSecret !== undefined && localSecret !== "") || (token !== undefined && token !== "") || Object.keys(principals()).length > 0 || (!!cfg && !!(cfg.secret || cfg.public_key_pem));
     },
     async check(req, url): Promise<Response | null> {
+      // issue#161:CSRF/Origin 防线——带 Origin 头的写请求必须同源(跨源写一律 403);无 Origin 头(CLI/服务间)=放行。
+      if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS" && req.headers.get("origin")) {
+        let same = false;
+        try {
+          same = new URL(req.headers.get("origin")!).host === (req.headers.get("host") ?? "");
+        } catch {
+          same = false;
+        }
+        if (!same) return json(403, { error: "cross-origin write rejected (Origin mismatch)" });
+      }
       const p = resolve(present(req));
       if (url.pathname === "/v1/auth/check") {
         return json(200, { required: this.required, ok: !this.required || p !== undefined, ...(p ? { user: p.user } : {}) });

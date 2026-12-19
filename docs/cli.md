@@ -152,6 +152,8 @@ SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- nam
 
 **凭据即身份，不建账号体系**：访问令牌（票面）直接定义身份与权限，登记在 `<stateDir>/principals.json`（0600，token→{user,scope,hard_cny,soft_cny}）。
 
+**本地 passkey（WebAuthn，issue#161）**：面板/本机登录可用 passkey，**仅 `http://localhost:<port>` 可用**（RP ID=localhost；`127.0.0.1` / LAN IP 在 Chrome 下不能用于 WebAuthn，面板会给出可行动提示）。admin 在面板「身份」页给 person 注册凭据（只存公钥），登录走 `POST /v1/auth/passkey/login/options|verify`，成功发与 `/v1/auth/*` 同形的 chat 票 + `cospi_token` HttpOnly cookie；challenge 一次性 + 短 TTL（登录 2 分钟 / 注册 5 分钟），伪 origin、challenge 重放、counter 回退、吊销后登录一律 401；带跨源 `Origin` 头的写请求一律 403（CSRF 防线）。
+
 | 命令 | 说明 |
 | --- | --- |
 | `cospi token list` | 票面一览（展示恒脱敏 `tk_...****后4位`） |

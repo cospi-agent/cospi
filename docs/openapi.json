@@ -34,10 +34,29 @@
           "POST /v1/auth/exchange",
           "POST /v1/auth/pair",
           "POST /v1/auth/claim",
+          "POST /v1/auth/passkey/login/options",
+          "POST /v1/auth/passkey/login/verify",
           "GET /v1/auth/check",
           "GET /panel"
         ],
-        "note": "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据"
+        "note": "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定)"
+      },
+      {
+        "capability": "passkey 注册/凭据管理(/v1/auth/passkey/register/*、/v1/admin/passkeys)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/auth/passkey/register/options",
+          "POST /v1/auth/passkey/register/verify",
+          "GET /v1/admin/passkeys",
+          "DELETE /v1/admin/passkeys"
+        ],
+        "note": "本地 passkey 注册/吊销仅 admin/legacy;RP ID=localhost,Origin 校验拒非 localhost(跨源写一律 403);只存公钥"
       },
       {
         "capability": "对话/派单(chat 面)",
@@ -828,6 +847,95 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/auth/passkey/login/options": {
+      "post": {
+        "x-scope": "public",
+        "summary": "passkey 登录 options（仅 localhost）",
+        "description": "issue#161:生成 WebAuthn 登录 options（challenge 一次性+2min TTL，绑定 origin）；匿名豁免。RP ID=localhost，仅 http://localhost:<port> 可用。",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "PublicKeyCredentialRequestOptions JSON"
+          },
+          "401": {
+            "description": "no passkey registered for this person"
+          }
+        }
+      }
+    },
+    "/v1/auth/passkey/login/verify": {
+      "post": {
+        "x-scope": "public",
+        "summary": "passkey 登录 verify（发同形票 + cookie）",
+        "description": "issue#161:校验断言（challenge 一次性；counter 回退/重放/吊销 → 401），成功发 chat 级设备票 + cospi_token HttpOnly cookie。",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "{ok,user,scope}; Set-Cookie cospi_token"
+          },
+          "401": {
+            "description": "challenge/origin/counter/吊销 任一失败"
+          }
+        }
+      }
+    },
+    "/v1/auth/passkey/register/options": {
+      "post": {
+        "x-scope": "admin",
+        "summary": "passkey 注册 options（admin/legacy）",
+        "description": "issue#161:admin/legacy 给 person 注册 passkey 生成 creation options（challenge 一次性+5min TTL）；非 admin 403，跨源 Origin 403。",
+        "responses": {
+          "200": {
+            "description": "PublicKeyCredentialCreationOptions JSON（rp.id=localhost）"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/auth/passkey/register/verify": {
+      "post": {
+        "x-scope": "admin",
+        "summary": "passkey 注册 verify（admin/legacy）",
+        "description": "issue#161:校验 attestation 并只存公钥（credential_id/person/public_key/counter/transports）；重放/伪 origin → 401。",
+        "responses": {
+          "200": {
+            "description": "{ok,person,credentialId}"
+          },
+          "401": {
+            "description": "challenge/attestation 校验失败"
+          }
+        }
+      }
+    },
+    "/v1/admin/passkeys": {
+      "get": {
+        "x-scope": "admin",
+        "summary": "passkey 凭据清单（admin/legacy；不回公钥）",
+        "responses": {
+          "200": {
+            "description": "{passkeys:[{credential_id,person,counter,transports,created_ts,last_used_ts,revoked_ts}]}"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "delete": {
+        "x-scope": "admin",
+        "summary": "吊销 passkey 凭据（admin/legacy）",
+        "description": "issue#161:?id=<credential_id> 置 revoked_ts；吊销后登录 options/verify 拒。",
+        "responses": {
+          "200": {
+            "description": "{ok:true}"
+          },
+          "404": {
+            "description": "no such active passkey"
           }
         }
       }
