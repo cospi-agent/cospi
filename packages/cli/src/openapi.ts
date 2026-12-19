@@ -146,6 +146,27 @@ export const OPENAPI_SPEC = {
         note: "admin/legacy 专属;动作入 env.set 域事件(操作者+键名,不含值)",
       },
       {
+        capability: "面板技能清单(/panel/skills GET)",
+        external: true,
+        cells: { admin: "full", panel: "full", chat: "full", worker: "deny" },
+        ops: ["GET /panel/skills"],
+        note: "已装清单按票面 .can 结果过滤(scope 档位+grants 两闸,非恒全开);env 需求只给键名与设/未设,值零明文",
+      },
+      {
+        capability: "面板技能市场浏览(/panel/skills/market GET)",
+        external: true,
+        cells: { admin: "full", panel: "full", chat: "deny", worker: "deny" },
+        ops: ["GET /panel/skills/market"],
+        note: "panel/admin 只读浏览面;市场不可达=空 entries+error 解释(不 500)",
+      },
+      {
+        capability: "技能安装/更新/卸载(/panel/skills POST)",
+        external: true,
+        cells: { admin: "full", panel: "deny", chat: "deny", worker: "deny" },
+        ops: ["POST /panel/skills"],
+        note: "admin/legacy 专属;与 cospi skill install/remove 同一套链(安全闸 422 零残留/用户改过 409 拒覆盖)",
+      },
+      {
         capability: "env 残影读(/v1/admin/env GET)",
         external: true,
         cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" },
@@ -1759,6 +1780,107 @@ export const OPENAPI_SPEC = {
           },
           "403": { $ref: "#/components/responses/Forbidden" },
           "404": { description: "{error}(查无票)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/panel/skills": {
+      get: {
+        "x-scope": "admin|panel|chat",
+        "x-scope-note": "已装清单按调用票面 .can 结果过滤(scope 档位 + grants 两闸,非恒全开);env 需求只给键名与设/未设状态,值零明文",
+        summary: "已装技能清单(含每个技能的 env 需求键名与设/未设状态)",
+        description: "issue#150 面板「技能」tab:GET=已装清单(name/description/category/scope/relPath/version/sha256/source + env[{key,required,secret,set}]),按调用票面的 .can 结果过滤(与 worker 执行物化同一把 ResourceResolver,词表外票面按 worker 档兜底);市场浏览与安装/更新/卸载分别走 GET /panel/skills/market 与 POST /panel/skills。",
+        responses: {
+          "200": {
+            description: "PanelSkillsView(零明文:只键名与设/未设;空集带 hint 说明为什么空)",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    generated_ts: { type: "string" },
+                    hint: { type: "string" },
+                    installed: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        properties: {
+                          name: { type: "string" },
+                          category: { type: "string" },
+                          scope: { type: "string", nullable: true },
+                          relPath: { type: "string" },
+                          version: { type: "string", nullable: true },
+                          sha256: { type: "string", nullable: true },
+                          source: { type: "string", nullable: true },
+                          env: { type: "array", items: { type: "object", properties: { key: { type: "string" }, required: { type: "boolean" }, secret: { type: "boolean" }, set: { type: "boolean" } } } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "403": { $ref: "#/components/responses/Forbidden" },
+        },
+      },
+      post: {
+        "x-scope": "admin",
+        "x-scope-note": "admin/legacy 写门(其余票面 403);装/卸成功即重建资源目录(新技能不在 .can 里悬空)",
+        summary: "技能安装/更新/卸载(admin/legacy)",
+        description: "issue#150:body {op, name, source?},与 CLI `cospi skill install/update/remove` 同一套链——安全闸拒坏 env 声明(422,零残留)、用户改过的文件拒覆盖(409)、remove 未安装或非托管文件回 ok:false + 解释;非 admin/legacy = 403。",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["op", "name"],
+                properties: { op: { type: "string", enum: ["install", "update", "remove"] }, name: { type: "string" }, source: { type: "string" } },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "{ok:true, installed|removed|kept|message}(已是最新/remove 无可删项也走 200 + 解释)" },
+          "400": { description: "{error}(op 或 name 形制不合法)" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "404": { description: "{error}(市场未命中该技能)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "409": { description: "{error}(拒覆盖:用户改过或非本工具管理)" },
+          "422": { description: "{error}(安全闸拒装:坏 env 声明,零残留)" },
+        },
+      },
+    },
+    "/panel/skills/market": {
+      get: {
+        "x-scope": "admin|panel",
+        "x-scope-note": "panel/admin 只读浏览面;chat/worker 403",
+        summary: "技能市场浏览(搜索/分类过滤 + installed/updatable 比对)",
+        description: "issue#150:从在册市场源拉 skills.json(优先级 COSPI_SKILLS_URL > 在册源 > 官方默认),按 search/category 过滤,并与本地 skills.lock.json 比对出 installed/updatable;拉取失败回空 entries + error 解释(不是 500)。",
+        parameters: [
+          { name: "search", in: "query", required: false, schema: { type: "string" } },
+          { name: "category", in: "query", required: false, schema: { type: "string" } },
+          { name: "source", in: "query", required: false, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": {
+            description: "PanelMarketView(source + entries[];市场不可达=空 entries + error)",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    source: { type: "string" },
+                    error: { type: "string" },
+                    entries: {
+                      type: "array",
+                      items: { type: "object", properties: { name: { type: "string" }, category: { type: "string" }, version: { type: "string" }, installed: { type: "boolean" }, updatable: { type: "boolean" } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "403": { $ref: "#/components/responses/Forbidden" },
         },
       },
     },
