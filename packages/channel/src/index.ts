@@ -56,10 +56,10 @@ export interface ChannelAdapter {
    * `opts.context`(#145)= 这一回合的 footer 原料,与正文**分栏**随投递带出:渠道爱怎么渲染怎么渲染,
    * 核心不猜它要不要 footer、也不替它把 footer 拼进正文(混进正文就再也分不开,而且 429/审计只看到整条文本)。
    */
-  send(target: string, output: OutputDoc | string, opts?: { sessionKey?: string; context?: ChatTurnContext }): Promise<void>;
+  send(target: string, output: OutputDoc | string, opts?: { sessionKey?: string; context?: OutputContext }): Promise<void>;
   /** 实时面(可选,issue#128/#129):只消费**整份快照**(核心已逐帧折叠 + 按 coalesceMs 合并成最新一份,绝不逐 delta 直发);
    *  同 (target, sessionKey) 的后续快照=同一张 live 文档的整份替换(upsert),渲染自理。 */
-  stream?(target: string, snapshots: AsyncIterable<OutputDoc>, opts?: { sessionKey?: string; context?: ChatTurnContext }): Promise<void>;
+  stream?(target: string, snapshots: AsyncIterable<OutputDoc>, opts?: { sessionKey?: string; context?: OutputContext }): Promise<void>;
   /** 输出能力位(stream/formats/callbacks;#128)。 */
   caps?: ChannelCaps;
   /** 平台能力串(dm/group/media);缺省=空数组(未声明任何平台能力→投递降级为纯文本)。 */
@@ -134,7 +134,7 @@ interface DeliverOpts {
   /** 触发本次投递的动作引用(#131;只读反查取不到 → 显式降级为纯文本)。 */
   ref?: string;
   /** 本回合 footer 原料(#145):chat 回复/回执走纯文本形态时,原料随 opts 与远端信封带出,不拼进正文。 */
-  context?: ChatTurnContext;
+  context?: OutputContext;
   /** #136 durable 收口要素(票/派遣身份;与 ChannelManagerOpts.effects 齐备才入队 once_key)。 */
   ticketId?: string;
   assignmentId?: string;
@@ -371,8 +371,9 @@ export class ChannelManager implements ChannelBus {
           kind: "ref_unavailable",
           note: `引用 ${ctx.ref} 不可用(查无/已消费/非 open;交互面不可用,改投纯文本)`,
         });
+        const fallbackCtx = typeof src === "string" || isAsyncIterable(src) || ctx.context ? ctx : src.context ? { ...ctx, context: src.context } : ctx;
         const fallback = typeof src === "string" ? src : isAsyncIterable(src) ? "" : OutputDocToText(src);
-        if (fallback !== "") await this.deliverSend(adapter, target, fallback, ctx);
+        if (fallback !== "") await this.deliverSend(adapter, target, fallback, fallbackCtx);
         return;
       }
     }
@@ -527,10 +528,12 @@ export class ChannelManager implements ChannelBus {
    */
   private async deliverSend(endpoint: ChannelEndpoint, target: string, src: OutputDoc | string, opts: DeliverOpts): Promise<"doc" | "text"> {
     const scope = endpoint.resolveTarget?.(target)?.kind ?? "dm";
-    // #145:footer 原料与正文**分栏**随投递带出(本地 opts / 远端信封同字段),核心从不把它拼进 text。
+    // #144/#145:footer 原料与正文**分栏**随投递带出(本地 opts / 远端信封同字段),核心从不把它拼进 text。
+    // 整份文档自带 context(#144),纯文本回合的原料走 opts.context(#145);降级成纯文本时也不能把文档的原料丢掉。
+    const footCtx = opts.context ?? (typeof src === "string" ? undefined : src.context);
     const sendOpts = {
       ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),
-      ...(opts.context ? { context: opts.context } : {}),
+      ...(footCtx ? { context: footCtx } : {}),
     };
     if (isRemote(endpoint)) {
       const text = typeof src === "string" ? src : OutputDocToText(src);
@@ -543,7 +546,7 @@ export class ChannelManager implements ChannelBus {
         redacted: opts.redacted,
         ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),
         ...(opts.degraded ? { degraded: opts.degraded } : {}),
-        ...(opts.context ? { context: opts.context } : {}), // #145:远端信封同带,不留"本地有 footer、远端查不到"的黑洞
+        ...(footCtx ? { context: footCtx } : {}), // #144/#145:远端信封同带(文档自带 context 或回合 context),不留"本地有 footer、远端查不到"的黑洞
       });
       return "text";
     }

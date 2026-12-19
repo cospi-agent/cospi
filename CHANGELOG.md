@@ -19,6 +19,9 @@
 - **跨实例 skill 只读取数面(#148 A 路)**:新增 `GET /v1/skills`(清单:name/path/dirHash sha256/files)与 `GET /v1/skills/<id>/<path>`(正文+文件 sha256);scope 档位闸 且 grants 闸(`skill:<id>` read),不可见/不存在/越界/符号链接一律 404 同形(`no such skill (for this principal)`);OpenAPI/设计文档/CI 夹具同步;
 - **MCP 单面收口(#151)**:stdio 门面退场——`@cospi/mcp` 包移除(11 包 → **10 包**,拓扑序 `core → … → cli` 不再含 `mcp` 位);daemon HTTP `POST /v1/mcp` 是**唯一** MCP 工具面(无状态 Streamable HTTP,13 个登记工具:`submit_task / ticket_query / usage_query / event_query / registry_query / effect_query / format_list / format_get / drift_inspect / skill_list / skill_get / skill_run / wiki_search`);`tools/list` 按票面档位收窄,清单与 `tools/call` 读同一张准入矩阵(看不到=调不到),worker 档整面 403;`ticket_query` 取代 `task_status`(给 `ticket_id`=单票全链,不给=列自己的票);身份只认 Bearer 票面(自报归属 env `COSPI_MCP_USER`/`COSPI_MCP_PERSON` 退场);模板 `config/mcp.json` 改为**平台自己**的 MCP 资源清单(只认 streamable-HTTP `url` 形 + `env:` 引用,拒 stdio `command/args` 形与自指向 `cospi` 条目),外部客户端片段改抄 `docs/mcp.example.json`(url 形 + Bearer),残留 stdio 配置由 `cospi doctor` 点名报错。
 
+### Fixed
+- **渠道 footer 原料在降级成纯文本/引用回退时不丢(#144/#145)**:整份文档降级成纯文本(`capabilities` 不含 scope、`caps.formats` 不含 format、或 action ref 不可用)时,原路径只带回合 `opts.context`,文档自带的 `doc.context` 被丢掉 → 渠道渲染不出 footer;现降级路径把 `doc.context` 并入 `opts.context` 带出(远端信封同字段),适配器 `send`/`stream` 的 `opts.context` 类型统一为 `OutputContext`(`ChatTurnContext` 收进同词表);`tools/channel-contract-test.mjs` 补断言。
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

@@ -186,6 +186,31 @@ ok(
 );
 ok(chatGot.filter((g) => g.opts?.context === undefined).length >= 3, `无 context 回复老行为不回归(前 3 条错误态 opts.context 皆缺省,共 ${chatGot.filter((g) => g.opts?.context === undefined).length} 条)`);
 
+// #144/#145:整份文档降级成纯文本(capabilities 不含 scope / caps.formats 不含 format)时,doc.context 不能丢 → 随 opts.context 带出
+const fbGot = [];
+const fbChannels = new ChannelManager({ baseUrl: "http://127.0.0.1:1/v1", db: engine.db, coalesceMs: 0, emit: () => {} });
+fbChannels.register({ name: "fb", send: async (target, output, opts) => fbGot.push({ target, output, opts }) });
+await fbChannels.deliverOutput(
+  "fb",
+  "u1",
+  {
+    version: 1,
+    format: "report",
+    docId: "ctx-fb",
+    sessionKey: "fb:u1",
+    final: true,
+    blocks: [{ type: "Text", id: "b", text: "降级正文" }],
+    context: { model: "deepseek/deepseek-c", alias: "router", ticketId: "tkt-fb", tokensIn: 150, tokensOut: 30, costCny: 0.002 },
+  },
+  { sessionKey: "fb:u1" },
+);
+const fbHit = fbGot.at(-1);
+ok(typeof fbHit?.output === "string" && fbHit.output.includes("降级正文"), "无 capabilities 渠道:整份文档降级成纯文本 send");
+ok(
+  fbHit?.opts?.context?.ticketId === "tkt-fb" && fbHit.opts.context.model === "deepseek/deepseek-c" && fbHit.opts.context.alias === "router" && fbHit.opts.context.tokensIn === 150 && fbHit.opts.context.tokensOut === 30 && fbHit.opts.context.costCny === 0.002,
+  `#144 降级成纯文本仍带 doc.context 原料(opts.context):${JSON.stringify(fbHit?.opts?.context)}`,
+);
+
 // ───────────────────────── ④ worker-report 并入 session live 文档(真 webapp 渲染面,#128 doc 整份替换) ─────────────────────────
 const stateWeb = join(box, "state-web"); // plugins/webapp.ts 声明 manifest_version:2 + caps{stream,formats,callbacks} + capabilities(dm/group/media)
 mkdirSync(stateWeb, { recursive: true });
