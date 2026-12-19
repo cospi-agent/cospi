@@ -1827,7 +1827,9 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const { store, close } = workspace();
     try {
       if (url.pathname === "/v1/admin/workspace/curate") {
-        const person = claimedPerson(req, raw) ?? (!admin ? caller : undefined);
+        // 受信命令面(legacy=daemon.secret/CLI 命令面,admin 级)可代指定 person 提审(pending 归该人自审);
+        // 这不是对话/归属面的身份声明(那些面自报 person 一律不采信,#157)。
+        const person = claimedPerson(req, raw) ?? (selfReportTrusted(req) ? str(raw.person) : undefined) ?? (!admin ? caller : undefined);
         if (!person) {
           sendJson(res, admin ? 400 : 403, { error: admin ? "person required" : "curate 只能以本人 person(admin/legacy 例外)" });
           return true;
