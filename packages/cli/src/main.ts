@@ -12,6 +12,7 @@ import type { Engine } from "@cospi/core";
 import { workerPrompt } from "./workerPrompt.ts"; // issue#134 G5:worker prompt 组装拆出(tests/output-test.mjs ③ 断真实形状)
 import { mountPanel } from "@cospi/webview";
 import { makePanelSkills } from "./skillspanel.ts";
+import { handleMcpProxy, parseMcpServerConfig, proxyMcpEntry } from "./mcpproxy.ts";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
@@ -133,21 +134,6 @@ function panelBudgets(engine: Engine, principals: () => Record<string, Principal
     });
   }
   return rows;
-}
-
-/** `config/mcp.json` 的 `url` 解析:坏 URL 一律「整条不注入」(fail-closed)。 */
-function parseMcpUrl(url: string | undefined): URL | undefined {
-  if (url === undefined || url === "") return undefined;
-  try {
-    return new URL(url);
-  } catch {
-    return undefined;
-  }
-}
-
-/** 明文凭据嫌疑:非 `env:` 引用、非 `${VAR}` 占位、长度像真票(12 位起)——这类值既不注入也不落盘。 */
-function literalSecret(value: string): boolean {
-  return value !== "" && !value.startsWith("env:") && !value.startsWith("${") && value.length >= 12;
 }
 
 /** issue#87 A7②:daemon 日志流 fan-out——tee stdout/stderr 行流进 LogSinkHub(<stateDir>/daemon.log 同一条行流);
@@ -409,7 +395,6 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // 给 worker 的注入面另加一道形制闸:自指向条目 + stdio `command/args` 形 + 跨机直连 + 明文 `headers.Authorization` 一律拒
   // (自引用=把 daemon 自己那扇 /v1/mcp 重新挂回 worker 工具集;stdio=worker 侧起本地子进程,等于绕过 PathGuard
   // 白名单的本地 FS/凭据面;跨机直连=绕开 daemon 回环代理的每请求鉴权;明文票=落 agentDir 0600 文件等于把个人票发到别机)。
-  const LOOPBACK_HOSTS: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true, "::1": true };
   const mcpServersFor = (person: string | null): Record<string, unknown> | undefined => {
     try {
       const cfg: unknown = JSON.parse(readFileSync(join(stateDir, "config", "mcp.json"), "utf8"));
@@ -420,30 +405,17 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       const refused: string[] = [];
       for (const [k, v] of Object.entries(servers as Record<string, unknown>)) {
         if (!resolver.can(person, `mcp:${k}`, "use")) continue;
-        const s = (v ?? {}) as { url?: string; command?: string; headers?: Record<string, string> };
-        const u = parseMcpUrl(s.url);
-        if (k === "cospi" || (u !== undefined && u.pathname === "/v1/mcp")) {
+        if (k === "cospi") {
           refused.push(`${k}(自指向:daemon 自己那扇 /v1/mcp——worker 不靠 MCP 拿它,走 CLI 子命令/stdio 档位语义)`);
           continue;
         }
-        if (s.command !== undefined || s.url === undefined || s.url === "") {
-          refused.push(`${k}(${s.command !== undefined ? "stdio command/args 形=worker 侧起本地子进程,绕过资源白名单" : "缺 url:只认 streamable-HTTP 的 url 形"})`);
+        // issue#148 B路③:worker 的 mcp.json 只落回环代理 url + ${COSPI_MCP_TOKEN} 占位(supervisor 注入 worker 票面 env);
+        // 上游 url/headers 留 daemon 侧,代理每请求按解析出的票面再过一次 `mcp:<k>` use 闸 + 现解析 env: 凭据——凭据不落 agentDir。
+        if (parseMcpServerConfig(k, v) === null) {
+          refused.push(`${k}(形制不合法:只认 streamable-HTTP url 形 + env: 凭据引用;stdio/自指向/明文票/坏 url 一律拒)`);
           continue;
         }
-        if (u === undefined) {
-          refused.push(`${k}(url 不可解析,整条跳过)`);
-          continue;
-        }
-        if (LOOPBACK_HOSTS[u.hostname] !== true) {
-          refused.push(`${k}(url 主机 ${u.hostname} 非 127.0.0.1 回环:跨机取数请走 daemon 回环代理,见 #148/#156)`);
-          continue;
-        }
-        const secret = Object.entries(s.headers ?? {}).filter(([, hv]) => literalSecret(hv));
-        if (secret.length > 0) {
-          refused.push(`${k}(headers 有明文凭据嫌疑:${secret.map(([hk]) => hk).join(",")} —— 只许 "env:<变量名>" 引用)`);
-          continue;
-        }
-        out[k] = v;
+        out[k] = proxyMcpEntry(k, config.port);
       }
       if (refused.length > 0) {
         const why = refused.join("; ");
@@ -623,7 +595,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       // issue#123:派发面共享同一份场景表(aliasClasses 每请求现算,热改 gw.json 的档位即时生效)。
-      panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard, { ...(routes ? { routes } : {}), aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias }), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面
+      (await handleMcpProxy(req, res, url, { engine, resolver, stateDir })) || panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard, { ...(routes ? { routes } : {}), aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias }), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {

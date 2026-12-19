@@ -175,7 +175,8 @@ export class Supervisor {
         provider: "cospi",
         model: spec.alias,
         args: guestArgs,
-        env: { ...pickWorkerEnv(processEnvTyped()), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution, piExtConfig: spec.piExtConfig })) } as Record<string, string>,
+        // issue#148 B路③:worker 票面给 daemon 回环 MCP 代理鉴权(mcp.json 里是 ${COSPI_MCP_TOKEN} 占位,不落明文)。
+        env: { ...pickWorkerEnv(processEnvTyped()), COSPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution, mcpToken: workerToken, piExtConfig: spec.piExtConfig })), COSPI_MCP_TOKEN: workerToken } as Record<string, string>,
       });
     } else {
       // issue#19/P0-5:每票 per-launch agent dir(物化最小技能/MCP 视图,计划段工具面只读)——
@@ -193,6 +194,7 @@ export class Supervisor {
           ...pickWorkerEnv(processEnvTyped()),
           PI_CODING_AGENT_DIR: agentDir,
           COSPI_ATTR: attribution,
+          COSPI_MCP_TOKEN: workerToken, // issue#148 B路③:回环 MCP 代理的 worker 票面(mcp.json 里是 ${COSPI_MCP_TOKEN} 占位)
           ...(withExtConfig ? { COSPI_PI_EXT_CONFIG: join(agentDir, PI_EXT_CONFIG_FILE) } : {}),
         } as Record<string, string>,
       });

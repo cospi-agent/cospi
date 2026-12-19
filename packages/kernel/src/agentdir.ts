@@ -81,7 +81,7 @@ export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, 
   chmodSync(join(dir, "settings.json"), 0o600);
   // issue#19/#148:MCP 面同 skills 收口——只进 resolver 放行的 server(连接/调用授权的执行期硬闸),
   // 并且落 <dir>/mcp.json 才有人读;不放行就删旧文件(每次落位重写,续跑/换机不拿旧配置)。
-  materializeMcpConfig(dir, opts.mcpServers);
+  materializeMcpConfig(dir, opts.mcpServers, baseUrlHost);
 }
 
 /**
@@ -89,11 +89,30 @@ export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, 
  * settings.json 里的 mcpServers 键从 #19 起就没有读者——写在那里等于写一份"看起来像白名单"的惰性字段
  * (同 extensions 键的教训:惰性字段比没有它更危险)。
  */
-function materializeMcpConfig(dir: string, servers: Record<string, unknown> | undefined): void {
+function materializeMcpConfig(dir: string, servers: Record<string, unknown> | undefined, baseUrlHost: string): void {
   const path = join(dir, MCP_CONFIG_FILE);
   rmSync(path, { force: true });
   if (!servers || Object.keys(servers).length === 0) return;
-  writeFileSync(path, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 0o600 });
+  // issue#148 B路③:L1 VM 里 127.0.0.1 是客体自己——回环代理 url 的主机改写成宿主网关地址(与 models.json baseUrl 同 host)。
+  const isLoopHost = baseUrlHost === "127.0.0.1" || baseUrlHost === "localhost" || baseUrlHost === "::1" || baseUrlHost === "[::1]";
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(servers)) {
+    const s = v as { url?: unknown } & Record<string, unknown>;
+    if (!isLoopHost && typeof s?.url === "string") {
+      try {
+        const u = new URL(s.url);
+        if (u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "[::1]") {
+          u.hostname = baseUrlHost;
+          out[k] = { ...s, url: u.toString() };
+          continue;
+        }
+      } catch {
+        /* 非法 URL 原样保留(daemon 代理按形制闸拒) */
+      }
+    }
+    out[k] = v;
+  }
+  writeFileSync(path, JSON.stringify({ mcpServers: out }, null, 2), { mode: 0o600 });
   chmodSync(path, 0o600); // mode 只对新建生效,老文件补 chmod
 }
 

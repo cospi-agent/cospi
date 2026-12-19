@@ -35,6 +35,8 @@ cospi doctor
 
 **外部 MCP server**（知识源等）同样从 magpie Library→MCP 接入，cospi 不代管它们的配置存储。
 
+**平台自带的 MCP 资源给 worker**（`config/mcp.json` 的 `mcpServers`）：条目须是 streamable-HTTP `url` 形 + `env:` 凭据引用，按 `mcp:<键名>` 过 grants 的 `use` 闸；worker 的 `<agentDir>/mcp.json` 只落 daemon 回环代理 `http://127.0.0.1:<port>/mcp-proxy/<键名>` + `Authorization: Bearer ${COSPI_MCP_TOKEN}` 占位（worker 票面由 supervisor 注入 env），上游 url 与 `env:` 凭据留 daemon 侧、由代理**每请求现解析**——凭据不落 agentDir。代理鉴权/授权失败与未登记一律同一 404 体；L1 沙箱里代理主机按宿主网关地址（与 models.json baseUrl 同 host）落盘。
+
 **验**：调 `wiki_search {"query":"架构"}`、`submit_task {"text":"..."}`、`ticket_query`、`usage_query`、`format_list`（其余工具见 DESIGN §4.2 登记表）。
 
 **预期**：`wiki_search` 返回命中（带 `repo/path/source`）；`submit_task` 返回 `ticket_id`；`ticket_query` 不给 `ticket_id`=列出你自己的票、给=那一张票的全链；`usage_query` 只见你自己的账（chat scope）。
