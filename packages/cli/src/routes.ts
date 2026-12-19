@@ -5,9 +5,10 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
+import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, loadResources, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
+import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
 import type { Router } from "@cospi/router";
 import { registryView } from "@cospi/webview";
 import {
@@ -390,7 +391,8 @@ function ticketOwnerGate(engine: Engine, req: IncomingMessage, ticketId: string)
   return { ok: false, status: 403, error: `ticket write denied: ${SENSITIVE_WRITE_PORTS["/v1/triage/reply"]?.resource}` };
 }
 
-// issue#67:会话级在途 chat 取消表(/v1/chat/cancel 命中即 abort 对应上游调用)。
+// issue#67/#155:会话级在途 chat 取消表(/v1/chat/cancel 命中即 abort 对应上游调用)。
+// 键=`<会话串>::<归属主体>`——会话串可猜(`<adapter>:<target>` 形),只按串索引=任意持票者可掐他人回合(#155 洞①)。
 const chatAborts = new Map<string, AbortController>();
 // issue#68:单插件热重载口(开发期;daemon 侧回调由 cmdStart 注入,路由只做鉴权转发)。
 let pluginReloader: ((name: string) => Promise<boolean>) | undefined;
@@ -411,8 +413,23 @@ interface WebMcpToolDef {
   description: string;
   /** 写操作类工具(触发巡检/清理等):仅 admin/legacy 可调,非 admin 403。 */
   write: boolean;
+  /** issue#159(已定=B):按档位收窄的可调用集——缺省=四档全开。 */
+  scopes?: SkillScope[];
   inputSchema: Record<string, unknown>;
+  /** issue#147: 技能面档位(read=list/get;use=run)——scope 档位闸之外另过 ResourceResolver grants 闸(#146)。 */
+  skillLevel?: "read" | "use";
 }
+
+/** issue#159:档位矩阵的缺省档(登记清单内、未单独标档的工具)。 */
+const WEB_TOOL_ALL_SCOPES: SkillScope[] = ["admin", "panel", "chat", "worker"];
+
+/**
+ * issue#159(已定=B):HTTP /v1/mcp 的 scope 档位矩阵——**一张矩阵管两处**:tools/list 可见集与 tools/call 准入同源
+ * (看不到=调不到,不存在「列得出调不到」半洞)。键=工具名(=DESIGN §4.2 登记表 web 行),值=可调用档位。
+ * grants 不参与 list 收窄(资源级 skill:<id> 只在 call 期 404 同形);worker 档整面被鉴权闸拒(§82)。
+ */
+/** 登记表内未列出的工具=四档全开(fail-open 仅限 §4.2 登记清单内;清单外一律 -32602)。 */
+
 
 function webMcpObjSchema(properties: Record<string, unknown>): Record<string, unknown> {
   return { type: "object", properties, additionalProperties: false };
@@ -458,7 +475,8 @@ const WEB_MCP_TOOLS: WebMcpToolDef[] = [
     name: "ticket_query",
     title: "查询票",
     description:
-      "查询票(五词链 Ticket 面):带 ticket_id 回一票全链(阶段/派遣/用量/报告);不带回票列表。admin/legacy 全量,普通票仅本人票。",
+      "查询票(五词链 Ticket 面):带 ticket_id 回一票全链(阶段/派遣/用量/报告);不带回票列表。admin/legacy 全量,普通票仅本人票。" +
+      "stdio 面 `task_status` 在本面由本工具覆盖(单票=给 ticket_id 查详情;多票=不带 id 列自己的票)。",
     write: false,
     inputSchema: webMcpObjSchema({
       ticket_id: { type: "string", description: "票 id(如 tkt_xxx);给=回该票全链详情" },
@@ -499,6 +517,7 @@ const WEB_MCP_TOOLS: WebMcpToolDef[] = [
       "注册盘点(cron/trigger/hook/channel 四类只读聚合,与面板 /panel/registry 同源):调度登记、触发裁决分布、hook 声明、渠道接入。" +
       "配置聚合面无本人切面:admin/legacy 全量;普通票 403(#77 聚合面对降权主体关闭)。",
     write: false,
+    scopes: ["admin"],
     inputSchema: webMcpObjSchema({
       face: { type: "string", enum: ["cron", "trigger", "hook", "channel"], description: "只回某一类" },
     }),
@@ -520,6 +539,7 @@ const WEB_MCP_TOOLS: WebMcpToolDef[] = [
     title: "触发漂移巡检",
     description: "触发一次工程目录漂移巡检(写:按模式保底/清理/转 MR,产 asset.drift 域事件)。admin-only:非 admin 一律 403。",
     write: true,
+    scopes: ["admin"],
     inputSchema: webMcpObjSchema({}),
   },
   {
@@ -544,6 +564,70 @@ const WEB_MCP_TOOLS: WebMcpToolDef[] = [
       ticket_id: { type: "string", description: "取该票面渠道收窄(非 admin 仅本人票,跨票 404)" },
     }),
   },
+  // ---- issue#146/#147:技能/知识工具(与 stdio 面同工具名;两闸 = scope 档位闸 AND grants 闸,单一真源=ResourceResolver) ----
+  {
+    name: "skill_list",
+    title: "列出场景技能",
+    description:
+      "列出技能(SKILL.md 指示文档)元数据:id/name/description/category/scope,不含正文(#147)。" +
+      "可见 = scope 档位闸 且 grants 闸(ResourceResolver 判 `skill:<id>` read,#146);不可见技能不列出。",
+    write: false,
+    skillLevel: "read",
+    inputSchema: webMcpObjSchema({}),
+  },
+  {
+    name: "skill_get",
+    title: "读取技能正文",
+    description:
+      "读一个技能的 description + meta + SKILL.md 全文(#147)。可见性同 skill_list(scope 档位 + grants read);" +
+      "不可见与不存在同形:404 no such skill(for this principal)。",
+    write: false,
+    skillLevel: "read",
+    inputSchema: webMcpObjSchema({
+      name: { type: "string", description: "技能名(见 skill_list 的 name;资源 id 亦可)" },
+    }),
+  },
+  {
+    name: "submit_task",
+    title: "投递任务(建票)",
+    description:
+      "建票投递(写):以给定简报文本建票并派工,回 { ticket_id }。归属=**当前 Bearer 票面主体**(自报 user 作废,同 #77/#155 口径);" +
+      "不接 model_alias/scene 覆盖(不绕 scene 选模);预算与熔断走既有 ledger/闸。admin/panel/chat 可调,worker 档在本面不可达。",
+    write: false,
+    scopes: ["admin", "panel", "chat"],
+    inputSchema: webMcpObjSchema({
+      text: { type: "string", description: "任务简报(必填)" },
+      repo: { type: "string", description: "指定仓库 id(=工作目录键)" },
+      exec_hint: { type: "string", description: "external|human(仅提示,不减免费)" },
+      max_calls: { type: "integer", description: "本票调用数上限(缺省走场景/档位)" },
+      max_tokens: { type: "integer", description: "本票 token 硬顶(缺省走档位)" },
+    }),
+  },
+  {
+    name: "skill_run",
+    title: "跑场景技能",
+    description:
+      "跑场景技能:以 SKILL.md 全文为任务简报,按当前 Bearer 身份建票派单(#119/#147),回 { ticket_id }。需 scope 档位闸 + grants use" +
+      "(ResourceResolver 判 `skill:<id>` use,read 不够);不可见/无权=404 同形。",
+    write: false,
+    skillLevel: "use",
+    inputSchema: webMcpObjSchema({
+      skill: { type: "string", description: "技能名(见 skill_list 的 name)" },
+    }),
+  },
+  {
+    name: "wiki_search",
+    title: "检索项目 wiki",
+    description:
+      "检索知识索引(项目 wiki + 外部源融合):按主体收窄(wiki_acl),admin/legacy 全量;中文子串可用(#147)。返回 {query, hits}。",
+    write: false,
+    inputSchema: webMcpObjSchema({
+      query: { type: "string", description: "关键词(中英文;多词=AND)" },
+      repo: { type: "string", description: "按 repo/来源名过滤" },
+      source: { type: "string", description: "按来源标签过滤(如 feishu、workspace)" },
+      limit: { type: "integer", description: "条数(缺省 20,上限 100)" },
+    }),
+  },
 ];
 
 /** 注册面单类 → registryView 键。 */
@@ -566,8 +650,26 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
     const v = Number(args[k] ?? def);
     return Number.isFinite(v) ? Math.min(Math.max(Math.floor(v), min), max) : def;
   };
-  // 写操作类工具(触发巡检/清理等)只对 admin token 开:非 admin 403,零副作用。
+  // issue#159(已定=B):scope 档位矩阵**一处同源**——tools/list 可见集与 tools/call 准入读同一张表,
+  // 故「列得出调不到」的半洞不存在(要收窄就两处一起窄),且拒时留痕(与 stdio 面同口径)。
+  const scopes = tool.scopes ?? WEB_TOOL_ALL_SCOPES;
+  const callerScope = (p?.scope ?? "chat") as SkillScope;
+  if (!scopes.includes(callerScope)) {
+    engine.emit("mcp.tool_denied", `user:${subject}`, { tool: name, scope: callerScope, user: p?.user ?? null, reason: `scope "${callerScope}" cannot call ${name} (need ${scopes.join("|")})` });
+    return webMcpErr(403, `scope "${callerScope}" cannot call ${name} (need ${scopes.join("|")}; non-admin refused)`);
+  }
   if (tool.write && !admin) return webMcpErr(403, `write tool admin-only (${name}; non-admin refused)`);
+  // issue#146/#147: 技能面 grants 闸(ResourceResolver;catalog 懒同步同面板 state.ts,资源增删不改 grant)。
+  // person = 具名票票面 user;legacy/无具名只吃 `*` 行(匿名基线)。每次现算,无共享可变状态(#152)。
+  const skillGate = () => {
+    const grants = new Grants(engine.db);
+    try {
+      grants.syncCatalog(loadResources(engine.stateDir).all);
+    } catch {
+      /* 无资源目录:grant 判不到资源 → fail-closed */
+    }
+    return { person: p && !p.legacy ? p.user : null, scope: (p?.scope ?? "chat") as SkillScope, resolver: new ResourceResolver(grants) };
+  };
 
   switch (name) {
     case "ticket_query": {
@@ -583,6 +685,23 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
       }
       const rows = admin ? engine.listTickets(str("stage")) : engine.listTickets(str("stage"), subject);
       return { payload: { tickets: rows.slice(0, argInt("limit", 50, 1, 100)) } };
+    }
+    case "submit_task": {
+      const text = str("text") ?? str("brief");
+      if (!text) return webMcpErr(400, "text required");
+      // 建票语义与 /v1/admin/submit 同口径:主体取**已验证**票面 Bearer(自报 user 作废,同 #77/#155)、
+      // 不给 alias 覆盖(不绕 scene 选模)、预算与熔断走既有 ledger/闸。
+      const r = engine.submit({
+        text,
+        user: subject,
+        person: subject,
+        channel: "mcp",
+        ...(str("repo") ? { repo: str("repo") } : {}),
+        ...(str("exec_hint") === "external" || str("exec_hint") === "human" ? { execHint: str("exec_hint") as "external" | "human" } : {}),
+        ...(argInt("max_calls", 0, 0, 10_000) > 0 ? { maxCalls: argInt("max_calls", 0, 0, 10_000) } : {}),
+        ...(argInt("max_tokens", 0, 0, 50_000_000) > 0 ? { maxTokens: argInt("max_tokens", 0, 0, 50_000_000) } : {}),
+      });
+      return { payload: { ticket_id: r.ticketId } };
     }
     case "usage_query": {
       const user = str("user");
@@ -695,6 +814,56 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
       if (!drift) return webMcpErr(503, "drift guard 未接线(装配点由调度者接线)");
       return { payload: drift.scan() };
     }
+    case "skill_list": {
+      const g = skillGate();
+      const skills = listSkillEntries(engine.stateDir, g.scope, g.person, g.resolver, "read").map((e) => ({
+        id: e.id, name: e.name, description: e.description, category: e.category, scope: e.scope,
+      }));
+      return { payload: { skills } };
+    }
+    case "skill_get": {
+      const skillName = str("name");
+      if (!skillName) return webMcpErr(400, "name required");
+      const g = skillGate();
+      const hit = findSkillEntry(engine.stateDir, skillName, g.scope, g.person, g.resolver, "read");
+      if (!hit) return webMcpErr(404, "no such skill (for this principal)");
+      let body: string;
+      try {
+        body = readFileSync(hit.path, "utf8");
+      } catch {
+        return webMcpErr(404, "no such skill (for this principal)");
+      }
+      return { payload: { id: hit.id, name: hit.name, description: hit.description, category: hit.category, scope: hit.scope, body } };
+    }
+    case "skill_run": {
+      const skillName = str("skill") ?? str("name");
+      if (!skillName) return webMcpErr(400, "skill required");
+      const g = skillGate();
+      // 跑场景=use 档(read 不够);不可见/无 use 权与不存在同形(404)。
+      const hit = findSkillEntry(engine.stateDir, skillName, g.scope, g.person, g.resolver, "use");
+      if (!hit) return webMcpErr(404, "no such skill (for this principal)");
+      let brief: string;
+      try {
+        brief = readFileSync(hit.path, "utf8");
+      } catch {
+        return webMcpErr(404, "no such skill (for this principal)");
+      }
+      const r = engine.submit({ text: brief, user: verifiedUser(req) ?? subject, person: g.person ?? undefined, channel: str("channel") ?? "mcp" });
+      return { payload: { ticket_id: r.ticketId, skill: hit.name } };
+    }
+    case "wiki_search": {
+      const q = str("query");
+      if (!q) return webMcpErr(400, "query required");
+      const wall = !!p && (p.legacy === true || p.scope === "admin");
+      const hits = engine.wiki.search(q, {
+        repo: str("repo"),
+        source: str("source"),
+        limit: argInt("limit", 20, 1, 100),
+        person: wall ? undefined : p?.user,
+        all: wall,
+      });
+      return { payload: { query: q, hits } };
+    }
     case "format_list":
     case "format_get": {
       // issue#134 G5: 输出契约查询(只读;与 stdio 门面 format_list/format_get 同形制)。渠道解析:显式 channel 优先 > ticket_id 查票(跨主体 404 同形)。
@@ -755,10 +924,23 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       /* 空体按 default 处理 */
     }
     const ckey = typeof cbody.session === "string" && cbody.session ? cbody.session : "default";
-    const ctrl = chatAborts.get(ckey);
-    if (ctrl) ctrl.abort();
+    // #155 洞①:取消面按主体收窄——admin/legacy(受信内部面)可按会话串清场;其余票面只掐得动自己的在途回合,
+    // 打别人的串=403(与 #77 分权口径同形:聚合面 admin/legacy 全量,普通票仅本人)。
+    const cp = principalOf(req);
+    const own = cp && (cp.scope === "admin" || cp.legacy === true) ? undefined : verifiedUser(req);
+    const hits = [...chatAborts.entries()].filter(([k]) => {
+      const i = k.indexOf("::");
+      return (i < 0 ? k === ckey : k.slice(0, i) === ckey) && (own === undefined || (i >= 0 && k.slice(i + 2) === own));
+    });
+    if (own !== undefined && hits.length === 0) {
+      // 别人的在途回合=查无,不给「掐掉了」的确认;留痕可审计(#155 反例 2)。
+      engine.recordEvent({ source: "channel", kind: "chat.cancel", key: ckey, text: `chat 会话取消被拒(跨人/无在途):${ckey}(caller=${cp?.user ?? "anonymous"})` });
+      sendJson(res, 403, { error: `cancel denied: ${ckey} has no in-flight turn of this principal (#155)` });
+      return true;
+    }
+    for (const [, ctrl] of hits) ctrl.abort();
     engine.recordEvent({ source: "channel", kind: "chat.cancel", key: ckey, text: `chat 会话取消:${ckey}` });
-    sendJson(res, 200, { ok: true, cancelled: !!ctrl });
+    sendJson(res, 200, { ok: true, cancelled: hits.length > 0 });
     return true;
   }
   if (req.method === "POST" && url.pathname === "/v1/chat") {
@@ -794,7 +976,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     }
     const sessionKey = str(raw.session) ?? "default";
     const ctrl = new AbortController();
-    chatAborts.set(sessionKey, ctrl);
+    // #155 洞①:在途回合按「会话串 + 归属主体」入表,主体取**已验证**出身(自报作废同口径)。
+    chatAborts.set(`${sessionKey}::${person ?? user}`, ctrl);
     // issue#123 显式覆盖:--scene / --model-alias 随 body 进来(CLI 薄客户端只转发,解析归 Router/核心)。
     const explicitScene = str(raw.scene);
     const explicitAlias = str(raw.modelAlias) ?? str(raw["model-alias"]);
@@ -809,7 +992,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       if (ctrl.signal.aborted) sendJson(res, 499, { error: "cancelled" });
       else sendJson(res, 502, { error: e instanceof Error ? e.message : String(e) });
     } finally {
-      chatAborts.delete(sessionKey);
+      chatAborts.delete(`${sessionKey}::${person ?? user}`);
     }
     return true;
   }
@@ -2316,21 +2499,14 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     return true;
   }
   // ---- issue#96 §3 webmcp:agent 自控面板 MCP 工具面(JSON-RPC over HTTP;工具=DESIGN §4.2 登记表) ----
+  // issue#152 无状态化(对齐 MCP 2026-07-28 修订的 Streamable HTTP):无 protocol session(不发/不校验
+  // Mcp-Session-Id)、无 GET 长连接(修订已移除 GET stream,一律 405)、无心跳保活——每个 POST 自包含:
+  // 默认回单个 JSON 对象;Accept 要求 SSE 时只回该请求作用域的 SSE 流(发完 final response 即关)。
+  // 身份每请求现算(Bearer → principalOf),无 cookie/session;并发 POST 间零共享可变状态,daemon 重启不丢握手。
   if (url.pathname === "/v1/mcp") {
-    if (req.method === "GET") {
-      // SSE 通道(MCP Streamable HTTP GET 面):服务端暂无主动消息,发心跳注释保活;非 SSE 诉求 405。
-      if (!(req.headers.accept ?? "").includes("text/event-stream")) {
-        sendJson(res, 405, { error: "GET /v1/mcp requires Accept: text/event-stream" });
-        return true;
-      }
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
-      res.write(": cospi webmcp\n\n");
-      const hb = setInterval(() => res.write(": ping\n\n"), 25000);
-      res.on("close", () => clearInterval(hb));
-      return true;
-    }
     if (req.method !== "POST") {
-      sendJson(res, 405, { error: "POST required (JSON-RPC over HTTP)" });
+      res.setHeader("allow", "POST");
+      sendJson(res, 405, { error: "POST required (stateless MCP Streamable HTTP; GET stream removed in 2026-07-28)" });
       return true;
     }
     if (!principalOf(req)) {
@@ -2367,13 +2543,15 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const rpcError = (code: number, message: string): void => reply({ jsonrpc: "2.0", id: msg.id, error: { code, message } });
     const params = (msg.params ?? {}) as Record<string, unknown>;
     if (msg.method === "initialize") {
+      // 无状态(#152):不记「是否已初始化」,任意时刻可重发;不签 session 号(无 Mcp-Session-Id)。
       rpcResult({
-        protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
+        protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2026-07-28",
         capabilities: { tools: {} },
         serverInfo: { name: "cospi", version: "0.1.0" },
         instructions:
           "cospi webmcp(issue#96 §3 agent 自控面板工具面):工具集=DESIGN §4.2 MCP 工具登记表,只出登记清单内工具;" +
-          "返回面按 token 分权——admin/legacy 全量、普通票仅本人;写工具(触发漂移巡检)admin-only。",
+          "返回面按 token 分权——admin/legacy 全量、普通票仅本人;写工具(触发漂移巡检)admin-only。" +
+          "无状态 HTTP(MCP 2026-07-28):无 session、无 GET 流、每请求 Bearer,可直接 tools/call,无需先 initialize。",
       });
       return true;
     }
@@ -2382,8 +2560,15 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     }
     if (msg.method === "tools/list") {
+      // issue#159:清单按票面档位收窄(=tools/call 准入同源)——看不见的档位也调不到。
+      const listScope = (principalOf(req)?.scope ?? "chat") as SkillScope;
       rpcResult({
-        tools: WEB_MCP_TOOLS.map(({ name, title, description, inputSchema }) => ({ name, title, description, inputSchema })),
+        tools: WEB_MCP_TOOLS.filter((t) => (t.scopes ?? WEB_TOOL_ALL_SCOPES).includes(listScope)).map(({ name, title, description, inputSchema }) => ({
+          name,
+          title,
+          description,
+          inputSchema,
+        })),
       });
       return true;
     }
@@ -2396,8 +2581,17 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       }
       const toolArgs = (typeof params.arguments === "object" && params.arguments !== null ? params.arguments : {}) as Record<string, unknown>;
       const r = webMcpToolCall(engine, req, drift, name, toolArgs);
-      if ("error" in r) rpcResult({ content: [{ type: "text", text: `${r.status} ${r.error}` }], isError: true });
-      else rpcResult({ content: [{ type: "text", text: JSON.stringify(scrubDeep(engine, r.payload), null, 2) }] });
+      // issue#147: 审计留痕与 stdio 面同口径(mcp.tool_called / mcp.tool_denied,载荷带 tool/scope/user;拒另有 reason)。
+      const callerP = principalOf(req);
+      const auditBase = { tool: name, scope: callerP?.scope ?? null, user: callerP?.user ?? null };
+      const auditSubject = callerP?.user ? `user:${callerP.user}` : "user:";
+      if ("error" in r) {
+        engine.emit("mcp.tool_denied", auditSubject, { ...auditBase, reason: `${r.status} ${r.error}` });
+        rpcResult({ content: [{ type: "text", text: `${r.status} ${r.error}` }], isError: true });
+      } else {
+        engine.emit("mcp.tool_called", auditSubject, auditBase);
+        rpcResult({ content: [{ type: "text", text: JSON.stringify(scrubDeep(engine, r.payload), null, 2) }] });
+      }
       return true;
     }
     rpcError(-32601, `method not found: ${msg.method}`);
