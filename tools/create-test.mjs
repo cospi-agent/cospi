@@ -190,12 +190,15 @@ const home = join(sandbox, "workspace");
     for (const a of anchors) assert.ok(text.includes(a), `${rel} 含锚点「${a}」`);
   }
   const mcp = JSON.parse(readFileSync(join(home, "config", "mcp.json"), "utf8"));
-  const server = mcp.mcpServers?.cospi;
-  assert.ok(server, "config/mcp.json 应有 mcpServers.cospi");
-  assert.ok(JSON.stringify(mcp).includes("@cospi/mcp"), "mcp.json 指向 @cospi/mcp 门面(stdio)");
-  assert.ok(server.args.every((a) => !isAbsolute(a)), "mcp.json args 相对工程根解析,不写死绝对路径");
-  assert.ok(server.args.join(" ").includes("node_modules/@cospi/mcp"), "mcp.json args 指向 @cospi/mcp 入口");
-  assert.ok(String(server._note).includes("daemon.secret") && String(server._note).includes("0600"), "mcp.json 鉴权说明指向 daemon.secret(0600)");
+  // issue#158(已定 A 案):`config/mcp.json` 只当平台自己的 MCP 资源清单。
+  // 自指向 `cospi` 条目(stdio 形,指向 @cospi/mcp)=僵尸注入:worker 拿平台自己那扇面不靠 MCP,且它会绕过资源白名单。
+  assert.ok(!("cospi" in (mcp.mcpServers ?? {})), "模板不得内置自指向 mcp 条目(自引用=把平台自己的面重新挂回 worker 工具集)");
+  for (const [name, s] of Object.entries(mcp.mcpServers ?? {})) {
+    assert.ok(typeof s?.url === "string" && s.url !== "" && s.command === undefined, `${name}: 只认 streamable-HTTP 的 url 形(stdio command/args=worker 侧起本地子进程,绕过白名单)`);
+    for (const [hk, hv] of Object.entries(s.headers ?? {})) {
+      assert.ok(hv === "" || hv.startsWith("env:") || hv.startsWith("${"), `${name}.${hk}: 凭据只走 env: 引用(明文票不落盘)`);
+    }
+  }
   console.log("⑥ issue#32 内置开发基座三件套 + 关键锚点 ✓");
 }
 
