@@ -273,3 +273,8 @@
 - #152 [feat] HTTP /v1/mcp 无状态化（对齐 MCP 2026-07-28 Streamable HTTP）：无 session、去 GET 长连接、逐请求自包含
 - #149 [feat] SKILL.md 增 env 声明（需要哪些密钥）+ 安装/缺键指引（cospi env set）
 - #147 [feat] HTTP MCP 面（/v1/mcp）补齐技能/知识工具：skill_list/skill_get/skill_run/wiki_search（SKILL.md 全文）；不走 stdio
+
+## [0.6.12] - 2026-12-19
+
+### 变更(issues)
+ 无关联 issue
