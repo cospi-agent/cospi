@@ -164,16 +164,18 @@ async function call(method, path, opts = {}) {
 // ③ 设值(经 /panel/env,admin 门)+ 零明文
 {
   console.log("③ 设值 + 零明文");
-  const SECRET_VAL = "sk-live-abcdef1234567890";
-  let r = await call("POST", "/panel/env", { body: { key: "SOME_API_KEY", value: SECRET_VAL }, principal: ADMIN });
+  // 夹具用不可能撞真值的合成品:`••••` 掩码后取的是末 4 位,断言要连这个也不许出现。
+  const MASK_PROBE = "zztest-fixture-9f3a2b4c8d7e6f5a";
+  const TAIL = MASK_PROBE.slice(-4);
+  let r = await call("POST", "/panel/env", { body: { key: "SOME_API_KEY", value: MASK_PROBE }, principal: ADMIN });
   ok(r.status === 200 && r.json?.ok === true, "admin 经 /panel/env 设 SOME_API_KEY 成功");
-  ok(!r.text.includes(SECRET_VAL) && !r.text.includes("7890"), "写响应零明文(连尾 4 位也不给)");
+  ok(!r.text.includes(MASK_PROBE) && !r.text.includes(TAIL), "写响应零明文(连尾 4 位也不给)");
   r = await call("GET", "/panel/skills", { principal: ADMIN });
   const e = r.json?.installed?.find((s) => s.name === "env-skill")?.env?.find((x) => x.key === "SOME_API_KEY");
   ok(e?.set === true, "设后清单里 set 变 true");
-  ok(!r.text.includes(SECRET_VAL) && !r.text.includes("7890") && !r.text.includes("••••"), "清单响应 JSON 零明文/零残影");
+  ok(!r.text.includes(MASK_PROBE) && !r.text.includes(TAIL) && !r.text.includes("••••"), "清单响应 JSON 零明文/零残影");
   r = await call("GET", "/panel/env", { principal: ADMIN });
-  ok(r.status === 200 && !r.text.includes(SECRET_VAL) && !r.text.includes("7890"), "env 聚合面也不回显 secret(hint 全掩)");
+  ok(r.status === 200 && !r.text.includes(MASK_PROBE) && !r.text.includes(TAIL), "env 聚合面也不回显 secret(hint 全掩)");
 }
 
 // ④ 权限:非 admin 写 403;读面按票面 .can 过滤(scope 档位有牙)
