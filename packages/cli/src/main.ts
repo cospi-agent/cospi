@@ -133,6 +133,21 @@ function panelBudgets(engine: Engine, principals: () => Record<string, Principal
   return rows;
 }
 
+/** `config/mcp.json` 的 `url` 解析:坏 URL 一律「整条不注入」(fail-closed)。 */
+function parseMcpUrl(url: string | undefined): URL | undefined {
+  if (url === undefined || url === "") return undefined;
+  try {
+    return new URL(url);
+  } catch {
+    return undefined;
+  }
+}
+
+/** 明文凭据嫌疑:非 `env:` 引用、非 `${VAR}` 占位、长度像真票(12 位起)——这类值既不注入也不落盘。 */
+function literalSecret(value: string): boolean {
+  return value !== "" && !value.startsWith("env:") && !value.startsWith("${") && value.length >= 12;
+}
+
 /** issue#87 A7②:daemon 日志流 fan-out——tee stdout/stderr 行流进 LogSinkHub(<stateDir>/daemon.log 同一条行流);
  *  口内递归写(如 sink 侧日志)只落原流不进 hub,防自环;fan-out 任何异常绝不拖垮主链。 */
 function logFanout(hub: LogSinkHub): void {
@@ -386,7 +401,11 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // 域事件经共享 EventBus 直达订阅面(ONE bus;旧 engine.onEvent 桥删除):engine.emit → bus → hooks/ext onEvent。
   void hooks.dispatch({ type: "gateway", action: "startup", source: "domain", sessionKey: "daemon", context: { stateDir }, timestamp: new Date(), messages: [] });
   console.log(`hooks: ${hookCount} 个 hook(stateDir/hooks 文件夹承载,实时扫描热重载)`);
-  // issue#19:MCP 连接/调用授权的执行期硬闸——每票只物化 resolver 判 use 放行的 server(最小视图)。
+  // issue#158(已定 A 案):`config/mcp.json` 只当**平台自己的 MCP 资源清单**(键名=grants 的 `mcp:<键名>` 位)。
+  // 给 worker 的注入面另加一道形制闸:自指向条目 + stdio `command/args` 形 + 跨机直连 + 明文 `headers.Authorization` 一律拒
+  // (自引用=把 daemon 自己那扇 /v1/mcp 重新挂回 worker 工具集;stdio=worker 侧起本地子进程,等于绕过 PathGuard
+  // 白名单的本地 FS/凭据面;跨机直连=绕开 daemon 回环代理的每请求鉴权;明文票=落 agentDir 0600 文件等于把个人票发到别机)。
+  const LOOPBACK_HOSTS: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true, "::1": true };
   const mcpServersFor = (person: string | null): Record<string, unknown> | undefined => {
     try {
       const cfg: unknown = JSON.parse(readFileSync(join(stateDir, "config", "mcp.json"), "utf8"));
@@ -394,8 +413,38 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       const servers: unknown = cfg.mcpServers;
       if (!servers || typeof servers !== "object" || Array.isArray(servers)) return undefined;
       const out: Record<string, unknown> = {};
+      const refused: string[] = [];
       for (const [k, v] of Object.entries(servers as Record<string, unknown>)) {
-        if (resolver.can(person, `mcp:${k}`, "use")) out[k] = v;
+        if (!resolver.can(person, `mcp:${k}`, "use")) continue;
+        const s = (v ?? {}) as { url?: string; command?: string; headers?: Record<string, string> };
+        const u = parseMcpUrl(s.url);
+        if (k === "cospi" || (u !== undefined && u.pathname === "/v1/mcp")) {
+          refused.push(`${k}(自指向:daemon 自己那扇 /v1/mcp——worker 不靠 MCP 拿它,走 CLI 子命令/stdio 档位语义)`);
+          continue;
+        }
+        if (s.command !== undefined || s.url === undefined || s.url === "") {
+          refused.push(`${k}(${s.command !== undefined ? "stdio command/args 形=worker 侧起本地子进程,绕过资源白名单" : "缺 url:只认 streamable-HTTP 的 url 形"})`);
+          continue;
+        }
+        if (u === undefined) {
+          refused.push(`${k}(url 不可解析,整条跳过)`);
+          continue;
+        }
+        if (LOOPBACK_HOSTS[u.hostname] !== true) {
+          refused.push(`${k}(url 主机 ${u.hostname} 非 127.0.0.1 回环:跨机取数请走 daemon 回环代理,见 #148/#156)`);
+          continue;
+        }
+        const secret = Object.entries(s.headers ?? {}).filter(([, hv]) => literalSecret(hv));
+        if (secret.length > 0) {
+          refused.push(`${k}(headers 有明文凭据嫌疑:${secret.map(([hk]) => hk).join(",")} —— 只许 "env:<变量名>" 引用)`);
+          continue;
+        }
+        out[k] = v;
+      }
+      if (refused.length > 0) {
+        const why = refused.join("; ");
+        console.log(`MCP 注入被拒: ${why}`);
+        engine.recordEvent({ source: "domain", kind: "mcp.refused", key: `person:${person ?? "anonymous"}`, text: why });
       }
       return Object.keys(out).length > 0 ? out : undefined;
     } catch {

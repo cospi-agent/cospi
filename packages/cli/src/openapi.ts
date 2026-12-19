@@ -286,18 +286,19 @@ export const OPENAPI_SPEC = {
         note: "admin/legacy 专属(聚合面对降权主体关闭)",
       },
       {
-        capability: "web MCP 工具面(/v1/mcp,JSON-RPC/SSE)",
+        capability: "web MCP 工具面(/v1/mcp,无状态 JSON-RPC/SSE)",
         cells: { admin: "full", panel: "deny", chat: "self", worker: "deny" },
-        ops: ["POST /v1/mcp", "GET /v1/mcp"],
-        note: "工具级分权:读工具按票收窄、写工具 admin-only;未登记工具 -32602;回包过出口脱敏",
+        ops: ["POST /v1/mcp"],
+        note: "无状态(#152,对齐 MCP 2026-07-28):无 session、无 GET 流(GET→405)、每 POST 自包含;工具级分权:读工具按票收窄、写工具 admin-only;未登记工具 -32602;回包过出口脱敏",
       },
       // ---- MCP 工具面(窄门工具族;另一实现,照权威矩阵原表登记,不挂 spec operation) ----
       { capability: "MCP: submit_task", external: true, mcp_tools: ["submit_task"], cells: { admin: "full", panel: "full", chat: "full", worker: "deny" } },
       { capability: "MCP: task_status", external: true, mcp_tools: ["task_status"], cells: { admin: "full", panel: "full", chat: "full", worker: "self" }, note: "worker 仅本人任务" },
-      { capability: "MCP: wiki_search", external: true, mcp_tools: ["wiki_search"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" } },
+      { capability: "MCP: wiki_search", external: true, mcp_tools: ["wiki_search"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "web 面按 wiki_acl 主体收窄(admin/legacy 全量,#147)" },
       { capability: "MCP: usage_query(仅本人行)", external: true, mcp_tools: ["usage_query"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "非 admin 收窄到本人账(admin 全量)" },
-      { capability: "MCP: skill_list(可见性过滤)", external: true, mcp_tools: ["skill_list"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "按可见性过滤" },
-      { capability: "MCP: skill_run", external: true, mcp_tools: ["skill_run"], cells: { admin: "full", panel: "full", chat: "full", worker: "deny" } },
+      { capability: "MCP: skill_list(可见性过滤)", external: true, mcp_tools: ["skill_list"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "scope 档位闸 且 grants 闸(skill:<id> read,#146/#147)" },
+      { capability: "MCP: skill_get(技能正文)", external: true, mcp_tools: ["skill_get"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "description+meta+SKILL.md 全文;不可见=404 同形(#147)" },
+      { capability: "MCP: skill_run", external: true, mcp_tools: ["skill_run"], cells: { admin: "full", panel: "full", chat: "full", worker: "deny" }, note: "需 grants skill:<id> use;不可见/无权=404 同形(#146/#147)" },
       { capability: "MCP: format_list(输出契约清单)", external: true, mcp_tools: ["format_list"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "按票/渠道收窄,无 schema(#134)" },
       { capability: "MCP: format_get(输出契约+schema)", external: true, mcp_tools: ["format_get"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "渠道外/未注册同形 404(#134)" },
     ],
@@ -509,8 +510,9 @@ export const OPENAPI_SPEC = {
     "/v1/chat/cancel": {
       post: {
         "x-scope": "admin|chat",
+        "x-scope-note": "会话级 abort 按主体收窄(#155):admin/legacy 可按会话串清场;其余票面只掐得动自己的在途回合,打别人的串=403",
         summary: "取消在途 chat",
-        description: "会话级 abort:命中即中断对应上游调用(不只断客户端连接)。session 缺省 default。",
+        description: "会话级 abort:命中即中断对应上游调用(不只断客户端连接)。session 缺省 default。在途表按「会话串+归属主体」索引(#155)——会话串可猜,故普通票面跨人取消=403(与 #77 分权口径同形)。",
         requestBody: { content: { "application/json": { schema: { type: "object", properties: { session: { type: "string" } } } } } },
         responses: {
           "200": { description: "{ok:true,cancelled:是否真有在途会话被取消}", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, cancelled: { type: "boolean" } } } } } },
@@ -2168,10 +2170,15 @@ export const OPENAPI_SPEC = {
         "x-scope-note": "工具级分权:读工具按票收窄、写工具 admin-only;未登记工具 -32602",
         summary: "web MCP 工具面(agent 自控面板,JSON-RPC;issue#96 §3)",
         description:
-          "MCP Streamable HTTP 子集:POST JSON-RPC 2.0(initialize / ping / tools/list / tools/call)," +
-          "Accept 含 text/event-stream 时以 SSE 帧(event: message)回包,否则 application/json;通知(无 id 或 notifications/*)回 202 空体。" +
+          "无状态 MCP Streamable HTTP(#152,对齐 MCP 2026-07-28 修订):无 protocol session(不发/不校验 Mcp-Session-Id)," +
+          "GET stream 已移除(GET /v1/mcp 一律 405,不留长连接/心跳),每个 POST 自包含——" +
+          "POST JSON-RPC 2.0(initialize / ping / tools/list / tools/call)," +
+          "默认回单个 JSON 对象;Accept 含 text/event-stream 时只回该请求作用域的单帧 SSE(event: message)并即关;通知(无 id 或 notifications/*)回 202 空体。" +
+          "identity 每请求按 Bearer 现算(无 cookie/session),initialize 幂等可重发,未 initialize 也可直接 tools/call,daemon 重启不丢握手。" +
           "工具面=DESIGN §4.2 MCP 工具登记表,仅出登记清单内工具:" +
-          "ticket_query(查票)/ usage_query(查账)/ event_query(查事件)/ registry_query(查注册面)/ effect_query(effect 队列只读)/ format_list(输出契约清单,无 schema)/ format_get(单个输出契约+schema)/ drift_inspect(触发漂移巡检)。" +
+          "ticket_query(查票)/ usage_query(查账)/ event_query(查事件)/ registry_query(查注册面)/ effect_query(effect 队列只读)/ format_list(输出契约清单,无 schema)/ format_get(单个输出契约+schema)/ drift_inspect(触发漂移巡检)/ skill_list(技能清单,无正文)/ skill_get(技能正文)/ skill_run(跑场景技能,需 grants use)/ wiki_search(知识检索)。" +
+          "技能面工具(#146/#147)两闸 AND:scope 档位闸 且 grants 闸(ResourceResolver 判 skill:<id> read/use);不可见与不存在同形 404。" +
+          "每次 tools/call 落 mcp.tool_called / mcp.tool_denied 审计事件(与 stdio 面同口径)。" +
           "分权随 token(#77):admin/legacy 全量;普通票(chat/panel/worker)仅本人——票/账/事件/效果与 buildState 降权裁剪同口径," +
           "注册面为配置聚合面(与 /panel/registry 同源,无本人切面)归 admin/legacy,普通票 403;" +
           "写工具(drift_inspect)admin-only,非 admin 一律 403(isError 文本带 403)。" +
@@ -2215,21 +2222,7 @@ export const OPENAPI_SPEC = {
           "202": { description: "通知已收(无回包)" },
           "400": { description: "parse error / invalid request(非 JSON-RPC;batch 不支持)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "401": { description: "无/坏票面(鉴权闸;闸缺席时工具面自身 fail-closed 拒匿名)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-          "405": { description: "GET 仅收 Accept: text/event-stream;其余方法 POST required", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-        },
-      },
-      get: {
-        "x-scope": "admin|chat:self",
-        "x-scope-note": "鉴权同 POST 面;GET 需 Accept: text/event-stream",
-        summary: "web MCP SSE 通道(心跳)",
-        description:
-          "MCP Streamable HTTP GET 面:server→client SSE 通道。当前无服务端主动消息,只发心跳注释(: ping)保活;" +
-          "非 text/event-stream 诉求回 405。鉴权同 POST 面。",
-        security: [{ bearerAuth: [] }, { adminAuth: [] }],
-        responses: {
-          "200": { description: "text/event-stream 心跳流(注释帧 : cospi webmcp / : ping)", content: { "text/event-stream": { schema: { type: "string" } } } },
-          "401": { description: "无/坏票面", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-          "405": { description: "GET 需要 Accept: text/event-stream", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "405": { description: "非 POST(含 GET:无状态化后 GET stream 已移除,一律 405 + Allow: POST)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
         },
       },
     },

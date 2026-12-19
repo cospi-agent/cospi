@@ -1,15 +1,5 @@
 {
-  "_magpie": "MCP 接入首选 magpie(Library→MCP 粘贴本文件的 mcpServers 片段),cospi 不自建 MCP 商店;完整步骤见 docs/integration.md §2。凭据只走 env: 引用(如 \"COSPI_TOKEN\": \"env:COSPI_TOKEN\"),绝不写明文。",
-  "mcpServers": {
-    "cospi": {
-      "command": "node",
-      "args": ["node_modules/@cospi/mcp/dist/main.js"],
-      "env": {
-        "COSPI_HOME": ".",
-        "COSPI_MCP_USER": "local-agent",
-        "COSPI_MCP_PERSON": ""
-      },
-      "_note": "@cospi/mcp 门面(stdio,瘦面四工具:submit_task/task_status/wiki_search/usage_query)。args 为相对工程根的解析,不写死绝对源码路径。入口取 dist/main.js:发布包只交付 dist/,且 node 不给 node_modules 里的 .ts 剥类型,写 src/main.ts 必 ERR_MODULE_NOT_FOUND。需 <pm> install 装上 @cospi/mcp;MCP 客户端以工程根为 cwd 启动。鉴权:COSPI_HOME=. 使门面回读工程根 daemon.secret(0600,不进 git);亦可显式传 COSPI_TOKEN 覆盖。COSPI_MCP_PERSON 留空=降权(只见 public),填 person id 获得该人可见范围。"
-    }
-  }
+  "_comment": "这份清单登记**平台自己**要用的 MCP 资源(每条登记成 `mcp:<键名>` 资源 → grants 按它判 use)。不是 worker 的 MCP 注入源:worker 默认无 MCP。",
+  "_接外部服务": "写 `{ \"<服务名>\": { \"url\": \"http://127.0.0.1:<port>/mcp\", \"headers\": { \"Authorization\": \"env:<环境变量名>\" } } }`——只认 streamable-HTTP 的 `url` 形 + `env:` 引用;stdio `command/args` 形会被拒(见 docs/integration.md §2)。",
+  "_接cospi自己": "daemon 自带 `POST /v1/mcp`(与 stdio 门面同名同口径的 12 工具),给外部 MCP 客户端用,不必在这里登记;片段抄 docs/mcp.example.json。"
 }

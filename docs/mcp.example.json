@@ -1,15 +1,13 @@
 {
-  "_说明": "这是给 magpie Library→MCP 的配置片段(MCP 首选走 magpie,cospi 不自建 MCP 商店;接入步骤见 docs/integration.md §2)。args 指向安装产物 dist/main.js(node_modules 解析,不写死源码路径);凭据一律 env: 引用,不写明文。",
+  "_说明": "外部 MCP 客户端接 cospi 的片段(magpie Library→MCP 或 Claude/Code 一类客户端)。走 daemon 自带的 HTTP 面 POST /v1/mcp:URL 填到 /v1/mcp 一级、transport=streamable-HTTP;身份填**你自己那张票**的 Bearer(票即身份:档位/日预算/ledger 归因都跟票走,没有「共享 service key 这种第二身份」)。步骤见 docs/integration.md §2。",
   "mcpServers": {
     "cospi": {
-      "command": "node",
-      "args": ["node_modules/@cospi/mcp/dist/main.js"],
-      "env": {
-        "COSPI_HOME": ".",
-        "COSPI_TOKEN": "env:COSPI_TOKEN",
-        "COSPI_MCP_USER": "your-name",
-        "COSPI_MCP_PERSON": ""
-      }
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:3470/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer ${COSPI_TOKEN}"
+      },
+      "_note": "COSPI_TOKEN 由客户端环境变量注入(不落明文票)。清单按票面档位收窄:worker 档整面 403;普通票面按票上 grant 给最小可见集,聚合面(registry_query/drift_inspect)归 admin/legacy。"
     }
   }
 }

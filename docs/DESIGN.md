@@ -83,6 +83,11 @@ flowchart TB
 
 **MCP 工具登记表**（stdio 窄门与 web 面共用一张表；新增工具必入本表并同步 `tools/mcp-smoke-test.mjs`，未登记工具一律不暴露）：
 
+> **口径（#159 已定）**：
+> ① **面列 = 哪个面暴露这个工具名**。`stdio` = stdio 窄门（`@cospi/mcp`，按 `COSPI_MCP_PERSON` 的档位在门面侧判档）；`web` = daemon HTTP 面 `POST /v1/mcp`。worker 档**在 HTTP 面整体不可达**（§82 白名单 + `WORKER_ALLOW_PREFIXES` 不含 `/v1/mcp`），所以表里「worker 档可用」只指 stdio 档位，**不承诺 HTTP 可达**。
+> ② **`tools/list` 按票面档位收窄**，可见集与 `tools/call` 准入读同一张矩阵（`routes.ts` `WEB_TOOL_SCOPES`）——看不到=调不到，不留「列得出调不到」半洞；grants 不参与清单收窄，资源级 `skill:<id>` 只在 call 期出 404 同形。
+> ③ **`task_status` 不上 HTTP 面**：由 `ticket_query` 覆盖（给 `ticket_id`=单票全链详情；不给=列自己的票）。`submit_task` 上 HTTP 面（admin/panel/chat 可调，worker 拒），建票语义与 `/v1/admin/submit` 同口径：归属=票面 Bearer 主体（自报作废）、不给 alias 覆盖、预算走既有闸。
+
 | 工具 | 面 | 读/写 | 返回面（token 分权，#77） |
 | --- | --- | --- | --- |
 | `submit_task` | stdio | 写 | 归属=票面主体（具名票 user 强制、自报作废；legacy 面 COSPI_MCP_USER/PERSON 显式上行） |
@@ -93,7 +98,8 @@ flowchart TB
 | `skill_run` | stdio | 写 | 以票面身份建票派发场景 skill（简报=SKILL.md 指示文档），回 ticket_id；结果经 task_status/票面 report 取（#119） |
 | `format_list` | stdio | 读 | 输出契约清单（id+一句话简介，无 schema）：按票/渠道偏好与能力位过滤（config/output.json），未给 channel/ticket_id=全表；worker 档可调（#134） |
 | `format_get` | stdio | 读 | 单个输出 format 的 description + 完整 JSON Schema（z.toJSONSchema 导出）：渠道外/未注册=同形 404；worker 档可调（#134） |
-| `ticket_query` | web | 读 | admin/legacy 全量；普通票仅本人票（buildState 降权裁剪同口径） |
+| `submit_task` | web | 写 | 以票面 Bearer 主体建票并派工（自报 user 作废、不给 alias 覆盖，预算走既有 ledger/闸）；admin/panel/chat 可调，worker 档在 HTTP 面不可达（#159） |
+| `ticket_query` | web | 读 | admin/legacy 全量；普通票仅本人票（buildState 降权裁剪同口径）；**兼代 `task_status`**（给 `ticket_id`=单票全链，不给=列自己的票，#159） |
 | `usage_query` | web | 读 | admin/legacy 全量或指定 user；普通票仅本人——跨 user 查询与聚合 403 |
 | `event_query` | web | 读 | admin/legacy 全量；普通票仅本人票事件（面板 eventsPage 同口径） |
 | `registry_query` | web | 读 | 注册面（cron/trigger/hook/channel，与 `/panel/registry` 同源）：admin/legacy 全量；普通票 403（配置聚合面无本人切面） |
@@ -101,8 +107,12 @@ flowchart TB
 | `format_list` | web | 读 | 输出契约清单（id+简介，无 schema）：缺省全表；给 channel 或 ticket_id（取其票面渠道）按渠道偏好/能力位收窄；普通票仅本人票（跨票 404 同形，#134） |
 | `format_get` | web | 读 | 单个输出 format 的 description + 完整 JSON Schema；渠道外/未注册=404 同形；普通票仅本人票可查（跨票 404，#134） |
 | `drift_inspect` | web | 写 | admin-only（触发漂移巡检）：非 admin 403 |
+| `skill_list` | web | 读 | 场景 skill 元数据（id/name/description/category/scope，无正文）：scope 档位闸 **且** grants 闸（`skill:<id>` read，ResourceResolver）；不可见不列出（#146/#147） |
+| `skill_get` | web | 读 | 单个 skill 的 description + meta + SKILL.md 全文；不可见与不存在同形 404（#147） |
+| `skill_run` | web | 写 | 以票面身份建票派发场景 skill（简报=SKILL.md 全文），回 ticket_id；需 grants `skill:<id>` use；不可见/无权=404 同形（#119/#147） |
+| `wiki_search` | web | 读 | 知识索引检索（wiki_acl 按主体收窄）；admin/legacy 全量（#147） |
 
-web 面（`/v1/mcp`，MCP Streamable HTTP 子集）：写工具一律 admin-only；读工具回包统一过 `vault.redact` 出口脱敏。
+web 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28 修订 —— issue#152）：无 protocol session（不发/不校验 `Mcp-Session-Id`）、无 GET 长连接（`GET /v1/mcp` 一律 405，修订已移除 GET stream）、无心跳保活；每个 POST 自包含（单 JSON 对象为默认，`Accept` 要求 SSE 时只回该请求作用域的单帧 SSE 流、发完即关）；身份每请求按 Bearer 现算（无 cookie/session），`initialize` 幂等可重发、未 initialize 也可直接 `tools/call`，daemon 重启后客户端直接继续。写工具与技能面工具按档收窄（`registry_query`/`drift_inspect` = admin 专属，`submit_task`/`skill_run` = admin/panel/chat，其余读工具四档同名同档）；读工具回包统一过 `vault.redact` 出口脱敏。`tools/list` 与 `tools/call` 同源读同一张档位矩阵，拒时落 `mcp.tool_denied` 审计（与 stdio 面同口径）。
 
 ## 5. 执行、状态与一致性
 

@@ -12,7 +12,11 @@ export interface AgentDirOpts {
   skillsAllow?: string[];
   /** P0-5 计划段(dry-run plan/awaiting):defaultTools 收窄为只读面,写/执行工具物理不给。 */
   readOnlyTools?: boolean;
-  /** issue#19:每票物化的最小 MCP 配置(经 ResourceResolver use 闸过滤后的 mcpServers 映射);缺省=不注入。 */
+  /**
+   * issue#19:每票物化的最小 MCP 配置(经 ResourceResolver use 闸过滤后的 mcpServers 映射);缺省=不注入。
+   * issue#148:落位从 `settings.json` 的 `mcpServers` 键改成 `<dir>/mcp.json`(顶层 `mcpServers` 键)——
+   * 前者全仓无读者(僵尸注入),pi 的 MCP 客户端只吃 `<agentDir>/mcp.json`(以及受 projectTrusted 闸的 `<cwd>/.pi/mcp.json`)。
+   */
   mcpServers?: Record<string, unknown>;
   /**
    * 要在这一票上装载的 pi 扩展(名字 + 源文件绝对路径)。落位方式与技能视图一致:
@@ -70,17 +74,34 @@ export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, 
     defaultModel: aliases.includes("worker") ? "worker" : (aliases[0] ?? "worker"),
     // settings.skills 显式列技能目录(pi settings-schema: skills: string[])——worker 起步即进 <available_skills>。
     ...(skillsView ? { skills: [skillsView] } : {}),
-    // issue#19:MCP 面同 skills 收口——只进 resolver 放行的 server(连接/调用授权的执行期硬闸)。
-    ...(opts.mcpServers && Object.keys(opts.mcpServers).length > 0 ? { mcpServers: opts.mcpServers } : {}),
     // P0-5 计划段:defaultTools 平名单替换选择集——只读面,提示词不是执法。
     ...(opts.readOnlyTools ? { defaultTools: READONLY_TOOLS } : {}),
   };
   writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2), { mode: 0o600 });
   chmodSync(join(dir, "settings.json"), 0o600);
+  // issue#19/#148:MCP 面同 skills 收口——只进 resolver 放行的 server(连接/调用授权的执行期硬闸),
+  // 并且落 <dir>/mcp.json 才有人读;不放行就删旧文件(每次落位重写,续跑/换机不拿旧配置)。
+  materializeMcpConfig(dir, opts.mcpServers);
+}
+
+/**
+ * issue#148:MCP 客户端配置的真落位=<dir>/mcp.json(0600,形如 {mcpServers:{...}})。
+ * settings.json 里的 mcpServers 键从 #19 起就没有读者——写在那里等于写一份"看起来像白名单"的惰性字段
+ * (同 extensions 键的教训:惰性字段比没有它更危险)。
+ */
+function materializeMcpConfig(dir: string, servers: Record<string, unknown> | undefined): void {
+  const path = join(dir, MCP_CONFIG_FILE);
+  rmSync(path, { force: true });
+  if (!servers || Object.keys(servers).length === 0) return;
+  writeFileSync(path, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 0o600 });
+  chmodSync(path, 0o600); // mode 只对新建生效,老文件补 chmod
 }
 
 /** issue#49:配置注入文件名(COSPI_PI_EXT_CONFIG 指向它;L1 客体视图 /work/.agentdir/<名>)。 */
 export const PI_EXT_CONFIG_FILE = "cospi-ext-config.json";
+
+/** issue#148:每票最小 MCP 配置落位文件名(与 models.json/settings.json 同级,0600)。 */
+export const MCP_CONFIG_FILE = "mcp.json";
 
 /** 递归列出目录内全部文件(逻辑相对路径)——全量视图也逐文件物化,不软链整目录(issue#19)。 */
 function walkRel(dir: string, prefix = ""): string[] {

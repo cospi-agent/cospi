@@ -173,7 +173,7 @@
 | Budget enforcement | hard: pre-checked before gateway forward, at cap the next call gets 429 (zero model traffic); soft: one `budget.soft` domain event daily at ledger close; panel water-level bar | `quota-test.mjs` |
 | Audit export | `/panel/audit?ticket=`: one ticket's complete record (ticket/dispatch/timeline/ledger/domain events) as a JSON bundle or JSONL stream; unrelated-subject events excluded by query construction | `audit-test.mjs` |
 | OTLP export | `<stateDir>/otlp.json` presence enables: traces = terminal tickets full trace (root + stage segments + assignment, deterministic ids), metrics = cumulative sum + lead_time histogram, logs = event increments; OTLP/HTTP JSON zero-dependency straight to any OTel backend; failures don't advance the cursor, retries lose nothing | `otlp-test.mjs` (17 assertions) |
-| MCP facade | magpie and other MCP clients connect in reverse, Bearer passthrough | `mcp-smoke-test.mjs` |
+| MCP facade (stateless) | `/v1/mcp` follows MCP 2026-07-28 Streamable HTTP: no sessions (no `Mcp-Session-Id`), no GET stream (GET→405), every POST self-contained (single JSON or a request-scoped single SSE frame), per-request Bearer (#152); magpie and other MCP clients connect in reverse, Bearer passthrough | `mcp-smoke-test.mjs` (stateless/concurrency assertions), `mcp-auth-test.mjs` |
 | Governance | Terminal session GC (default 30 days, artifacts kept), L1 memory-floor pre-check queueing | `gc-mem-test.mjs` |
 
 ### Extensions & automation

@@ -181,7 +181,7 @@
 | 预算执法 | hard：网关转发前预检，达顶拒下一笔 429（零模型流量）；soft：ledger 收口处每日一条 `budget.soft` 域事件；面板水位条 | `quota-test.mjs` |
 | 审计导出 | `/panel/audit?ticket=`：一票全记录（票/派遣/时间线/账/域事件）JSON 整包或 JSONL 流；无关主体事件不混入由查询收口保证 | `audit-test.mjs` |
 | OTLP 出库 | `<stateDir>/otlp.json` 存在即启用：traces=终态工单全 trace（root+stage 段+assignment，确定性 id）、metrics=累计 sum+lead_time 直方图、logs=事件增量；OTLP/HTTP JSON 零依赖直发任意 OTel 后端；失败游标不前进重试不丢 | `otlp-test.mjs`（17 断言） |
-| MCP 门面 | magpie 等 MCP 客户端反向接入，Bearer 透传 | `mcp-smoke-test.mjs` |
+| MCP 门面（无状态） | `/v1/mcp` 按 MCP 2026-07-28 Streamable HTTP：无 session（无 `Mcp-Session-Id`）、无 GET 长连接（GET→405）、每 POST 自包含（单 JSON 或请求作用域单帧 SSE），每请求 Bearer（#152）；magpie 等 MCP 客户端反向接入，Bearer 透传 | `mcp-smoke-test.mjs`（含无状态/并发断言）、`mcp-auth-test.mjs` |
 | 治理 | 终态会话 GC（默认 30 天，留产物）、L1 内存底线预检排队 | `gc-mem-test.mjs` |
 
 ### 拓展与自动化
