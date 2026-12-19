@@ -119,6 +119,7 @@ export async function handleMcpProxy(req: IncomingMessage, res: ServerResponse, 
   }
   // 不可见=不存在:无 grant / 未登记 / 坏形制 一律同一 404 体(不区分「没权限」与「没有」)。
   if (name === "" || name.includes("/") || !deps.resolver.can(p.user, `mcp:${name}`, "use")) {
+    deps.engine.emit("mcp.refused", `person:${p.user}`, { server: name || "(invalid)", reason: "no grant or unknown" });
     sendJson(res, 404, NOT_FOUND);
     return true;
   }
@@ -169,6 +170,8 @@ export async function handleMcpProxy(req: IncomingMessage, res: ServerResponse, 
     });
     if (upstream.statusText) res.writeHead(upstream.status, upstream.statusText, outHeaders);
     else res.writeHead(upstream.status, outHeaders);
+    // 代理层审计(issue#148 B路④):只记谁调了哪个 server + 方法 + 上游状态,不记参数/结果体。
+    deps.engine.emit("mcp.proxy", `person:${p.user}`, { server: name, method: req.method, status: upstream.status });
     if (!upstream.body) {
       res.end();
       return true;

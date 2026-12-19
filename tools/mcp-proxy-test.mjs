@@ -98,6 +98,8 @@ const call = async (path, opts = {}) => {
   process.env.UP_TOKEN = "Bearer token-2";
   await call("/mcp-proxy/up", { auth: "alice" });
   ok(lastAuth === "Bearer token-2", "每请求现解析(改环境变量 → 下一请求即换,不缓存)");
+  const evCount = (kind) => engine.db.$client.prepare("SELECT COUNT(*) n FROM domain_events WHERE type=?").get(kind).n;
+  ok(evCount("mcp.proxy") >= 2, `代理层审计落域事件 mcp.proxy(谁/哪个 server/状态;计数 ${evCount("mcp.proxy")})`);
   const rGet = await call("/mcp-proxy/up", { auth: "alice", method: "GET" });
   ok(rGet.status === 200, "GET 方法同样转发(SSE/流式面)");
 }
@@ -109,6 +111,7 @@ const call = async (path, opts = {}) => {
   const noGrant = await call("/mcp-proxy/up", { auth: "bob" });
   const noSuch = await call("/mcp-proxy/nope", { auth: "alice" });
   ok(noGrant.status === 404 && noSuch.status === 404 && noGrant.text === noSuch.text, "无 grant 与不存在同一 404 体(不可见=不存在)");
+  ok(engine.db.$client.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='mcp.refused'").get().n >= 2, "拒绝面落域事件 mcp.refused(可审计)");
   ok((await call("/mcp-proxy/stdio", { auth: "alice" })).status === 404, "stdio command/args 条目 → 404");
   ok((await call("/mcp-proxy/self", { auth: "alice" })).status === 404, "自指向 /v1/mcp 条目 → 404");
   ok((await call("/mcp-proxy/litsecret", { auth: "alice" })).status === 404, "headers 明文凭据条目 → 404");
