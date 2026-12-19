@@ -56,6 +56,8 @@ passkeyRegisterVerify,
 passkeyLoginOptions,
 passkeyLoginVerify,
 fetchDevices,
+fetchPluginPages,
+type PanelPluginPage,
 revokeDevice,
 fetchInvites,
 issueInvite,
@@ -580,6 +582,39 @@ function ResourcePanel({ summary }: { summary: ResourceSummary }) {
             </Table>
           </CardContent>
         </Card>
+      ) : null}
+    </div>
+  );
+}
+
+/** issue#153 插件页面区域:列出插件声明的页面(api.page),按需 iframe 渲染(sandbox;不带 Authorization —— 默认不发 Bearer)。 */
+function PluginPagesPanel(): React.ReactElement {
+  const [pages, setPages] = React.useState<PanelPluginPage[]>([]);
+  const [active, setActive] = React.useState<string>("");
+  React.useEffect(() => {
+    fetchPluginPages().then(setPages).catch(() => setPages([]));
+  }, []);
+  const cur = pages.find((p) => p.path === active);
+  return (
+    <div className="grid gap-3">
+      {pages.length === 0 ? (
+        <p className="text-xs text-muted-foreground">没有已声明的插件页面(插件在 setup 里调 api.page 声明 name/title/path/html 即在此出现)。</p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {pages.map((p) => (
+            <Button key={p.path} size="sm" variant={active === p.path ? "default" : "outline"} onClick={() => setActive(p.path)}>
+              {p.title}
+            </Button>
+          ))}
+        </div>
+      )}
+      {cur ? (
+        <div className="rounded-md border">
+          <div className="border-b px-3 py-1 text-xs text-muted-foreground">{cur.plugin} · {cur.path}</div>
+          <iframe title={cur.title} src={cur.path} sandbox="allow-scripts allow-forms" className="h-[70vh] w-full rounded-b-md border-0 bg-background" />
+        </div>
+      ) : pages.length > 0 ? (
+        <p className="text-xs text-muted-foreground">选一个页面查看。</p>
       ) : null}
     </div>
   );
@@ -2396,6 +2431,7 @@ export function App() {
         <TabsTrigger value="otlp">OTLP 出库</TabsTrigger>
         <TabsTrigger value="logs">日志</TabsTrigger>
         <TabsTrigger value="skills">技能</TabsTrigger>
+        <TabsTrigger value="pluginpages">插件页</TabsTrigger>
         <TabsTrigger value="plugins">插件</TabsTrigger>
         <TabsTrigger value="resources">资源</TabsTrigger>
         <TabsTrigger value="runs">运行文件</TabsTrigger>{state?.approvals ? <TabsTrigger value="approvals">审批</TabsTrigger> : null}{state?.me?.scope === "admin" ? <TabsTrigger value="identity">身份</TabsTrigger> : null}</TabsList>
@@ -2524,6 +2560,12 @@ export function App() {
             技能:已装清单与每个技能要的环境变量(只显示键名与设/未设,值不回显)、市场浏览与安装更新。<Term id="redaction" /> 同口径。什么时候看:装新技能、补技能缺的 key 时。
           </TabIntro>
           <SkillPanel />
+        </TabsContent>
+        <TabsContent value="pluginpages" className="mt-4">
+          <TabIntro>
+            插件页:插件用 api.page 声明、daemon 提供的 HTML 页;此处以 iframe(sandbox)渲染，默认不发 Bearer。什么时候看:插件自带操作页/展示页。
+          </TabIntro>
+          <PluginPagesPanel />
         </TabsContent>
         <TabsContent value="registry" className="mt-4">
           <TabIntro>

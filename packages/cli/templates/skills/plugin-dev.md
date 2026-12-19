@@ -39,6 +39,15 @@ export default async function setup(api: PluginApi, config: { greeting?: string 
 api.http({ method: "POST", path: "webhook", handler: async (req, res) => { /* /v1/plugin/<name>/webhook */ } });
 ```
 
+## 插件页面(面板「插件页」区域,对齐 magpie page)
+
+```ts
+api.page({ name: "home", title: "我的页面", path: "page/home", html: "<!doctype html><h1>hi</h1>" });
+```
+
+声明后 GET `/v1/plugin/<name>/page/home` 直接出 HTML,并出现在面板「插件页」tab(iframe + sandbox 渲染,**默认不发 Bearer**);
+需声明 `http` 权限;插件 reload/卸载时自动摘掉。
+
 ## 热测试与卸载
 
 ```bash

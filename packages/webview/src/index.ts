@@ -58,6 +58,14 @@ export interface PanelSkillsProvider {
   envDecls(engine: Engine): EnvDeclSource[];
 }
 
+/** issue#153:插件页面区域——插件 api.page 声明的页面清单(只元信息,不含 html 体)。 */
+export interface PanelPluginPage {
+  plugin: string;
+  name: string;
+  title: string;
+  path: string;
+}
+
 /** Vite 构建产物(pnpm --filter @cospi/webview build);未构建时给 503 提示而不是空页。 */
 const DIST_DIR = fileURLToPath(new URL("../web", import.meta.url));
 const MIME: Record<string, string> = {
@@ -152,7 +160,7 @@ function serveAsset(req: IncomingMessage, res: ServerResponse, file: string): bo
  * snapshot and the SSE event tail. Returns false for anything else so the host
  * server can keep handling its own routes.
  */
-export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[]; piExtensions?: () => PiExtensionView[]; publicUrl?: string; skills?: PanelSkillsProvider;
+export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[]; piExtensions?: () => PiExtensionView[]; publicUrl?: string; skills?: PanelSkillsProvider; pluginPages?: () => PanelPluginPage[];
     approvals?: () => { pending: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[]; stuck: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[] } } = {}): PanelRouter {
   return (req, res, url) => {
     const path = url.pathname;
@@ -233,6 +241,18 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       }
       res.writeHead(405, { "content-type": "application/json", allow: "GET, POST, DELETE" });
       res.end(JSON.stringify({ error: "method not allowed" }));
+      return true;
+    }
+
+    if (path === "/panel/plugins/pages") {
+      // issue#153 插件页面区域:GET /panel/plugins/pages = 插件 api.page 声明清单(只元信息;HTML 由 /v1/plugin/<名>/<路径> 提供)。
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405, { "content-type": "application/json", allow: "GET" });
+        res.end(JSON.stringify({ error: "method not allowed" }));
+        return true;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(JSON.stringify({ pages: opts.pluginPages?.() ?? [] }));
       return true;
     }
 

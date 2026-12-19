@@ -266,6 +266,8 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     budgets: () => panelBudgets(engine, principals),
     // issue#150 面板「技能」tab:与 worker 同一把 resolver + 装/卸后重建资源目录(不重建新技能在 .can 里悬空)。
     skills: makePanelSkills({ resolver, grants }),
+    // issue#153 插件页面区域:插件 api.page 声明清单(同 pluginHttp registry;iframe 渲染,默认不发 Bearer)。
+    pluginPages: () => pluginHttp.listPages(),
     // issue#81:对外宣告地址上板(分享/展示用)。
     ...(config.public_url ? { publicUrl: config.public_url } : {}),
     // issue#77 审批面上板(curate→review + 破坏性四档):admin/panel 视角给数据,普通 principal 缺席=UI 不渲染。

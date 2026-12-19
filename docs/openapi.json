@@ -5330,6 +5330,48 @@
         }
       }
     },
+    "/panel/plugins/pages": {
+      "get": {
+        "x-scope": "admin|panel|chat",
+        "x-scope-note": "面板只读面:插件 api.page 声明清单(只元信息 plugin/name/title/path,不含 html 体);worker 由闸拒",
+        "summary": "插件页面清单(插件页面区域,#153)",
+        "description": "issue#153:插件用 api.page 声明的页面清单;页面 HTML 由 GET /v1/plugin/<plugin>/<path> 提供(面板 iframe 渲染,默认不发 Bearer)。",
+        "responses": {
+          "200": {
+            "description": "{pages:[{plugin,name,title,path}]}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "pages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "plugin": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/env": {
       "get": {
         "x-scope": "admin|panel|chat",

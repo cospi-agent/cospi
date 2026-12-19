@@ -592,7 +592,22 @@ export async function fetchSkillMarket(q: { search?: string; category?: string; 
   return (await r.json()) as PanelMarketView;
 }
 
-/** 技能操作(install/update/remove;admin 门,非 admin 403 → 返回 error 文案)。 */
+/** issue#153:插件页面区域(插件 api.page 声明;panel iframe 渲染,默认不发 Bearer)。 */
+export interface PanelPluginPage {
+  plugin: string;
+  name: string;
+  title: string;
+  path: string;
+}
+
+export async function fetchPluginPages(): Promise<PanelPluginPage[]> {
+  const r = await fetch("/panel/plugins/pages");
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/plugins/pages ${r.status}`);
+  return ((await r.json()) as { pages?: PanelPluginPage[] }).pages ?? [];
+}
+
+/** 技能操作(install/update/remove 以及 grant-add/grant-remove;admin 门,非 admin 403 → 返回 error 文案)。 */
 export async function skillAction(body: { op: "install" | "update" | "remove" | "grant-add" | "grant-remove"; name: string; source?: string; subject?: string; level?: "read" | "use" }): Promise<{ ok?: boolean; error?: string; installed?: string[]; removed?: string[]; kept?: string[]; message?: string }> {
   const r = await fetch("/panel/skills", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   return (await r.json()) as { ok?: boolean; error?: string; installed?: string[]; removed?: string[]; kept?: string[]; message?: string };

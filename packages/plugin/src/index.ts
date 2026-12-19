@@ -359,8 +359,39 @@ async function writeWebResponse(res: ServerResponse, response: Response): Promis
  * Exact-match route table mounted into the daemon admin chain before the panel router
  * falls through. Paths are namespaced per plugin by api.http (`/v1/plugin/<name>/<path>`).
  */
+/** issue#153:插件页面条目(对齐 magpie page)——面板「插件页」tab 的清单来源。 */
+export interface PluginPageEntry {
+  plugin: string;
+  name: string;
+  title: string;
+  /** 挂载后的绝对路径(/v1/plugin/<plugin>/<path>)。 */
+  path: string;
+}
+
 export class PluginHttpRegistry {
   private readonly routes = new Map<string, PluginRouteHandler>();
+  private readonly pages = new Map<string, { entry: PluginPageEntry; html: string | (() => string) }>();
+
+  /** issue#153:声明一个插件页面——GET 路由由 registry 直接提供(HTML),条目进 listPages() 供面板「插件页」渲染。 */
+  registerPage(plugin: string, def: { name: string; title: string; path: string; html: string | (() => string) }): PluginPageEntry {
+    const entry: PluginPageEntry = { plugin, name: def.name, title: def.title, path: `/v1/plugin/${plugin}/${def.path.replace(/^\/+/, "")}` };
+    this.pages.set(`${plugin}/${def.name}`, { entry, html: def.html });
+    const htmlOf = def.html;
+    this.routes.set(`GET ${entry.path}`, () => new Response(typeof htmlOf === "function" ? htmlOf() : htmlOf, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } }));
+    return entry;
+  }
+
+  unregisterPage(plugin: string, name: string): void {
+    const hit = this.pages.get(`${plugin}/${name}`);
+    if (!hit) return;
+    this.pages.delete(`${plugin}/${name}`);
+    this.routes.delete(`GET ${hit.entry.path}`);
+  }
+
+  /** 面板「插件页」清单(只元信息:plugin/name/title/path,不含 html 体)。 */
+  listPages(): PluginPageEntry[] {
+    return [...this.pages.values()].map((p) => p.entry);
+  }
 
   /** issue#86 #6 ingress 单例语义:同 (method, path)=同路由替换注册——每键恒一条,不重复注册、不双投递(热重载重挂即换句柄)。 */
   register(method: "GET" | "POST", path: string, handler: PluginRouteHandler): void {
@@ -524,6 +555,12 @@ export interface PluginApi {
    * open and still return true immediately.
    */
   http(def: { method: "GET" | "POST"; path: string; handler: PluginRouteHandler }): void;
+  /**
+   * permission "http". Declare a plugin page(对齐 magpie page):a GET `/v1/plugin/<this-plugin>/<path>`
+   * HTML page listed in the panel's plugin-page area. Panels render it in an iframe with no Authorization
+   * header(默认不发 Bearer);the auth gate still applies.
+   */
+  page(def: { name: string; title: string; path: string; html: string | (() => string) }): void;
   /**
    * permission "log_sink"(issue#87 A7②,不进默认组,必须显式声明;词表演进走 manifest_version
    * 同款纪律:只增不改,旧插件不声明即不受影响)。daemon 运行日志流(<stateDir>/daemon.log 行流)
@@ -1283,6 +1320,13 @@ export class PluginHost {
         host.http.register(def.method, path, def.handler);
         console.log(`ext ${name}: http ${def.method} ${path} mounted`);
         host.trackCleanup(name, () => host.http?.unregister(def.method, path));
+      },
+      page(def) {
+        if (!granted.has("http")) deny("http");
+        if (!host.http) throw new Error(`ext ${name}: http registry unavailable (daemon bug)`);
+        const entry = host.http.registerPage(name, def);
+        console.log(`ext ${name}: page ${entry.name} → ${entry.path}`);
+        host.trackCleanup(name, () => host.http?.unregisterPage(name, def.name));
       },
       logSink(sink) {
         // issue#87 A7②:未声明 "log_sink" 直接 fail-closed(不进默认组);sink 名命名空间防跨插件劫持。

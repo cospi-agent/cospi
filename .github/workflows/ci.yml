@@ -60,6 +60,8 @@ jobs:
         run: node tools/passkey-test.mjs
       - name: ext v2 permissions/DI/exec (in-process + stub CF runner)
         run: node tools/plugin-v2-test.mjs
+      - name: "plugin page area（#153:api.page + 权限闸 + /panel/plugins/pages + HTML 页服务）"
+        run: node tools/plugin-page-test.mjs
       - name: router history fold (digest + last-12 raw, fake gw)
         run: node tools/router-fold-test.mjs
       - name: router eval scenarios (dispatch/clarify/remote_exec/inventory, scripted gw)
