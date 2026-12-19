@@ -27,6 +27,8 @@ export interface PanelSkillRow {
   sha256: string | null;
   source: string | null;
   env: PanelSkillEnvRequirement[];
+  /** grant 覆盖(谁可用):subject=票面上的 person/组名,level=read|use。只给覆盖,不含敏感信息。 */
+  grants: { subject: string; level: string }[];
 }
 export interface PanelSkillsView {
   generated_ts: string;

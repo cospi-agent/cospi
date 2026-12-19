@@ -590,6 +590,7 @@ function SkillPanel(): React.ReactElement {
   const [msg, setMsg] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [inputs, setInputs] = React.useState<Record<string, string>>({});
+  const [grantSubj, setGrantSubj] = React.useState<Record<string, string>>({});
   const refresh = React.useCallback(() => {
     fetchSkills().then(setView).catch(() => setView(null));
   }, []);
@@ -610,6 +611,24 @@ function SkillPanel(): React.ReactElement {
     setInputs((p) => ({ ...p, [key]: "" }));
     refresh();
   };
+  const grantAct = async (op: "grant-add" | "grant-remove", name: string): Promise<void> => {
+    const subject = (grantSubj[name] ?? "").trim();
+    if (!subject) {
+      setMsg("先填授权对象（person 名或 @组名）");
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await skillAction({ op, name, subject });
+      setMsg(r.ok === false ? `失败：${r.error ?? ""}` : (r.message ?? `${op === "grant-add" ? "已授权" : "已撤权"} ${subject} → ${name}`));
+      refresh();
+    } catch (e) {
+      setMsg(`失败：${String((e as Error)?.message ?? e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const act = async (op: "install" | "update" | "remove", name: string): Promise<void> => {
     setBusy(true);
     try {
@@ -644,6 +663,12 @@ function SkillPanel(): React.ReactElement {
                 <span className="ml-auto text-xs text-muted-foreground">{s.relPath}</span>
               </div>
               {s.description ? <div className="text-xs text-muted-foreground">{s.description}</div> : null}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-muted-foreground">授权：{s.grants.length === 0 ? "无显式 grant（读取按默认策略）" : s.grants.map((g) => `${g.subject}(${g.level})`).join("、")}</span>
+                <input value={grantSubj[s.name] ?? ""} onChange={(ev: React.ChangeEvent<HTMLInputElement>) => setGrantSubj((p) => ({ ...p, [s.name]: ev.target.value }))} placeholder="对象（alice / @dev）" className="h-7 w-40 rounded-md border bg-background px-2 text-xs" />
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => void grantAct("grant-add", s.name)}>授权</Button>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => void grantAct("grant-remove", s.name)}>撤权</Button>
+              </div>
               {s.env.length === 0 ? (
                 <div className="text-xs text-muted-foreground">无需环境变量</div>
               ) : (

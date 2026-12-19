@@ -117,7 +117,7 @@ function mockRes() {
 async function call(method, path, opts = {}) {
   const req = mockReq(method, opts.body, opts.principal);
   const res = mockRes();
-  const handled = panel(req, res, new URL(`http://127.0.0.1${path}`));
+  const handled = (opts.router ?? panel)(req, res, new URL(`http://127.0.0.1${path}`));
   if (!handled) res.resolve();
   await res.done;
   const text = Buffer.concat(res.chunks).toString("utf8");
@@ -231,6 +231,46 @@ async function call(method, path, opts = {}) {
 }
 
 // ⑧ 与 CLI 同源:面板装出的 lock 被 `cospi skill list` 读到
+// ⑩ 授权面(双闸 AND 的牙齿):defaultPolicy=deny 时,没 grant 的技能对 chat 不可见;面板发权→立刻可见;撤回→立刻再不可见。
+//     反例:未登记技能不发悬空 grant;`*`/`legacy:` 白名单拒;chat 写授权 403 且零落库(不能自抬)。
+{
+  console.log("⑩ grant 面");
+  const home2 = join(sandbox, "home2");
+  mkdirSync(join(home2, "skills", "env-skill"), { recursive: true });
+  writeFileSync(join(home2, "skills", "env-skill", "SKILL.md"), "---\nname: env-skill\ndescription: deny 夹具\ncategory: devtools\n---\n# deny\n");
+  const engine2 = openEngine(home2);
+  const grants2 = new Grants(engine2.db, { defaultPolicy: "deny" });
+  grants2.syncCatalog(loadResources(home2).all);
+  const resolver2 = new ResourceResolver(grants2);
+  const provider2 = makePanelSkills({ resolver: resolver2, grants: grants2, indexUrl: () => idxUrl });
+  const panel2 = mountPanel(engine2, { skills: provider2 });
+  let r = await call("GET", "/panel/skills", { principal: CHAT, router: panel2 });
+  ok(r.status === 200 && r.json.installed.length === 0 && r.text.includes("当前票面看不到"), "deny 下无 grant:chat 看不见,且解释为什么看不见");
+  r = await call("GET", "/panel/skills", { principal: ADMIN, router: panel2 });
+  ok(r.status === 200 && r.json?.installed?.length === 0 && r.text.includes("当前票面看不到"), "deny 默认且无 grant:admin 同口径也看不见(双闸 AND,非恒全开)");
+  r = await call("POST", "/panel/skills", { body: { op: "grant-add", name: "ghost-skill", subject: "guest" }, principal: ADMIN, router: panel2 });
+  ok(r.status === 404 && grants2.grants().length === 0, "未登记技能不发悬空 grant(404,零落库)");
+  r = await call("POST", "/panel/skills", { body: { op: "grant-add", name: "env-skill", subject: "*" }, principal: ADMIN, router: panel2 });
+  ok(r.status === 400 && grants2.grants().length === 0, "「*」通配被白名单拒(撤销 default deny 的后门不在这)");
+  r = await call("POST", "/panel/skills", { body: { op: "grant-add", name: "env-skill", subject: "legacy:root" }, principal: ADMIN, router: panel2 });
+  ok(r.status === 400 && grants2.grants().length === 0, "「legacy:」自报链不再发权");
+  r = await call("POST", "/panel/skills", { body: { op: "grant-add", name: "env-skill", subject: "evil" }, principal: CHAT, router: panel2 });
+  ok(r.status === 403 && grants2.grants().length === 0, "chat 票面写授权 403 且零落库(不能自抬)");
+  r = await call("POST", "/panel/skills", { body: { op: "grant-add", name: "env-skill", subject: "boss", level: "use" }, principal: ADMIN, router: panel2 });
+  ok(r.status === 200 && r.json?.ok === true && grants2.grants().some((g) => g.subject === "person:boss" && g.resource_id === "skill:env-skill/SKILL" && g.level === "use"), "面板授权写进 resource_grant 真源(裸名→person:boss,键=skill:<id>)");
+  r = await call("GET", "/panel/skills", { principal: ADMIN, router: panel2 });
+  const rowB = r.json?.installed?.find((s) => s.name === "env-skill");
+  ok(rowB !== undefined && Array.isArray(rowB.grants) && rowB.grants.some((g) => g.subject === "person:boss" && g.level === "use"), "授权覆盖进清单响应(可视化的数据源)");
+  r = await call("POST", "/panel/skills", { body: { op: "grant-add", name: "env-skill", subject: "guest", level: "use" }, principal: ADMIN, router: panel2 });
+  ok(r.status === 200 && r.json?.ok === true && grants2.grants().some((g) => g.subject === "person:guest"), "给 chat 个人发权(guest→use)");
+  r = await call("GET", "/panel/skills", { principal: CHAT, router: panel2 });
+  ok(r.json?.installed?.some((s) => s.name === "env-skill"), "grant 后 chat 立刻可见(use 满足 read,与 worker 同一把 resolver)");
+  r = await call("POST", "/panel/skills", { body: { op: "grant-remove", name: "env-skill", subject: "guest" }, principal: ADMIN, router: panel2 });
+  ok(r.status === 200 && r.json?.ok === true && !grants2.grants().some((g) => g.subject === "person:guest"), "撤权即删 grant");
+  r = await call("GET", "/panel/skills", { principal: CHAT, router: panel2 });
+  ok(r.json.installed.length === 0, "撤回后 chat 立刻不可见(收紧即时)");
+}
+
 {
   console.log("⑧ CLI 同源");
   const out = spawnSync(process.execPath, [cli, "skill", "list"], { env: { ...process.env, COSPI_HOME: home }, encoding: "utf8", timeout: 120_000 });

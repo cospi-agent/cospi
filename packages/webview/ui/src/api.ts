@@ -549,6 +549,8 @@ export interface PanelSkillRow {
   sha256: string | null;
   source: string | null;
   env: PanelSkillEnvRequirement[];
+  /** grant 覆盖(谁可用):subject=票面上的 person/组名,level=read|use(镜像 server 侧;改一侧两处同步)。 */
+  grants: { subject: string; level: string }[];
 }
 export interface PanelSkillsView {
   generated_ts: string;
@@ -591,7 +593,7 @@ export async function fetchSkillMarket(q: { search?: string; category?: string; 
 }
 
 /** 技能操作(install/update/remove;admin 门,非 admin 403 → 返回 error 文案)。 */
-export async function skillAction(body: { op: "install" | "update" | "remove"; name: string; source?: string }): Promise<{ ok?: boolean; error?: string; installed?: string[]; removed?: string[]; kept?: string[]; message?: string }> {
+export async function skillAction(body: { op: "install" | "update" | "remove" | "grant-add" | "grant-remove"; name: string; source?: string; subject?: string; level?: "read" | "use" }): Promise<{ ok?: boolean; error?: string; installed?: string[]; removed?: string[]; kept?: string[]; message?: string }> {
   const r = await fetch("/panel/skills", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   return (await r.json()) as { ok?: boolean; error?: string; installed?: string[]; removed?: string[]; kept?: string[]; message?: string };
 }

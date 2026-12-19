@@ -144,7 +144,7 @@ key=逻辑路径（S3 语义，拒绝 `../` 与绝对路径）；本地后端上
 
 SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- name: KEY / required: true / secret: true / desc: 去哪拿`，**只写键名，值不进仓也不回显**）；`cospi skill inspect/install` 会列出缺哪个 key 并给出 `cospi env set <KEY> <值>` 指引（缺必填 key 不拦安装，只指引）；声明形制错（缺 `name`、写了 `scope:`、布尔写错）会被安全闸拒装（fail-closed，`--prune` 前 `cospi doctor` 也会点名）。技能**只落盘**（Agent 按 SKILL.md 使用，绝不执行脚本）。来源解析：`--from` 显式 > `COSPI_SKILLS_URL`（本地镜像/测试）> 在册源；官方默认源 [cospi-agent/skills](https://github.com/cospi-agent/skills)。
 
-面板「技能」tab 走同一套数据面：`GET /panel/skills`（已装清单 + 每个技能的 env 需求：**只给键名与设/未设状态，值永不回显**）、`GET /panel/skills/market`（市场浏览，panel/admin 面）、`POST /panel/skills`（`install`/`update`/`remove`，admin 写门，非 admin 403）。已装清单按票面 `.can` 过滤（不是恒全开）；行内设 env 走 `POST /panel/env`（admin 门，技能声明为 secret 的键按 secret 打码）。
+面板「技能」tab 走同一套数据面：`GET /panel/skills`（已装清单 + 每个技能的 env 需求：**只给键名与设/未设状态，值永不回显** + 授权覆盖 `grants`：谁有 `read`/`use`）、`GET /panel/skills/market`（市场浏览，panel/admin 面）、`POST /panel/skills`（`install`/`update`/`remove`，以及授权增删 `grant-add`/`grant-remove`：body `{op, name, subject, level?}`，admin 写门，非 admin 403）。已装清单按票面 `.can` 过滤（不是恒全开）；行内设 env 走 `POST /panel/env`（admin 门，技能声明为 secret 的键按 secret 打码）。授权增删直接写 `resource_grant` 真源（`config/grants.json`，与 `cospi grant` 同一条）：裸名归一 `person:<名>`、`@组`/`group:` 为组；`*` 与 `legacy:` 主体被白名单拒（撤销 default deny 的后门不在这）；只有 catalog 登记过的技能才能发授权（悬空拒，404）；`use` 满足 `read`，撤权即收紧。
 
 ## 身份与计量
 

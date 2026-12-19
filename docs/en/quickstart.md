@@ -67,7 +67,7 @@ Open `http://127.0.0.1:3470/panel` for the full audited view (one SPA, data scop
 | Board | Ticket list and ticket detail (stage timeline, ledger linkage with the two by_basis books, report); per-ticket "audit bundle / jsonl" export links = the full record of one ticket |
 | Approvals | curate→review pending/stuck lists + approve/reject buttons (all recorded); rendered only for admin/panel principals |
 | Env | Runtime environment variables: set-only, never readable (list shows a remnant: last 4 chars + length) |
-| Skills | Installed skills with their env requirements (key names and set/unset only; inline set), plus marketplace browse/install/update (writes are admin-only) |
+| Skills | Installed skills with their env requirements (key names and set/unset only; inline set) and per-skill grant coverage with allow/revoke, plus marketplace browse/install/update (writes are admin-only) |
 | Events | domain_events stream |
 | Triggers | External events and trigger rules |
 | Usage | Five-dimension ledger aggregation + daily cost / hard budgets |

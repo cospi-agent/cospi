@@ -5,15 +5,24 @@
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { categoryOf, loadResources, principalOf, type Engine, type EnvDeclSource, type Resource, type ResourceResolver } from "@cospi/core";
-import { listSkillEntries, type SkillScope } from "./skills.ts";
+import { listSkillEntries, skillResourceId, type SkillScope } from "./skills.ts";
 import { DEFAULT_SKILLS_URL, fetchSkillFiles, installSkill, loadSkillIndex, parseSkillEnvDecls, readSkillLock, readSkillSources, removeSkill, skillSecurityGates } from "./skillstore.ts";
 import type { PanelMarketView, PanelSkillsProvider, PanelSkillsView, PanelSkillRow } from "@cospi/webview";
 
 export interface PanelSkillsDeps {
   /** 与 daemon/worker 同一把 resolver:可见集 = 该 principal 的 .can 结果(不恒全开、也不按角色另收窄)。 */
   resolver: ResourceResolver;
-  /** 装/卸后重建资源目录——不重建则新装技能在 .can 里悬空(fail-closed)永远看不见。 */
-  grants?: { syncCatalog(scanned: Resource[], managedTypes?: string[]): void };
+  /** 授权真源 = 同一张 resource_grant 表(daemon 注入与 daemon 同实例;缺授权编辑面=注入对象)。 */
+  grants?: {
+    /** 装/卸后重建资源目录——不重建则新装技能在 .can 里悬空(fail-closed)永远看不见。 */
+    syncCatalog(scanned: Resource[], managedTypes?: string[]): void;
+    /** 授权清单(全表):面板按 `skill:<id>` 过滤出覆盖,授权=「谁可用/不可见」的唯一真源。 */
+    grants(): { subject: string; resource_id: string; level: string }[];
+    grant(subject: string, resourceId: string, level: "read" | "use", note?: string): void;
+    revoke(subject: string, resourceId: string): boolean;
+    /** catalog 里查资源(不存在的技能不给发悬空 grant)。 */
+    resource(id: string): unknown;
+  };
   /** 市场索引覆写(测试/本地镜像;缺省走 CLI 同链:COSPI_SKILLS_URL > 在册源)。 */
   indexUrl?: () => string | undefined;
 }
@@ -59,6 +68,7 @@ export function makePanelSkills(deps: PanelSkillsDeps): PanelSkillsProvider {
         sha256: le ? String(le.sha256).slice(0, 12) : null,
         source: le?.source ?? null,
         env,
+        grants: (deps.grants?.grants() ?? []).filter((g) => g.resource_id === `skill:${e.id}`).map((g) => ({ subject: g.subject, level: g.level })),
       };
     });
     const hint =
@@ -104,8 +114,27 @@ export function makePanelSkills(deps: PanelSkillsDeps): PanelSkillsProvider {
     const stateDir = engine.stateDir;
     const op = typeof body.op === "string" ? body.op : "";
     const name = typeof body.name === "string" ? body.name.trim() : "";
-    if (op !== "install" && op !== "update" && op !== "remove") return { status: 400, body: { error: "op 须为 install|update|remove" } };
+    if (op !== "install" && op !== "update" && op !== "remove" && op !== "grant-add" && op !== "grant-remove") return { status: 400, body: { error: "op 须为 install|update|remove|grant-add|grant-remove" } };
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name)) return { status: 400, body: { error: `技能名不合法:${name}` } };
+    // issue#150 授权可视:grant-add/grant-remove 直接改 resource_grant 真源(写穿 grants.json + git 提交,同 CLI `cospi grant`)。
+    // 白名单只挡坏形制:`*`(全员开放=撤销 default deny)与 `legacy:` 自报链(#155 后失效,不再经面板发权)。
+    if (op === "grant-add" || op === "grant-remove") {
+      if (deps.grants === undefined) return { status: 400, body: { error: "授权面未挂载(缺 grants 注入)" } };
+      const rawSubject = typeof body.subject === "string" ? body.subject.trim() : "";
+      if (rawSubject === "" || rawSubject === "*" || rawSubject.startsWith("legacy:")) return { status: 400, body: { error: `主体不在白名单:${rawSubject || "(空)"}` } };
+      // 归一:裸名=person(`alice`→`person:alice`);`@dev`=组;`person:`/`group:` 原样(Grants 侧再统一 group 前缀)。
+      const subject = rawSubject.startsWith("person:") || rawSubject.startsWith("group:") ? rawSubject : rawSubject.startsWith("@") ? `group:${rawSubject}` : `person:${rawSubject}`;
+      // grant 键 = `skill:<id>`,id = skills/ 下相对路径去 .md(如 env-skill/SKILL),**不是** frontmatter 里的技能名。
+      const id = skillResourceId(stateDir, name);
+      if (id === undefined || deps.grants.resource(id) === undefined) return { status: 404, body: { error: `未登记技能:${name}(先安装,不给悬空 grant 发权)` } };
+      if (op === "grant-add") {
+        const level = body.level === "read" ? ("read" as const) : ("use" as const);
+        deps.grants.grant(subject, id, level, "panel 技能tab");
+        return { status: 200, body: { ok: true, message: `已给 ${subject} 发 ${level}:${name}` } };
+      }
+      const gone = deps.grants.revoke(subject, id);
+      return { status: 200, body: gone ? { ok: true, message: `已撤销 ${subject} 对 ${name} 的授权` } : { ok: false, error: `撤销失败(可能本就没有该授权):${subject}` } };
+    }
     if (op === "remove") {
       let r: { removed: string[]; kept: string[] };
       try {

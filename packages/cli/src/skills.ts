@@ -81,6 +81,14 @@ export function listSkillEntries(
     .filter((e) => (e.scope === null || SKILL_SCOPE_RANK[callerScope] >= SKILL_SCOPE_RANK[e.scope]) && resolver.can(person, `skill:${e.id}`, level));
 }
 
+/** issue#150:面板授权面按技能名找 grant 键(`skill:<id>`,id = skills/ 下相对路径去 .md;与 listSkillEntries 同一套 id)。未装上=undefined。 */
+export function skillResourceId(stateDir: string, name: string): string | undefined {
+  for (const r of loadSkills(stateDir)) {
+    if (toSkillEntry(r).name === name) return `skill:${r.id}`;
+  }
+  return undefined;
+}
+
 /** 按 name/资源 id 找可见 skill(同 listSkillEntries 两闸);不可见=undefined。 */
 export function findSkillEntry(
   stateDir: string,
