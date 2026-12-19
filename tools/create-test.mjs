@@ -1,5 +1,5 @@
 // issue#13 验收:create 标准目录 / 写边界负向 / runtime 三区 GC / 按票隔离 / dirty 闸分层。
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -199,6 +199,25 @@ const home = join(sandbox, "workspace");
     for (const [hk, hv] of Object.entries(s.headers ?? {})) {
       assert.ok(hv === "" || hv.startsWith("env:") || hv.startsWith("${"), `${name}.${hk}: 凭据只走 env: 引用(明文票不落盘)`);
     }
+  }
+  // issue#151:doctor 对旧 stdio mcp.json 残影给出可行动提示(升级场景,带牙);当前 HTTP 单面模板不报残影
+  {
+    const mcpPath = join(home, "config", "mcp.json");
+    const origMcp = readFileSync(mcpPath, "utf8");
+    const docEnv = { ...process.env, COSPI_HOME: home };
+    const runDoctor = () => spawnSync(process.execPath, [cli, "doctor"], { cwd: home, env: docEnv, encoding: "utf8" });
+    const clean = runDoctor();
+    assert.ok(!(clean.stdout + clean.stderr).includes("含已退场的 stdio 门面残影"), "HTTP 单面模板 mcp.json 不报残影");
+    const retired = ["@cospi", "mcp"].join("/");
+    writeFileSync(
+      mcpPath,
+      JSON.stringify({ mcpServers: { cospi: { command: "node", args: [`node_modules/${retired}/dist/main.js`] } } }, null, 2) + "\n",
+    );
+    const legacy = runDoctor();
+    const legacyOut = legacy.stdout + legacy.stderr;
+    assert.ok(legacyOut.includes("含已退场的 stdio 门面残影"), "doctor 对旧 stdio mcp.json 残影给出提示");
+    assert.ok(legacyOut.includes("mcp.example.json"), "doctor 残影提示带可行动指引(片段 docs/mcp.example.json)");
+    writeFileSync(mcpPath, origMcp);
   }
   console.log("⑥ issue#32 内置开发基座三件套 + 关键锚点 ✓");
 }

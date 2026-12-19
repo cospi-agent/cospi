@@ -79,7 +79,17 @@ const principals = () => ({
   ...PRINCIPALS,
   ...Object.fromEntries(engine.workerTokens().map((t) => [t.token, { user: t.user, scope: "worker" }])),
 });
-const stubRouter = { chat: async (ctx, message) => ({ reply: "ok", ...ctx, message }) };
+// /v1/chat 桩:session 以 "s-cancel" 开头=保持挂起直到 AbortSignal(用于 /v1/chat/cancel 主体闸测试,#155 洞①)
+const stubRouter = {
+  chat: async (ctx, message, signal) => {
+    if (typeof ctx.session === "string" && ctx.session.startsWith("s-cancel")) {
+      await new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    }
+    return { reply: "ok", ...ctx, message };
+  },
+};
 const cfg = { port: 0, default_alias: "worker", aliases: {} };
 const srv = createGwServer({
   config: cfg,
@@ -214,6 +224,29 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
   // legacy 自报 person=alice 的 /v1/chat 不产出 person(同 P0-3 ②)
   const forged = await call("root-tok", "POST", "/v1/chat", { message: "hi", user: "x", person: "alice" });
   assert.equal("person" in forged.data, false, "legacy 自报 person=alice 不采信");
+}
+
+// issue#155 洞①:/v1/chat/cancel 按主体收窄——他人串=403(掐不动别人回合),本人/admin/legacy 可掐,匿名 401
+{
+  const slowChat = call("alice-tok", "POST", "/v1/chat", { message: "slow", session: "s-cancel" });
+  await new Promise((r) => setTimeout(r, 50));
+  const other = await call("mallory-tok", "POST", "/v1/chat/cancel", { session: "s-cancel" });
+  assert.equal(other.status, 403, "他人 cancel 403(不掐得动别人回合)");
+  const anon = await call("", "POST", "/v1/chat/cancel", { session: "s-cancel" });
+  assert.equal(anon.status, 401, "无票 cancel 401");
+  const own = await call("alice-tok", "POST", "/v1/chat/cancel", { session: "s-cancel" });
+  assert.equal(own.status, 200);
+  assert.equal(own.data.cancelled, true, "本人 cancel 命中在途回合");
+  const r = await slowChat;
+  assert.equal(r.status, 499, "被取消回合显式收口 499(不静默)");
+  // legacy(admin/受信内部面)可按会话串清场
+  const slow2 = call("alice-tok", "POST", "/v1/chat", { message: "slow2", session: "s-cancel2" });
+  await new Promise((r) => setTimeout(r, 50));
+  const legacyCancel = await call("root-tok", "POST", "/v1/chat/cancel", { session: "s-cancel2" });
+  assert.equal(legacyCancel.status, 200);
+  assert.equal(legacyCancel.data.cancelled, true, "legacy/admin 可按会话串清场");
+  const r2 = await slow2;
+  assert.equal(r2.status, 499, "legacy 取消后回合 499 收口");
 }
 
 // P0-5 ⑦:worker 票面——claim 随发的租约票只到任务面;admin 面拒(即使票面在场)

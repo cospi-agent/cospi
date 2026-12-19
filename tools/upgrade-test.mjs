@@ -217,6 +217,16 @@ const rep = jsonOut(upRun.stdout);
 ok(upRun.status === 0 && rep.ok === true, `升级 ${OLD} → ${NEW} 成功(${tail(upRun.stdout + upRun.stderr)})`);
 ok(rep.warnings?.some((w) => String(w).includes("grants.json") && String(w).includes("*→*")), `升级结果显式告警旧仓通配 grants.json(issue#157): ${JSON.stringify(rep.warnings ?? [])}`);
 ok(JSON.parse(readFileSync(join(home, "config", "grants.json"), "utf8")).grants.some((g) => g.subject === "*"), "升级不自动改写用户授权真源(仍为旧通配;提示用户 cospi grant 收紧)");
+// 已收紧的 grants.json(无 `*→*` 通配)重放/预览后原样保留,且不再报通配告警
+{
+  const tightened = JSON.stringify({ version: 1, grants: [{ subject: "person:owner", resource_id: "*", level: "use" }], groups: [] }, null, 2) + "\n";
+  writeFileSync(join(home, "config", "grants.json"), tightened);
+  const dry2 = sh(process.execPath, [cliBin, "upgrade", "--dry-run", "--json"], { cwd: home, env, timeout: 300_000 });
+  const rep2 = jsonOut(dry2.stdout);
+  ok(dry2.status === 0 && rep2.ok === true, "已收紧 grants.json 的升级预览成功");
+  ok(!(rep2.warnings ?? []).some((w) => String(w).includes("grants.json")), `已收紧 grants.json 不再报警告: ${JSON.stringify(rep2.warnings ?? [])}`);
+  ok(readFileSync(join(home, "config", "grants.json"), "utf8") === tightened, "已收紧 grants.json 预览后原样保留(不静默改写)");
+}
 ok(rep.daemon.wasRunning === true && rep.daemon.restarted === true, "升级前 daemon 在跑:先停服后快照,完成后拉起新版");
 const backups = readdirSync(join(home, "runtime", "upgrade-backups"));
 ok(backups.some((f) => f.startsWith(`pre-${OLD}`)), `升级前快照落盘(${backups.join(", ")})——daemon 持 write.lock,能落盘即已停服`);

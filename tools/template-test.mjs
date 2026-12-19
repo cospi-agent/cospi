@@ -73,6 +73,21 @@ for (const kit of ["plain", "personal", "team"]) {
     }
     db.$client.close();
   }
+  {
+    // issue#157 验收 fixture×2:team 同样 4 类资源 deny/grant/revoke(组白名单:成员可用,匿名/非成员默认拒)
+    const db = openDb(join(trees.team, "cospi.db"));
+    const g = new Grants(db);
+    for (const [id, type, p] of [["skill:s1", "skill", "skills/s.md"], ["mcp:m1", "mcp", "config/mcp.json"], ["workflow:w1", "workflow", "workflows/w/WORKFLOW.md"], ["pi_ext:p1", "pi_ext", "x.ts"]]) {
+      g.upsertResource({ id, type, path: p });
+      ok(!g.allows(null, id, "use") && !g.allows("mallory", id, "use"), `team 默认拒(匿名/非成员) ${id}`);
+      ok(g.allows("alice", id, "use"), `team 组成员(dev)可用 ${id}`);
+      g.grant("person:mallory", id, "use");
+      ok(g.allows("mallory", id, "use"), `team 显式 grant 后 use ${id}`);
+      g.revoke("person:mallory", id);
+      ok(!g.allows("mallory", id, "use"), `team 撤销即收紧 ${id}`);
+    }
+    db.$client.close();
+  }
   const plugins = readJson(join(dir, "plugins.json"));
   const gmr = plugins.find((p) => p.name === "git-mr");
   ok(!!gmr && gmr.module === "@cospi/git-mr" && gmr.config?.token === "env:GITHUB_TOKEN", "team git-mr 配置(市场声明条目 + env: 令牌;#63 迁出后仍预置配置)");
