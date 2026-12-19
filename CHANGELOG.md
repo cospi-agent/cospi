@@ -262,3 +262,14 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.6.11] - 2026-12-19
+
+### 变更(issues)
+- #163 [feat] cospi uninstall：实例卸载命令（停 daemon→卸服务→删目录→注销实例登记→清空注册表）+ 安全闸 + 文档
+- #162 [bug] magpie 插件检测不到 cospi 实例：锚点写死 ~/.cospi，而实例目录不固定（需全局实例登记）
+- #159 [design] 两面 MCP 工具同名但闸不同：单面化前先定 tools/list 是否按 principal 收窄 + submit_task/task_status 去留
+- #158 [fix] config/mcp.json 一文件两身份（worker 外联注入面 + 平台 MCP 资源清单）：改 URL 形态会静默改 mcp:<id> 资源 id/grants 键，且 worker 注入不判 transport/凭据
+- #152 [feat] HTTP /v1/mcp 无状态化（对齐 MCP 2026-07-28 Streamable HTTP）：无 session、去 GET 长连接、逐请求自包含
+- #149 [feat] SKILL.md 增 env 声明（需要哪些密钥）+ 安装/缺键指引（cospi env set）
+- #147 [feat] HTTP MCP 面（/v1/mcp）补齐技能/知识工具：skill_list/skill_get/skill_run/wiki_search（SKILL.md 全文）；不走 stdio
