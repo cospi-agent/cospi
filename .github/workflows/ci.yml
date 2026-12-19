@@ -162,6 +162,8 @@ jobs:
         run: node tools/template-test.mjs
       - name: skill store (issue#59:整目录哈希/冲突语义/安全闸/create --skills 联动)
         run: node tools/skill-store-test.mjs
+      - name: panel skills tab (issue#150:面板技能数据面/零明文断言/403/scope 过滤/市场与安全闸)
+        run: node tools/panel-skills-test.mjs
       - name: workspace (归属分层/curate 链/双源检索/导出)
         run: node tools/workspace-test.mjs
       - name: hooks (订阅权限/cron/超时封锁/并发/悬空体检)
@@ -230,6 +232,8 @@ jobs:
         run: node tools/plugin-env-test.mjs
       - name: "create 安家规矩(#100:落位/端口检测/默认用户名/remote/底座不覆盖)"
         run: node tools/create-home-test.mjs
+      - name: "实例卸载与全局实例登记表(#162/#163:任意落点登记/自愈剪枝/uninstall 安全闸)"
+        run: node tools/uninstall-test.mjs
       - name: "实测剧本(#77:普通/破坏性/自进化 × 有单据/有账/有闸/可回放)"
         run: node tools/playbook-test.mjs
       - name: "状态机显式化(#104:转移地图配置层/from→to 留痕/非法拒绝留痕/reopened 复活全链/Blocked 独立维度/external_ref)"

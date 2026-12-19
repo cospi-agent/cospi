@@ -8,7 +8,13 @@
 export const agent = {
   id: "cospi",
   name: "cospi",
-  dir: "~/.cospi",
+  // issue#162:the instance directory is NOT fixed (personal defaults to ~/.cospi, while team/plain
+  // kits land in the cwd, in --dir or in $COSPI_HOME), so anchoring on ~/.cospi made every instance
+  // outside that path undetectable. `cospi create` now upserts every instance into a dedicated
+  // registry directory, which is what this anchor points at — empty registry file = still Missing.
+  // cospi prunes stale entries on read (cospi doctor --prune) and on uninstall, so the marker
+  // disappears together with the last instance instead of staying a false positive.
+  dir: "~/.local/share/cospi/instances",
   config: "~/.cospi/magpie.json",
   format: "json",
   model: "model",

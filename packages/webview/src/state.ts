@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, eq, gte, or, and, gt, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type EnvEntryView, type PluginEnvDecl, type Stage, type TicketRow } from "@cospi/core";
+import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, eq, gte, or, and, gt, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type EnvEntryView, type EnvDeclSource, type PluginEnvDecl, type Stage, type TicketRow } from "@cospi/core";
 // issue#117 管理面消费 DB 态名册(直取 core 登记面;发布态=跨包深路径会挂,必须走 @cospi/core 包名出口)。
 import { processorRoster, type AgentCard } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
@@ -1079,7 +1079,8 @@ export interface EnvView {
 }
 
 /** env 聚合(只读):声明清单与存储行并列(已设/缺项/过期一目了然);分组排序归 core envEntries 单一真源。 */
-export function envView(engine: Engine): EnvView {
+export function envView(engine: Engine, extraDecls?: EnvDeclSource[]): EnvView {
   const decls = pluginDecls(engine.stateDir).map((p) => ({ plugin: p.name ?? p.module, enabled: p.enabled, env: p.env }));
-  return { generated_ts: new Date().toISOString(), entries: envEntries(engine.envRows(), decls) };
+  // issue#150:技能 env 声明(无插件命名空间 → scope:shared,键名原样)并入同一聚合面,secret 键按声明打码。
+  return { generated_ts: new Date().toISOString(), entries: envEntries(engine.envRows(), [...decls, ...(extraDecls ?? [])]) };
 }

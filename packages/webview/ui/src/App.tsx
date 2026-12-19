@@ -62,6 +62,11 @@ setEnv,
 submit,
 subscribeDomainEvents,
 subscribeRefresh,
+fetchSkills,
+fetchSkillMarket,
+skillAction,
+type PanelMarketView,
+type PanelSkillsView,
 UnauthorizedError } from "@/api";
 import { UNCATEGORIZED, groupByCategory } from "@/categories";
 import { ApprovalsPanel } from "./approvals";
@@ -572,6 +577,161 @@ function ResourcePanel({ summary }: { summary: ResourceSummary }) {
           </CardContent>
         </Card>
       ) : null}
+    </div>
+  );
+}
+
+/** issue#150 面板「技能」tab:已装清单(含 env 需求:只键名+设/未设,行内设值走 /panel/env)+ 市场浏览/安装更新。 */
+function SkillPanel(): React.ReactElement {
+  const [view, setView] = React.useState<PanelSkillsView | null>(null);
+  const [market, setMarket] = React.useState<PanelMarketView | null>(null);
+  const [search, setSearch] = React.useState("");
+  const [category, setCategory] = React.useState("");
+  const [msg, setMsg] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [inputs, setInputs] = React.useState<Record<string, string>>({});
+  const refresh = React.useCallback(() => {
+    fetchSkills().then(setView).catch(() => setView(null));
+  }, []);
+  const loadMarket = React.useCallback(() => {
+    fetchSkillMarket({ search: search.trim() || undefined, category: category || undefined }).then(setMarket).catch(() => setMarket(null));
+  }, [search, category]);
+  React.useEffect(() => {
+    refresh();
+  }, [refresh]);
+  React.useEffect(() => {
+    loadMarket();
+  }, [loadMarket]);
+  const setKey = async (key: string): Promise<void> => {
+    const v = inputs[key] ?? "";
+    if (!v) return;
+    const r = await setEnv(key, v);
+    setMsg(r.ok ? `已写入 ${key}（值只设不回显）` : `失败：${r.error ?? "需要 admin 权限"}`);
+    setInputs((p) => ({ ...p, [key]: "" }));
+    refresh();
+  };
+  const act = async (op: "install" | "update" | "remove", name: string): Promise<void> => {
+    setBusy(true);
+    try {
+      const r = await skillAction({ op, name });
+      setMsg(r.ok === false ? `失败：${r.error ?? ""}` : (r.message ?? `${op === "remove" ? "已移除" : op === "update" ? "已更新" : "已安装"} ${name}`));
+      refresh();
+      loadMarket();
+    } catch (e) {
+      setMsg(`失败：${String((e as Error)?.message ?? e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const installed = view?.installed ?? [];
+  return (
+    <div className="grid gap-4">
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">已装技能（{installed.length}）</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-3 p-4 pt-0">
+          {view?.hint ? <p className="text-xs text-muted-foreground">{view.hint}</p> : null}
+          {installed.map((s) => (
+            <div key={s.name} className="grid gap-1 rounded-md border p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">{s.name}</span>
+                <Badge variant="secondary">{s.category}</Badge>
+                {s.scope ? <Badge variant="outline">scope: {s.scope}</Badge> : null}
+                <span className="text-xs text-muted-foreground">
+                  {s.version ? `v${s.version}` : ""} {s.sha256 ? `sha ${s.sha256}` : ""} {s.source ? `· ${s.source}` : ""}
+                </span>
+                <span className="ml-auto text-xs text-muted-foreground">{s.relPath}</span>
+              </div>
+              {s.description ? <div className="text-xs text-muted-foreground">{s.description}</div> : null}
+              {s.env.length === 0 ? (
+                <div className="text-xs text-muted-foreground">无需环境变量</div>
+              ) : (
+                <div className="grid gap-1">
+                  {s.env.map((e) => (
+                    <div key={e.key} className="flex flex-wrap items-center gap-2 text-xs">
+                      <code>{e.key}</code>
+                      {e.required ? <Badge variant="outline">必填</Badge> : null}
+                      {e.secret ? <Badge variant="outline">secret</Badge> : null}
+                      {e.set ? (
+                        <span className="text-success">已设</span>
+                      ) : (
+                        <>
+                          <span className="text-warning">未设</span>
+                          <input
+                            value={inputs[e.key] ?? ""}
+                            onChange={(ev: React.ChangeEvent<HTMLInputElement>) => setInputs((p) => ({ ...p, [e.key]: ev.target.value }))}
+                            type="password"
+                            placeholder="值（不回显）"
+                            className="h-7 rounded-md border bg-background px-2 text-xs"
+                          />
+                          <Button size="sm" variant="outline" onClick={() => void setKey(e.key)}>设置</Button>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">技能市场{market?.source ? `（来源：${market.source}）` : ""}</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 p-4 pt-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <input value={search} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSearch(e.target.value)} placeholder="搜索名称/描述" className="h-9 rounded-md border bg-background px-3 text-sm" />
+            <select value={category} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setCategory(e.target.value)} className="h-9 rounded-md border bg-background px-2 text-sm">
+              <option value="">全部分类</option>
+              <option value="channels">channels</option>
+              <option value="automation">automation</option>
+              <option value="devtools">devtools</option>
+              <option value="knowledge">knowledge</option>
+              <option value="runners">runners</option>
+              <option value="productivity">productivity</option>
+              <option value="uncategorized">uncategorized</option>
+            </select>
+            {msg ? <span className="min-w-0 truncate text-xs text-muted-foreground">{msg}</span> : null}
+          </div>
+          {market?.error ? <p className="text-xs text-warning">{market.error}</p> : null}
+          {market !== null && market.entries.length === 0 && !market.error ? <p className="text-xs text-muted-foreground">没有匹配的技能。</p> : null}
+          {market && market.entries.length > 0 ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>技能</TableHead>
+                  <TableHead>分类</TableHead>
+                  <TableHead>版本</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {market.entries.map((m) => (
+                  <TableRow key={m.name}>
+                    <TableCell>
+                      <div className="text-sm font-medium">{m.name}</div>
+                      <div className="text-xs text-muted-foreground">{m.description}</div>
+                    </TableCell>
+                    <TableCell>{m.category}</TableCell>
+                    <TableCell>{m.version}</TableCell>
+                    <TableCell className="text-right">
+                      {m.installed ? (
+                        <span className="text-xs text-muted-foreground">已装</span>
+                      ) : m.updatable ? (
+                        <Button size="sm" variant="outline" disabled={busy} onClick={() => void act("update", m.name)}>更新</Button>
+                      ) : (
+                        <Button size="sm" disabled={busy} onClick={() => void act("install", m.name)}>安装</Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : null}
+        </CardContent>
+      </Card>
     </div>
   );
 }
@@ -2113,6 +2273,7 @@ export function App() {
         <TabsTrigger value="recon">对账</TabsTrigger>
         <TabsTrigger value="otlp">OTLP 出库</TabsTrigger>
         <TabsTrigger value="logs">日志</TabsTrigger>
+        <TabsTrigger value="skills">技能</TabsTrigger>
         <TabsTrigger value="plugins">插件</TabsTrigger>
         <TabsTrigger value="resources">资源</TabsTrigger>
         <TabsTrigger value="runs">运行文件</TabsTrigger>{state?.approvals ? <TabsTrigger value="approvals">审批</TabsTrigger> : null}{state?.me?.scope === "admin" ? <TabsTrigger value="identity">身份</TabsTrigger> : null}</TabsList>
@@ -2235,6 +2396,12 @@ export function App() {
             运行期环境变量:只能设、不能读,值不回显同属 <Term id="redaction" />。什么时候看:补/换渠道凭据时。
           </TabIntro>
           <EnvPanel />
+        </TabsContent>
+        <TabsContent value="skills" className="mt-4">
+          <TabIntro>
+            技能:已装清单与每个技能要的环境变量(只显示键名与设/未设,值不回显)、市场浏览与安装更新。<Term id="redaction" /> 同口径。什么时候看:装新技能、补技能缺的 key 时。
+          </TabIntro>
+          <SkillPanel />
         </TabsContent>
         <TabsContent value="registry" className="mt-4">
           <TabIntro>

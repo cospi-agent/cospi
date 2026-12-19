@@ -532,6 +532,70 @@ export async function rmEnv(key: string): Promise<void> {
   await fetch(`/panel/env?key=${encodeURIComponent(key)}`, { method: "DELETE" });
 }
 
+/** issue#150 面板「技能」tab(镜像 @cospi/webview/src/index.ts 的 PanelSkillsView 等;改一侧两处同步)。 */
+export interface PanelSkillEnvRequirement {
+  key: string;
+  required: boolean;
+  secret: boolean;
+  set: boolean;
+}
+export interface PanelSkillRow {
+  name: string;
+  description: string;
+  category: string;
+  scope: string | null;
+  relPath: string;
+  version: string | null;
+  sha256: string | null;
+  source: string | null;
+  env: PanelSkillEnvRequirement[];
+}
+export interface PanelSkillsView {
+  generated_ts: string;
+  installed: PanelSkillRow[];
+  hint?: string;
+}
+export interface PanelMarketRow {
+  name: string;
+  description: string;
+  category: string;
+  version: string;
+  installed: boolean;
+  updatable: boolean;
+}
+export interface PanelMarketView {
+  source: string;
+  entries: PanelMarketRow[];
+  error?: string;
+}
+
+/** 已装技能清单(按票面过滤;env 需求只给键名+设/未设,值零明文)。 */
+export async function fetchSkills(): Promise<PanelSkillsView> {
+  const r = await fetch("/panel/skills");
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/skills ${r.status}`);
+  return (await r.json()) as PanelSkillsView;
+}
+
+/** 市场浏览(搜索/分类过滤;安装/更新/移除是 admin 写)。 */
+export async function fetchSkillMarket(q: { search?: string; category?: string; source?: string } = {}): Promise<PanelMarketView> {
+  const qs = new URLSearchParams();
+  if (q.search) qs.set("search", q.search);
+  if (q.category) qs.set("category", q.category);
+  if (q.source) qs.set("source", q.source);
+  const tail = qs.toString();
+  const r = await fetch(`/panel/skills/market${tail ? `?${tail}` : ""}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/skills/market ${r.status}`);
+  return (await r.json()) as PanelMarketView;
+}
+
+/** 技能操作(install/update/remove;admin 门,非 admin 403 → 返回 error 文案)。 */
+export async function skillAction(body: { op: "install" | "update" | "remove"; name: string; source?: string }): Promise<{ ok?: boolean; error?: string; installed?: string[]; removed?: string[]; kept?: string[]; message?: string }> {
+  const r = await fetch("/panel/skills", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return (await r.json()) as { ok?: boolean; error?: string; installed?: string[]; removed?: string[]; kept?: string[]; message?: string };
+}
+
 /** issue#117 子 agent 生命周期操作(POST /v1/admin/agents/lifecycle;retire=摘牌+存量票迁移,调用方先确认)。 */
 export async function agentLifecycle(id: string, action: "pause" | "resume" | "retire"): Promise<{ ok: boolean; error?: string; migrated?: number }> {
   const r = await fetch("/v1/admin/agents/lifecycle", {

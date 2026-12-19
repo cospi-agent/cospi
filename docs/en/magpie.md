@@ -17,7 +17,7 @@ The published package declares its entry points under `package.json`'s `magpie.a
 
 ## Manage cospi from the Agents page
 
-- **Detection anchor**: `~/.cospi`. `magpie ls` and the Agents page show the cospi row.
+- **Detection anchor**: `~/.local/share/cospi/instances` (a dedicated sub-directory holding only `instances.json`). The instance directory is not fixed (personal defaults to `~/.cospi`, while team/plain kits land in the cwd, in `--dir` or in `COSPI_HOME`), so the anchor cannot be `~/.cospi`: `cospi create` registers every instance in this table and `cospi uninstall` removes it again.
 - **Managed config**: `~/.cospi/magpie.json` (JSON; model key is `model`).
 - **Written keys**: `{ baseUrl, apiKey, model }`. `connect` returns `gateway.v1` and `gateway.key`; the key is `magpie-cospi`, and Usage is attributed to agent id `cospi`.
 - **cospi side**: ModelGW reads this file as a global override with higher priority than `gw.json`, overriding the `worker` alias's `base` / `key` / `model`. When the file is absent or disconnected, it falls back to `gw.json`; managed values never pollute `gw.json`.
@@ -30,6 +30,7 @@ magpie cospi default      # disconnect and restore cospi's previous config
 ```
 
 `magpie cospi default` resets `~/.cospi/magpie.json` to `{}`; ModelGW treats an empty object as "not managed" and silently falls back to `gw.json`.
+- **Uninstall**: `npx @cospi/cli uninstall [dir] [--yes]` removes the instance directory and drops the registry entry with it; once the last instance is uninstalled the registry file and its directory are gone too → the cospi row disappears from `magpie ls` again (no false positive when no instance exists). After a manual `rm -rf`, `cospi doctor --prune` prunes the dead entries.
 
 ## Page: open the cospi panel inside magpie
 
@@ -43,7 +44,7 @@ The page loads `panel_url` in an iframe and also links to it in the header. Pane
 
 ## Troubleshooting
 
-- No cospi row in `magpie ls`: ensure the plugin is installed (visible in `magpie plugin list`) and the `~/.cospi` directory exists (detection anchor = `~/.cospi/magpie.json`).
+- No cospi row in `magpie ls`: ensure the plugin is installed (visible in `magpie plugin list`), and that this machine has a cospi instance — the detection anchor is `~/.local/share/cospi/instances/` (it must contain `instances.json`) or `~/.cospi/magpie.json`. On machines upgraded from an older version, run `cospi create` or `cospi doctor` once so the registry gets built.
 - cospi keeps the old model after switching: confirm `~/.cospi/magpie.json` was written, then reload / restart the cospi daemon.
 - Panel does not load: confirm the cospi daemon is running and its port matches `panel_url`; edit `panel_url` in the plugin options.
 - Panel content is blocked: check two separate causes — ① magpie plugin pages run under a uniform CSP (`frame-src 'none'` / `connect-src 'none'`) plus a sandbox, so a direct iframe is blocked on every platform (not Windows-specific); use the header link in a browser, and embedding needs a proxy wrapper (pending design); ② Windows port-range restrictions (`netsh interface ipv4 show excludedportrange protocol=tcp`): move the cospi daemon to a port outside the reserved ranges (`port` in `cospi.json`, or `cospi create --port N`) and align the plugin option `panel_url` with it.

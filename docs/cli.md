@@ -15,7 +15,8 @@
 | `cospi start` | 启动 daemon（网关+面板+worker 调度+插件装载）。幂等：已有实例时拒绝重复启动 |
 | `cospi stop` | 停止 daemon（清 pid） |
 | `cospi service start\|stop\|restart\|status\|logs [-n N]\|install\|uninstall` | 服务化管理：常驻 daemon 的启停/状态/日志；`install`/`uninstall`=开机自启登记（平台支持以命令输出为准） |
-| `cospi doctor` | **接入/升级后自检**：schema、daemon、gateway、principals、oauth、审批模板、插件、依赖四层一致（`@cospi/*` + lockfile + node_modules）、台账/工单/wiki 统计逐行报告；锁步/lockfile 不符即报错 |
+| `cospi uninstall [dir] [--yes] [--dry-run]` | **卸载实例**：停该实例 daemon → 注销开机自启登记 → 删实例目录 → 注销全局实例登记表条目。缺 `dir`=当前实例（`COSPI_HOME` 或最近的 `cospi.json` 所在目录）。**安全闸**：目标里没有合法 `cospi.json` 就拒绝（非零退出，目录完好）；非交互必须显式 `--yes` |
+| `cospi doctor [--prune]` | **接入/升级后自检**：schema、daemon、gateway、principals、oauth、审批模板、插件、依赖四层一致（`@cospi/*` + lockfile + node_modules）、台账/工单/wiki 统计逐行报告；锁步/lockfile 不符即报错。另报全局实例登记表（`~/.local/share/cospi/instances/instances.json`）里的失效条目，`--prune` 就地剪枝 |
 | `cospi upgrade [target] [--dry-run\|--yes\|--no-restart\|--no-backup\|--skip-plugins\|--json]` | **一键升级（发布态）**：多包锁步 → 停服快照 → 受管文件重放 → 零模型试跑验活；失败自动回滚（命令仍非零退出）。target 缺省 `latest`，给旧版本号=降级回滚。详见 [数据迁移与更新](/upgrade) |
 | `cospi upgrade status` | 只读体检：各 `@cospi/*` 声明/实装/最新版、锁步、依赖树与 lockfile 一致性、受管文件漂移、迁移账 |
 | `cospi managed-replay` | 升级重放面（内部契约：`cospi upgrade` 以**新装 CLI** 调用）：受管文件落盘 + 版本迁移，输出单行 JSON；极少手工直用 |
@@ -136,12 +137,14 @@ key=逻辑路径（S3 语义，拒绝 `../` 与绝对路径）；本地后端上
 | 命令 | 说明 |
 | --- | --- |
 | `cospi skill market [--all]` | 商店目录（一个 Git 仓=一个市场） |
-| `cospi skill inspect <名> [--from <源\|url>]` | 只看不装（SKILL.md 元数据） |
+| `cospi skill inspect <名> [--from <源\|url>]` | 只看不装（SKILL.md 元数据 + env 需求与缺键指引） |
 | `cospi skill install <名> [--from <源\|url>]` | 落盘 `skills/` 并写 `config/skills.lock.json`；重装同名=更新 |
 | `cospi skill update <名>` / `cospi skill remove <名>` / `cospi skill list` | 更新 / 移除 / 一览 |
 | `cospi skill source [add\|remove\|use]` | 多源管理（同 `plugin source` 语义） |
 
-技能**只落盘**（Agent 按 SKILL.md 使用，绝不执行脚本）。来源解析：`--from` 显式 > `COSPI_SKILLS_URL`（本地镜像/测试）> 在册源；官方默认源 [cospi-agent/skills](https://github.com/cospi-agent/skills)。
+SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- name: KEY / required: true / secret: true / desc: 去哪拿`，**只写键名，值不进仓也不回显**）；`cospi skill inspect/install` 会列出缺哪个 key 并给出 `cospi env set <KEY> <值>` 指引（缺必填 key 不拦安装，只指引）；声明形制错（缺 `name`、写了 `scope:`、布尔写错）会被安全闸拒装（fail-closed，`--prune` 前 `cospi doctor` 也会点名）。技能**只落盘**（Agent 按 SKILL.md 使用，绝不执行脚本）。来源解析：`--from` 显式 > `COSPI_SKILLS_URL`（本地镜像/测试）> 在册源；官方默认源 [cospi-agent/skills](https://github.com/cospi-agent/skills)。
+
+面板「技能」tab 走同一套数据面：`GET /panel/skills`（已装清单 + 每个技能的 env 需求：**只给键名与设/未设状态，值永不回显**）、`GET /panel/skills/market`（市场浏览，panel/admin 面）、`POST /panel/skills`（`install`/`update`/`remove`，admin 写门，非 admin 403）。已装清单按票面 `.can` 过滤（不是恒全开）；行内设 env 走 `POST /panel/env`（admin 门，技能声明为 secret 的键按 secret 打码）。
 
 ## 身份与计量
 

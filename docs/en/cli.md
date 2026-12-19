@@ -15,7 +15,8 @@ Single entry: `cospi <command>` (run from the workspace root; this page writes `
 | `cospi start` | Start the daemon (gateway + panel + worker scheduling + plugin loading). Idempotent: refuses a second instance |
 | `cospi stop` | Stop the daemon (clears the pid) |
 | `cospi service start\|stop\|restart\|status\|logs [-n N]\|install\|uninstall` | Service management: daemon lifecycle/status/logs; `install`/`uninstall` register/unregister autostart (platform support per command output) |
-| `cospi doctor` | **Post-install/upgrade self-check**: schema, daemon, gateway, principals, oauth, approval templates, plugins, four-layer dependency consistency, ledger/ticket/wiki stats; lockstep or lockfile drift is an error |
+| `cospi uninstall [dir] [--yes] [--dry-run]` | **Remove an instance**: stop its daemon → unregister autostart → delete the instance directory → drop the global instance-registry entry. Defaults to the current instance (`COSPI_HOME`, else the nearest directory holding `cospi.json`). **Safety gate**: a target without a valid `cospi.json` is refused (non-zero exit, directory untouched); non-interactive runs must pass `--yes` |
+| `cospi doctor [--prune]` | **Post-install/upgrade self-check**: schema, daemon, gateway, principals, oauth, approval templates, plugins, four-layer dependency consistency, ledger/ticket/wiki stats; lockstep or lockfile drift is an error. Also reports stale entries in the global instance registry (`~/.local/share/cospi/instances/instances.json`); `--prune` removes them |
 | `cospi upgrade [target] [--dry-run\|--yes\|--no-restart\|--no-backup\|--skip-plugins\|--json]` | One-shot upgrade: lockstep packages → stop + snapshot → replay managed files → zero-model smoke run; auto-rollback on failure (still exits non-zero). See [Upgrade & Rollback](/en/upgrade) |
 | `cospi upgrade status` | Read-only health: declared/installed/latest versions, lockstep, lockfile consistency, managed-file drift, migration ledger |
 | `cospi managed-replay` | Upgrade replay surface (internal contract: `cospi upgrade` invokes it with the **newly installed CLI**): managed files + version migrations, single-line JSON output |
@@ -132,12 +133,14 @@ Plugins live in `<stateDir>/plugins/` and migrate with state. Default store: the
 | Command | Notes |
 | --- | --- |
 | `cospi skill market [--all]` | Store catalog (one Git repo = one market) |
-| `cospi skill inspect <name> [--from <source\|url>]` | Inspect without installing (SKILL.md metadata) |
+| `cospi skill inspect <name> [--from <source\|url>]` | Inspect without installing (SKILL.md metadata + env requirements with missing-key guidance) |
 | `cospi skill install <name> [--from <source\|url>]` | Drop into `skills/` and write `config/skills.lock.json`; reinstalling the same name updates |
 | `cospi skill update <name>` / `cospi skill remove <name>` / `cospi skill list` | Update / remove / list |
 | `cospi skill source [add\|remove\|use]` | Multi-source management (same semantics as `plugin source`) |
 
-Skills are **only written to disk** (the agent follows SKILL.md; scripts are never executed). Source resolution: explicit `--from` > `COSPI_SKILLS_URL` > registered sources; official default: [cospi-agent/skills](https://github.com/cospi-agent/skills).
+SKILL.md front matter can declare required environment variables in an `env:` block list (`- name: KEY / required: true / secret: true / desc: where to get it` — **key names only; values never enter the repo or the output**). `cospi skill inspect/install` lists missing keys and prints a `cospi env set <KEY> <value>` hint (a missing required key never blocks installation; it only points the way). Malformed declarations (no `name`, a `scope:` entry, a bad boolean) are refused by the security gate (fail-closed; `cospi doctor` also flags them). Skills are **only written to disk** (the agent follows SKILL.md; scripts are never executed). Source resolution: explicit `--from` > `COSPI_SKILLS_URL` > registered sources; official default: [cospi-agent/skills](https://github.com/cospi-agent/skills).
+
+The panel's **Skills** tab uses the same data surface: `GET /panel/skills` (installed list + per-skill env requirements — **key names and set/unset state only, values are never echoed**), `GET /panel/skills/market` (marketplace browsing, panel/admin scope), `POST /panel/skills` (`install`/`update`/`remove`, admin write gate, 403 otherwise). The installed list is filtered by the caller's `.can` result (never all-open); inline env setting goes through `POST /panel/env` (admin gate; keys a skill declares as secret are masked as secret).
 
 ## Identity and metering
 

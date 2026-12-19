@@ -17,12 +17,13 @@ magpie plugin add @cospi/magpie-plugin
 
 ## Agents 页管理 cospi
 
-- **检测锚点**：`~/.cospi`。`magpie ls` 与 Agents 页出现 cospi 行。
+- **检测锚点**：`~/.local/share/cospi/instances`（专用子目录，只放 `instances.json`）。实例目录不固定（personal 默认 `~/.cospi`，team/plain 可落任意目录 / `--dir` / `COSPI_HOME`），所以锚点不能写死 `~/.cospi`：`cospi create` 把每个实例登记进这张表，`cospi uninstall` 卸载时跟着注销。
 - **托管配置**：`~/.cospi/magpie.json`（JSON，模型键为 `model`）。
 - **写入内容**：`{ baseUrl, apiKey, model }`。`connect` 返回 `gateway.v1` 与 `gateway.key`，key 为 `magpie-cospi`，Usage 按 agent id `cospi` 计账。
 - **cospi 侧读取**：ModelGW 把该文件作为全局覆盖层，优先级高于 `gw.json`，覆盖 `worker` alias 的 `base` / `key` / `model`；文件不存在或断开时回退 `gw.json` 原值，托管值不污染 `gw.json`。
 - **生效**：重新加载或重启 cospi daemon（`POST /admin/reload` 或 `npx @cospi/cli service restart`）。
 - **断开**：`magpie cospi default` 会把 `~/.cospi/magpie.json` 重置为 `{}`；ModelGW 把空配置当“未托管”静默回退 `gw.json` 原值。
+- **卸载**：`npx @cospi/cli uninstall [dir] [--yes]` 删掉实例目录时一并注销登记表条目；最后一个实例卸载后登记表与专用子目录都被删掉 → `magpie ls` 不再出现 cospi 行（没有实例时不给假阳性）。手动 `rm -rf` 后跑一次 `cospi doctor --prune` 也能剪掉失效条目。
 
 ```bash
 magpie ls                 # 看到 cospi 行
@@ -42,7 +43,7 @@ magpie cospi default      # 断开并恢复 cospi 原配置
 
 ## 排查
 
-- `magpie ls` 没有 cospi：确认插件已安装（`magpie plugin list` 可见）且 `~/.cospi` 目录存在（检测锚点=`~/.cospi/magpie.json`）。
+- `magpie ls` 没有 cospi：确认插件已安装（`magpie plugin list` 可见），并确认这台机器上有 cospi 实例——检测锚点是 `~/.local/share/cospi/instances/`（里面要有 `instances.json`）与 `~/.cospi/magpie.json` 二者之一；老版本升级上来的机器要跑一次 `cospi create` 或 `cospi doctor` 让登记表补出来。
 - 切模型后 cospi 仍用旧模型：确认 `~/.cospi/magpie.json` 已写入，并重新加载 / 重启 cospi daemon。
 - 页面显示不了面板：先确认 cospi daemon 正在运行且端口与 `panel_url` 一致；在 magpie 插件选项里修改 `panel_url`。
 - 页面内容被屏蔽：两因分开查——① magpie 插件页统一 CSP（`frame-src 'none'` / `connect-src 'none'`）+ 沙箱，iframe 直连在任何平台都会被拦（并非 Windows 专属），此时用页头链接在浏览器打开，内嵌需包装代理层（待设计）；② Windows 端口范围限制（`netsh interface ipv4 show excludedportrange protocol=tcp`）：把 cospi daemon 端口改到保留段外（`cospi.json` 的 `port`，或 `cospi create --port N`），插件选项 `panel_url` 同步对齐。

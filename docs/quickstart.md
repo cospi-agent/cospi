@@ -20,7 +20,7 @@ npm install
 
 > 从源码参与开发：克隆 cospi 源码仓并运行 `pnpm install`；在源码仓根目录用 `node packages/cli/src/main.ts <命令>`。源码仓与生成的数字员工工程不是同一目录，不要混用路径。
 
-> **可选技能（Starter Kits `skillChoices`，来自 [cospi-agent/skills](https://github.com/cospi-agent/skills)）**：`--template personal` 侧重 `daily-brief` / `reading-digest` / `spec-interview` / `weekly-report` / `meeting-notes` / `project-retro`；`--template team` 侧重 `pr-description` / `bug-repro` / `dep-upgrade` / `sql-review` / `incident-triage` / `release-checklist` / `adr-writing` 等。创建时 `--skills <名,名>` 按名勾选（缺省=模板推荐，`--skills none` 一个不装），落盘 `skills/` 并写 `config/skills.lock.json`；日常用 `npx @cospi/cli skill market|inspect|install|update|remove|list` 管理。
+> **可选技能（Starter Kits `skillChoices`，来自 [cospi-agent/skills](https://github.com/cospi-agent/skills)）**：`--template personal` 侧重 `daily-brief` / `reading-digest` / `spec-interview` / `weekly-report` / `meeting-notes` / `project-retro`；`--template team` 侧重 `pr-description` / `bug-repro` / `dep-upgrade` / `sql-review` / `incident-triage` / `release-checklist` / `adr-writing` 等。创建时 `--skills <名,名>` 按名勾选（缺省=模板推荐，`--skills none` 一个不装），落盘 `skills/` 并写 `config/skills.lock.json`；日常用 `npx @cospi/cli skill market|inspect|install|update|remove|list` 管理。SKILL.md 的 frontmatter 可声明 `env:`（需要哪些环境变量）；`skill install/inspect` 会点名缺的 key 并给出 `npx @cospi/cli env set <KEY> <值>` 指引（只列键名，不回显值；坏声明会被拒装）。
 
 ## 2. 配置模型与密钥
 
@@ -64,13 +64,14 @@ npx @cospi/cli token revoke bob                               # 作废
 
 ## 面板一览
 
-打开 `http://127.0.0.1:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）——9 个 Tab：
+打开 `http://127.0.0.1:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）——10 个 Tab：
 
 | Tab | 一行 |
 | --- | --- |
 | 看板 | 工单列表与票详情（stage 流水 timeline、台账关联 by_basis 两本账分列、report）；票行「审计包 / jsonl」导出入口=一票全记录 |
 | 审批 | curate→review 待审与落地卡壳列表 + 批准/拒绝按钮（留痕）；仅 admin/panel 视角渲染 |
 | 环境变量 | 运行环境变量，只能设不能读（列表只给残影：尾 4 位 + 长度） |
+| 技能 | 已装技能清单（含每个技能要的 env 需求：只给键名与设/未设，行内设值）＋ 市场浏览/安装更新（写面仅 admin） |
 | 事件 | domain_events 流水 |
 | 触发 | 外部事件与触发规则 |
 | 用量 | 五维台账聚合 + 日成本/硬预算 |
@@ -148,6 +149,7 @@ npx @cospi/cli plugin list
 | --- | --- |
 | 守护进程状态与日志 | `npx @cospi/cli service status` · `npx @cospi/cli service logs -n 100` |
 | 配置开机自启 | `npx @cospi/cli service install`；平台支持及限制见 CLI / service 文档 |
+| 卸载整个实例 | `npx @cospi/cli uninstall [dir] [--yes]`（删实例目录 + 注销自启与登记表条目；非实例目录拒删） |
 | 整包备份与换机迁移 | `npx @cospi/cli backup` · `npx @cospi/cli restore`（见 [数据迁移与更新](./upgrade)） |
 | MCP / 飞书 / GitHub / 多人隔离 | [接入测试指南](./integration) |
 | 多机同步与主从协同 | [多机同步与主从协同](./multi-node) |

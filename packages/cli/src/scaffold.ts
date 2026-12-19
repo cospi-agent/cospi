@@ -256,7 +256,7 @@ export async function askPm(): Promise<PackageManager | undefined> {
 const interactive = (): boolean => process.stdin.isTTY === true && process.stdout.isTTY === true;
 
 /** 单行问答(仅 TTY;调用方自判 interactive();每问一次开一次 readline,同 askPm 先例)。 */
-async function askLine(prompt: string): Promise<string> {
+export async function askLine(prompt: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const { promise, resolve } = Promise.withResolvers<string>();
   try {

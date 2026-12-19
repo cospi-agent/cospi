@@ -6,6 +6,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { agent, connect } from "../packages/magpie-plugin/agent.js";
 import { ensureGwConfig } from "../packages/modelgw/src/config-local.ts";
+import { MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "../packages/cli/src/manifest.ts";
+import { REGISTRY_FILE, registerInstance, registryDir, unregisterInstance } from "../packages/cli/src/instances.ts";
 
 const T = mkdtempSync(join(tmpdir(), "cospi-magpie-test-"));
 let fails = 0;
@@ -24,9 +26,29 @@ ok(pureJs.status === 0, `agent.js 纯 JS 语法(node --check:${(pureJs.stderr ||
 
 // ② agent 契约:检测锚点/配置文件/模型键/connect 返回 gateway.v1+key(Usage 按 id=cospi 即 magpie-cospi)
 ok(agent.id === "cospi" && agent.name === "cospi", "agent id/name=cospi");
-ok(agent.dir === "~/.cospi" && agent.config === "~/.cospi/magpie.json" && agent.format === "json" && agent.model === "model", "agent 检测锚点与配置键");
+// issue#162:锚点=全局实例登记表专用子目录。写死 ~/.cospi 只对 personal 默认落点成立(team/plain 落任意目录 / --dir / COSPI_HOME
+// 的实例永远检测不到);也不能用 ~/.local/share/cospi 本身——那里另有 qs-workspace/qs-venv 用途,会让锚点永远 Detected(假阳性)。
+const anchor = (home) => join(home, ...agent.dir.slice(2).split(/[\\/]/u));
+ok(agent.dir === join("~", ".local", "share", "cospi", "instances"), `检测锚点=登记表专用子目录(${agent.dir})`);
+ok(agent.config === "~/.cospi/magpie.json" && agent.format === "json" && agent.model === "model", "配置键与模型键不变");
 const conn = connect({ gateway: { v1: "http://127.0.0.1:3425/v1", key: "magpie-cospi" } });
 ok(conn.baseUrl === "http://127.0.0.1:3425/v1" && conn.apiKey === "magpie-cospi", "connect 返回 baseUrl/apiKey");
+
+// ②.5 检测口径(magpie detected():config 在,或锚点目录存在且至少一个非 leftover 条目):
+// 实例建在**任意目录**都要 Detected,机器上没实例时必须 Missing。
+{
+  const homeNone = join(T, "home-none");
+  const homeOne = join(T, "home-one");
+  const ws = join(T, "elsewhere", "team-ws"); // 故意不在 ~/.cospi
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, MANIFEST_NAME), JSON.stringify({ version: 1, topLevel: [...TOP_LEVEL_WHITELIST], runtime: "runtime" }) + "\n");
+  const entries = (home) => JSON.parse(readFileSync(join(registryDir(home), REGISTRY_FILE), "utf8")).instances;
+  ok(!existsSync(join(homeNone, ".cospi", "magpie.json")) && !existsSync(anchor(homeNone)), "没有 cospi 实例 → 锚点目录不存在 → Missing(反误报:锚点不许被别的用途占住)");
+  registerInstance(ws, "team", registryDir(homeOne));
+  ok(existsSync(join(anchor(homeOne), REGISTRY_FILE)) && entries(homeOne).length === 1, "任意落点的实例都登记 → 锚点目录里有真条目 → Detected");
+  unregisterInstance(ws, registryDir(homeOne));
+  ok(!existsSync(anchor(homeOne)), "卸载/清空后登记表与专用子目录一起删 → 回 Missing(不残留假阳性)");
+}
 
 // ③ page:HTML 含 panel iframe;app.js 按 options.panel_url 设置 src(非法/空值回退默认且有告警非静默)
 const pageDir = join(pkgDir, "page");

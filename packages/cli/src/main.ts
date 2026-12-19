@@ -11,20 +11,21 @@ import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
 import { workerPrompt } from "./workerPrompt.ts"; // issue#134 G5:worker prompt 组装拆出(tests/output-test.mjs ③ 断真实形状)
 import { mountPanel } from "@cospi/webview";
+import { makePanelSkills } from "./skillspanel.ts";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
 import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, upgradePlugin, outdatedPlugins, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type MarketplacePlugin, type PluginEntry } from "@cospi/plugin";
 import { ProcessorRegistry } from "@cospi/core";
 import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
-import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo, planCreateTarget, askUserName, askRemote, askPortPick, probePortFree, findFreePort, portOccupant, systemUserName } from "./scaffold.ts";
-import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
+import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo, planCreateTarget, askLine, askUserName, askRemote, askPortPick, probePortFree, findFreePort, portOccupant, systemUserName } from "./scaffold.ts";
+import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, stopDaemon, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
 import { probeNode } from "./nodehealth.ts";
 import { apiHostOf, apiUrlHost, assertExposureAllowed, isLoopback, resolveListenHost } from "./listen.ts";
 import { cmdAcp } from "./acp.ts";
 import { cmdTui } from "./tui.ts";
 import { askComma, askGrouped, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
-import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
+import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, parseSkillEnvDecls, skillEnvProblems, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
 import { createHash } from "node:crypto";
 import { setPluginReloader, adminRouter, recordOtlpFlush } from "./routes.ts";
 import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
@@ -36,6 +37,7 @@ import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken } from 
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
+import { isInstanceRoot, pruneRegistry, readRegistry, registerInstance, registryDir, sameDir, unregisterInstance } from "./instances.ts"; // issue#162:全局实例登记表(任意落点的实例都要登记/注销)
 
 const stateDir = resolveStateDir(); // P0-1:COSPI_HOME → 含 cospi.json 的最近祖先(create 建的仓库根)→ 兼容 .cospi
 const gwPath = join(stateDir, "gw.json");
@@ -275,6 +277,8 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // issue#49:面板「资源」页展示已注册 pi 扩展(来源/alias/readOnlySafe/required/present,与派单物化同一真源)。
   const panelRouter = mountPanel(engine, {
     budgets: () => panelBudgets(engine, principals),
+    // issue#150 面板「技能」tab:与 worker 同一把 resolver + 装/卸后重建资源目录(不重建新技能在 .can 里悬空)。
+    skills: makePanelSkills({ resolver, grants }),
     // issue#81:对外宣告地址上板(分享/展示用)。
     ...(config.public_url ? { publicUrl: config.public_url } : {}),
     // issue#77 审批面上板(curate→review + 破坏性四档):admin/panel 视角给数据,普通 principal 缺席=UI 不渲染。
@@ -1479,36 +1483,49 @@ function cmdService(args: string[], flags: Record<string, string>): void {
       break;
     }
     case "uninstall": {
-      const home = homedir();
-      if (process.platform === "darwin") {
-        const plist = join(home, "Library", "LaunchAgents", "com.cospi.daemon.plist");
-        try {
-          execFileSync("launchctl", ["bootout", `gui/${process.getuid?.() ?? 501}`, plist]);
-        } catch {
-          /* 未装载则忽略 */
-        }
-        rmSync(plist, { force: true });
-        console.log(`已移除 LaunchAgent:${plist}`);
-      } else {
-        const unit = join(home, ".config", "systemd", "user", "cospi.service");
-        try {
-          execFileSync("systemctl", ["--user", "disable", "--now", "cospi.service"]);
-        } catch {
-          /* 未装载则忽略 */
-        }
-        rmSync(unit, { force: true });
-        try {
-          execFileSync("systemctl", ["--user", "daemon-reload"]);
-        } catch {
-          /* 忽略 */
-        }
-        console.log(`已移除 systemd unit:${unit}`);
+      const svc = autostartService();
+      if (svc === null) console.log("本平台没有服务登记面(Windows 只有任务计划/登录启动,没有 cospi 服务名)——要清掉实例用 `cospi uninstall`");
+      else if (!existsSync(svc.file)) console.log(`没有自启服务登记:${svc.file} 不在`);
+      else {
+        removeAutostartService(svc.file);
+        console.log(`已移除 ${svc.label}:${svc.file}`);
       }
       break;
     }
     default:
       console.log("usage: cospi service start|stop|restart|status|logs [-n N]|install|uninstall");
   }
+}
+
+/** 开机自启登记面的位置(一台机器一份服务名,不是每实例一份)。Windows 没有第三档:与 service install 的写入面同口径。 */
+function autostartService(): { label: string; file: string } | null {
+  const home = homedir();
+  if (process.platform === "darwin") return { label: "LaunchAgent", file: join(home, "Library", "LaunchAgents", "com.cospi.daemon.plist") };
+  if (process.platform === "linux") return { label: "systemd unit", file: join(home, ".config", "systemd", "user", "cospi.service") };
+  return null;
+}
+
+/** 拆自启登记:先退装载(launchctl bootout / systemctl disable --now)再删文件;命令不可用或未装载=只删文件,不抛。 */
+function removeAutostartService(file: string): void {
+  if (process.platform === "darwin") {
+    try {
+      execFileSync("launchctl", ["bootout", `gui/${process.getuid?.() ?? 501}`, file]);
+    } catch {
+      /* 未装载=本来没登记 */
+    }
+  } else {
+    try {
+      execFileSync("systemctl", ["--user", "disable", "--now", "cospi.service"]);
+    } catch {
+      /* 同上 */
+    }
+    try {
+      execFileSync("systemctl", ["--user", "daemon-reload"]);
+    } catch {
+      /* 同上 */
+    }
+  }
+  rmSync(file, { force: true });
 }
 
 function daemonAlive(): number | null {
@@ -1686,8 +1703,72 @@ function cmdHooks(args: string[]): void {
   console.log("usage: cospi hooks doctor");
 }
 
+/**
+ * issue#162:实例卸载正门。安全闸=目标必须是**实例根**(含合法 cospi.json),否则整段拒绝(防误删别的目录)。
+ * 四步成对:① 停该实例 daemon(若在跑)→ ② 拆自启登记(只拆指向本实例的那份)→ ③ 删实例目录 →
+ * ④ 注销登记表条目(剪空则连登记表文件+专用子目录一起删,让 magpie 那侧的检测回到 Missing)。
+ */
+async function cmdUninstall(args: string[], flags: Record<string, string>): Promise<void> {
+  const expandHome = (p: string): string => (p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p);
+  const target = resolve(expandHome(args[0] ?? resolveStateDir()));
+  if (!isInstanceRoot(target)) {
+    console.error(`cospi uninstall: 拒绝删除 ${target}——不是 cospi 实例目录(缺合法 ${MANIFEST_NAME}),目录原样未动`);
+    console.error("  安全闸按实例标记判定:在实例里直接跑 `cospi uninstall`(不带路径)取当前实例;卸载别的实例写全路径。");
+    process.exitCode = 1;
+    return;
+  }
+  const pid = readDaemonPid(target);
+  const svc = autostartService();
+  // 自启登记一台机器只有一份:只有服务体里写着本实例的落点(WorkingDirectory/COSPI_HOME)才算「这实例的」。
+  const slashed = target.split("\\").join("/");
+  const pointsHere = svc !== null && existsSync(svc.file) && (() => {
+    try {
+      const text = readFileSync(svc.file, "utf8");
+      return text.includes(target) || text.includes(slashed);
+    } catch {
+      return false;
+    }
+  })();
+  const mine = readRegistry().live.filter((e) => sameDir(e.dir, target));
+  console.log(`cospi uninstall — 目标 ${target}`);
+  console.log(`  daemon     ${pid === null ? "未运行" : `运行中(pid ${pid})——先停再删`}`);
+  console.log(`  自启服务   ${svc === null ? "本平台无服务登记面(Windows:只删目录)" : !existsSync(svc.file) ? `未登记(${svc.file} 不在)` : pointsHere ? `${svc.label}:要拆(${svc.file})` : `${svc.label}:登记指向别的落点——不动(${svc.file})`}`);
+  console.log(`  登记表     ${mine.length ? `${mine.length} 条指向本实例——要注销` : "无本实例条目"}`);
+  if (flags["dry-run"] !== undefined) {
+    console.log("cospi uninstall — --dry-run:以上清单未动任何东西。");
+    return;
+  }
+  if (flags.yes === undefined) {
+    if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) {
+      console.error("cospi uninstall: 非交互环境拒绝删除——确认无误后加 --yes 重跑(要预览用 --dry-run)");
+      process.exitCode = 1;
+      return;
+    }
+    const answer = (await askLine("  ↑ 以上四项将被删除,不可逆。继续? [y/N] ")).trim().toLowerCase();
+    if (answer !== "y" && answer !== "yes") {
+      console.log("cospi uninstall: 已放弃(实例目录与登记表原样未动)");
+      return;
+    }
+  }
+  try {
+    const stopped = await stopDaemon(target);
+    if (stopped !== null) console.log(`  ① 已停 daemon(pid ${stopped})`);
+    if (pointsHere && svc !== null) {
+      removeAutostartService(svc.file);
+      console.log(`  ② 已拆自启登记:${svc.file}`);
+    }
+    rmSync(target, { recursive: true, force: true, maxRetries: 3 });
+    console.log("  ③ 已删实例目录");
+    const r = unregisterInstance(target);
+    console.log(`  ④ 登记表:注销 ${r.removed} 条${r.empty ? ";表已空 → 登记表文件与专用子目录一并删掉(magpie 检测回 Missing)" : ""}`);
+  } catch (e) {
+    console.error(`cospi uninstall: 卸载未完成——${String((e as Error)?.message ?? e)}`);
+    process.exitCode = 1;
+  }
+}
+
 /** 接入/升级自检:只读报告 state 目录/配置/进程/库状态——迁移与接入的第一道验证。 */
-async function cmdDoctor(): Promise<void> {
+async function cmdDoctor(flags: Record<string, string> = {}): Promise<void> {
   // issue#79 node 解析真相(只读,零修复,先于 state 闸——新机排 PATH 正是没库时):
   // 多命中/幽灵 stub/版本不足三病态逐条给病症与修法。
   const nh = probeNode();
@@ -1698,6 +1779,13 @@ async function cmdDoctor(): Promise<void> {
   for (const i of nh.issues) console.log(`  ⚠ ${i}`);
   if (!nh.issues.length) console.log("  解析面         ✓ 单一命中/无幽灵 stub");
   if (!nh.enginesOk) process.exitCode = 1;
+  // issue#162:全局实例登记表(跨实例面的地基,也是插件适配器的检测锚点)。失效条目=目录已删或已无 cospi.json。
+  const registry = readRegistry(registryDir());
+  if (registry.live.length) console.log(`  实例登记       ✓ ${registry.live.length} 个在档: ${registry.live.map((e) => e.dir).join(" · ")}`);
+  if (registry.stale.length) {
+    const pruned = flags["prune"] !== undefined ? pruneRegistry(registryDir()) : null;
+    console.log(`  实例登记       ${pruned === null ? `⚠ ${registry.stale.length} 条失效(目录已删/无 ${MANIFEST_NAME})——加 --prune 剪枝` : `已剪掉 ${pruned.removed} 条失效条目${pruned.empty ? "(表已空:连登记表文件+专用子目录一并删掉)" : ""}`}`);
+  }
   if (!existsSync(join(stateDir, "cospi.db"))) {
     console.log(`doctor: ${join(stateDir, "cospi.db")} 不存在——先 \`cospi start\` 建库(迁移在 daemon 启动时执行),再回来体检。`);
     process.exit(1);
@@ -1775,6 +1863,19 @@ async function cmdDoctor(): Promise<void> {
       }
       row("env 缺口", gaps.length ? `${gaps.length} 项(装载将跳过+告警,跳过≠失败)` : "✓ 无(全插件 env 需求已满足)");
       for (const g of gaps) console.log(`      ⚠ ${g}`);
+    }
+    // issue#149:技能侧 env 声明体检(与插件 env 缺口同口径):形制错点名;缺 required key 给 cospi env set 指引。
+    {
+      const skillGaps: string[] = [];
+      const skillTexts: string[] = [];
+      for (const s of loadResources(stateDir).skills) {
+        const text = readFileSync(s.path, "utf8");
+        skillTexts.push(text);
+        for (const p of skillEnvProblems(text)) skillGaps.push(`${s.id}: env 声明——${p}`);
+      }
+      skillGaps.push(...skillEnvGaps(skillTexts, (key) => engine.envValue(key)));
+      row("技能 env 需求", skillGaps.length ? `${skillGaps.length} 项(缺了技能跑不通;详见下)` : "✓ 无(技能没声明 env 需求,或都已满足)");
+      for (const g of skillGaps) console.log(`      ⚠ ${g}`);
     }
     // issue#48/#49:pi 执行期扩展诊断——手工清单 + 插件声明合并展示(坏条目只告警,不炸体检)。
     {
@@ -2385,6 +2486,9 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
   case "reconcile":
     cmdReconcile(flags);
     break;
+  case "uninstall":
+    await cmdUninstall(positional, flags);
+    break;
   case "service":
     cmdService(positional, flags);
     break;
@@ -2401,7 +2505,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     cmdHooks(positional);
     break;
   case "doctor":
-    await cmdDoctor();
+    await cmdDoctor(flags);
     break;
   case "upgrade":
     await cmdUpgrade(positional, flags);
@@ -2425,7 +2529,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdSkill(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|uninstall [dir] [--yes|--dry-run]|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 
@@ -2462,6 +2566,35 @@ function printMarketGroups<T extends Categorized>(rows: readonly T[], line: (r: 
   for (const [cat, list] of groupByCategory(rows, (r) => r.category)) {
     console.log(`${cat === UNCATEGORIZED ? "未分类(uncategorized)" : cat}(${list.length}):`);
     for (const r of list) console.log(`  ${line(r)}`);
+  }
+}
+
+/**
+ * issue#149:把 SKILL.md 的 env 声明汇成「缺哪个 key + 去哪填」一行面——只出键名+标记+指引,值与残影一律不回显(#101 §5 同红线)。
+ * known = 「该 key 现在有没有值」的读取口(undefined = 读不到 state 库,只给指引、不冒充判断)。
+ */
+function skillEnvGaps(texts: readonly string[], known: ((key: string) => string | undefined) | undefined): string[] {
+  const decls = new Map<string, { required: boolean; secret: boolean }>();
+  for (const text of texts) {
+    for (const d of parseSkillEnvDecls(text)) {
+      if (d.name !== "" && !decls.has(d.name)) decls.set(d.name, { required: d.extra.required === "true", secret: d.extra.secret === "true" });
+    }
+  }
+  return [...decls].map(([name, d]) => {
+    const mark = `${d.required ? "必填" : "选填"}${d.secret ? " secret" : ""}`;
+    const state = known === undefined ? "供给状态未知(读不到 state 库)" : known(name) === undefined ? "未设置" : "已设置";
+    return `${name}(${mark}) ${state}${state === "未设置" ? ` → cospi env set ${name} <值>` : ""}`;
+  });
+}
+
+/** CLI 单命令面的 known 来源:自建只读 Engine 读完就关(daemon 不在跑才走这条离线面)。 */
+function skillEnvGapsOffline(stateDir: string, texts: readonly string[]): string[] {
+  if (!existsSync(join(stateDir, "cospi.db"))) return skillEnvGaps(texts, undefined);
+  const engine = openEngine(stateDir, { readOnly: true });
+  try {
+    return skillEnvGaps(texts, (key) => engine.envValue(key));
+  } finally {
+    engine.db.$client.close();
   }
 }
 
@@ -2530,23 +2663,33 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
     const files = fetchSkillFiles(entry as SkillIndexEntry, indexUrl!);
     console.log(`skill ${entry!.name}@${entry!.version}  source=${named}  sha256=${entry!.sha256}`);
     console.log(`files: ${[...files.keys()].join(", ")}`);
+    // issue#149:检视要能看见「这技能要哪些 key」(只键名+状态;缺 key 给 cospi env set 指引,不拦检视)。
+    for (const g of skillEnvGapsOffline(stateDir, [...files.entries()].filter(([rel]) => rel.endsWith(".md")).map(([, b]) => b.toString("utf8")))) console.log(`env 需求: ${g}`);
     const md = files.get("SKILL.md");
     if (md) console.log(md.toString("utf8"));
     return;
   }
   if (sub === "install" || sub === "update") {
     const files = fetchSkillFiles(entry as SkillIndexEntry, indexUrl!);
+    // issue#149:安装/重跑都列出 env 需求(键名+状态+指引,值不回显);缺 required key 不拦安装,只给 cospi env set 指引。
+    const envGaps = skillEnvGapsOffline(stateDir, [...files.entries()].filter(([rel]) => rel.endsWith(".md")).map(([, b]) => b.toString("utf8")));
+    const printEnvGaps = (): void => {
+      for (const g of envGaps) console.log(`  env 需求: ${g}`);
+    };
     const r = installSkill(stateDir, entry as SkillIndexEntry, files, { source: `${named}:${indexUrl}`, update: sub === "update" });
     if (r.conflict.length) {
       console.error(`拒绝覆盖(用户改过或非本工具管理): ${r.conflict.join(", ")}`);
+      printEnvGaps();
       process.exitCode = 1;
       return;
     }
     if (r.installed.length === 0) {
       console.log(`${entry!.name} 已是最新(${entry!.version})`);
+      printEnvGaps();
       return;
     }
     console.log(`${sub} → skills/${entry!.name}(${r.installed.length} 个文件,lock 已写;SHA ${String(dirHash(files)).slice(0, 12)}…)`);
+    printEnvGaps();
     return;
   }
   console.error("用法: cospi skill market [--category <词>] [--search <词>]|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use] [--from 源]");
@@ -2864,7 +3007,14 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
       const e = idx.skills.find((s) => s.name === n);
       if (!e) throw new Error(`--skills 未命中市场:${n}(可选:${idx.skills.map((s) => s.name).join(", ")})`);
       const files = fetchSkillFiles(e, skillsUrl);
-      skillSecurityGates(e, files);
+      // issue#149:--skills 与 skill install 走同一条安全闸(坏 env 声明=拒装);这里一拒就整次 create 拒绝,不写半套技能树。
+      try {
+        skillSecurityGates(e, files);
+      } catch (e2) {
+        console.error(`cospi create: --skills ${n} 拒绝安装(fail-closed,零写入):${String((e2 as Error)?.message ?? e2)}`);
+        process.exitCode = 1;
+        return;
+      }
       const hashes: Record<string, string> = {};
       for (const [rel, bytes] of files) {
         skillOverlay.set(`skills/${n}/${rel}`, bytes);
@@ -2887,6 +3037,8 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
     ...(targetPlan.merge ? { keepExisting: true } : {}),
   });
   // 真源即种子:config/grants.json(含模板收紧的组隔离基线)全量对齐 DB 派生索引——不再另写常量。
+  // issue#162:任意落点都要登记(登记表=跨实例/跨机面的地基,也是插件适配器的检测锚点);缺登记=magpie 永远 Missing。
+  registerInstance(target, trimmedSpec);
   const seedDb = openDb(join(target, "cospi.db"));
   importGrantsText(seedDb, readFileSync(join(target, "config", "grants.json"), "utf8"), "config/grants.json");
   seedDb.$client.close();

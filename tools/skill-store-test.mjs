@@ -1,4 +1,4 @@
-// issue#59 验收:skill 商店。五段(零网络:本地裸仓 + 本地静态索引模拟市场):
+// issue#59/#149 验收:skill 商店。八段(零网络:本地裸仓 + 本地静态索引模拟市场):
 //  ① 正常安装(多文件目录哈希)/重复安装幂等/list 可见/remove 只删 managed 文件;
 //  ② 用户改过文件后 update 拒覆写并提示冲突;
 //  ③ sha256 篡改/.env/虚构 sk-/../escape/符号链接 全 fail-closed 拒装零残留;
@@ -62,6 +62,9 @@ put("plain-skill", "SKILL.md", "# plain\n");
 put("with-env", "SKILL.md", "# x\n");
 put("with-env", ".env", "SECRET=1\n");
 put("with-secret", "SKILL.md", "# x\n\ntoken = sk-live-abcdef1234567890\n");
+// issue#149 夹具:env 声明块清单形(合法)+ 坏形制(flow mapping/键名带 -/抄插件 scope)。
+put("env-skill", "SKILL.md", "---\nname: env-skill\ndescription: 带 env 声明\ncategory: devtools\nenv:\n  - name: SOME_API_KEY\n    required: true\n    secret: true\n    desc: \"去 https://example.invalid/keys 申请\"\n  - name: OPTIONAL_FLAG\n    required: false\n---\n# env skill\n\n用到 SOME_API_KEY 时先读环境变量。\n");
+put("bad-env", "SKILL.md", "---\nname: bad-env\ndescription: 坏 env 声明\nenv:\n  - {name: BROKEN_ONE, required: yes}\n  - name: BAD-TWO\n    scope: shared\n---\n# bad\n");
 mkdirSync(join(market, "skills", "sneak"), { recursive: true });
 writeFileSync(join(market, "outside.md"), "outside\n");
 symlinkSync(join(market, "outside.md"), join(market, "skills", "sneak", "SKILL.md"));
@@ -191,9 +194,44 @@ idxSrv.close();
   ok(rb.status !== 0 && rb.out.includes("不在封闭词表") && !existsSync(join(h8, "skills", "badcat")), `词表外 category 拒装(${rb.out.trim().split("\n").pop()})`);
   s4.close();
 }
+
+// ---- ⑧ issue#149:SKILL.md env 声明——安装/检视给缺键指引(只键名);坏声明 fail-closed 拒装 ----
+{
+  const s5 = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ name: "test skills", skills: [entry("env-skill"), entry("bad-env"), entry("plain-skill")] }));
+  });
+  await new Promise((r) => s5.listen(0, "127.0.0.1", r));
+  const url5 = `http://127.0.0.1:${s5.address().port}/skills.json`;
+  const SECRET_VALUE = "super-secret-value-9f3a2b";
+  // ⑧.1 缺键指引:先建工程(有 cospi.db 才谈得上「已设/未设」)→ 装带声明的 skill → 缺的 key 名 + cospi env set 指引都要出现在输出里。
+  const h9 = join(sandbox, "h9");
+  mkdirSync(h9, { recursive: true });
+  ok((await run(["create", h9, "--no-install"], process.env)).status === 0, "先建工程(供 env 判断用的 state 库就绪)");
+  const env9 = { ...process.env, COSPI_HOME: h9, COSPI_SKILLS_URL: url5 };
+  let r8 = await run(["skill", "install", "env-skill"], env9);
+  ok(r8.status === 0 && r8.out.includes("SOME_API_KEY") && r8.out.includes("OPTIONAL_FLAG") && r8.out.includes("cospi env set SOME_API_KEY"), `安装列出缺的 env key 并给指引(${r8.out.trim().slice(-140)})`);
+  ok((await run(["env", "set", "SOME_API_KEY", SECRET_VALUE], env9)).status === 0, "env set 写键成功(离线直写)");
+  r8 = await run(["skill", "install", "env-skill"], env9);
+  ok(r8.out.includes("SOME_API_KEY(必填 secret) 已设置") && r8.out.includes("OPTIONAL_FLAG(选填) 未设置") && !r8.out.includes(SECRET_VALUE), `重跑:已设/未设标记齐全且输出零密钥回显(${r8.out.trim().slice(-140)})`);
+  r8 = await run(["skill", "inspect", "env-skill"], env9);
+  ok(r8.status === 0 && r8.out.includes("env 需求: SOME_API_KEY(必填 secret) 已设置"), `inspect 给同一份 key 清单(${r8.out.trim().slice(-140)})`);
+  // ⑧.2 反例:坏 env 声明(flow mapping 形/键名带 -/抄插件 scope)→ 拒装零残留。
+  r8 = await run(["skill", "install", "bad-env"], env9);
+  ok(r8.status !== 0 && !existsSync(join(h9, "skills", "bad-env")), `坏 env 声明拒装+零残留(${r8.out.trim().slice(-140)})`);
+  // ⑧.3 无 env 声明的老技能零回归:照装、不蹭 env 面(摘掉声明校验/指引这层会在这里露馅)。
+  r8 = await run(["skill", "install", "plain-skill"], env9);
+  ok(r8.status === 0 && !r8.out.includes("env 需求"), `无声明的老技能照装且不蹭指引(${r8.out.trim().slice(-80)})`);
+  // ⑧.4 create --skills 同一条闸:坏声明 → 整次 create 拒绝,不写半套技能树。
+  const h10 = join(sandbox, "h10");
+  r8 = await run(["create", h10, "--no-install", "--skills", "bad-env"], { ...process.env, COSPI_SKILLS_URL: url5 });
+  ok(r8.status !== 0 && !existsSync(join(h10, "skills")), `create --skills 同闸拒坏声明(${r8.out.trim().slice(-140)})`);
+  s5.close();
+}
+
 rmSync(sandbox, { recursive: true, force: true });
 if (fails) {
   console.error(`skill-store-test: ${fails} 项失败`);
   process.exit(1);
 }
-console.log("skill-store-test: 安装/冲突/安全闸/create 联动/校验守卫 ✓");
+console.log("skill-store-test: 安装/冲突/安全闸/create 联动/校验守卫/env 声明面 ✓");

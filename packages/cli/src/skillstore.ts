@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { CATEGORY_IDS, findSecretText, hasInlineSecrets, isCategory, isSensitivePath, writeAtomic } from "@cospi/core";
+import { CATEGORY_IDS, ENV_NAME_RE, findSecretText, hasInlineSecrets, isCategory, isSensitivePath, writeAtomic } from "@cospi/core";
 
 export interface SkillIndexEntry {
   name: string;
@@ -134,7 +134,74 @@ export function fetchSkillFiles(entry: SkillIndexEntry, indexUrl: string): Map<s
   }
 }
 
-/** 四道安全硬闸(全部写盘前执行,fail-closed)。 */
+export interface SkillEnvDecl {
+  /** 环境变量名(`- name: KEY` 行冒号前的段)。空串 = 形制错的声明(交给 skillEnvProblems 点名)。 */
+  name: string;
+  /** 该条声明其余键的原样文本(值已去引号与首尾空白;不做布尔/类型转换)。`_inline` = 整条写在 env: 同行(非块清单形)。 */
+  extra: Record<string, string>;
+}
+
+/**
+ * issue#149:解析 SKILL.md frontmatter 里 `env:` 打头的声明块(与 #101 插件 manifest env 节同思路;技能没有插件命名空间,键名直接写)。
+ * 块清单形 = `env:` 独占一行 + 其后缩进行 `- name: KEY` / 缩进键值补全;`env:` 同行带内容一律当**形制错**交给校验面(宁可报错不静默错解析)。
+ * 没有 env: 节 = 空数组(老技能零回归)。只回答「要哪些 key、各条声明了什么」;值永不进这条面。
+ */
+export function parseSkillEnvDecls(text: string): SkillEnvDecl[] {
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(text)?.[1];
+  if (fm === undefined) return [];
+  const lines = fm.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^env:/u.test(l));
+  if (start < 0) return [];
+  const head = lines[start].slice(4).trim();
+  if (head !== "") return [{ name: "", extra: { _inline: head } }];
+  const out: SkillEnvDecl[] = [];
+  let cur: SkillEnvDecl | null = null;
+  for (const line of lines.slice(start + 1)) {
+    if (!/^\s+\S/u.test(line)) break; // 首个非缩进行 = 块清单结束
+    const pair = /^\s*(?:-\s+)?([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/u.exec(line);
+    if (pair === null) {
+      // 单行 flow mapping 形(`- {name: X, required: true}`)读不准就不静默装:读不到 = 形制错,点名报错。
+      if (/^\s*-\s*\{/u.test(line)) out.push({ name: "", extra: { _inline: line.trim().slice(1).trim() } });
+      continue;
+    }
+    const value = pair[2].trim().replace(/^["']|["']$/gu, "");
+    if (pair[1] === "name" && line.includes("-")) {
+      cur = { name: value, extra: {} };
+      out.push(cur);
+      continue;
+    }
+    if (cur !== null) cur.extra[pair[1]] = value;
+  }
+  return out;
+}
+
+/**
+ * issue#149:env 声明形制校验(fail-closed;安装与 create --skills 都走这条闸):
+ *  ① 变量名必须合 ENV_NAME_RE(缺 name / 写错 = 拒,静默放过等于「声明了却永远读不到」);
+ *  ② 只认 name/required/secret/desc(出现 scope = 抄了插件的 private/shared 形制,技能没有插件命名空间);
+ *  ③ required/secret 只认 true|false(布尔开关写错 = 拒,不猜)。
+ * 返回可行动问题清单;空 = 形制合规。
+ */
+export function skillEnvProblems(text: string): string[] {
+  const problems: string[] = [];
+  for (const d of parseSkillEnvDecls(text)) {
+    if (d.extra._inline !== undefined) {
+      problems.push(`env 声明不是块清单形:env: 必须独占一行,声明逐条写在缩进层(- name: KEY / required: true / …);实得 "${d.extra._inline}"`);
+      continue;
+    }
+    if (!ENV_NAME_RE.test(d.name)) problems.push(`env 声明 "${d.name || "(无名)"}" 变量名不合法(须 [A-Za-z_][A-Za-z0-9_]* 形)`);
+    for (const [k, v] of Object.entries(d.extra)) {
+      if (k === "name" || k === "desc") continue;
+      if (k === "scope") problems.push(`env 声明 "${d.name}" 出现 scope:技能没有插件命名空间,直接写 name/required/secret/desc 就够`);
+      else if (k === "required" || k === "secret") {
+        if (v !== "true" && v !== "false") problems.push(`env 声明 "${d.name}" 的 ${k}: "${v}" 只认 true|false(缺省 = false,写错 = 整条读不到)`);
+      } else problems.push(`env 声明 "${d.name}" 的键 "${k}" 没人会读(技能侧只认 name/required/secret/desc)`);
+    }
+  }
+  return problems;
+}
+
+/** 五道安全硬闸(全部写盘前执行,fail-closed)。 */
 export function skillSecurityGates(entry: SkillIndexEntry, files: Map<string, Buffer>): void {
   const problems: string[] = [];
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(entry.name)) problems.push(`skill 名不合法: ${entry.name}`);
@@ -147,6 +214,8 @@ export function skillSecurityGates(entry: SkillIndexEntry, files: Map<string, Bu
     if (isSensitivePath(rel)) problems.push(`${rel}: 敏感文件不入包`);
     const text = bytes.toString("utf8");
     if (findSecretText(text).length > 0) problems.push(`${rel}: 明文密钥特征`);
+    // issue#149:SKILL.md 的 env 声明形制错 = 拒装(fail-closed);缺 required key 本身不拒(只给指引),坏声明才拒。
+    if (rel.endsWith(".md")) for (const p of skillEnvProblems(text)) problems.push(`${rel}: env 声明——${p}`);
     if (rel.endsWith(".json")) {
     try {
       if (hasInlineSecrets(JSON.parse(text))) problems.push(`${rel}: 内联明文密钥字段`);

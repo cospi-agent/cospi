@@ -3,12 +3,58 @@ import { readFileSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { principalOf, parseEnvKeyName, parseEnvExpiry, envExpired, type Engine } from "@cospi/core";
+import { principalOf, parseEnvKeyName, parseEnvExpiry, envExpired, type Engine, type EnvDeclSource } from "@cospi/core";
 import { openEventStream } from "./events.ts";
 import { askQuestion } from "./ask.ts";
 import { archivePreview, buildState, driftSnapshot, envView, eventsPage, historyIndex, registryView, type ArchivePreview, type DriftSnapshotView, type EnvView, type HistoryResult, type PiExtensionView, type RegistryView } from "./state.ts";
 
 export type PanelRouter = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
+
+/** issue#150 面板「技能」tab 数据面(provider 由 daemon 注入,实现=cospi/cli skillspanel;改形状两侧同步 ui/api.ts)。 */
+export interface PanelSkillEnvRequirement {
+  key: string;
+  required: boolean;
+  secret: boolean;
+  set: boolean;
+}
+export interface PanelSkillRow {
+  name: string;
+  description: string;
+  category: string;
+  scope: string | null;
+  relPath: string;
+  version: string | null;
+  sha256: string | null;
+  source: string | null;
+  env: PanelSkillEnvRequirement[];
+}
+export interface PanelSkillsView {
+  generated_ts: string;
+  installed: PanelSkillRow[];
+  hint?: string;
+}
+export interface PanelMarketRow {
+  name: string;
+  description: string;
+  category: string;
+  version: string;
+  installed: boolean;
+  updatable: boolean;
+}
+export interface PanelMarketView {
+  source: string;
+  entries: PanelMarketRow[];
+  error?: string;
+}
+export interface PanelSkillsProvider {
+  list(engine: Engine, req: object): PanelSkillsView;
+  market(engine: Engine, q: { search?: string; category?: string; source?: string }): Promise<PanelMarketView>;
+  act(engine: Engine, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
+  /** 技能声明的 env 键(无插件命名空间)是否 secret:写面据此打码,不让残影漏出。 */
+  isSecretKey(engine: Engine, key: string): boolean;
+  /** issue#150:技能 env 声明并入 /panel/env 聚合面(scope:shared,键名原样;secret 按声明打码)。 */
+  envDecls(engine: Engine): EnvDeclSource[];
+}
 
 /** Vite 构建产物(pnpm --filter @cospi/webview build);未构建时给 503 提示而不是空页。 */
 const DIST_DIR = fileURLToPath(new URL("../web", import.meta.url));
@@ -104,7 +150,7 @@ function serveAsset(req: IncomingMessage, res: ServerResponse, file: string): bo
  * snapshot and the SSE event tail. Returns false for anything else so the host
  * server can keep handling its own routes.
  */
-export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[]; piExtensions?: () => PiExtensionView[]; publicUrl?: string;
+export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[]; piExtensions?: () => PiExtensionView[]; publicUrl?: string; skills?: PanelSkillsProvider;
     approvals?: () => { pending: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[]; stuck: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[] } } = {}): PanelRouter {
   return (req, res, url) => {
     const path = url.pathname;
@@ -127,7 +173,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       // POST/DELETE=admin/legacy 写(设置动作入域事件 env.set:操作者+键名,不含值)。
       const envP = principalOf(req);
       if (req.method === "GET" || req.method === "HEAD") {
-        const view: EnvView = envView(engine);
+        const view: EnvView = envView(engine, opts.skills?.envDecls(engine));
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(JSON.stringify(view));
         return true;
@@ -164,8 +210,10 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
               expires = parseEnvExpiry(raw.expires); // 无法解析=可行动报错
               if (envExpired(expires)) throw new Error(`--expires 已过期(${expires}),没有意义:要失效就 rm,要供给就给未来时刻`);
             }
-            const declared = envView(engine).entries.find((e) => e.key === key);
-            const r = engine.envSet(key, value, { operator, ...(expires ? { expires } : {}), ...(declared?.secret ? { secret: true } : {}) });
+            const declared = envView(engine, opts.skills?.envDecls(engine)).entries.find((e) => e.key === key);
+            // issue#150:技能声明的 env 键不在插件 envView 里,同样按 secret 声明打码(设进来也不许回显残影)。
+            const secret = declared?.secret === true || (opts.skills !== undefined && opts.skills.isSecretKey(engine, key));
+            const r = engine.envSet(key, value, { operator, ...(expires ? { expires } : {}), ...(secret ? { secret: true } : {}) });
             res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
             res.end(JSON.stringify({ ok: true, key, hint: r.hint }));
           } catch (err) {
@@ -182,6 +230,73 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         return true;
       }
       res.writeHead(405, { "content-type": "application/json", allow: "GET, POST, DELETE" });
+      res.end(JSON.stringify({ error: "method not allowed" }));
+      return true;
+    }
+
+    if (opts.skills !== undefined && (path === "/panel/skills" || path === "/panel/skills/market")) {
+      // issue#150 面板「技能」tab:GET /panel/skills=已装清单(按票面 .can 过滤;env 只给键名+设/未设,零明文);
+      // GET /panel/skills/market=市场浏览(full 面);POST /panel/skills=install|update|remove(admin/legacy 写,门同 env 写)。
+      const skills = opts.skills;
+      const sp = principalOf(req);
+      if (req.method === "GET" || req.method === "HEAD") {
+        if (path === "/panel/skills/market") {
+          if (!sp || (sp.scope !== "admin" && sp.scope !== "panel" && sp.legacy !== true)) {
+            res.writeHead(403, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "market requires panel/admin scope" }));
+            return true;
+          }
+          void (async () => {
+            try {
+              const view = await skills.market(engine, {
+                ...(url.searchParams.get("search") ? { search: url.searchParams.get("search")! } : {}),
+                ...(url.searchParams.get("category") ? { category: url.searchParams.get("category")! } : {}),
+                ...(url.searchParams.get("source") ? { source: url.searchParams.get("source")! } : {}),
+              });
+              res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+              res.end(JSON.stringify(view));
+            } catch (err) {
+              res.writeHead(500, { "content-type": "application/json" });
+              res.end(JSON.stringify({ error: String((err as Error)?.message ?? err).slice(0, 300) }));
+            }
+          })();
+          return true;
+        }
+        try {
+          const view = skills.list(engine, req);
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(req.method === "HEAD" ? undefined : JSON.stringify(view));
+        } catch (err) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: String((err as Error)?.message ?? err).slice(0, 300) }));
+        }
+        return true;
+      }
+      if (req.method === "POST" && path === "/panel/skills") {
+        if (!sp || (sp.scope !== "admin" && sp.legacy !== true)) {
+          res.writeHead(403, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "admin scope required(技能写)" }));
+          return true;
+        }
+        void (async () => {
+          try {
+            const chunks: Buffer[] = [];
+            for await (const c of req) {
+              chunks.push(c as Buffer);
+              if (chunks.reduce((n, b) => n + b.length, 0) > 16_384) throw new Error("body too large");
+            }
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+            const r = await skills.act(engine, body);
+            res.writeHead(r.status, { "content-type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify(r.body));
+          } catch (err) {
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: String((err as Error)?.message ?? err).slice(0, 300) }));
+          }
+        })();
+        return true;
+      }
+      res.writeHead(405, { "content-type": "application/json", allow: "GET, POST" });
       res.end(JSON.stringify({ error: "method not allowed" }));
       return true;
     }

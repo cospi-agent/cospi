@@ -20,7 +20,7 @@ Run all following commands **inside the generated workspace root**, using `npx @
 
 > Source contributors: clone the cospi source repository and run `pnpm install`; there, use `node packages/cli/src/main.ts <command>`. The source repository and a generated workspace are different directories.
 
-Starter kits can be selected with `--template personal` or `--template team`; `--skills <name,name>` selects skills from the [official store](https://github.com/cospi-agent/skills), and `--skills none` disables skill installation.
+Starter kits can be selected with `--template personal` or `--template team`; `--skills <name,name>` selects skills from the [official store](https://github.com/cospi-agent/skills), and `--skills none` disables skill installation. Skills may declare required environment variables in their SKILL.md front matter (`env:`); `skill install/inspect` names any missing key and prints an `npx @cospi/cli env set <KEY> <value>` hint (keys only, never values; malformed declarations are refused at install).
 
 ## 2. Configure models and secrets
 
@@ -60,13 +60,14 @@ npx @cospi/cli token revoke bob                               # revoke
 
 ### Panel overview
 
-Open `http://127.0.0.1:3470/panel` for the full audited view (one SPA, data scoped by ticket/principal) — 9 tabs:
+Open `http://127.0.0.1:3470/panel` for the full audited view (one SPA, data scoped by ticket/principal) — 10 tabs:
 
 | Tab | One line |
 | --- | --- |
 | Board | Ticket list and ticket detail (stage timeline, ledger linkage with the two by_basis books, report); per-ticket "audit bundle / jsonl" export links = the full record of one ticket |
 | Approvals | curate→review pending/stuck lists + approve/reject buttons (all recorded); rendered only for admin/panel principals |
 | Env | Runtime environment variables: set-only, never readable (list shows a remnant: last 4 chars + length) |
+| Skills | Installed skills with their env requirements (key names and set/unset only; inline set), plus marketplace browse/install/update (writes are admin-only) |
 | Events | domain_events stream |
 | Triggers | External events and trigger rules |
 | Usage | Five-dimension ledger aggregation + daily cost / hard budgets |
@@ -169,6 +170,8 @@ Invariants: the three streams succeed or fail independently with their own curso
 ```bash
 npx @cospi/cli service status
 npx @cospi/cli service logs -n 100
+npx @cospi/cli uninstall --dry-run
+npx @cospi/cli uninstall --yes
 npx @cospi/cli tui
 npx @cospi/cli tui --once
 npx @cospi/cli tui --send "Hello"
