@@ -56,7 +56,7 @@ flowchart TB
   GW --> DB
 ```
 
-**代码布局（11 个锁步发布的 `@cospi/*` 包）**：发布拓扑序的单一真源是 `tools/publish-order.mjs`（`core → repofs → plugin → kernel → modelgw → channel → router → mcp → webview → magpie-plugin → cli`），任何位置**禁止**另写一份列表。主仓 `plugins/` **仅允许**保留与内核同生命周期的 `webapp` 与 `console`；其余一律归 `cospi-agent/marketplace`。
+**代码布局（10 个锁步发布的 `@cospi/*` 包）**：发布拓扑序的单一真源是 `tools/publish-order.mjs`（`core → repofs → plugin → kernel → modelgw → channel → router → webview → magpie-plugin → cli`），任何位置**禁止**另写一份列表。主仓 `plugins/` **仅允许**保留与内核同生命周期的 `webapp` 与 `console`；其余一律归 `cospi-agent/marketplace`。
 
 **核心零具体来源名**：`packages/core` 的文件名与内容**禁止**出现具体产品/来源词（`feishu / qqbot / telegram / deepwiki / openclaw / webapp / hooks`），由 `tools/concept-audit.mjs` 扫描，命中即失败。平台对接**必须**写成插件。
 
@@ -74,45 +74,37 @@ flowchart TB
 
 ### 4.2 技能、Hook、Workflow、MCP
 
-- **Skill**：纯 `SKILL.md` 指示文档，**禁止**夹带可执行脚本与明文密钥；来源为 `cospi-agent/skills`，安装落盘 `skills/<name>/` 并登记 `config/skills.lock.json`，整目录 sha256 不匹配**必须** fail-closed 拒装。frontmatter `scope`（缺省=全档）声明所需最低票面档，`skill_list`/`skill_run` 按票面 scope 过滤（#119；词表外按最高档兜底，不降档）。
+- **Skill**：纯 `SKILL.md` 指示文档，**禁止**夹带可执行脚本与明文密钥；来源为 `cospi-agent/skills`，安装落盘 `skills/<name>/` 并登记 `config/skills.lock.json`，整目录 sha256 不匹配**必须** fail-closed 拒装。frontmatter `scope`（缺省=全档）声明所需最低票面档，`skill_list`/`skill_run` 按票面 scope 过滤（#119；词表外按最高档兜底，不降档）。跨实例 skill 消费的取数窄门 = 只读 REST 面 `GET /v1/skills`（清单：name/path/dirHash sha256/files）与 `GET /v1/skills/<id>/<path>`（正文；带文件 sha256）：scope 档位闸 **且** grants 闸（`skill:<id>` read），不可见/不存在/越界一律 404 同形，符号链接不入包（#148 A 路）。
 - **Hook**：`hooks/<name>/HOOK.md`（frontmatter：`name`、`events`、`schedule`、`permissions`）加 `handler.ts`；handler **必须**只拿声明过的能力与 `AbortSignal`，超时后写口物理封锁。声明 `schedule` **必须**持有 `cron` 权限，occurrence 幂等。
 - **Workflow**：`workflows/<name>/` 文件夹承载（`WORKFLOW.md` 或 `workflow.json`），**禁止**另立调度概念。
-- **MCP 边界**：`@cospi/mcp` 是 stdio 窄门（工具面=登记表 stdio 行），**仅**暴露登记清单内的工具；daemon 另开 web MCP 工具面（issue#96 §3 agent 自控面板，`/v1/mcp`，HTTP/SSE），同样**仅**出登记清单内工具。新增工具**必须**同步登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie。
+- **MCP 边界**：daemon HTTP `POST /v1/mcp` 是**唯一** MCP 工具面（issue#151：stdio 门面已退场，无第二面/第二份清单），**仅**暴露登记清单内的工具。新增工具**必须**同步登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie（客户端片段见 `docs/mcp.example.json`：url 形 + Bearer 票面）。
 - **magpie 插件**：`@cospi/magpie-plugin` 是 **magpie 侧** agent 适配（Agents 页管理 cospi：magpie 写 `~/.cospi/magpie.json`；cospi ModelGW 以高优先级覆盖 `worker` alias，断开回退，不污染 `gw.json`）+ page 加载 cospi 面板；旧 providers/skills/MCP 资源导出定位已废弃。
 - **ACP 入口**：`cospi acp` 仅限本机 stdio 回环，**禁止**扩展为远端协议；跨机协同**必须**走 agent-mesh 插件。
 
-**MCP 工具登记表**（stdio 窄门与 web 面共用一张表；新增工具必入本表并同步 `tools/mcp-smoke-test.mjs`，未登记工具一律不暴露）：
+**MCP 工具登记表**（HTTP 唯一面 `POST /v1/mcp`；新增工具必入本表并同步 `tools/mcp-smoke-test.mjs`，未登记工具一律不暴露）：
 
-> **口径（#159 已定）**：
-> ① **面列 = 哪个面暴露这个工具名**。`stdio` = stdio 窄门（`@cospi/mcp`，按 `COSPI_MCP_PERSON` 的档位在门面侧判档）；`web` = daemon HTTP 面 `POST /v1/mcp`。worker 档**在 HTTP 面整体不可达**（§82 白名单 + `WORKER_ALLOW_PREFIXES` 不含 `/v1/mcp`），所以表里「worker 档可用」只指 stdio 档位，**不承诺 HTTP 可达**。
+> **口径（#151 单面 / #159 已定 / #152）**：
+> ① **单面 = daemon HTTP `POST /v1/mcp`**：stdio 门面已退场（#151），不再有第二面或第二份清单。worker 档**在 HTTP 面整体不可达**（§82 白名单 + `WORKER_ALLOW_PREFIXES` 不含 `/v1/mcp`）。
 > ② **`tools/list` 按票面档位收窄**，可见集与 `tools/call` 准入读同一张矩阵（`routes.ts` `WEB_TOOL_SCOPES`）——看不到=调不到，不留「列得出调不到」半洞；grants 不参与清单收窄，资源级 `skill:<id>` 只在 call 期出 404 同形。
-> ③ **`task_status` 不上 HTTP 面**：由 `ticket_query` 覆盖（给 `ticket_id`=单票全链详情；不给=列自己的票）。`submit_task` 上 HTTP 面（admin/panel/chat 可调，worker 拒），建票语义与 `/v1/admin/submit` 同口径：归属=票面 Bearer 主体（自报作废）、不给 alias 覆盖、预算走既有闸。
+> ③ **原 `task_status` 已退场**：由 `ticket_query` 覆盖（给 `ticket_id`=单票全链详情；不给=列自己的票）。`submit_task` 建票语义与 `/v1/admin/submit` 同口径：归属=票面 Bearer 主体（自报作废）、不给 alias 覆盖、预算走既有闸。
 
-| 工具 | 面 | 读/写 | 返回面（token 分权，#77） |
-| --- | --- | --- | --- |
-| `submit_task` | stdio | 写 | 归属=票面主体（具名票 user 强制、自报作废；legacy 面 COSPI_MCP_USER/PERSON 显式上行） |
-| `task_status` | stdio | 读 | 本人票 + public（门面侧主体过滤；具名票 REST 同口径，worker 仅本人） |
-| `wiki_search` | stdio | 读 | 检索按主体收窄（wiki_acl） |
-| `usage_query` | stdio | 读 | 仅本人台账行（具名 admin 显式 user= 可查他人，同 REST /v1/usage） |
-| `skill_list` | stdio | 读 | 场景 skill 清单（name/描述/分类）：按票面 scope 过滤可见性，未授权 skill 不可见（#119） |
-| `skill_run` | stdio | 写 | 以票面身份建票派发场景 skill（简报=SKILL.md 指示文档），回 ticket_id；结果经 task_status/票面 report 取（#119） |
-| `format_list` | stdio | 读 | 输出契约清单（id+一句话简介，无 schema）：按票/渠道偏好与能力位过滤（config/output.json），未给 channel/ticket_id=全表；worker 档可调（#134） |
-| `format_get` | stdio | 读 | 单个输出 format 的 description + 完整 JSON Schema（z.toJSONSchema 导出）：渠道外/未注册=同形 404；worker 档可调（#134） |
-| `submit_task` | web | 写 | 以票面 Bearer 主体建票并派工（自报 user 作废、不给 alias 覆盖，预算走既有 ledger/闸）；admin/panel/chat 可调，worker 档在 HTTP 面不可达（#159） |
-| `ticket_query` | web | 读 | admin/legacy 全量；普通票仅本人票（buildState 降权裁剪同口径）；**兼代 `task_status`**（给 `ticket_id`=单票全链，不给=列自己的票，#159） |
-| `usage_query` | web | 读 | admin/legacy 全量或指定 user；普通票仅本人——跨 user 查询与聚合 403 |
-| `event_query` | web | 读 | admin/legacy 全量；普通票仅本人票事件（面板 eventsPage 同口径） |
-| `registry_query` | web | 读 | 注册面（cron/trigger/hook/channel，与 `/panel/registry` 同源）：admin/legacy 全量；普通票 403（配置聚合面无本人切面） |
-| `effect_query` | web | 读 | admin/legacy 全量；普通票仅本人票效果行（effect 队列只读） |
-| `format_list` | web | 读 | 输出契约清单（id+简介，无 schema）：缺省全表；给 channel 或 ticket_id（取其票面渠道）按渠道偏好/能力位收窄；普通票仅本人票（跨票 404 同形，#134） |
-| `format_get` | web | 读 | 单个输出 format 的 description + 完整 JSON Schema；渠道外/未注册=404 同形；普通票仅本人票可查（跨票 404，#134） |
-| `drift_inspect` | web | 写 | admin-only（触发漂移巡检）：非 admin 403 |
-| `skill_list` | web | 读 | 场景 skill 元数据（id/name/description/category/scope，无正文）：scope 档位闸 **且** grants 闸（`skill:<id>` read，ResourceResolver）；不可见不列出（#146/#147） |
-| `skill_get` | web | 读 | 单个 skill 的 description + meta + SKILL.md 全文；不可见与不存在同形 404（#147） |
-| `skill_run` | web | 写 | 以票面身份建票派发场景 skill（简报=SKILL.md 全文），回 ticket_id；需 grants `skill:<id>` use；不可见/无权=404 同形（#119/#147） |
-| `wiki_search` | web | 读 | 知识索引检索（wiki_acl 按主体收窄）；admin/legacy 全量（#147） |
+| 工具 | 读/写 | 返回面（token 分权，#77） |
+| --- | --- | --- |
+| `submit_task` | 写 | 以票面 Bearer 主体建票并派工（自报 user 作废、不给 alias 覆盖，预算走既有 ledger/闸）；admin/panel/chat 可调，worker 档在 HTTP 面不可达（#159） |
+| `ticket_query` | 读 | admin/legacy 全量；普通票仅本人票（buildState 降权裁剪同口径）；跨票 404 同形（给 `ticket_id`=单票全链，不给=列自己的票，#159） |
+| `usage_query` | 读 | admin/legacy 全量或指定 user；普通票仅本人——跨 user 查询与聚合 403 |
+| `event_query` | 读 | admin/legacy 全量；普通票仅本人票事件（面板 eventsPage 同口径） |
+| `registry_query` | 读 | 注册面（cron/trigger/hook/channel，与 `/panel/registry` 同源）：admin/legacy 全量；普通票 403（配置聚合面无本人切面） |
+| `effect_query` | 读 | admin/legacy 全量；普通票仅本人票效果行（effect 队列只读） |
+| `format_list` | 读 | 输出契约清单（id+简介，无 schema）：缺省全表；给 channel 或 ticket_id（取其票面渠道）按渠道偏好/能力位收窄；普通票仅本人票（跨票 404 同形，#134） |
+| `format_get` | 读 | 单个输出 format 的 description + 完整 JSON Schema；渠道外/未注册=404 同形；普通票仅本人票可查（跨票 404，#134） |
+| `drift_inspect` | 写 | admin-only（触发漂移巡检）：非 admin 403 |
+| `skill_list` | 读 | 场景 skill 元数据（id/name/description/category/scope，无正文）：scope 档位闸 **且** grants 闸（`skill:<id>` read，ResourceResolver）；不可见不列出（#146/#147） |
+| `skill_get` | 读 | 单个 skill 的 description + meta + SKILL.md 全文；不可见与不存在同形 404（#147） |
+| `skill_run` | 写 | 以票面身份建票派发场景 skill（简报=SKILL.md 全文），回 ticket_id；需 grants `skill:<id>` use；不可见/无权=404 同形（#119/#147） |
+| `wiki_search` | 读 | 知识索引检索（wiki_acl 按主体收窄）；admin/legacy 全量（#147） |
 
-web 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28 修订 —— issue#152）：无 protocol session（不发/不校验 `Mcp-Session-Id`）、无 GET 长连接（`GET /v1/mcp` 一律 405，修订已移除 GET stream）、无心跳保活；每个 POST 自包含（单 JSON 对象为默认，`Accept` 要求 SSE 时只回该请求作用域的单帧 SSE 流、发完即关）；身份每请求按 Bearer 现算（无 cookie/session），`initialize` 幂等可重发、未 initialize 也可直接 `tools/call`，daemon 重启后客户端直接继续。写工具与技能面工具按档收窄（`registry_query`/`drift_inspect` = admin 专属，`submit_task`/`skill_run` = admin/panel/chat，其余读工具四档同名同档）；读工具回包统一过 `vault.redact` 出口脱敏。`tools/list` 与 `tools/call` 同源读同一张档位矩阵，拒时落 `mcp.tool_denied` 审计（与 stdio 面同口径）。
+HTTP 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28 修订 —— issue#152）：无 protocol session（不发/不校验 `Mcp-Session-Id`）、无 GET 长连接（`GET /v1/mcp` 一律 405，修订已移除 GET stream）、无心跳保活；每个 POST 自包含（单 JSON 对象为默认，`Accept` 要求 SSE 时只回该请求作用域的单帧 SSE 流、发完即关）；身份每请求按 Bearer 现算（无 cookie/session），`initialize` 幂等可重发、未 initialize 也可直接 `tools/call`，daemon 重启后客户端直接继续。写工具与技能面工具按档收窄（`registry_query`/`drift_inspect` = admin 专属，`submit_task`/`skill_run` = admin/panel/chat，其余读工具 admin/panel/chat 同名同档，worker 整面 405/403 不可达）；读工具回包统一过 `vault.redact` 出口脱敏。`tools/list` 与 `tools/call` 同源读同一张档位矩阵，拒时落 `mcp.tool_denied` 审计。
 
 ## 5. 执行、状态与一致性
 
@@ -174,7 +166,7 @@ web 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28 
 ## 11. 分发、发布与升级
 
 - **四仓职责**：主仓 = 内核与 CLI；`cospi-agent/marketplace` = 官方插件、L2 后端与多机协同；`cospi-agent/skills` = 只读技能商店；`cospi-agent/templates` = 官方 Starter Kit 模板。
-- **双轨版本**：11 个 npm 包锁步数字 semver `patch+1`；GitHub Release/tag 用日期名 `vYYYY.MM.DD[.N]`；纯文档提交加 `[skip-release]`。发布循环**必须**按 `PUBLISH_ORDER` 拓扑序，并发互斥、原子推送、发布后完整性终检。
+- **双轨版本**：10 个 npm 包锁步数字 semver `patch+1`；GitHub Release/tag 用日期名 `vYYYY.MM.DD[.N]`；纯文档提交加 `[skip-release]`。发布循环**必须**按 `PUBLISH_ORDER` 拓扑序，并发互斥、原子推送、发布后完整性终检。
 - **文档口径**：对外命令统一写 `npx @cospi/cli <命令>`，**禁止**写不存在的 `npx cospi`；源码开发口径单独标注。
 - **全链路精确锁版**：主仓各包依赖、发布产物（`workspace:*` 改写）与 `cospi create` 生成工程（含 `@cospi/*` 与第三方依赖、`overrides`、`.npmrc save-exact`、lockfile 入库）**必须**写精确版本，CI 强制 `pnpm install --frozen-lockfile`（#73）。
 - **升级系统**：用户主路径为 `npx @cospi/cli@latest upgrade`，六步原子流水线：预检 → 计划预览（`--dry-run` 零写入）→ 停服与快照备份 → 锁步更新 → 重放受管文件（`applyManagedFiles`，用户已改文件保留并报告）→ 零模型调用健康探针 + `doctor`，失败自动回滚且仍返回非零退出码；`doctor` / `upgrade status` **必须**同时校验 `@cospi/*` 四层一致与第三方依赖树同 lockfile 一致（#72/#73）。该流水线即 Deploy 层首个实现（四层契约见 §13）。

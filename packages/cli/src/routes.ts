@@ -1,14 +1,16 @@
 // daemon HTTP 面(adminRouter):从 main.ts 拆出(单一收口,可测)。
-// P0-3 归因出身铁律:identity/user 只来自 ①已验证票面(principalOf)或 ②受信渠道面(legacy 共享票上的
-// resolveSender / 门面 person 声明)——自报字段仅 legacy 共享票照旧(存量零变化),其余一概不采信。
-// 查看视角 ?person=(MCP 门面 COSPI_MCP_PERSON 每请求带):即使 admin/legacy 也照此收窄(读泄漏收口)。
-import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+// P0-3 归因出身铁律(issue#157 收紧):identity/user 只来自 ①已验证票面(principalOf)或 ②受信渠道面(legacy 共享票上的
+// resolveSender/identity 映射)——自报 person 一律不采信(person 只认票面/verified);自报 user 仅 legacy 共享票照旧。
+// 查看视角 ?person=:admin/legacy 可收窄;具名非 admin 夹回本人;无票不采信(读泄漏收口)。
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, loadResources, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
+import { dirHash } from "./skillstore.ts";
 import type { Router } from "@cospi/router";
 import { registryView } from "@cospi/webview";
 import {
@@ -45,6 +47,44 @@ function guardedReadPath(rt: { home: string; runtime: string }, key: string): st
     if (real === rootReal || real.startsWith(rootReal.endsWith(sep) ? rootReal : rootReal + sep)) return candidate;
   }
   return null;
+}
+
+/** issue#148 A 路:skill bundle 文件集(相对 bundle 根 → bytes)。
+ *  目录形(basename=SKILL.md):根=该 SKILL.md 所在目录,递归收常规文件;单文件形:根=该文件本尊。
+ *  符号链接一律不收(逃逸面,与 skillstore.fetchSkillFiles 同口径)。 */
+function skillBundleFiles(skillsDir: string, entryPath: string): { files: Map<string, Buffer> } | undefined {
+  const files = new Map<string, Buffer>();
+  const add = (absPath: string, rel: string): void => {
+    try {
+      if (!lstatSync(absPath).isFile()) return; // 符号链接/目录/设备:不收
+      files.set(rel, readFileSync(absPath));
+    } catch {
+      /* 读不到=不收 */
+    }
+  };
+  if (basename(entryPath).toLowerCase() !== "skill.md") {
+    const rel = relative(skillsDir, entryPath).split(sep).join("/");
+    if (rel === "" || rel.startsWith("..")) return undefined;
+    add(entryPath, basename(entryPath));
+    return files.size > 0 ? { files } : undefined;
+  }
+  const walk = (dir: string, prefix: string): void => {
+    try {
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+        if (ent.isSymbolicLink()) continue;
+        if (ent.isDirectory()) {
+          walk(join(dir, ent.name), rel);
+          continue;
+        }
+        if (ent.isFile()) add(join(dir, ent.name), rel);
+      }
+    } catch {
+      /* 目录不可读 → 该支不收 */
+    }
+  };
+  walk(dirname(entryPath), "");
+  return files.size > 0 ? { files } : undefined;
 }
 
 function readReqBody(req: IncomingMessage): Promise<Buffer> {
@@ -329,26 +369,27 @@ function verifiedUser(req: IncomingMessage): string | undefined {
   return p && !p.legacy ? p.user : undefined;
 }
 
-/** 受信内部面:仅 legacy 共享票(daemon.secret/COSPI_TOKEN=CLI/渠道 adapter/MCP 门面)。 */
+/** 受信内部面:仅 legacy 共享票(daemon.secret/COSPI_TOKEN=CLI/渠道 adapter)。只采信 user 归因/identity 映射,**不采信自报 person**(#157)。 */
 function selfReportTrusted(req: IncomingMessage): boolean {
   return principalOf(req)?.legacy === true;
 }
 
-/** 票面 person 声明:受信面照收(resolveSender/门面声明);具名票只认本人,不能替别人声明。 */
+/** 票面 person 声明(issue#157 方案 B:自报「未绑定」也不得 cross-人——person 只认票面/verified):
+ *  具名票只认本人,不能替别人声明;legacy/匿名自报 person 一律不采信(渠道身份只走 identity 映射 verified 路)。 */
 function claimedPerson(req: IncomingMessage, raw: Record<string, unknown>): string | undefined {
   const v = typeof raw.person === "string" && raw.person ? raw.person : undefined;
   if (v === undefined) return undefined;
-  if (selfReportTrusted(req)) return v;
   const u = verifiedUser(req);
   return u !== undefined && v === u ? u : undefined;
 }
 
-/** 查看视角(?person=):admin/legacy 也照此收窄;具名非 admin 票不能借 person 看别人——夹回本人票面。 */
+/** 查看视角(?person=):admin/legacy 可收窄到该人;具名非 admin 票夹回本人票面;无票不采信(issue#157)。 */
 function viewerPerson(req: IncomingMessage, url: URL): string | undefined {
   const q = url.searchParams.get("person");
   if (!q) return undefined;
   const p = principalOf(req);
-  if (p && !p.legacy && p.scope !== "admin") return p.user;
+  if (!p) return undefined;
+  if (!p.legacy && p.scope !== "admin") return p.user;
   return q;
 }
 
@@ -1545,6 +1586,67 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     }
     sendJson(res, 200, show);
+    return true;
+  }
+  // ---- issue#148 A 路:跨实例 skill 只读取数面(GET /v1/skills 清单 + GET /v1/skills/<id>/<path> 正文) ----
+  // 权限 = scope 档位闸 且 grants 闸(skill:<id> read,ResourceResolver);身份=票面(具名票 person=user;legacy 只吃 `*` 行)。
+  // 不可见/不存在/越界一律 404 同形(no such skill (for this principal));清单带 dirHash 式 sha256(接收端本地重算比对)。
+  if (req.method === "GET" && (url.pathname === "/v1/skills" || url.pathname.startsWith("/v1/skills/"))) {
+    const p = principalOf(req);
+    const person = p && !p.legacy ? p.user : null;
+    const callerScope = (p?.scope ?? "chat") as SkillScope;
+    const grants = new Grants(engine.db);
+    try {
+      grants.syncCatalog(loadResources(engine.stateDir).all);
+    } catch {
+      /* 无资源目录:grant 判不到资源 → fail-closed */
+    }
+    const resolver = new ResourceResolver(grants);
+    const visible = listSkillEntries(engine.stateDir, callerScope, person, resolver, "read");
+    const skillsDir = join(engine.stateDir, "skills");
+    const relOf = (absPath: string): string => relative(skillsDir, absPath).split(sep).join("/");
+    if (url.pathname === "/v1/skills") {
+      const items = [];
+      for (const e of visible) {
+        const b = skillBundleFiles(skillsDir, e.path);
+        if (!b) continue;
+        items.push({
+          id: e.id,
+          name: e.name,
+          description: e.description,
+          category: e.category,
+          scope: e.scope,
+          path: relOf(e.path),
+          sha256: dirHash(b.files),
+          files: [...b.files.keys()].sort(),
+        });
+      }
+      sendJson(res, 200, { skills: items });
+      return true;
+    }
+    const notFound = (): true => {
+      sendJson(res, 404, { error: "no such skill (for this principal)" });
+      return true;
+    };
+    const restRaw = url.pathname.slice("/v1/skills/".length);
+    const slash = restRaw.indexOf("/");
+    const rawId = slash < 0 ? restRaw : restRaw.slice(0, slash);
+    const rawFile = slash < 0 ? "" : restRaw.slice(slash + 1);
+    let id: string;
+    let file: string;
+    try {
+      id = decodeURIComponent(rawId);
+      file = rawFile.split("/").map((seg) => decodeURIComponent(seg)).join("/");
+    } catch {
+      return notFound();
+    }
+    const segs = file.split("/");
+    if (!file || file.includes("\\") || file.startsWith("/") || segs.includes("..") || segs.includes(".")) return notFound();
+    const hit = visible.find((e) => e.id === id || e.name === id);
+    const bundle = hit ? skillBundleFiles(skillsDir, hit.path) : undefined;
+    const bytes = bundle?.files.get(file);
+    if (!hit || !bundle || bytes === undefined) return notFound();
+    sendJson(res, 200, { id: hit.id, name: hit.name, file, sha256: createHash("sha256").update(bytes).digest("hex"), content: bytes.toString("utf8") });
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/wiki/search") {

@@ -131,7 +131,7 @@
 
 | Capability | Description | Evidence |
 | --- | --- | --- |
-| On-demand contract query | `format_list` (id + one-line description, no schema) / `format_get` (description + full JSON Schema with `z.toJSONSchema()` annotations) share one shape across both MCP faces (stdio facade, daemon `/v1/mcp`) and the worker CLI (`cospi format list|get`); narrowed per ticket/channel preferences and `capabilities.formats` from `config/output.json` | `output-test.mjs` ③, `mcp-smoke-test.mjs` (two-channel fixture), `mcp-auth-test.mjs` |
+| On-demand contract query | `format_list` (id + one-line description, no schema) / `format_get` (description + full JSON Schema with `z.toJSONSchema()` annotations) share one shape across the single MCP face (daemon HTTP `/v1/mcp`; no second face since #151) and the worker CLI (`cospi format list|get`); narrowed per ticket/channel preferences and `capabilities.formats` from `config/output.json` | `output-test.mjs` ③, `mcp-smoke-test.mjs` (two-channel fixture), `mcp-auth-test.mjs` |
 | Minimal worker prompt guidance | The real `workerPrompt()` carries only one line telling the worker to query output contracts before structured output — **no JSON Schema anywhere** (reverse assertion runs against the real prompt; stuffing schema back turns it red) | `output-test.mjs` ③ (real `workerPrompt`) |
 | External executor on the same link | The `/v1/exec/claim` lease payload carries a `format` block (that ticket channel's `default` + `formats: [{id, description}]`, no schema; invalid config = omitted, fail-closed) | `exec-live-test.mjs`, `mcp-smoke-test.mjs` |
 

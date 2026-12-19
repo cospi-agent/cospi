@@ -2,6 +2,14 @@
 
 本文件按 [语义化版本](https://semver.org/lang/zh-CN/) 记录；细节与动机见各条目引用的 issue。
 
+## [Unreleased] - 2026-12-19
+
+### Changed
+- **默认 deny + owner 白名单(#157)**:`cospi create` 不再写 `*→* use` 通配基线(事实全开,含匿名/冒名)——personal/plain 默认 deny,只写 owner 白名单一行(`person:<owner> → *` use),per-person/peer 走 `cospi grant` 或邀请码显式给,撤销即收紧;4 类资源(skill/mcp/workflow/pi_ext)同口径;自报 `person` 不再采信(person 只认票面/verified:legacy 共享票自报 person 作废,`?person=` 无票不采信,具名非 admin 夹回本人);升级计划对旧仓 `*→*` 通配 `config/grants.json` 显式告警(不自动改写用户授权);
+- **群聊/匿名隔离两洞(#155②③)**:Router 历史未认领主体按发送方 user 分桶(`legacy:<user>:<session>`,同组不同未认领 guest 互不可见);渠道在途流槽按发送方分槽(`<adapter>:<target>::<sender>`),同 sessionKey 跨人并发投递不互掐(同发送方仍串行;`clearLive` 前缀清场兼容),收口只清自己注册的那条流;
+- **跨实例 skill 只读取数面(#148 A 路)**:新增 `GET /v1/skills`(清单:name/path/dirHash sha256/files)与 `GET /v1/skills/<id>/<path>`(正文+文件 sha256);scope 档位闸 且 grants 闸(`skill:<id>` read),不可见/不存在/越界/符号链接一律 404 同形(`no such skill (for this principal)`);OpenAPI/设计文档/CI 夹具同步;
+- **MCP 单面收口(#151)**:stdio 门面退场——`@cospi/mcp` 包移除(11 包 → **10 包**,拓扑序 `core → … → cli` 不再含 `mcp` 位);daemon HTTP `POST /v1/mcp` 是**唯一** MCP 工具面(无状态 Streamable HTTP,13 个登记工具:`submit_task / ticket_query / usage_query / event_query / registry_query / effect_query / format_list / format_get / drift_inspect / skill_list / skill_get / skill_run / wiki_search`);`tools/list` 按票面档位收窄,清单与 `tools/call` 读同一张准入矩阵(看不到=调不到),worker 档整面 403;`ticket_query` 取代 `task_status`(给 `ticket_id`=单票全链,不给=列自己的票);身份只认 Bearer 票面(自报归属 env `COSPI_MCP_USER`/`COSPI_MCP_PERSON` 退场);模板 `config/mcp.json` 改为**平台自己**的 MCP 资源清单(只认 streamable-HTTP `url` 形 + `env:` 引用,拒 stdio `command/args` 形与自指向 `cospi` 条目),外部客户端片段改抄 `docs/mcp.example.json`(url 形 + Bearer),残留 stdio 配置由 `cospi doctor` 点名报错。
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

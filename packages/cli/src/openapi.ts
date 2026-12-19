@@ -291,16 +291,16 @@ export const OPENAPI_SPEC = {
         ops: ["POST /v1/mcp"],
         note: "无状态(#152,对齐 MCP 2026-07-28):无 session、无 GET 流(GET→405)、每 POST 自包含;工具级分权:读工具按票收窄、写工具 admin-only;未登记工具 -32602;回包过出口脱敏",
       },
-      // ---- MCP 工具面(窄门工具族;另一实现,照权威矩阵原表登记,不挂 spec operation) ----
-      { capability: "MCP: submit_task", external: true, mcp_tools: ["submit_task"], cells: { admin: "full", panel: "full", chat: "full", worker: "deny" } },
-      { capability: "MCP: task_status", external: true, mcp_tools: ["task_status"], cells: { admin: "full", panel: "full", chat: "full", worker: "self" }, note: "worker 仅本人任务" },
-      { capability: "MCP: wiki_search", external: true, mcp_tools: ["wiki_search"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "web 面按 wiki_acl 主体收窄(admin/legacy 全量,#147)" },
-      { capability: "MCP: usage_query(仅本人行)", external: true, mcp_tools: ["usage_query"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "非 admin 收窄到本人账(admin 全量)" },
-      { capability: "MCP: skill_list(可见性过滤)", external: true, mcp_tools: ["skill_list"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "scope 档位闸 且 grants 闸(skill:<id> read,#146/#147)" },
-      { capability: "MCP: skill_get(技能正文)", external: true, mcp_tools: ["skill_get"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "description+meta+SKILL.md 全文;不可见=404 同形(#147)" },
-      { capability: "MCP: skill_run", external: true, mcp_tools: ["skill_run"], cells: { admin: "full", panel: "full", chat: "full", worker: "deny" }, note: "需 grants skill:<id> use;不可见/无权=404 同形(#146/#147)" },
-      { capability: "MCP: format_list(输出契约清单)", external: true, mcp_tools: ["format_list"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "按票/渠道收窄,无 schema(#134)" },
-      { capability: "MCP: format_get(输出契约+schema)", external: true, mcp_tools: ["format_get"], cells: { admin: "full", panel: "full", chat: "full", worker: "full" }, note: "渠道外/未注册同形 404(#134)" },
+      // ---- MCP 工具面(HTTP 唯一面 /v1/mcp 的工具级分权;#151 单面化后 worker/panel 在闸层 403,不挂 spec operation) ----
+      { capability: "MCP: submit_task", external: true, mcp_tools: ["submit_task"], cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" }, note: "admin/panel/chat 可调(HTTP 闸:panel 档 rank 不足 → 403),worker 整面 403;归属=票面 Bearer 主体" },
+      { capability: "MCP: wiki_search", external: true, mcp_tools: ["wiki_search"], cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" }, note: "按 wiki_acl 主体收窄(admin/legacy 全量,#147)" },
+      { capability: "MCP: usage_query(仅本人行)", external: true, mcp_tools: ["usage_query"], cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" }, note: "非 admin 收窄到本人账(admin 全量)" },
+      { capability: "MCP: skill_list(可见性过滤)", external: true, mcp_tools: ["skill_list"], cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" }, note: "scope 档位闸 且 grants 闸(skill:<id> read,#146/#147)" },
+      { capability: "MCP: skill_get(技能正文)", external: true, mcp_tools: ["skill_get"], cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" }, note: "description+meta+SKILL.md 全文;不可见=404 同形(#147)" },
+      { capability: "MCP: skill_run", external: true, mcp_tools: ["skill_run"], cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" }, note: "需 grants skill:<id> use;不可见/无权=404 同形(#146/#147)" },
+      { capability: "MCP: format_list(输出契约清单)", external: true, mcp_tools: ["format_list"], cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" }, note: "按票/渠道收窄,无 schema(#134)" },
+      { capability: "MCP: format_get(输出契约+schema)", external: true, mcp_tools: ["format_get"], cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" }, note: "渠道外/未注册同形 404(#134)" },
+      { capability: "skill 跨实例只读取数面(/v1/skills + /v1/skills/{id}/{path};#148 A 路)", external: true, cells: { admin: "full", panel: "deny", chat: "self", worker: "deny" }, ops: ["GET /v1/skills", "GET /v1/skills/{id}/{path}"], note: "scope 档位闸 且 grants 闸(skill:<id> read,ResourceResolver);不可见/不存在/越界一律 404 同形(no such skill);清单带 dirHash sha256;符号链接不入包" },
     ],
   },
   paths: {
@@ -2164,11 +2164,44 @@ export const OPENAPI_SPEC = {
         },
       },
     },
+    "/v1/skills": {
+      get: {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "scope 档位闸 且 grants 闸(skill:<id> read,ResourceResolver);不可见不列出",
+        summary: "skill 只读清单(#148 A 路:跨实例取数窄门面)",
+        description:
+          "跨实例 skill 消费的窄门 REST 只读面(不是 /v1/chat、不是 MCP tools/call):列出资质内可见的 skill 元数据 + dirHash 式整包 sha256(接收端本地重算比对)。" +
+          "可见性 = scope 档位闸 且 grants 闸(skill:<id> read);不可见不列出,正文口不可见与不存在同形 404。",
+        responses: {
+          "200": { description: "{skills:[{id,name,description,category,scope,path,sha256,files}]}", content: { "application/json": { schema: { type: "object" } } } },
+          "401": { description: "未鉴权(鉴权闸 401)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/v1/skills/{id}/{path}": {
+      get: {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "同 /v1/skills 可见性;不可见/不存在/越界一律 404 同形",
+        summary: "skill 文件正文(#148 A 路)",
+        description:
+          "取某 skill 的单个文件正文(bundle 相对路径,如 SKILL.md / refs/x.md)。不可见与不存在同形 404(no such skill (for this principal));" +
+          "符号链接不入包、路径穿越拒;回包带文件 sha256 供本地重算校验。",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          { name: "path", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "{id,name,file,sha256,content}", content: { "application/json": { schema: { type: "object" } } } },
+          "401": { description: "未鉴权(鉴权闸 401)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "no such skill (for this principal)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
     "/v1/mcp": {
       post: {
         "x-scope": "admin|chat:self",
         "x-scope-note": "工具级分权:读工具按票收窄、写工具 admin-only;未登记工具 -32602",
-        summary: "web MCP 工具面(agent 自控面板,JSON-RPC;issue#96 §3)",
+        summary: "MCP 工具面(HTTP 唯一面,无状态 JSON-RPC;issue#96 §3 / issue#151)",
         description:
           "无状态 MCP Streamable HTTP(#152,对齐 MCP 2026-07-28 修订):无 protocol session(不发/不校验 Mcp-Session-Id)," +
           "GET stream 已移除(GET /v1/mcp 一律 405,不留长连接/心跳),每个 POST 自包含——" +
@@ -2178,7 +2211,7 @@ export const OPENAPI_SPEC = {
           "工具面=DESIGN §4.2 MCP 工具登记表,仅出登记清单内工具:" +
           "ticket_query(查票)/ usage_query(查账)/ event_query(查事件)/ registry_query(查注册面)/ effect_query(effect 队列只读)/ format_list(输出契约清单,无 schema)/ format_get(单个输出契约+schema)/ drift_inspect(触发漂移巡检)/ skill_list(技能清单,无正文)/ skill_get(技能正文)/ skill_run(跑场景技能,需 grants use)/ wiki_search(知识检索)。" +
           "技能面工具(#146/#147)两闸 AND:scope 档位闸 且 grants 闸(ResourceResolver 判 skill:<id> read/use);不可见与不存在同形 404。" +
-          "每次 tools/call 落 mcp.tool_called / mcp.tool_denied 审计事件(与 stdio 面同口径)。" +
+          "每次 tools/call 落 mcp.tool_called / mcp.tool_denied 审计事件(拒绝事件带 reason;单面同口径)。" +
           "分权随 token(#77):admin/legacy 全量;普通票(chat/panel/worker)仅本人——票/账/事件/效果与 buildState 降权裁剪同口径," +
           "注册面为配置聚合面(与 /panel/registry 同源,无本人切面)归 admin/legacy,普通票 403;" +
           "写工具(drift_inspect)admin-only,非 admin 一律 403(isError 文本带 403)。" +

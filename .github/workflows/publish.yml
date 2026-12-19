@@ -97,7 +97,7 @@ jobs:
           done
       # issue#56:GitHub Release(标题=tag=包版本;notes 自动生成,CHANGELOG.md 为人工权威)。幂等:已存在跳过。
       # issue#71-2 发布后完整性终检:存在性兜底(逐包就绪屏障在发布循环里,这里只剩慢传播的耐心)。
-      - name: publish integrity check(11 包到位)
+      - name: publish integrity check(10 包到位)
         if: steps.tok.outputs.has_token == 'true'
         run: |
           MISSING=""
@@ -115,7 +115,7 @@ jobs:
             [ -n "$seen" ] || MISSING="$MISSING @cospi/$name@$ver"
           done
           if [ -n "$MISSING" ]; then echo "缺失:$MISSING(发布后 10min 仍不可见:先幂等重跑 gh workflow run publish.yml --ref $GITHUB_REF_NAME 复核,真缺包才会再红)"; exit 1; fi
-          echo "11 包全部在 npm 到位 ✓"
+          echo "10 包全部在 npm 到位 ✓"
       - name: publish integrity check(依赖精确锁版,issue#73)
         if: steps.tok.outputs.has_token == 'true'
         run: |
@@ -137,7 +137,7 @@ jobs:
               }
             }
             if (bad.length) { console.error(`发布包依赖带范围声明(issue#73 拒收):\n${bad.join("\n")}`); process.exit(1); }
-            console.log("11 包依赖声明全部精确版本 ✓");
+            console.log("10 包依赖声明全部精确版本 ✓");
           '
       - name: create GitHub Release
         env:
@@ -170,8 +170,10 @@ jobs:
           pnpm --registry https://registry.npmjs.org deprecate magpie-plugin 'renamed to @cospi/magpie-plugin' || true
           pnpm --registry https://registry.npmjs.org deprecate cospi 'renamed to @cospi/cli' || true
           pnpm --registry https://registry.npmjs.org deprecate @cospi/ext 'renamed to @cospi/plugin' || true
-          for p in @cospi/cli @cospi/core @cospi/plugin @cospi/repofs @cospi/channel @cospi/modelgw @cospi/router @cospi/kernel @cospi/mcp @cospi/webview @cospi/magpie-plugin; do
+          for p in @cospi/cli @cospi/core @cospi/plugin @cospi/repofs @cospi/channel @cospi/modelgw @cospi/router @cospi/kernel @cospi/webview @cospi/magpie-plugin; do
             pnpm --registry https://registry.npmjs.org deprecate "$p@0.2.0" 'broken TS-source publish, fails at runtime; use 0.2.1+' || true
           done
+          # issue#151:stdio 门面退场——旧包全版本弃用指向 daemon HTTP 单面
+          pnpm --registry https://registry.npmjs.org deprecate @cospi/mcp 'removed — use the daemon HTTP MCP at /v1/mcp' || true
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}

@@ -92,8 +92,8 @@ export class Router {
     this.store = new RouterStore(opts.db);
   }
 
-  history(person: string | undefined, session: string): RouterMessage[] {
-    return this.store.history(person, session, this.opts.historyLimit ?? 30);
+  history(person: string | undefined, session: string, user?: string): RouterMessage[] {
+    return this.store.history(person, session, this.opts.historyLimit ?? 30, user);
   }
 
   async chat(ctx: ChatContext, text: string, signal?: AbortSignal): Promise<ChatReply> {
@@ -147,7 +147,7 @@ export class Router {
       tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs, ctx.person, this.routeToolOpts(ctx)),
     });
     const messages: ModelMessage[] = [
-      ...foldHistory(this.store.history(ctx.person, ctx.session, this.opts.historyLimit ?? 60), 12),
+      ...foldHistory(this.store.history(ctx.person, ctx.session, this.opts.historyLimit ?? 60, ctx.user), 12),
       { role: "user", content: text },
     ];
     const res = await agent.generate(messages, {
@@ -155,8 +155,8 @@ export class Router {
       maxSteps: this.opts.maxSteps ?? 8,
       modelSettings: { temperature: 0.2, maxOutputTokens: 1024 },
     });
-    this.store.append(ctx.person, ctx.session, "user", text);
-    this.store.append(ctx.person, ctx.session, "assistant", res.text);
+    this.store.append(ctx.person, ctx.session, "user", text, ctx.user);
+    this.store.append(ctx.person, ctx.session, "assistant", res.text, ctx.user);
     return {
       session: ctx.session,
       reply: res.text,

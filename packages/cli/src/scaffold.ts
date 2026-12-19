@@ -16,8 +16,14 @@ import { MANIFEST_NAME, TOP_LEVEL_WHITELIST, buildManifest, type CreateManifest 
 export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
 export const PACKAGE_MANAGERS: PackageManager[] = ["npm", "pnpm", "yarn", "bun"];
 
-/** issue#21(a) create 种子放行基线(真源=config/grants.json;DB 派生索引同常量):`*`→`*` use,撤销即按 grants 收紧。 */
-export const SEED_GRANT = { subject: "*", resource_id: "*", level: "use", note: "create 默认放行基线(撤销即按 grants 收紧)" } as const;
+/** issue#157(方案 B):不再写 `*→*` 通配种子(事实全开,含匿名/冒名)——create 默认 deny + **owner 白名单**一行
+ *  `person:<owner> → *` use;per-person/peer 要 `cospi grant` 或邀请码显式给;撤销即收紧。无 owner=不写授权(全拒)。 */
+export const ownerGrant = (owner: string) => ({
+  subject: `person:${owner}`,
+  resource_id: "*",
+  level: "use" as const,
+  note: "create 默认 owner 白名单(issue#157:默认 deny,撤销即收紧)",
+});
 
 /** issue#21(c) pre-commit 审计 hook 主体:跑 cospi audit(纯读);工具未装=引导态跳过但出声,绝不假 clean。 */
 export const PRE_COMMIT_HOOK = [
@@ -407,6 +413,8 @@ export function systemUserName(): string {
 
 export interface ScaffoldOpts {
   pm: PackageManager;
+  /** issue#157(方案 B):create 的 owner 票面名 → 默认 owner 白名单 grant(`person:<owner> → *` use);缺省=默认全拒。 */
+  owner?: string;
   /** 生成后立刻 <pm> install 装 @cospi/core;非 TTY 默认 false。 */
   install: boolean;
   /** 依赖版本范围,如 "0.2.0"。 */
@@ -483,8 +491,6 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
     dependencies: { "@cospi/core": opts.coreVersion },
     devDependencies: {
       "@cospi/cli": cospiVersion,
-      // issue#32:config/mcp.json 指向 node_modules/@cospi/mcp(相对工程根解析),须随工程安装才能起 MCP 门面。
-      "@cospi/mcp": cospiVersion,
       // issue#28:tsconfig types:["node"] 需要这两个显式在场,生成工程 pm install 后即可 typecheck。
       // issue#73:@cospi/* 与工具链一律精确版本(不留 ^/~),同一次建仓装出同一棵依赖树。
       typescript: toolchainVersion("typescript", "7.0.2"),
@@ -543,7 +549,7 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
   } else kept.push("gw.json");
   // issue#21(a) 真源文件(版本化):授权与托管仓库声明入 config/,SQLite 只作派生索引(启动对齐)。
   mkdirSync(join(home, "config"), { recursive: true });
-  write("config/grants.json", JSON.stringify({ version: 1, grants: [SEED_GRANT], groups: [] }, null, 2) + "\n");
+  write("config/grants.json", JSON.stringify({ version: 1, grants: opts.owner ? [ownerGrant(opts.owner)] : [], groups: [] }, null, 2) + "\n");
   write("config/repos.json", JSON.stringify({ version: 1, repos: {} }, null, 2) + "\n");
   // issue#21(c) 审计 hook 随包交付:pre-commit 跑 cospi audit(纯读)——悬空授权 / 暂存删资源 / 缺真源清单即拦提交。
   mkdirSync(join(home, ".githooks"), { recursive: true });

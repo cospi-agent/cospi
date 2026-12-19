@@ -1,16 +1,13 @@
 // Router 侧对等隔离验收(§33.5/§33.6):task_status 主体过滤 / (person, session) 会话键 /
-// wiki.tree(person) 盘点 / MCP 门面 person 显式随行。两 person(alice/bob)对撞泄漏面;
-// 门面段走 mock daemon(故意不收窄,验门面侧过滤兜底)。CI 常跑。
+// wiki.tree(person) 盘点 / MCP 工具面(HTTP /v1/mcp,issue#151 单面)主体过滤。两 person(alice/bob)对撞泄漏面;
+// 工具面段打真 Engine+createGwServer+真鉴权闸(负向核心:他人票 404 同形、列表滤掉他人票)。CI 常跑。
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { Router } from "../packages/router/src/router.ts";
 import { createRouterTools } from "../packages/router/src/tools.ts";
-
-const ROOT = join(import.meta.dirname, "..");
 let fails = 0;
 const ok = (c, m) => {
   console.log(`${c ? "ok  " : "FAIL"} ${m}`);
@@ -71,7 +68,15 @@ ok(router.history("alice", "default").length === 4 && router.history("bob", "def
 await router.chat({ session: "default", user: "x", channel: "cli" }, "LEGACY-MSG-1");
 await router.chat({ session: "default", user: "x", channel: "cli" }, "LEGACY-MSG-2");
 const legacyPrompt = JSON.stringify(captured[4].messages);
-ok(legacyPrompt.includes("LEGACY-MSG-1") && !legacyPrompt.includes("ALICE-SECRET-MSG"), "未认领主体共享 legacy 命名空间,只见 legacy 自己的历史");
+ok(legacyPrompt.includes("LEGACY-MSG-1") && !legacyPrompt.includes("ALICE-SECRET-MSG"), "同一未认领 user 共享 legacy:<user> 命名空间,只见自己的历史");
+// issue#155 洞②:同组两个未认领的人(不同发送方)分桶——guestA 的历史不得出现在 guestB 的请求里(负向核心)
+await router.chat({ session: "default", user: "guestA", channel: "qq:g1" }, "GUEST-A-SECRET");
+await router.chat({ session: "default", user: "guestB", channel: "qq:g1" }, "GUEST-B-ASK");
+const guestBPrompt = JSON.stringify(captured.at(-1).messages);
+ok(!guestBPrompt.includes("GUEST-A-SECRET"), "同组未认领 guest 桶隔离:guestA 历史不进 guestB 的 prompt(负向核心)");
+await router.chat({ session: "default", user: "guestA", channel: "qq:g1" }, "guestA 再问");
+ok(JSON.stringify(captured.at(-1).messages).includes("GUEST-A-SECRET"), "guestA 本人历史在自己的 legacy:<user> 桶延续");
+ok(router.history(undefined, "default", "guestA").length === 4 && router.history(undefined, "default", "guestB").length === 2, "未认领按发送方分桶互不可见(history 取数)");
 
 // ---- 3) wiki.tree(person) 盘点:私有页不进他人盘点,shared/public 可见 ----
 mkdirSync(join(state, "wiki", "demo"), { recursive: true });
@@ -100,95 +105,49 @@ ok(invAlice.includes("secretrepo (1 pages)") && invAlice.includes("demo (3 pages
 ok(!invBob.includes("secretrepo") && invBob.includes("demo (3 pages)"), "盘点(bob):他人私有仓库整仓不泄(负向)");
 gw.close();
 
-// ---- 4) MCP 门面:person 显式随行 + 门面侧主体过滤(mock daemon 故意不收窄) ----
-const seen = [];
-const daemon = createServer((req, res) => {
-  let body = "";
-  req.on("data", (c) => (body += c));
-  req.on("end", () => {
-    const url = new URL(req.url ?? "/", "http://x");
-    seen.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), body: body ? JSON.parse(body) : null });
-    res.writeHead(200, { "content-type": "application/json" });
-    if (url.pathname === "/v1/admin/submit") {
-      res.end(JSON.stringify({ ok: true, ticketId: "tkt_new" }));
-    } else if (url.pathname === "/v1/admin/tickets") {
-      // 泄漏面模拟:daemon 未按 person 收窄,全量返回——门面必须自己滤
-      res.end(JSON.stringify({ tickets: [{ id: tAlice.ticketId, person: "alice", visibility: "owner" }, { id: tBob.ticketId, person: "bob", visibility: "owner" }] }));
-    } else if (url.pathname === "/v1/admin/ticket") {
-      const id = url.searchParams.get("id");
-      res.end(JSON.stringify({ ticket: id === tBob.ticketId ? { id, person: "bob", visibility: "owner" } : { id, person: "alice", visibility: "owner" } }));
-    } else if (url.pathname === "/v1/usage") {
-      res.end(JSON.stringify({ rows: [{ user: "alice", calls: 1, cost: 0.1 }, { user: "bob", calls: 9, cost: 9 }] }));
-    } else if (url.pathname === "/v1/wiki/search") {
-      res.end(JSON.stringify({ hits: [] }));
-    } else {
-      res.writeHead(404, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "no route " + url.pathname }));
-    }
+// ---- 4) MCP 工具面(HTTP /v1/mcp,issue#151 单面):主体过滤负向核心(他人票=404 同形;匿名 401) ----
+{
+  const { createGwServer, makeAuthGate } = await import("../packages/modelgw/src/index.ts");
+  const { adminRouter } = await import("../packages/cli/src/routes.ts");
+  const web = createGwServer({
+    config: { aliases: {} },
+    reload: () => ({ aliases: {} }),
+    recordLedger: () => {},
+    auth: makeAuthGate(undefined, () => ({
+      "alice-tok": { user: "alice", scope: "chat" },
+      "bob-tok": { user: "bob", scope: "chat" },
+      "admin-tok": { user: "root", scope: "admin" },
+    })),
+    admin: (req, res, url) => adminRouter(engine, undefined, req, res, url),
   });
-});
-await new Promise((r) => daemon.listen(0, "127.0.0.1", r));
-const child = spawn(process.execPath, ["packages/mcp/src/main.ts"], {
-  cwd: ROOT,
-  env: { ...process.env, COSPI_URL: `http://127.0.0.1:${daemon.address().port}/v1`, COSPI_MCP_PERSON: "alice", COSPI_TOKEN: "iso-tok" },
-  stdio: ["pipe", "pipe", "inherit"],
-});
-const pending = new Map();
-let buf = "";
-child.stdout.on("data", (chunk) => {
-  buf += chunk;
-  for (;;) {
-    const nl = buf.indexOf("\n");
-    if (nl < 0) break;
-    const line = buf.slice(0, nl).trim();
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    const msg = JSON.parse(line);
-    if (msg.id !== undefined && pending.has(msg.id)) {
-      pending.get(msg.id)(msg);
-      pending.delete(msg.id);
-    }
-  }
-});
-let seq = 0;
-const rpc = (method, params, notify = false) => {
-  const id = ++seq;
-  const payload = { jsonrpc: "2.0", method, params };
-  if (notify) delete payload.id;
-  else payload.id = id;
-  child.stdin.write(JSON.stringify(payload) + "\n");
-  if (notify) return Promise.resolve(null);
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error("rpc timeout " + method)), 8000);
-    pending.set(id, (m) => {
-      clearTimeout(t);
-      resolve(m);
+  await new Promise((r) => web.listen(0, "127.0.0.1", r));
+  const wbase = `http://127.0.0.1:${web.address().port}`;
+  let seq = 0;
+  const mcpCall = async (token, name, args) => {
+    const r = await fetch(`${wbase}/v1/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++seq, method: "tools/call", params: { name, arguments: args ?? {} } }),
     });
-  });
-};
-const textOf = (res) => res.result.content.map((c) => c.text).join("");
-
-await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "iso", version: "0" } });
-await rpc("notifications/initialized", {}, true);
-
-await rpc("tools/call", { name: "submit_task", arguments: { text: "办件事" } });
-const subBody = seen.filter((r) => r.path === "/v1/admin/submit").pop().body;
-ok(subBody.person === "alice" && subBody.user === "alice", "submit 显式带 person,归因标签默认落 person");
-const d = await rpc("tools/call", { name: "task_status", arguments: { ticket_id: tAlice.ticketId } });
-ok(!d.result.isError && textOf(d).includes(tAlice.ticketId), "门面 task_status 本人票可见");
-const x = await rpc("tools/call", { name: "task_status", arguments: { ticket_id: tBob.ticketId } });
-ok(x.result.isError && textOf(x).includes("no such ticket") && !textOf(x).includes(tBob.ticketId), "门面 task_status 他人票=404 脱敏(负向核心)");
-const ls = await rpc("tools/call", { name: "task_status", arguments: {} });
-ok(textOf(ls).includes(tAlice.ticketId) && !textOf(ls).includes(tBob.ticketId), "门面 task_status 列表滤掉他人票");
-const u = await rpc("tools/call", { name: "usage_query", arguments: {} });
-ok(textOf(u).includes('"user": "alice"') && !textOf(u).includes('"user": "bob"'), "门面 usage_query 只剩本人行");
-await rpc("tools/call", { name: "wiki_search", arguments: { query: "登录" } });
-ok(seen.filter((r) => r.path === "/v1/wiki/search").pop().query.person === "alice", "wiki_search 显式带 person");
-ok(seen.every((r) => (r.body ? r.body.person === "alice" : r.query.person === "alice")), "每笔请求都显式带 person(§33.5)");
-
-child.stdin.end();
-child.kill();
-daemon.close();
+    const body = await r.json().catch(() => null);
+    return { status: r.status, isError: body?.result?.isError === true, text: (body?.result?.content ?? []).map((c) => c.text).join("") };
+  };
+  // 工具面按票面主体收窄:他人票与不存在同形 404(负向核心);本人票可见;列表滤掉他人票;匿名 401。
+  const own = await mcpCall("alice-tok", "ticket_query", { ticket_id: tAlice.ticketId });
+  ok(!own.isError && own.text.includes(tAlice.ticketId), "工具面 ticket_query 本人票可见");
+  const other = await mcpCall("alice-tok", "ticket_query", { ticket_id: tBob.ticketId });
+  const missing = await mcpCall("alice-tok", "ticket_query", { ticket_id: "tkt_missing" });
+  ok(other.isError && other.text.includes("no such ticket") && !other.text.includes(tBob.ticketId) && other.text === missing.text, "工具面 ticket_query 他人票=404 同形脱敏(负向核心)");
+  const ls = await mcpCall("alice-tok", "ticket_query", {});
+  const ids = (JSON.parse(ls.text).tickets ?? []).map((t) => t.id);
+  ok(ids.includes(tAlice.ticketId) && !ids.includes(tBob.ticketId), "工具面 ticket_query 列表只含本人票(滤掉他人私票)");
+  const asAdmin = await mcpCall("admin-tok", "ticket_query", {});
+  const adminIds = (JSON.parse(asAdmin.text).tickets ?? []).map((t) => t.id);
+  ok(adminIds.includes(tBob.ticketId), "工具面 admin ticket_query 全量(对照组)");
+  const anon = await mcpCall("", "ticket_query", {});
+  ok(anon.status === 401, "工具面匿名 401(无票整面拒)");
+  web.close();
+}
 engine.db.$client.close();
 rmSync(state, { recursive: true, force: true });
 if (fails) {

@@ -54,7 +54,7 @@ cd my-agent
 npm install
 ```
 
-Run subsequent commands from the generated workspace root. A normal install includes its local `@cospi/cli` and `@cospi/mcp` devDependencies; do not use `--omit=dev` for this flow. `npx @cospi/cli` then uses the installed CLI. Do not use `npx cospi`: that is not the package name. With pnpm, choose `--pm pnpm`, install with `pnpm install`, then use `pnpm exec cospi`. A bare `cospi` command is available after explicit global installation (`npm install -g @cospi/cli`) or within package scripts.
+Run subsequent commands from the generated workspace root. A normal install includes its local `@cospi/cli` devDependency (plus the `typescript` / `@types/node` toolchain); do not use `--omit=dev` for this flow. `npx @cospi/cli` then uses the installed CLI. Do not use `npx cospi`: that is not the package name. With pnpm, choose `--pm pnpm`, install with `pnpm install`, then use `pnpm exec cospi`. A bare `cospi` command is available after explicit global installation (`npm install -g @cospi/cli`) or within package scripts.
 
 ### 2. Configure models and secrets
 
@@ -133,7 +133,6 @@ See the [full quick start](docs/en/quickstart.md) for starter kits, skills, plug
 | `packages/plugin` | PluginHost, permission gates, marketplace manager, pi extension pipeline |
 | `packages/channel` | Channel bus, delivery isolation, deduplicated notifications |
 | `packages/cli` | CLI, scaffolder, diagnostics, backup/restore, service management |
-| `packages/mcp` | Slim four-tool stdio facade |
 | `packages/magpie-plugin` | magpie plugin: Agents-page adapter + cospi panel page |
 | `packages/repofs` | Worktree isolation and branch integration |
 | `packages/webview` | Panel UI and SSE events |

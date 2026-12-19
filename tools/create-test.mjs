@@ -144,11 +144,12 @@ const home = join(sandbox, "workspace");
   console.log("④ 票面版本戳 manifest digest(改内容必改版)+ 高风险档全可核验门 ✓");
 }
 
-// ⑤ P0-1/P0-4:运行根对齐 + create 种子放行基线
+// ⑤ P0-1/P0-4:运行根对齐 + create 种子(issue#157 方案 B:默认 deny + owner 白名单,无 `*→*` 通配)
 {
   const seedDb = openDb(join(home, "cospi.db"));
   const seedGrants = new Grants(seedDb);
-  assert.ok(seedGrants.grants().some((g) => g.subject === "*" && g.resource_id === "*" && g.level === "use"), "create 种子默认放行基线");
+  assert.ok(seedGrants.grants().some((g) => g.subject.startsWith("person:") && g.resource_id === "*" && g.level === "use"), "create 种子=owner 白名单(person:<owner> → * use)");
+  assert.equal(seedGrants.grants().some((g) => g.subject === "*"), false, "create 种子无 `*→*` 通配行(不再事实全开,#157)");
   assert.deepEqual(seedGrants.dangling(), [], "通配行恒不悬空");
   seedDb.$client.close();
   // 无位置参数=create 就地建(cwd 即仓库根,不再错位建进 .cospi)
@@ -191,7 +192,7 @@ const home = join(sandbox, "workspace");
   }
   const mcp = JSON.parse(readFileSync(join(home, "config", "mcp.json"), "utf8"));
   // issue#158(已定 A 案):`config/mcp.json` 只当平台自己的 MCP 资源清单。
-  // 自指向 `cospi` 条目(stdio 形,指向 @cospi/mcp)=僵尸注入:worker 拿平台自己那扇面不靠 MCP,且它会绕过资源白名单。
+  // 自指向 `cospi` 条目(stdio 形,指向已退场的 stdio 门面)=僵尸注入:worker 拿平台自己那扇面不靠 MCP,且它会绕过资源白名单。
   assert.ok(!("cospi" in (mcp.mcpServers ?? {})), "模板不得内置自指向 mcp 条目(自引用=把平台自己的面重新挂回 worker 工具集)");
   for (const [name, s] of Object.entries(mcp.mcpServers ?? {})) {
     assert.ok(typeof s?.url === "string" && s.url !== "" && s.command === undefined, `${name}: 只认 streamable-HTTP 的 url 形(stdio command/args=worker 侧起本地子进程,绕过白名单)`);
@@ -253,7 +254,11 @@ const home = join(sandbox, "workspace");
   const all = { ...pkg.dependencies, ...pkg.devDependencies };
   for (const [n, v] of Object.entries(all)) assert.ok(!/^[\^~*]|latest/.test(String(v)), `生成工程依赖精确版本:${n}=${v}`);
   assert.equal(pkg.overrides["@cospi/core"], all["@cospi/core"], "overrides 与声明同值(传递 @cospi/* 锁死同版)");
-  assert.ok(pkg.overrides["@cospi/cli"] && pkg.overrides["@cospi/mcp"], "overrides 覆盖 @cospi/* 闭包");
+  assert.ok(pkg.overrides["@cospi/cli"], "overrides 覆盖 @cospi/* 闭包");
+  {
+    const retiredMcp = ["@cospi", "mcp"].join("/");
+    assert.ok(!(retiredMcp in pkg.overrides) && !(retiredMcp in (pkg.devDependencies ?? {})), "create 生成工程不再声明/钉住已退场的 stdio 门面包(#151)");
+  }
   assert.ok(readFileSync(join(lockHome, ".npmrc"), "utf8").includes("save-exact=true"), ".npmrc 写 save-exact=true");
   assert.ok(existsSync(join(lockHome, "package-lock.json")), "install 产出 lockfile");
   const tracked = execFileSync("git", ["-C", lockHome, "ls-tree", "-r", "--name-only", "HEAD"], { encoding: "utf8" });

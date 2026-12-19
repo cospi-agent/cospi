@@ -634,6 +634,58 @@ const errFrames = [
   }
 }
 
+{
+  // ⑬ #155 洞③:在途流槽按发送方分槽——同 sessionKey 两个发送方(g-shared 群)并发流式投递互不掐;
+  //    同一发送方仍按会话槽串行(后到清前流,#143 语义保留);clearLive 前缀清场仍覆盖分槽流(reload/stop 兼容)。
+  const mkHangFrames = (tag) => {
+    let returned = false;
+    let release = () => {};
+    const it = {
+      [Symbol.asyncIterator]() {
+        let i = 0;
+        return {
+          async next() {
+            i++;
+            if (i === 1) return { done: false, value: { t: "start", seq: 0, doc: mkDoc(`${tag} 起`, { docId: `slot-${tag}` }) } };
+            const { promise, resolve } = Promise.withResolvers();
+            release = resolve;
+            await promise;
+            return { done: true, value: undefined };
+          },
+          async return() {
+            returned = true;
+            release?.();
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    };
+    return { it, aborted: () => returned };
+  };
+  const settle = (p) => p.then(() => true, () => true);
+  liveStreams.length = 0;
+  events.length = 0;
+  const a = mkHangFrames("A");
+  const b = mkHangFrames("B");
+  const pa = channels.deliverOutput("live", "g-shared", a.it, { sessionKey: "live:g-shared", sender: "alice" });
+  await sleep(30);
+  const pb = channels.deliverOutput("live", "g-shared", b.it, { sessionKey: "live:g-shared", sender: "bob" });
+  await sleep(30);
+  ok(!a.aborted(), "⑬同 sessionKey 不同 sender 新投递不中止他人在途流(不互掐,#155 洞③)");
+  await channels.clearLive("live:g-shared");
+  ok(await Promise.all([settle(pa), settle(pb)]).then((xs) => xs.every(Boolean) && a.aborted() && b.aborted()), "⑬clearLive 按会话前缀清场仍覆盖两条分槽流(reload/stop 兼容)");
+  // 同一 sender 的后续投递仍清前流(#143 同发送方不交叠)
+  const c = mkHangFrames("C");
+  const d = mkHangFrames("D");
+  const pc = channels.deliverOutput("live", "g-shared", c.it, { sessionKey: "live:g-shared", sender: "alice" });
+  await sleep(30);
+  const pd = channels.deliverOutput("live", "g-shared", d.it, { sessionKey: "live:g-shared", sender: "alice" });
+  await sleep(30);
+  ok(c.aborted(), "⑬同 sender 同会话后到投递仍清前流(#143 语义保留)");
+  await channels.clearLive("live:g-shared");
+  await Promise.all([settle(pc), settle(pd)]);
+}
+
 engine.stopLoop();
 db.$client.close();
 rmSync(box, { recursive: true, force: true });

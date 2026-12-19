@@ -28,7 +28,7 @@ const noHome = (base = process.env) => {
 {
   // ① create 建在哪,根就在哪(位置参数);子目录解析同一棵树——`cd <dir> && cospi start` 绝不错位
   const ws = join(root, "ws");
-  execFileSync(process.execPath, [CLI, "create", ws], { env: noHome(), stdio: "pipe" });
+  execFileSync(process.execPath, [CLI, "create", ws, "--user", "owner"], { env: noHome(), stdio: "pipe" });
   assert.ok(existsSync(join(ws, "cospi.json")) && existsSync(join(ws, "package.json")), "create 把 manifest/工程建在目标根");
   assert.equal(resolveStateDir(ws, {}), ws, "根解析=cospi.json 所在目录");
   assert.equal(resolveStateDir(join(ws, "workspaces", "deep", "nested"), {}), ws, "子目录内解析到同一棵树(不再落进 .cospi)");
@@ -43,15 +43,29 @@ const noHome = (base = process.env) => {
   const legacy = join(root, "legacy");
   mkdirSync(legacy, { recursive: true });
   assert.equal(resolveStateDir(legacy, {}), join(legacy, ".cospi"), "存量 .cospi 布局回退不变");
-  // ④ create 种子放行基线(P0-4):`*`→`*` use 一行,通配盖全部资源与匿名;恒不悬空
+  // ④ create 种子(issue#157 方案 B):默认 deny + owner 白名单(无 `*→*` 通配)——
+  //    匿名/非 owner 一律不得 use;owner 可用;4 类资源(skill/mcp/workflow/pi_ext)同口径;撤销即收紧。
   const seedDb = openDb(join(ws, "cospi.db"));
   const seedGrants = new Grants(seedDb);
-  assert.ok(seedGrants.grants().some((g) => g.subject === "*" && g.resource_id === "*" && g.level === "use"), "create 种子默认放行基线");
+  assert.ok(seedGrants.grants().some((g) => g.subject === "person:owner" && g.resource_id === "*" && g.level === "use"), "create 种子=owner 白名单一行");
+  assert.equal(seedGrants.grants().some((g) => g.subject === "*"), false, "无 `*→*` 通配行(不再事实全开)");
   seedGrants.upsertResource({ id: "skill:x", type: "skill", path: "skills/x.md" });
-  assert.equal(seedGrants.allows(null, "skill:x", "use"), true, "基线盖匿名+全部资源(新仓库开箱可用)");
+  assert.equal(seedGrants.allows(null, "skill:x", "use"), false, "默认 deny:匿名不得 use");
+  assert.equal(seedGrants.allows("mallory", "skill:x", "use"), false, "默认 deny:非 owner 不得 use");
+  assert.equal(seedGrants.allows("owner", "skill:x", "use"), true, "owner 白名单可 use");
   assert.deepEqual(seedGrants.dangling(), [], "通配行恒不悬空");
+  for (const [id, type, p] of [["skill:s1", "skill", "skills/s.md"], ["mcp:m1", "mcp", "config/mcp.json"], ["workflow:w1", "workflow", "workflows/w/WORKFLOW.md"], ["pi_ext:p1", "pi_ext", "x.ts"]]) {
+    seedGrants.upsertResource({ id, type, path: p });
+    assert.equal(seedGrants.allows(null, id, "use"), false, `默认 deny(匿名) ${id}`);
+    assert.equal(seedGrants.allows("mallory", id, "use"), false, `默认 deny(非 owner) ${id}`);
+    assert.equal(seedGrants.allows("owner", id, "use"), true, `owner 白名单 ${id}`);
+    seedGrants.grant("person:mallory", id, "use");
+    assert.equal(seedGrants.allows("mallory", id, "use"), true, `显式 grant 后 use ${id}`);
+    seedGrants.revoke("person:mallory", id);
+    assert.equal(seedGrants.allows("mallory", id, "use"), false, `撤销即收紧 ${id}`);
+  }
   seedDb.$client.close();
-  console.log("P0-1 根发现 + 种子基线 ✓");
+  console.log("P0-1 根发现 + 种子基线(默认 deny+owner 白名单)✓");
 }
 
 // ---- P0-3/P0-5:HTTP 面(真 adminRouter + 真鉴权闸) ----
@@ -93,11 +107,11 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
   assert.equal(r.data.user, "alice", "chat user=票面(自报 mallory 作废)");
   assert.equal("person" in r.data, false, "具名票不采信 person 声明/身份块(防冒充)");
 }
-// P0-3 ②:legacy 共享票=受信渠道面——自报与 person 声明照旧(存量零变化)
+// P0-3 ②(issue#157 方案 B 反转):legacy 共享票自报 user 归因照旧;自报 person 不再采信(person 只认票面/verified)
 {
   const r = await call("root-tok", "POST", "/v1/chat", { message: "hi", user: "bob", person: "petra" });
-  assert.equal(r.data.user, "bob", "legacy 自报 user 归因照旧(CLI/渠道/门面)");
-  assert.equal(r.data.person, "petra", "legacy person 声明照收");
+  assert.equal(r.data.user, "bob", "legacy 自报 user 归因照旧(CLI/渠道)");
+  assert.equal("person" in r.data, false, "legacy 自报 person 不采信(不得 cross-person 冒名)");
 }
 // P0-3 ③:submit 同法——具名票强制 user、拒 person 冒充;legacy 自报+person 照收(门面契约)
 {
@@ -110,8 +124,8 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
   assert.equal(engine.getTicket(self.data.ticketId).person, "alice", "具名票可声明本人 person");
   const legacy = await call("root-tok", "POST", "/v1/admin/submit", { text: "门面票", user: "bob", person: "petra" });
   const t2 = engine.getTicket(legacy.data.ticketId);
-  assert.equal(t2.user, "bob", "legacy 自报 user");
-  assert.equal(t2.person, "petra", "legacy:resolvePerson ?? body person 契约");
+  assert.equal(t2.user, "bob", "legacy 自报 user 归因照旧");
+  assert.equal(t2.person, null, "legacy 自报 person 不采信(issue#157:只认票面/verified)");
 }
 // P0-3 ④:claim executor 票面优先;legacy 自报照旧但留痕 self_reported
 {
@@ -153,6 +167,53 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
   assert.equal(engine.claimBind(code, "bob", { caller: "alice" }).forbidden, true, "绑别人=拒");
   assert.equal(countEvent("identity.bind_forbidden"), 1, "绑码越权留痕 identity.bind_forbidden");
   assert.equal(engine.claimBind(code, "alice", { caller: "alice" }).ok, true, "本人绑码放行");
+}
+
+// issue#157 冒名反例(反转 +1):guest/匿名 以他人 person 取数 → 401;不可见与不存在同形 404/403
+{
+  // 夹具:wiki 私页(alice/bob 私有)+ skill 只授 alice
+  mkdirSync(join(state, "wiki", "demo"), { recursive: true });
+  writeFileSync(join(state, "wiki", "demo", "alice.md"), "# alice\nalice private\n");
+  engine.wiki.setAcl("demo", "alice.md", ["alice"]);
+  writeFileSync(join(state, "wiki", "demo", "bob.md"), "# bob\nbob private\n");
+  engine.wiki.setAcl("demo", "bob.md", ["bob"]);
+  mkdirSync(join(state, "skills"), { recursive: true });
+  writeFileSync(join(state, "skills", "secret-skill.md"), "---\nname: secret-skill\ndescription: 私有技能\n---\n# secret\nSECRET-SKILL-BODY\n");
+  new Grants(engine.db).grant("person:alice", "skill:secret-skill", "use");
+
+  // 具名 chat 票(mallory)借 ?person=alice 取 wiki:夹回本人 → 私页不可见
+  const malloryPage = await call("mallory-tok", "GET", "/v1/wiki/page?repo=demo&path=alice.md&person=alice");
+  assert.equal(malloryPage.status, 403, "具名票借 ?person=alice 看 alice 私页=403(夹回本人)");
+  const malloryTree = await call("mallory-tok", "GET", "/v1/wiki/tree?person=alice");
+  const treePaths = (malloryTree.data.repos ?? []).flatMap((r) => r.pages.map((p) => `${r.repo}/${p.path}`));
+  assert.ok(!treePaths.includes("demo/alice.md"), "具名票 ?person=alice 盘点不含 alice 私页");
+  // 匿名(无票)借 ?person=alice → 整面 401
+  const anonPage = await call("", "GET", "/v1/wiki/page?repo=demo&path=alice.md&person=alice");
+  assert.equal(anonPage.status, 401, "匿名借 ?person=alice 取 wiki=401(无票整面拒)");
+  const anonMcp = await fetch(base + "/v1/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "skill_get", arguments: { name: "secret-skill" } } }),
+  });
+  assert.equal(anonMcp.status, 401, "匿名调 /v1/mcp skill_get=401");
+  // 工具面(MCP /v1/mcp):未授权 skill 与不存在同形 404;legacy 不是万能钥匙(person=null 只吃 `*` 行)
+  const mcpCall = async (tok, name, args) => {
+    const r = await fetch(base + "/v1/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", ...(tok ? { authorization: `Bearer ${tok}` } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args ?? {} } }),
+    });
+    const b = await r.json().catch(() => null);
+    return { status: r.status, isError: b?.result?.isError === true, text: (b?.result?.content ?? []).map((c) => c.text).join("") };
+  };
+  const mallorySkill = await mcpCall("mallory-tok", "skill_get", { name: "secret-skill" });
+  const ghostSkill = await mcpCall("mallory-tok", "skill_get", { name: "no-such-skill" });
+  assert.ok(mallorySkill.isError && ghostSkill.isError && mallorySkill.text === ghostSkill.text && mallorySkill.text.startsWith("404"), "未授权 skill 与不存在同形 404(mallory 调 alice 的 skill)");
+  const rootSkill = await mcpCall("root-tok", "skill_get", { name: "secret-skill" });
+  assert.ok(rootSkill.isError && rootSkill.text.startsWith("404"), "legacy 票调未授权(alice 的)skill=404 同形");
+  // legacy 自报 person=alice 的 /v1/chat 不产出 person(同 P0-3 ②)
+  const forged = await call("root-tok", "POST", "/v1/chat", { message: "hi", user: "x", person: "alice" });
+  assert.equal("person" in forged.data, false, "legacy 自报 person=alice 不采信");
 }
 
 // P0-5 ⑦:worker 票面——claim 随发的租约票只到任务面;admin 面拒(即使票面在场)

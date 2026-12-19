@@ -131,7 +131,7 @@ All configuration lives in the **state directory** (default `.cospi/`, override 
 - **executors.json** —— external executor roster (optional). Closed capability vocabulary (`fs.read/fs.write/exec/net/git/model.remote/model.local/human`); `owner` mismatch → `forbidden`, `stale_after_s` timeout → health downgrade. Template `docs/executors.example.json`.
 - **triage.json** —— proactive/triage behavior (optional). Trigger two-level filtering, watchdog thresholds, question budgets; `{"enabled": false}` disables it. Template `docs/triage.example.json`.
 - **otlp.json** —— OTLP export (optional). Presence enables it (`enabled:false` turns off); traces/metrics/logs streams, cursor only advances on success — export never takes down the daemon. Template `docs/otlp.json` sample in `docs/otlp.example.json`.
-- **mcp.example.json** —— MCP client snippet: drop into any `mcpServers`; env: `COSPI_URL`, `COSPI_TOKEN`, `COSPI_MCP_USER/CHANNEL`.
+- **mcp.example.json** —— MCP client snippet for the daemon's single HTTP tool face: drop into any `mcpServers` as a **url entry** (`{"type":"streamable-http","url":"http://127.0.0.1:3470/v1/mcp","headers":{"Authorization":"Bearer ${COSPI_TOKEN}"}}`); #151 makes this the only tool surface, so the `command`/`args` subprocess shape is no longer an access surface. Identity = the Bearer ticket in `Authorization` (tier / daily budget / ledger attribution all follow the ticket) — there is no self-reported attribution env any more (the `COSPI_MCP_*` pair is gone). `COSPI_URL` only points scripts at the daemon.
 
 ## Secrets never hit disk: `env:` references
 
@@ -152,5 +152,5 @@ Secret fields (`gw.json` `key`, plugin `token`/`secret`, `oauth.json` `secret`) 
 | `COSPI_GC_DAYS` | 30 | terminal-ticket session directory GC (0 = off) |
 | `COSPI_SLOTS` | 4 | concurrent worker slots |
 | `COSPI_MEM_FLOOR_MB` | 2048 | L1 VM memory floor |
-| `COSPI_URL` / `COSPI_MCP_USER` | — | MCP client/script access surface |
+| `COSPI_URL` | from `gw.json` `port` | base URL scripts/TUI use to reach the daemon (identity still travels in the `COSPI_TOKEN` ticket) |
 | `L3_MODEL` / `L3_STRICT` | — | L3 real-model regression switches |

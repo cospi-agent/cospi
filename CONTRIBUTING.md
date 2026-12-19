@@ -14,11 +14,11 @@
 - 活体/集成测试（`acl-test`/`exec-live-test` 等）自带临时 `cospi.json` 夹具——daemon 启动是 fail-closed 形态（缺 manifest 报错是预期行为，见 #53 非目标）。
 
 ## 发布流程(数字 semver + 日期 Release + diff 自动发布)
-- **npm 包版本**:标准数字 semver(`0.4.0`),11 包**锁步同版**(单一真源,`tools/version-test.mjs` 把关)。
+- **npm 包版本**:标准数字 semver(`0.4.0`),10 包**锁步同版**(单一真源,`tools/version-test.mjs` 把关)。
 - **GitHub Release / tag**:**日期名** `vYYYY.MM.DD[.N]`。
 - 合入 main 且 `packages/**` 有 diff → `auto-release` 自动 patch+1、打日期 tag、**CHANGELOG 追加变更(含已关 issues 清单)** → `publish.yml` 按依赖拓扑序发 npm(core→…→cli)+ 建 Release(标题带 npm 版本、正文=CHANGELOG 段落、附装机 tarball)。
 - 手动干预:`node tools/bump-version.mjs --bump|--set <v>` 后照常打 tag;`[skip-release]` 跳过自动发布。
-- 不做各包独立版本:11 包强耦合,独立发版会制造「消费方已发、依赖未上架」的安装窗口(ETARGET)。
+- 不做各包独立版本:10 包强耦合,独立发版会制造「消费方已发、依赖未上架」的安装窗口(ETARGET)。
 
 ## 提交规范
 

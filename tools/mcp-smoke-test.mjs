@@ -1,18 +1,11 @@
-// MCP 工具面验收(docs/DESIGN.md §4.2 登记表 = 真源;issue#96 §3 webmcp):
-//   ① 登记表一致性:DESIGN §4.2「MCP 工具登记表」解析出 stdio/web 面工具名,两面 tools/list 各自与登记表行集合相等(多出/少了都红);
-//   ② stdio 窄门(@cospi/mcp):回环 mock daemon(仅 5 个端点)+ spawn packages/mcp/src/main.ts(stdio)。
-//      走真实 MCP JSON-RPC:initialize → tools/list(登记表 stdio 行)→ tools/call
-//      wiki_search/task_status/submit_task/usage_query/skill_list/skill_run/format_list/format_get,断言归属默认值(user=mcp)与透传、
-//      sandbox→envTier=l1、usage 范围参数、skill 面空清单/未知 skill=404、format 按票渠道过滤(两渠道夹具)、daemon 不可达时 isError。
-//      门面 stateDir 隔离到临时 COSPI_HOME(无票表=开放面,零机器态依赖)。无需真 daemon;
-//   ③ web 工具面(daemon /v1/mcp,HTTP/SSE):真 Engine + createGwServer + 真鉴权闸 + adminRouter——
-//      逐工具覆盖查票/查账/查事件/查注册面/effect 队列/触发漂移巡检;分权:admin/legacy 全量、
+// MCP 工具面验收(HTTP 单面;docs/DESIGN.md §4.2 登记表 = 真源;issue#96 §3 / #151 / #152 / #159):
+//   ① 登记表一致性:DESIGN §4.2「MCP 工具登记表」解析出唯一 HTTP 工具集,tools/list 与它相等(多出/少了都红——删工具必红);
+//   ② HTTP 工具面(daemon /v1/mcp,无状态 JSON-RPC/SSE):真 Engine + createGwServer + 真鉴权闸 + adminRouter——
+//      逐工具覆盖查票/查账/查事件/查注册面/effect 队列/输出契约/触发漂移巡检/技能面/知识检索;分权:admin/legacy 全量、
 //      普通票仅本人(跨 user 查询与聚合 403)、写工具非 admin 403、注册面聚合归 admin;
 //      未登记工具名 -32602;回包过 vault.redact(无明文密钥);请求作用域 SSE 帧回包;无状态(#152:无
 //      Mcp-Session-Id、未 initialize 可直接 tools/call、并发不串、GET stream 已移除→405);匿名 401。
 // 自含、确定性,CI 常跑。
-import { createServer } from "node:http";
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,44 +16,10 @@ import { adminRouter } from "../packages/cli/src/routes.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-// ---- ① 登记表(DESIGN §4.2)解析:两面各自只出登记清单内工具 ----
+// ---- ① 登记表(DESIGN §4.2 单一面)解析:HTTP 工具集 ----
 const design = readFileSync(join(root, "docs", "DESIGN.md"), "utf8");
 const section = design.split(/\n### 4\.2 /)[1]?.split(/\n## /)[0] ?? "";
-const tableRows = [...section.matchAll(/^\| `([a-z_]+)` \| (stdio|web) \|/gm)].map((m) => ({ name: m[1], face: m[2] }));
-const REG = {
-  stdio: tableRows.filter((r) => r.face === "stdio").map((r) => r.name).sort(),
-  web: tableRows.filter((r) => r.face === "web").map((r) => r.name).sort(),
-};
-
-const seen = []; // mock daemon 收到的请求
-let wikiHits = 0;
-// mock 票 → 渠道(issue#134 format_list/format_get 按票渠道过滤用):tkt_chA=chat-a(只 brief),其余=chat-b(report+approval)。
-const mockTicketChannel = (id) => (id === "tkt_chA" ? "chat-a" : "chat-b");
-
-const daemon = createServer((req, res) => {
-  let body = "";
-  req.on("data", (c) => (body += c));
-  req.on("end", () => {
-    const url = new URL(req.url ?? "/", "http://x");
-    seen.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body });
-    res.writeHead(200, { "content-type": "application/json" });
-    if (url.pathname === "/v1/admin/submit") {
-      res.end(JSON.stringify({ ok: true, ticketId: "tkt_mock1", assignmentId: "asg_mock1" }));
-    } else if (url.pathname === "/v1/admin/tickets") {
-      res.end(JSON.stringify({ tickets: [{ id: "tkt_mock1", stage: "ready", title: "x", visibility: "public" }] }));
-    } else if (url.pathname === "/v1/admin/ticket") {
-      res.end(JSON.stringify({ ticket: { id: url.searchParams.get("id"), stage: "ready", visibility: "public", channel: mockTicketChannel(url.searchParams.get("id")) } }));
-    } else if (url.pathname === "/v1/wiki/search") {
-      wikiHits = 1;
-      res.end(JSON.stringify({ query: url.searchParams.get("q"), hits: [{ repo: "demo", path: "overview.md", title: "t", snippet: "s" }] }));
-    } else if (url.pathname === "/v1/usage") {
-      res.end(JSON.stringify({ rows: [{ user: url.searchParams.get("user") ?? "mcp", basis: "reported_external", transport: "external", calls: 1, cost: 0.1 }] }));
-    } else {
-      res.writeHead(404, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "no route " + url.pathname }));
-    }
-  });
-});
+const REG = [...section.matchAll(/^\| `([a-z_]+)` \| (读|写) \|/gm)].map((m) => m[1]).sort();
 
 function fail(msg) {
   console.error("FAIL:", msg);
@@ -70,144 +29,9 @@ function assert(cond, msg) {
   if (!cond) fail(msg);
 }
 
-daemon.listen(0, "127.0.0.1", async () => {
-  assert(REG.stdio.length > 0 && REG.web.length > 0, "①DESIGN §4.2 登记表可解析(stdio=" + REG.stdio + " web=" + REG.web + ")");
-  const base = `http://127.0.0.1:${daemon.address().port}/v1`;
-  // 门面 stateDir 隔离(无 principals.json/daemon.secret=开放面;归属钉死,不吃机器/CI 环境态)。
-  const facadeHome = mkdtempSync(join(tmpdir(), "cospi-mcp-stdio-"));
-  // issue#134:门面 stateDir 的 config/output.json 两渠道夹具——chat-a 只准 brief;chat-b 准 report/approval。
-  mkdirSync(join(facadeHome, "config"), { recursive: true });
-  writeFileSync(
-    join(facadeHome, "config", "output.json"),
-    JSON.stringify({
-      version: 1,
-      channels: {
-        "*": { format: "report" },
-        "chat-a": { format: "brief", capabilities: { formats: ["brief"] } },
-        "chat-b": { format: "report", capabilities: { formats: ["report", "approval"] } },
-      },
-    }),
-  );
-  const child = spawn(process.execPath, ["packages/mcp/src/main.ts"], {
-    env: { ...process.env, COSPI_URL: base, COSPI_HOME: facadeHome, COSPI_TOKEN: "", COSPI_MCP_USER: "mcp", COSPI_MCP_PERSON: "" },
-    stdio: ["pipe", "pipe", "inherit"],
-  });
+assert(REG.length > 0, "①DESIGN §4.2 登记表可解析(工具=" + REG.join(",") + ")");
 
-  const pending = new Map();
-  let buf = "";
-  child.stdout.on("data", (chunk) => {
-    buf += chunk;
-    for (;;) {
-      const nl = buf.indexOf("\n");
-      if (nl < 0) break;
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (!line) continue;
-      let msg;
-      try {
-        msg = JSON.parse(line);
-      } catch {
-        fail("bad jsonrpc line: " + line.slice(0, 120));
-      }
-      if (msg.id !== undefined && pending.has(msg.id)) {
-        pending.get(msg.id)(msg);
-        pending.delete(msg.id);
-      }
-    }
-  });
-
-  let seq = 0;
-  const rpc = (method, params, notify = false) => {
-    const id = ++seq;
-    const payload = { jsonrpc: "2.0", method, params };
-    if (notify) delete payload.id;
-    else payload.id = id;
-    child.stdin.write(JSON.stringify(payload) + "\n");
-    if (notify) return Promise.resolve(null);
-    return new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error("rpc timeout " + method)), 8000);
-      pending.set(id, (m) => {
-        clearTimeout(t);
-        resolve(m);
-      });
-    });
-  };
-  const textOf = (res) => res.result.content.map((c) => c.text).join("");
-
-  const init = await rpc("initialize", {
-    protocolVersion: "2025-06-18",
-    capabilities: {},
-    clientInfo: { name: "smoke", version: "0" },
-  });
-  assert(init.result?.serverInfo?.name === "cospi", "bad initialize: " + JSON.stringify(init).slice(0, 160));
-  await rpc("notifications/initialized", {}, true);
-
-  const list = await rpc("tools/list", {});
-  const names = (list.result?.tools ?? []).map((t) => t.name).sort();
-  // ① 登记表一致性:stdio 面 tools/list == 登记表 stdio 行。
-  assert(JSON.stringify(names) === JSON.stringify(REG.stdio), "①stdio tools == 登记表 stdio 行: " + names);
-  const submitTool = list.result.tools.find((t) => t.name === "submit_task");
-  assert(submitTool.inputSchema?.properties?.text?.type === "string", "submit_task schema: " + JSON.stringify(submitTool.inputSchema).slice(0, 200));
-
-  const w = await rpc("tools/call", { name: "wiki_search", arguments: { query: "登录限流", repo: "demo" } });
-  assert(!w.result.isError && textOf(w).includes("tkt") === false && textOf(w).includes("demo"), "wiki_search: " + textOf(w).slice(0, 120));
-  assert(seen.some((r) => r.path === "/v1/wiki/search" && r.query.q === "登录限流" && r.query.repo === "demo"), "daemon 未收到 wiki 请求");
-
-  const s = await rpc("tools/call", { name: "submit_task", arguments: { text: "做点事", alias: "cheap", sandbox: true } });
-  const sBody = JSON.parse(seen.filter((r) => r.path === "/v1/admin/submit").pop().body);
-  assert(textOf(s).includes("tkt_mock1"), "submit 返回: " + textOf(s).slice(0, 120));
-  assert(sBody.user === "mcp" && sBody.channel === "mcp" && sBody.alias === "cheap" && sBody.envTier === "l1", "submit 归属/参数: " + JSON.stringify(sBody));
-
-  const s2 = await rpc("tools/call", { name: "submit_task", arguments: { text: "y", user: "alice", channel: "mcp:cli" } });
-  assert(s2.result && !s2.result.isError, "submit2 isError");
-  const s2Body = JSON.parse(seen.filter((r) => r.path === "/v1/admin/submit").pop().body);
-  assert(s2Body.user === "alice" && s2Body.channel === "mcp:cli" && s2Body.envTier === undefined, "submit 透传: " + JSON.stringify(s2Body));
-
-  const st = await rpc("tools/call", { name: "task_status", arguments: { ticket_id: "tkt_mock1" } });
-  assert(textOf(st).includes("tkt_mock1"), "task_status: " + textOf(st).slice(0, 120));
-
-  const u = await rpc("tools/call", { name: "usage_query", arguments: {} });
-  assert(!u.result.isError && textOf(u).includes("reported_external"), "usage_query: " + textOf(u).slice(0, 120));
-  assert(seen.some((r) => r.path === "/v1/usage" && r.query.user === "mcp"), "usage_query 未带 user 时按主体(默认 mcp)收窄");
-  const u2 = await rpc("tools/call", { name: "usage_query", arguments: { user: "alice" } });
-  assert(!u2.result.isError, "usage_query(user) isError");
-  assert(seen.some((r) => r.path === "/v1/usage" && r.query.user === "alice"), "usage_query user 过滤未传给 daemon");
-
-  // #119 skill 面形制:skill_list 空清单(无技能目录);skill_run 未知 skill=404(不可见与不存在同形)。
-  const sl = await rpc("tools/call", { name: "skill_list", arguments: {} });
-  assert(!sl.result.isError && textOf(sl).includes('"skills": []'), "skill_list 空技能面: " + textOf(sl).slice(0, 120));
-  const sr = await rpc("tools/call", { name: "skill_run", arguments: { skill: "nope" } });
-  assert(sr.result.isError && textOf(sr).startsWith("404"), "skill_run 未知 skill=404: " + textOf(sr).slice(0, 80));
-
-  // issue#134 G5: format_list/format_get —— 按票渠道过滤(两渠道两 format 夹具各一断言)+ list 无 schema / get 含完整 schema(z.toJSONSchema 描述在位)。
-  const flAll = await rpc("tools/call", { name: "format_list", arguments: {} });
-  const flAllJson = JSON.parse(textOf(flAll));
-  assert(
-    !flAll.result.isError && flAllJson.formats.map((f) => f.id).join(",") === "report,approval,brief" && !textOf(flAll).includes("$schema"),
-    "format_list 未给渠道=全表 3 个且不带 schema: " + textOf(flAll).slice(0, 140),
-  );
-  const flA = await rpc("tools/call", { name: "format_list", arguments: { channel: "chat-a" } });
-  assert(!flA.result.isError && JSON.parse(textOf(flA)).formats.map((f) => f.id).join(",") === "brief", "format_list 渠道夹具 chat-a:只 brief: " + textOf(flA).slice(0, 140));
-  const flB = await rpc("tools/call", { name: "format_list", arguments: { channel: "chat-b" } });
-  assert(!flB.result.isError && JSON.parse(textOf(flB)).formats.map((f) => f.id).join(",") === "report,approval", "format_list 渠道夹具 chat-b:report+approval: " + textOf(flB).slice(0, 140));
-  const flT = await rpc("tools/call", { name: "format_list", arguments: { ticket_id: "tkt_mock1" } });
-  assert(!flT.result.isError && JSON.parse(textOf(flT)).formats.map((f) => f.id).join(",") === "report,approval", "format_list 按 ticket_id 取票面渠道(chat-b)收窄: " + textOf(flT).slice(0, 140));
-  assert(seen.some((r) => r.path === "/v1/admin/ticket" && r.query.id === "tkt_mock1"), "format_list(ticket_id) 查票取渠道");
-  const flTA = await rpc("tools/call", { name: "format_list", arguments: { ticket_id: "tkt_chA" } });
-  assert(!flTA.result.isError && JSON.parse(textOf(flTA)).formats.map((f) => f.id).join(",") === "brief", "format_list 按 ticket_id=tkt_chA 取到 chat-a: " + textOf(flTA).slice(0, 140));
-  const fg = await rpc("tools/call", { name: "format_get", arguments: { id: "report", channel: "chat-b" } });
-  assert(!fg.result.isError && textOf(fg).includes("$schema") && textOf(fg).includes("文本块(Text)"), "format_get 含完整 JSON Schema 与 z.toJSONSchema 描述: " + textOf(fg).slice(0, 140));
-  const fgX = await rpc("tools/call", { name: "format_get", arguments: { channel: "chat-b", id: "brief" } });
-  assert(fgX.result.isError && textOf(fgX).startsWith("404"), "format_get 渠道外=404 同形: " + textOf(fgX).slice(0, 80));
-  const fgU = await rpc("tools/call", { name: "format_get", arguments: { id: "nope" } });
-  assert(fgU.result.isError && textOf(fgU).startsWith("404"), "format_get 未注册=404 同形: " + textOf(fgU).slice(0, 80));
-
-  child.stdin.end();
-  child.kill();
-  daemon.close();
-  rmSync(facadeHome, { recursive: true, force: true });
-
-  // ---- ③ web 工具面(/v1/mcp):真链查票/账/事件 + 分权 + 脱敏 + HTTP/SSE ----
+// ---- ② HTTP 工具面(/v1/mcp):真链查票/账/事件 + 分权 + 脱敏 + HTTP/SSE ----
   const SECRET = "sk-TESTSECRET1234567890abcdef";
   const stateDir = mkdtempSync(join(tmpdir(), "cospi-mcp-web-"));
   const engine = new Engine(stateDir);
@@ -297,7 +121,7 @@ daemon.listen(0, "127.0.0.1", async () => {
   const wl = await wrpc("tools/list", {});
   const webNames = (wl.body.result?.tools ?? []).map((t) => t.name).sort();
   // ① 登记表一致性:web 面 tools/list == 登记表 web 行(admin 档=全表)。
-  assert(JSON.stringify(webNames) === JSON.stringify(REG.web), "①web tools == 登记表 web 行: " + webNames);
+  assert(JSON.stringify(webNames) === JSON.stringify(REG), "①HTTP tools/list == DESIGN §4.2 登记表行: " + webNames);
   assert((wl.body.result?.tools ?? []).every((t) => t.inputSchema?.type === "object"), "③web 工具 schema 形制(object)");
 
   // issue#159(已定 B):清单按票面档位收窄,且与 tools/call 准入同源——chat 档看不见 admin 专属工具。
@@ -307,8 +131,8 @@ daemon.listen(0, "127.0.0.1", async () => {
     const wlChat = await wrpc("tools/list", {}, "chat-tok");
     const chatNames = (wlChat.body.result?.tools ?? []).map((t) => t.name).sort();
     assert(
-      JSON.stringify(chatNames) === JSON.stringify(REG.web.filter((n) => !ADMIN_ONLY.includes(n))),
-      "①chat 档可见集 = 登记表 web 行 − admin 专属: " + chatNames,
+      JSON.stringify(chatNames) === JSON.stringify(REG.filter((n) => !ADMIN_ONLY.includes(n))),
+      "①chat 档可见集 = 登记表行 − admin 专属: " + chatNames,
     );
   }
 
@@ -558,14 +382,13 @@ daemon.listen(0, "127.0.0.1", async () => {
   }
 
   // 新工具覆盖:登记表 web 行的每个工具都至少真调用过一次
-  const missing = REG.web.filter((n) => !webCalled.has(n));
-  assert(missing.length === 0, "③登记表 web 工具全覆盖,缺: " + missing);
+  const missing = REG.filter((n) => !webCalled.has(n));
+  assert(missing.length === 0, "②登记表工具全覆盖,缺: " + missing);
 
   web.close();
   engine.db.$client.close();
   rmSync(stateDir, { recursive: true, force: true });
-  console.log("MCP-OK stdio=" + names.join(",") + " web=" + webNames.join(","));
+  console.log("MCP-OK web=" + webNames.join(","));
   process.exit(0);
-});
 
 setTimeout(() => fail("TIMEOUT"), 60000);

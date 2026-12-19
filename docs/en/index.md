@@ -27,7 +27,7 @@ features:
   - title: Two Extension Layers
     details: Permission-gated daemon plugins and per-ticket pi runtime extensions with read-only narrowing and required preflight.
   - title: MCP via magpie
-    details: Expose four narrow cospi tools to an MCP client; the optional magpie plugin adds cospi to magpie's Agents page and loads the cospi panel as a page.
+    details: Expose cospi's registered tools to an MCP client through the single stateless HTTP face `POST /v1/mcp` (ticket-scoped `tools/list`); the optional magpie plugin adds cospi to magpie's Agents page and loads the cospi panel as a page.
   - title: Metering and Governance
     details: ModelGW usage ledger, named principals, OIDC, daily budgets, destructive-action approvals, and OTLP telemetry.
   - title: Tiered Execution

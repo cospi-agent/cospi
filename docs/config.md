@@ -208,7 +208,8 @@
 
 ## mcp.example.json —— MCP 客户端接入片段
 
-- 贴进 magpie Library→MCP 或任意 `mcpServers`；env：`COSPI_URL`、`COSPI_TOKEN`、`COSPI_MCP_USER/CHANNEL`（归属分账）。
+- 贴进 magpie Library→MCP 或任意 MCP 客户端的 `mcpServers`：只有 **url 形**——`{"type":"streamable-http","url":"http://127.0.0.1:3470/v1/mcp","headers":{"Authorization":"Bearer ${COSPI_TOKEN}"}}`（daemon HTTP `POST /v1/mcp` 是唯一工具面；#151 起只认这一种 url 形，`command`/`args` 子进程形已不作接入面）。
+- 身份 = `Authorization` 里**你自己那张票**（`cospi token issue` 签发）：档位、日预算、ledger 归因都跟票走，**没有**自报归属的 env（那对 `COSPI_MCP_*` 自报归属 env 已随 #151 作废）。`COSPI_URL` 只是 TUI/脚本指 daemon 地址用的可选覆盖，与身份无关。
 
 ## otlp.json —— OTLP 出库（可选）
 
@@ -263,5 +264,5 @@ cospi env rm sls-shipper:SLS_AK
 | `COSPI_GC_DAYS` | 30 | 终态工单会话目录回收（0=关） |
 | `COSPI_SLOTS` | 4 | 并发 worker 槽 |
 | `COSPI_MEM_FLOOR_MB` | 2048 | L1 VM 内存底线 |
-| `COSPI_URL` / `COSPI_MCP_USER` | — | MCP 客户端/脚本的接入面 |
+| `COSPI_URL` | 取 `gw.json` `port` | 脚本/TUI 指 daemon 的基址（手填 MCP 客户端 `url` 时同源；身份仍走 `COSPI_TOKEN` 票面） |
 | `L3_MODEL` / `L3_STRICT` | — | L3 真模型回归开关 |

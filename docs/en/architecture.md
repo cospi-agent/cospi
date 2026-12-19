@@ -64,7 +64,7 @@ In more detail: Router folds history (last 12 messages verbatim + deterministic 
 | Extension Host v2 | `packages/plugin` |
 | agent-git archive | marketplace plugin (`archive`) |
 | repofs virtual branches | `packages/repofs` |
-| MCP facade | `packages/mcp` |
+| MCP tool surface (single HTTP face, #151) | daemon `/v1/mcp` (`packages/cli/src/routes.ts`) — acceptance `mcp-smoke-test.mjs`, `mcp-auth-test.mjs` |
 | Four-layer contract stores (version / deploy / sync / session) | `packages/core/src/stores.ts` (`AssetVersionManifest` / `VersionStore` / `DeployStore` / `SessionStore`), `localstores.ts` (`DirVersionStore` / `GitObjectProvider`), `deploy.ts` (`Deployer`), `host.ts` (`EngineHost` / `AssetGate`) — acceptance `four-layer-test.mjs` |
 | Token system (issue / rotate / revoke / admin split) | `packages/cli/src/tokens.ts` (`tk_*` tickets in `principals.json`) — acceptance `token-test.mjs`, `playbook-test.mjs` |
 | Panel approval tab + audit-bundle export | `packages/webview/src` (`state.ts` approvals, `index.ts` `/panel/audit` json/jsonl) — acceptance `audit-test.mjs`, `playbook-test.mjs` |

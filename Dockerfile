@@ -20,7 +20,7 @@ COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --from=build /tmp/cospi-publish /tmp/cospi-publish
 RUN chmod +x /usr/local/bin/entrypoint.sh \
   && if [ "$FROM_NPM" = "1" ]; then npm i -g @cospi/cli --registry https://registry.npmjs.org; \
-     else npm i -g --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-repofs /tmp/cospi-publish/cospi-plugin /tmp/cospi-publish/cospi-kernel /tmp/cospi-publish/cospi-modelgw /tmp/cospi-publish/cospi-channel /tmp/cospi-publish/cospi-router /tmp/cospi-publish/cospi-mcp /tmp/cospi-publish/cospi-webview /tmp/cospi-publish/cospi-magpie-plugin /tmp/cospi-publish/cospi-cli; fi \
+     else npm i -g --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-repofs /tmp/cospi-publish/cospi-plugin /tmp/cospi-publish/cospi-kernel /tmp/cospi-publish/cospi-modelgw /tmp/cospi-publish/cospi-channel /tmp/cospi-publish/cospi-router /tmp/cospi-publish/cospi-webview /tmp/cospi-publish/cospi-magpie-plugin /tmp/cospi-publish/cospi-cli; fi \
   && rm -rf /tmp/cospi-publish
 VOLUME ["/data"]
 EXPOSE 3470

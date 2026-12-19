@@ -163,7 +163,7 @@ export default function setup(api: PluginApi) {
 - **OutputDoc 单一真源**：`@cospi/core` 导出 Zod schema（`OutputDocSchema`，`version: 1`）与公共块词表 `Text / Table / KeyValue / ToolTrace / FourLine / Approval(actions) / Form / Divider`；字段 `.describe()` 随 `z.toJSONSchema()` 导出（AI 可读）。
 - **内置报表 spec**（core 只标准化这一类）：`report` / `approval` / `brief`（`{ id, description, schema }`）；插件额外注册的 format 走 `api.report.format()`，id 收口为 `<插件名>:<id>`，重复注册与坏 schema 装载期拒。
 - **可发现**：`cospi://output-formats.json` / `cospi://output-formats.md` 两个只读 MCP 资源导出注册表 + 当前工程 `config/output.json` 偏好（`"*"` 通配渠道 → 缺省 `report`）。
-- **按需查询（#134）**：真工具 `format_list`（id+一句话简介，无 schema）/ `format_get`（description + 完整 JSON Schema）挂在两个 MCP 面（stdio 门面、daemon `/v1/mcp`）与 worker CLI（`cospi format list|get`），按票/渠道偏好与 `capabilities.formats` 收窄；worker prompt 只带极简指引（不塞 schema）；external executor 在 `/v1/exec/claim` 的租约 payload 里拿 `format` 块（同链接通）。
+- **按需查询（#134）**：真工具 `format_list`（id+一句话简介，无 schema）/ `format_get`（description + 完整 JSON Schema）挂在 MCP 单面（daemon HTTP `/v1/mcp`，#151 起不再有第二面）与 worker CLI（`cospi format list|get`），按票/渠道偏好与 `capabilities.formats` 收窄；worker prompt 只带极简指引（不塞 schema）；external executor 在 `/v1/exec/claim` 的租约 payload 里拿 `format` 块（同链接通）。
 - **流式帧协议**：`OutputFrame` = `start(seq 0, doc?) → update(快照整份 doc)* | delta(appendText/upsertBlock/removeBlock)* → final(全量 doc 兜底)`，`error` 收口；`applyDelta(doc, delta)` 纯 reducer；**seq 连续才 apply**（断号丢弃、等下一快照重同步）；`foldOutputFrame(s)` 把 delta 流折成快照序列。
 - **投递语义**：帧=best-effort（可丢，丢了等下一快照）；`final` 走 durable（复用 `deliver_report` + `effects.once_key`，不新造幂等键）；积压用 `OutputSnapshotCoalescer`（只留最新快照 + 节拍/429 `retry_after` 感知），`abortableOutputFrames` 支持跨 reload 中止（`AsyncIterator.return`）。
 - 纯文本降级用 `OutputDocToText(doc)`。

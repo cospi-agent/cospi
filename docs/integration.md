@@ -24,22 +24,22 @@ cospi doctor
 
 ## 2. magpie / 任意 MCP 客户端
 
-**MCP 首选 [magpie](https://github.com/earendil-works/magpie)**（Library→MCP 聚合配置、密钥走其本地存储）——cospi **不自建 MCP 商店**，只提供窄门工具面的 stdio 门面（`@cospi/mcp`，产物 `dist/main.js`；工具清单=DESIGN §4.2 登记表 stdio 行）。
+**MCP 首选 [magpie](https://github.com/earendil-works/magpie)**（Library→MCP 聚合配置、密钥走其本地存储）——cospi **不自建 MCP 商店**，只把 daemon 的 HTTP 面 `POST /v1/mcp` 作为**唯一** MCP 工具面（#151 起单面：没有第二面，也没有第二份清单；13 个登记工具见 DESIGN §4.2 登记表，无状态 streamable-HTTP）。
 
 **接（四步）**：
 
 1. 安装 magpie 并打开 Library→MCP；
-2. 粘贴 [docs/mcp.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/mcp.example.json) 的 `mcpServers` 片段（生成工程内即 `config/mcp.json`；`args` 已指向 `node_modules/@cospi/mcp/dist/main.js`，需 `<pm> install` 装好 `@cospi/mcp`）；
-3. env 填 `COSPI_TOKEN`（若开了鉴权；内容见 `daemon.secret`）+ `COSPI_MCP_USER=<你>`（归属记账与可见面；`COSPI_MCP_PERSON` 留空=只看 public）；
+2. 粘贴 [docs/mcp.example.json](https://github.com/cospi-agent/cospi/blob/main/docs/mcp.example.json) 的 `mcpServers` 片段——**url 形**：`{"type":"streamable-http","url":"http://127.0.0.1:3470/v1/mcp","headers":{"Authorization":"Bearer ${COSPI_TOKEN}"}}`（`url` 填到 `/v1/mcp` 一级，transport=streamable-HTTP；生成工程里的 `config/mcp.json` 是**平台自己**登记的 MCP 资源清单，不是这份客户端片段——别把片段贴进去，也不要写自指向的 `cospi` 条目）；
+3. `Authorization` 里填**你自己那张票**（`cospi token issue --user <你> --scope chat` 签发；`COSPI_TOKEN` 只是客户端侧的 env 插值，不落明文）——票即身份：档位、日预算、ledger 归因都跟票走，**没有**「共享 service key + 自报 user」这类第二身份（#151 起，自报归属的那对 env 也一起退场，身份只认票面）；
 4. 保存并连接。
 
 **外部 MCP server**（知识源等）同样从 magpie Library→MCP 接入，cospi 不代管它们的配置存储。
 
-**验**：调 `wiki_search {"query":"架构"}`、`submit_task {"text":"..."}`、`task_status`、`usage_query`、`format_list`（其余工具见 DESIGN §4.2 登记表）。
+**验**：调 `wiki_search {"query":"架构"}`、`submit_task {"text":"..."}`、`ticket_query`、`usage_query`、`format_list`（其余工具见 DESIGN §4.2 登记表）。
 
-**预期**：`wiki_search` 返回命中（带 `repo/path/source`）；`submit_task` 返回 `ticket_id`；`usage_query` 只见你自己的账（chat scope）。
+**预期**：`wiki_search` 返回命中（带 `repo/path/source`）；`submit_task` 返回 `ticket_id`；`ticket_query` 不给 `ticket_id`=列出你自己的票、给=那一张票的全链；`usage_query` 只见你自己的账（chat scope）。
 
-**排查**：401 → token 没透传；工具名对不上 → 服务端是窄门（只出 DESIGN §4.2 登记表 stdio 行）；`wiki_search` 空 → 还没同步过 wiki（跑 `cospi wiki`（生成侧待插件））。
+**排查**：401 → Bearer 票没透传；403 → 用的是 worker 档票（worker 档在 HTTP 面**整体不可达**，`/v1/mcp` 不在它的白名单前缀里，换 admin/panel/chat 档票）；工具名对不上 → `tools/list` 已按票面档位收窄，**看不到=调不到**（清单与调用读同一张准入矩阵，不留「列得出调不到」的半洞），清单内容=DESIGN §4.2 登记表；`wiki_search` 空 → 还没同步过 wiki（跑 `cospi wiki`（生成侧待插件））。
 
 ## 3. 知识源（飞书/Notion，MCP 复用）
 

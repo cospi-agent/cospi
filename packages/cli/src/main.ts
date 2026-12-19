@@ -1232,7 +1232,7 @@ function cmdReconcile(flags: Record<string, string>): void {
 }
 
 /**
- * issue#134 G5: worker/人侧的输出契约查询(cospi format list|get)——与 MCP 面 format_list/format_get(stdio 门面 + /v1/mcp)同一对工具。
+ * issue#134 G5: worker/人侧的输出契约查询(cospi format list|get)——与 daemon HTTP /v1/mcp 的 format_list/format_get 同一对工具。
  * 取 CLI 子命令而非另立 pi 工具集:worker 会话本就经 shell 跑 bin/cospi(triage 契约先例),子命令面 diff 更小、不新增工具管道与 scope 白名单;
  * 直读本地 stateDir(--ticket 走只读 engine,同 triage decide),按票/渠道渠道过滤口径与 daemon 面同源(core listFormatsForChannel/getFormatForChannel)。
  */
@@ -1823,15 +1823,28 @@ async function cmdDoctor(): Promise<void> {
       for (const i of deps.issues) console.log(`      ${i.level === "error" ? "✗" : "⚠"} ${i.text}`);
       if (deps.issues.some((i) => i.level === "error")) process.exitCode = 1; // fail-closed:锁步/lockfile/invalid|extraneous 树问题都报错(issue#73)
     }
-    // issue#60:MCP 首选 magpie(Library→MCP)——已配 mcp.json 但缺引导项时给提示(不报错)。
+    // issue#151:stdio 门面退场——老工程 config/mcp.json 的 stdio/自指向残影给可行动提示(升级场景)。
+    // issue#60:MCP 首选 magpie(Library→MCP);外部客户端接入走 daemon HTTP POST /v1/mcp(片段 docs/mcp.example.json)。
     {
       const mcpPath = join(stateDir, "config", "mcp.json");
       if (existsSync(mcpPath)) {
         const txt = readFileSync(mcpPath, "utf8");
-        const magpieReady = txt.includes("magpie") || /COSPI_MCP_USER/.test(txt);
-        row("mcp", magpieReady ? "config/mcp.json ✓(magpie 接入面)" : "config/mcp.json ✓ ⚠ 推荐走 magpie 接入(docs/integration.md §2;配置片段 docs/mcp.example.json)");
+        let legacy: string[] = [];
+        try {
+          const cfg = JSON.parse(txt) as { mcpServers?: Record<string, unknown> };
+          legacy = Object.entries(cfg.mcpServers ?? {})
+            .filter(([k, v]) => k === "cospi" || (v !== null && typeof v === "object" && ("command" in v || "args" in v)))
+            .map(([k]) => k);
+        } catch {
+          legacy = ["(坏 JSON)"];
+        }
+        if (legacy.length || /COSPI_MCP_USER/.test(txt)) {
+          row("mcp", `config/mcp.json ⚠ 含已退场的 stdio 门面残影${legacy.length ? "(" + legacy.join(",") + ")" : ""}——删掉这些条目;MCP 唯一面=daemon HTTP /v1/mcp,客户端片段抄 docs/mcp.example.json`);
+        } else {
+          row("mcp", "config/mcp.json ✓(平台 MCP 资源清单;外部客户端接入走 HTTP /v1/mcp,片段 docs/mcp.example.json)");
+        }
       } else {
-        row("mcp", "未配置(MCP 接入首选 magpie Library→MCP)");
+        row("mcp", "未配置(MCP 接入首选 magpie Library→MCP;片段 docs/mcp.example.json)");
       }
     }
     row("otlp", existsSync(join(stateDir, "otlp.json")) ? "otlp.json ✓(出库启用)" : "未配置(OTLP 出库关闭)");
@@ -2864,6 +2877,7 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   const { next, kept } = scaffoldRepo(target, {
     pm,
     install,
+    owner: userName,
     coreVersion,
     cliVersion,
     overlay: [...plan.writes, ...skillOverlay].map(([rel, content]) => ({ rel, content })),

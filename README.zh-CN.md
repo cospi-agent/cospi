@@ -54,7 +54,7 @@ cd my-agent
 npm install
 ```
 
-后续命令都在生成的工程根目录执行。普通安装会包含工程的本地 `@cospi/cli` 与 `@cospi/mcp` devDependencies，本流程不要使用 `--omit=dev`；之后 `npx @cospi/cli` 使用已安装 CLI。不要写成 `npx cospi`，那不是正确的 npm 包名。使用 pnpm 时，创建选 `--pm pnpm`，运行 `pnpm install`，随后可用 `pnpm exec cospi`。只有显式全局安装 `npm install -g @cospi/cli` 或在 package scripts 环境里，才直接输入裸 `cospi` 命令。
+后续命令都在生成的工程根目录执行。普通安装会包含工程的本地 `@cospi/cli` devDependency（另加 `typescript` / `@types/node` 工具链），本流程不要使用 `--omit=dev`；之后 `npx @cospi/cli` 使用已安装 CLI。不要写成 `npx cospi`，那不是正确的 npm 包名。使用 pnpm 时，创建选 `--pm pnpm`，运行 `pnpm install`，随后可用 `pnpm exec cospi`。只有显式全局安装 `npm install -g @cospi/cli` 或在 package scripts 环境里，才直接输入裸 `cospi` 命令。
 
 ### 2. 配置模型与密钥
 
@@ -133,7 +133,6 @@ Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.m
 | `packages/plugin` | PluginHost、权限、市场管理、pi 扩展管线 |
 | `packages/channel` | 渠道总线、出站隔离、去重通知 |
 | `packages/cli` | CLI、脚手架、自检、备份/恢复、服务管理 |
-| `packages/mcp` | 四工具 stdio 门面 |
 | `packages/magpie-plugin` | magpie 插件：Agents 页适配 + cospi 面板 page |
 | `packages/repofs` | worktree 隔离与分支集成 |
 | `packages/webview` | 面板与 SSE 事件 |

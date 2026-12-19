@@ -2,7 +2,7 @@
 // #134 定论:prompt 不塞 JSON Schema,只带极简指引——worker 需要结构化输出时按需自查该票渠道可用的输出契约。
 // worker 侧「同一对工具」取 CLI 子命令 `cospi format list|get`(main.ts cmdFormat)而非另立 pi 工具集:
 // worker 会话本就经 shell 跑 `bin/cospi`(triage 契约先例),子命令直读本地 stateDir,不新增网络面与 scope 白名单;
-// MCP 面(MCP stdio 门面 + daemon /v1/mcp)的 format_list/format_get 与 CLI 子命令共用 core listFormatsForChannel/getFormatForChannel,过滤口径同一。
+// daemon HTTP /v1/mcp(唯一 MCP 面)的 format_list/format_get 与 CLI 子命令共用 core listFormatsForChannel/getFormatForChannel,过滤口径同一。
 // 断言牙齿提示(output-test.mjs ③):本文件产出的 prompt 不得出现 `$schema` / `"properties"` / `additionalProperties`。
 
 export type WorkerPromptKind = string | null | undefined;

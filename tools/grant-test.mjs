@@ -274,7 +274,7 @@ console.log("⑪ 资源通配基线(盖全部/撤销收紧/恒不悬空)✓");
   assert.deepEqual(skillView(home3, "mallory", r3).allow, [], "无 grant 他人零可见");
   g3.grant("*", "*", "use");
   const inv2 = skillsInventory(home3, "carol", r3);
-  assert.ok(inv2.includes("alpha") && inv2.includes("beta"), "种子通配基线 → 全量可见(新仓库开箱可用)");
+  assert.ok(inv2.includes("alpha") && inv2.includes("beta"), "显式通配 grant(*→*) → 全量可见(能力仍在;不再作 create 默认种子,#157)");
   assert.deepEqual(skillView(home3, null, r3).allow, ["alpha.md", "beta.md"], "匿名同 `*` 基线(全量物化)");
   db3.$client.close();
   console.log("⑫ 技能注入按票过滤(use 闸/read≠use/override 归位)✓");

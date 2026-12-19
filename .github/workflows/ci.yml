@@ -44,10 +44,12 @@ jobs:
         run: node tools/grant-audit.mjs
       - name: qqbot protocol mock (loopback gateway+REST)
         run: node tools/qqbot-mock-test.mjs
-      - name: mcp facade mock (spawn server, JSON-RPC over stdio)
+      - name: "mcp tool face (HTTP /v1/mcp 单面,无状态 JSON-RPC;DESIGN §4.2 单一登记表)"
         run: node tools/mcp-smoke-test.mjs
       - name: "MCP 一票通行(#119:同一张票 REST+MCP 双通道/scope 准入矩阵/skill 可见性/skill_run 出结果/审计留痕)"
         run: node tools/mcp-auth-test.mjs
+      - name: "skills REST 只读面(#148 A 路:GET /v1/skills 清单 + /v1/skills/<id>/<path> 正文;404 同形/dirHash sha256/scope∧grants)"
+        run: node tools/skills-rest-test.mjs
       - name: repofs git-only loopback (worktree/stack/conflict)
         run: node tools/repofs-test.mjs
       - name: auth gate (COSPI_TOKEN bearer/cookie surface)
@@ -313,13 +315,25 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/chat -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{}')
           test "$code" = "400" || { echo "chat bad body expected 400 got $code"; exit 1; }
           curl -sf http://127.0.0.1:3470/admin/health > /dev/null   # daemon survived bad input
+          # issue#151 MCP 唯一面 = HTTP /v1/mcp:initialize / tools/list / tools/call + GET 405 + 匿名 401
+          INIT=$(curl -sf -X POST http://127.0.0.1:3470/v1/mcp -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}')
+          echo "$INIT" | grep -q '"name":"cospi"'
+          LIST=$(curl -sf -X POST http://127.0.0.1:3470/v1/mcp -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')
+          echo "$LIST" | grep -q '"name":"ticket_query"'
+          echo "$LIST" | grep -q '"name":"skill_run"'
+          CALL=$(curl -sf -X POST http://127.0.0.1:3470/v1/mcp -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ticket_query","arguments":{}}}')
+          echo "$CALL" | grep -q '"result"'
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3470/v1/mcp -H "authorization: Bearer $SECRET")
+          test "$code" = "405" || { echo "mcp GET expected 405 got $code"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/mcp -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')
+          test "$code" = "401" || { echo "mcp unauth expected 401 got $code"; exit 1; }
           echo SMOKE-OK
       - name: "upgrade 六步流水线 + 依赖锁版(issue#72/#73:锁步/dry-run/停服快照/受管重放/试跑验活/自动回滚)"
         run: node tools/upgrade-test.mjs
 
   install-acceptance:
     # 发布包安装态验收(issue#28/#37):暂存产物 → 干净前缀安装 → create → start → submit → restart → backup/restore;
-    # 另按新工程生成的 config/mcp.json 真起一次 MCP 门面(initialize + tools/list)。
+    # 另在 e2e daemon 上真打 HTTP /v1/mcp(initialize/tools/list/tools/call;issue#151 单面)。
     runs-on: ubuntu-latest
     needs: typecheck
     steps:
@@ -336,14 +350,14 @@ jobs:
       - name: clean-prefix install and full loop
         run: |
           set -e
-          npm i -g --prefix /tmp/inst --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-repofs /tmp/cospi-publish/cospi-channel /tmp/cospi-publish/cospi-plugin /tmp/cospi-publish/cospi-modelgw /tmp/cospi-publish/cospi-router /tmp/cospi-publish/cospi-kernel /tmp/cospi-publish/cospi-mcp /tmp/cospi-publish/cospi-webview /tmp/cospi-publish/cospi-cli
+          npm i -g --prefix /tmp/inst --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-repofs /tmp/cospi-publish/cospi-channel /tmp/cospi-publish/cospi-plugin /tmp/cospi-publish/cospi-modelgw /tmp/cospi-publish/cospi-router /tmp/cospi-publish/cospi-kernel /tmp/cospi-publish/cospi-webview /tmp/cospi-publish/cospi-cli
           export PATH=/tmp/inst/bin:$PATH
           cospi create /tmp/demo --pm npm --no-install
           cd /tmp/demo
           # issue#73:create 生成工程把 @cospi/* 钉进 overrides;本作业要改装本地暂存目录(file:),手改声明
           # 与 overrides 不同值会撞 npm EOVERRIDE——按 release-smoke 同口径先移除钉子(锁版语义另有专测)。
           node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));delete p.overrides;fs.writeFileSync("package.json",JSON.stringify(p,null,2))'
-          npm i --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-repofs /tmp/cospi-publish/cospi-plugin /tmp/cospi-publish/cospi-kernel /tmp/cospi-publish/cospi-modelgw /tmp/cospi-publish/cospi-channel /tmp/cospi-publish/cospi-router /tmp/cospi-publish/cospi-mcp /tmp/cospi-publish/cospi-webview /tmp/cospi-publish/cospi-magpie-plugin /tmp/cospi-publish/cospi-cli
+          npm i --install-links /tmp/cospi-publish/cospi-core /tmp/cospi-publish/cospi-repofs /tmp/cospi-publish/cospi-plugin /tmp/cospi-publish/cospi-kernel /tmp/cospi-publish/cospi-modelgw /tmp/cospi-publish/cospi-channel /tmp/cospi-publish/cospi-router /tmp/cospi-publish/cospi-webview /tmp/cospi-publish/cospi-magpie-plugin /tmp/cospi-publish/cospi-cli
           cospi doctor
           WEBVIEW_PANEL_PORT=3595 nohup cospi start --gw-port 3590 > daemon.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3590/admin/health >/dev/null && break; sleep 1; done
@@ -353,6 +367,17 @@ jobs:
           cospi service restart --gw-port 3590
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3590/admin/health >/dev/null && break; sleep 1; done
           cospi ls | grep -q install-acceptance   # 重启后账本仍可查(单写者活着时读得通)
+          # HTTP MCP 单面真打(issue#151):initialize / tools/list / tools/call + GET 405 / 匿名 401
+          SECRET=$(cat daemon.secret)
+          LIST=$(curl -sf -X POST http://127.0.0.1:3590/v1/mcp -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')
+          echo "$LIST" | grep -q '"name":"ticket_query"'
+          echo "$LIST" | grep -q '"name":"skill_run"'
+          CALL=$(curl -sf -X POST http://127.0.0.1:3590/v1/mcp -H "authorization: Bearer $SECRET" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ticket_query","arguments":{}}}')
+          echo "$CALL" | grep -q '"result"'
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3590/v1/mcp -H "authorization: Bearer $SECRET")
+          test "$code" = "405" || { echo "mcp GET expected 405 got $code"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3590/v1/mcp -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')
+          test "$code" = "401" || { echo "mcp unauth expected 401 got $code"; exit 1; }
           # 备份=停机快照(单写者不变量:运行期不取快照,防撕裂)。backup/restore 在 daemon 活着时一律 fail-closed 拒绝,
           # 所以先 stop 并等它真退出(轮询 status,不看退出码),再打包;restore 同样只能在停机态做。
           cospi stop
@@ -361,11 +386,8 @@ jobs:
           cospi backup /tmp/backup.tgz
           COSPI_HOME=/tmp/demo2 cospi restore /tmp/backup.tgz --force
           COSPI_HOME=/tmp/demo2 cospi ls | grep -q install-acceptance
-      - name: mcp facade from the installed package (issue #37)
+      - name: mcp HTTP single face — install shape guard (issue #151/#37)
         run: |
           set -e
-          # 安装态验收:按新工程生成的 config/mcp.json 声明的入口真起一次 MCP 门面(initialize + tools/list 四工具)。
-          # 模板若还写 src/main.ts(发布包只交付 dist/),这里就会红——这正是 issue#37 要的守卫。
-          cd /tmp/demo
-          npm i --install-links /tmp/cospi-publish/cospi-mcp
+          # 安装态验收:生成工程不再带 @cospi/mcp(stdio 门面退场);config/mcp.json 不得含自指向/command 形。
           node "$GITHUB_WORKSPACE/tools/mcp-install-test.mjs" /tmp/demo

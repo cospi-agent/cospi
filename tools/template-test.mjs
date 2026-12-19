@@ -13,6 +13,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Grants, openDb } from "../packages/core/src/index.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -52,6 +53,26 @@ for (const kit of ["plain", "personal", "team"]) {
   const grants = readJson(join(dir, "config", "grants.json"));
   const wildcard = grants.grants.some((g) => g.subject === "*" && g.resource_id === "*");
   ok(!wildcard && grants.groups?.length >= 1 && grants.grants.some((g) => g.subject.startsWith("group:")), "team grants.json 收紧(无 *→* 全放行,按组隔离)");
+  // issue#157 验收:personal/plain 默认 deny + owner 白名单(无通配);team 组白名单(无通配);
+  // 4 类资源(skill/mcp/workflow/pi_ext)对匿名/非成员默认拒、显式 grant 后 use、撤销即收紧。
+  for (const kit of ["plain", "personal"]) {
+    const g = readJson(join(trees[kit], "config", "grants.json"));
+    ok(!g.grants.some((x) => x.subject === "*"), `${kit} grants.json 无 * 通配(默认 deny,#157)`);
+    ok(g.grants.length === 1 && g.grants[0].subject.startsWith("person:") && g.grants[0].resource_id === "*" && g.grants[0].level === "use", `${kit} grants.json=owner 白名单一行`);
+  }
+  {
+    const db = openDb(join(trees.personal, "cospi.db"));
+    const g = new Grants(db);
+    for (const [id, type, p] of [["skill:s1", "skill", "skills/s.md"], ["mcp:m1", "mcp", "config/mcp.json"], ["workflow:w1", "workflow", "workflows/w/WORKFLOW.md"], ["pi_ext:p1", "pi_ext", "x.ts"]]) {
+      g.upsertResource({ id, type, path: p });
+      ok(!g.allows(null, id, "use") && !g.allows("stranger", id, "use"), `personal 默认拒(匿名/非 owner) ${id}`);
+      g.grant("person:stranger", id, "use");
+      ok(g.allows("stranger", id, "use"), `显式 grant 后 use ${id}`);
+      g.revoke("person:stranger", id);
+      ok(!g.allows("stranger", id, "use"), `撤销即收紧 ${id}`);
+    }
+    db.$client.close();
+  }
   const plugins = readJson(join(dir, "plugins.json"));
   const gmr = plugins.find((p) => p.name === "git-mr");
   ok(!!gmr && gmr.module === "@cospi/git-mr" && gmr.config?.token === "env:GITHUB_TOKEN", "team git-mr 配置(市场声明条目 + env: 令牌;#63 迁出后仍预置配置)");

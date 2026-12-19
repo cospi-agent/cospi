@@ -1,5 +1,5 @@
 {
   "_comment": "这份清单登记**平台自己**要用的 MCP 资源(每条登记成 `mcp:<键名>` 资源 → grants 按它判 use)。不是 worker 的 MCP 注入源:worker 默认无 MCP。",
   "_接外部服务": "写 `{ \"<服务名>\": { \"url\": \"http://127.0.0.1:<port>/mcp\", \"headers\": { \"Authorization\": \"env:<环境变量名>\" } } }`——只认 streamable-HTTP 的 `url` 形 + `env:` 引用;stdio `command/args` 形会被拒(见 docs/integration.md §2)。",
-  "_接cospi自己": "daemon 自带 `POST /v1/mcp`(与 stdio 门面同名同口径的 12 工具),给外部 MCP 客户端用,不必在这里登记;片段抄 docs/mcp.example.json。"
+  "_接cospi自己": "daemon 自带 `POST /v1/mcp`(HTTP 唯一 MCP 工具面,无状态,13 工具;登记表见 docs/DESIGN.md §4.2),给外部 MCP 客户端用,不必在这里登记,也不要写自指向 `cospi` 条目(会被拒);客户端片段抄 docs/mcp.example.json。"
 }

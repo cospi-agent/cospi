@@ -14,7 +14,7 @@ npm install
 
 **落位规矩（issue#100）**：personal 默认 `~/.cospi`，目标已存在/非空会提示「换名/合并/放弃」，**绝不覆盖**既有文件；team 默认落**当前目录**，当前目录非空则落 `./cospi-project/` 子目录（交互可确认落点，`create <项目名>` 目录名可带项目名）；`--dir <path>` 可改任意落点。**端口可选（缺省 3470）**：创建时做占用检测，被占会提示并自动换空闲口（交互可自选；只提示探测到的进程，绝不擅自杀进程），结果写进 `gw.json`。**默认用户名分模板**：personal=系统用户名、team=`admin`，`--user <名>` 或交互可改（票面归属名，名=归属、token=凭据，见鉴权段）。**git remote**：交互问一次可跳过（personal 可无、team 建议填），非交互用 `--remote <url>`；remote 只是内容来源/备份通道，不改版本层语义。
 
-脚手架生成 `package.json`、`cospi.json`、标准目录树、`config/grants.json`、凭据 `.gitignore`、`.githooks/pre-commit` 与初始 Git 提交，并带简短公共底座 `soul.md`（性格，个性段与公共段分开，升级重放不覆盖你的个性段）与 `AGENTS.md`（运行约束）。生成工程已在 `devDependencies` 声明 `@cospi/cli` 和 `@cospi/mcp`，普通 `npm install` 会安装它们；不要在本流程使用 `--omit=dev`。
+脚手架生成 `package.json`、`cospi.json`、标准目录树、`config/grants.json`、凭据 `.gitignore`、`.githooks/pre-commit` 与初始 Git 提交，并带简短公共底座 `soul.md`（性格，个性段与公共段分开，升级重放不覆盖你的个性段）与 `AGENTS.md`（运行约束）。生成工程已在 `devDependencies` 声明 `@cospi/cli`（外加 `typescript` / `@types/node` 工具链），普通 `npm install` 会安装它们；不要在本流程使用 `--omit=dev`。
 
 后续命令都在 **工程根目录**（personal 即 `~/.cospi`）运行，统一使用 `npx @cospi/cli <命令>`，由 npx 使用本地已安装的 CLI。请勿写成 `npx cospi`：npm 包名是 `@cospi/cli`，`cospi` 是它提供的可执行文件名。若使用 pnpm，创建时改成 `--pm pnpm`，依赖安装用 `pnpm install`，之后可用 `pnpm exec cospi <命令>`。只有明确全局安装 `npm install -g @cospi/cli` 后，才直接输入 `cospi <命令>`。
 
@@ -138,7 +138,7 @@ npx @cospi/cli plugin list
 
 这两条路径用途不同，不要求同时启用。
 
-**让 magpie 调用 cospi**：cospi 提供窄门工具面（登记表见 DESIGN §4.2）的 stdio 门面，生成工程的 `config/mcp.json` 是客户端接入片段。将其 `mcpServers` 配置添加到 magpie 的 MCP 客户端配置中，确保工程依赖已安装、工作目录和 `@cospi/mcp` 入口正确；配置 `COSPI_TOKEN`（启用鉴权时）及 `COSPI_MCP_USER`，验证 `wiki_search` / `submit_task` / `task_status` / `usage_query` / `format_list`。详情见 [接入测试指南 §2](./integration)。
+**让 magpie 调用 cospi**：cospi 只有一个 MCP 工具面 = daemon 的 HTTP `POST /v1/mcp`（无状态 streamable-HTTP；工具登记表见 DESIGN §4.2；#151 起只有这一面，无第二面）。生成工程的 `config/mcp.json` 登记的是**平台自己**要用的 MCP 资源，不是客户端片段——接外部客户端请抄 `docs/mcp.example.json` 的 url 形片段：在 magpie 的 MCP 客户端配置里填 `url` = `http://127.0.0.1:<port>/v1/mcp` 与 `Authorization: Bearer ${COSPI_TOKEN}`（票即身份：档位、日预算、ledger 归因都跟票走，没有自报归属的环境变量），验证 `wiki_search` / `submit_task` / `ticket_query` / `usage_query` / `format_list`。详情见 [接入测试指南 §2](./integration)。
 
 **让 magpie 管理 cospi（agent 适配）**：在 magpie 里执行 `magpie plugin add @cospi/magpie-plugin`，Agents 页出现 cospi 行；`magpie cospi <model>` 写入 `~/.cospi/magpie.json`，cospi ModelGW 优先于 `gw.json` 覆盖 `worker` alias，`magpie cospi default` 断开并回退。插件同时提供 page 在 magpie 窗口里加载 cospi 面板（`panel_url` 可配）。说明见 [magpie 插件](./magpie)。cospi 不自建 MCP 商店。
 

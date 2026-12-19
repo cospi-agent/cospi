@@ -111,7 +111,7 @@ const stageBad = stageSet(BAD, (dest, dir, m) => {
   }
 });
 const entries = [...packSet(stageOld, OLD), ...packSet(stageNew, NEW), ...packSet(stageBad, BAD)];
-ok(entries.length === 33, `三个版本集各 11 包 npm pack 产物(${entries.length})`);
+ok(entries.length === 30, `三个版本集各 10 包 npm pack 产物(${entries.length})`);
 
 // ---------- ② 本地 @cospi scope registry(独立进程!)----------
 // 测试本体大量用 spawnSync 跑 CLI/npm:registry 若与测试同进程,事件循环被堵死、一个请求都应答不了,
@@ -140,12 +140,16 @@ const pkgPath = join(home, "package.json");
 const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
 pkg.dependencies["@cospi/core"] = OLD;
 pkg.devDependencies["@cospi/cli"] = OLD;
-pkg.devDependencies["@cospi/mcp"] = OLD;
 pkg.devDependencies["@cospi/magpie-plugin"] = OLD; // 可选包同锁步(issue#72 验收点)
 pkg.overrides = Object.fromEntries(
-  ["core", "cli", "mcp", "magpie-plugin", "channel", "plugin", "modelgw", "repofs", "kernel", "router", "webview"].map((p) => [`@cospi/${p}`, OLD]),
+  ["core", "cli", "magpie-plugin", "channel", "plugin", "modelgw", "repofs", "kernel", "router", "webview"].map((p) => [`@cospi/${p}`, OLD]),
 );
 writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+// issue#157:"旧仓"含旧默认 `*→*` 通配 grants.json → 升级计划/结果须显式告警(不静默),且不自动改写用户授权。
+writeFileSync(
+  join(home, "config", "grants.json"),
+  JSON.stringify({ version: 1, grants: [{ subject: "*", resource_id: "*", level: "use", note: "旧默认放行基线" }], groups: [] }, null, 2) + "\n",
+);
 // .npmrc:@cospi scope 指本地 registry(其余第三方照走官方源);save-exact + 关审计噪声。
 writeFileSync(join(home, ".npmrc"), `save-exact=true\n@cospi:registry=${registryUrl}\naudit=false\nfund=false\nprogress=false\nprefer-offline=true\nfetch-retries=2\nfetch-retry-maxtimeout=10000\nfetch-timeout=120000\n`);
 // gw.json:独立端口(与本机既有 daemon 不撞口)。
@@ -191,7 +195,7 @@ const snapFiles = () => JSON.stringify({
 // lockfile 由 npm 规范化写出:回滚按字节复原后重装会重写它,故只比解析出来的版本面(语义等价)。
 const lockVersions = () => {
   const l = JSON.parse(readFileSync(join(home, "package-lock.json"), "utf8"));
-  return JSON.stringify(["core", "cli", "mcp", "magpie-plugin"].map((p) => l.packages[`node_modules/@cospi/${p}`]?.version ?? null));
+  return JSON.stringify(["core", "cli", "magpie-plugin"].map((p) => l.packages[`node_modules/@cospi/${p}`]?.version ?? null));
 };
 const before = snapFiles();
 const beforeLock = lockVersions();
@@ -200,7 +204,8 @@ const dry = sh(process.execPath, [cliBin, "upgrade", "--dry-run", "--json"], { c
 const dryReport = jsonOut(dry.stdout);
 ok(dry.status === 0 && dryReport.ok === true && dryReport.dryRun === true, `--dry-run 计划预览(${tail(dry.stdout + dry.stderr)})`);
 ok(dryReport.to === NEW && dryReport.from === OLD, `计划版本 diff ${dryReport.from} → ${dryReport.to}`);
-ok(dryReport.packages.length === 4 && dryReport.packages.every((p) => p.to === NEW), "计划覆盖全部 @cospi/*(含可选 magpie-plugin),锁步同版");
+ok(dryReport.packages.length === 3 && dryReport.packages.every((p) => p.to === NEW), "计划覆盖全部 @cospi/*(含可选 magpie-plugin),锁步同版");
+ok(dryReport.warnings?.some((w) => String(w).includes("grants.json") && String(w).includes("*→*")), `旧仓通配 grants.json 在计划里显式告警(不静默,issue#157): ${JSON.stringify(dryReport.warnings ?? [])}`);
 ok(dryReport.managed.update.includes("plugins/webapp.ts") && dryReport.managed.kept.includes("AGENTS.md"), "计划点名:内置插件将换新 / 用户稿保留");
 ok(snapFiles() === before && lockVersions() === beforeLock, "--dry-run 零写入(package.json/lockfile/受管文件不变)");
 ok(readFileSync(join(home, "daemon.pid"), "utf8").trim() === pidBefore, "--dry-run 不启停 daemon(pid 未变)");
@@ -210,6 +215,8 @@ ok(!existsSync(join(home, "runtime", "upgrade-backups")), "--dry-run 不落升�
 const upRun = sh(process.execPath, [cliBin, "upgrade", "--json", "--yes"], { cwd: home, env, timeout: 900_000 });
 const rep = jsonOut(upRun.stdout);
 ok(upRun.status === 0 && rep.ok === true, `升级 ${OLD} → ${NEW} 成功(${tail(upRun.stdout + upRun.stderr)})`);
+ok(rep.warnings?.some((w) => String(w).includes("grants.json") && String(w).includes("*→*")), `升级结果显式告警旧仓通配 grants.json(issue#157): ${JSON.stringify(rep.warnings ?? [])}`);
+ok(JSON.parse(readFileSync(join(home, "config", "grants.json"), "utf8")).grants.some((g) => g.subject === "*"), "升级不自动改写用户授权真源(仍为旧通配;提示用户 cospi grant 收紧)");
 ok(rep.daemon.wasRunning === true && rep.daemon.restarted === true, "升级前 daemon 在跑:先停服后快照,完成后拉起新版");
 const backups = readdirSync(join(home, "runtime", "upgrade-backups"));
 ok(backups.some((f) => f.startsWith(`pre-${OLD}`)), `升级前快照落盘(${backups.join(", ")})——daemon 持 write.lock,能落盘即已停服`);
@@ -217,7 +224,7 @@ ok(backups.some((f) => f.startsWith(`pre-${OLD}`)), `升级前快照落盘(${bac
 // 四层一致(issue#73):package.json 精确版本 / overrides / lockfile / node_modules
 const pkg2 = JSON.parse(readFileSync(pkgPath, "utf8"));
 const lock = JSON.parse(readFileSync(join(home, "package-lock.json"), "utf8"));
-for (const n of ["@cospi/core", "@cospi/cli", "@cospi/mcp", "@cospi/magpie-plugin"]) {
+for (const n of ["@cospi/core", "@cospi/cli", "@cospi/magpie-plugin"]) {
   const spec = pkg2.dependencies[n] ?? pkg2.devDependencies[n];
   ok(spec === NEW, `${n} 声明 = ${NEW} 精确版本(实际 ${spec})`);
   ok(pkg2.overrides[n] === NEW, `${n} overrides = ${NEW}`);
@@ -269,7 +276,7 @@ ok(badRun.status !== 0, `坏版升级退出码非 0(不掩盖失败,实际 ${bad
 ok(repBad.rolledBack === true, `试跑失败自动回滚(${repBad.error})`);
 ok(repBad.probes.some((p) => !p.ok), `失败点在试跑探针(${repBad.probes.map((p) => `${p.name}:${p.ok ? "ok" : "✗"}`).join(" ")})`);
 ok(snapFiles() === beforeBad && lockVersions() === beforeBadLock, "回滚后 package.json/受管文件/基线账逐字节复原,lockfile 版本面复原");
-for (const n of ["@cospi/core", "@cospi/cli", "@cospi/mcp", "@cospi/magpie-plugin"]) {
+for (const n of ["@cospi/core", "@cospi/cli", "@cospi/magpie-plugin"]) {
   ok(JSON.parse(readFileSync(join(home, "node_modules", ...n.split("/"), "package.json"), "utf8")).version === NEW, `回滚后 ${n} 实装 = ${NEW}`);
 }
 ok(readFileSync(join(home, "migration-marker.txt"), "utf8").trim().split("\n").length === 1, "回滚后迁移不重跑(标记仍单行)");

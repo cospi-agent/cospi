@@ -5,7 +5,7 @@
 ## 1. 仓库形态与运行契约
 
 - **技术栈**：Node.js ≥ 23.6、TypeScript（源码零构建直跑）、pnpm monorepo、SQLite（`node:sqlite`）+ Drizzle。
-- **包布局**：11 个锁步发布的 `@cospi/*` 包，发布拓扑序单一真源在 `tools/publish-order.mjs`（`core → repofs → plugin → kernel → modelgw → channel → router → mcp → webview → magpie-plugin → cli`），禁止在别处另写清单。
+- **包布局**：10 个锁步发布的 `@cospi/*` 包，发布拓扑序单一真源在 `tools/publish-order.mjs`（`core → repofs → plugin → kernel → modelgw → channel → router → webview → magpie-plugin → cli`），禁止在别处另写清单。
 - **主仓内置插件**：`plugins/` 仅保留与内核同生命周期的 `webapp` 与 `console`；其余渠道/集成/算力插件均归 `cospi-agent/marketplace`，不再回流主仓。
 - **外部生态仓库**：
   - `cospi-agent/marketplace`：官方插件与 L2 Runner 后端市场；
@@ -18,7 +18,7 @@
 - **`packages/core` 零具体来源名**：文件名与内容不得出现 `feishu / qqbot / telegram / deepwiki / openclaw / webapp / hooks` 等产品/来源词（`tools/concept-audit.mjs` 硬拦）。
 - **四次合并不可破坏**：cron 全局单调度器、hooks 与 `api.onEvent` 单一事件总线、`loadResources` 单一资源扫描、channel 只保留 event source + 回推。
 - **边界裁定**：
-  - MCP 接入推荐走 magpie，cospi 不自建 MCP 商店，只维护窄门四工具 `@cospi/mcp`；
+  - MCP 接入推荐走 magpie，cospi 不自建 MCP 商店，只维护 daemon HTTP `POST /v1/mcp` 单一工具面（无状态，登记表见 DESIGN §4.2；#151 起不再有第二面，也不维护第二份清单）；
   - ACP 仅限本地 stdio（`cospi acp`），不扩展远端；跨机协同统一走 `agent-mesh` 插件；
   - L2 轻量沙箱与固化函数（`functions/`、`cospi fn/runner`）保持平台中立，具体厂商后端一律进 marketplace；
   - 缺 `cospi.json` 直接报错（fail-closed），不回退兼容。

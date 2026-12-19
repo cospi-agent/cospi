@@ -135,7 +135,7 @@ async function main() {
     const flat = name.replace(/^@/, "").replace(/\//g, "-");
     return tarballs.find((t) => t.includes(`/${flat}-`));
   };
-  const direct = ["@cospi/core", "@cospi/cli", "@cospi/mcp"];
+  const direct = ["@cospi/core", "@cospi/cli"];
   for (const n of direct) {
     const t = tgzFor(n);
     if (pkg.dependencies?.[n]) pkg.dependencies[n] = `file:${t}`;
@@ -253,17 +253,18 @@ async function main() {
   ok(prm.status === 0 && !existsSync(join(plain, "plugins", "self-review.ts")), `plugin remove(文件清理,${tail(prm.stdout)})`);
   mktSrv.close();
 
-  // ---- ⑧ MCP 门面:按生成工程 config/mcp.json 起 stdio,入口须是 dist(非 src) ----
-  const mcpCfg = JSON.parse(readFileSync(join(plain, "config", "mcp.json"), "utf8"));
-  const mcpArgs = mcpCfg.mcpServers.cospi.args;
-  ok(mcpArgs.some((a) => a.includes("@cospi/mcp/dist")) && !mcpArgs.some((a) => a.includes("src/")), "mcp.json 指向 dist 产物(非 src)");
-  const mcp = spawn(process.execPath, mcpArgs, { cwd: plain, env: { ...process.env, ...mcpCfg.mcpServers.cospi.env } });
-  const mcpOut = [];
-  mcp.stdout.on("data", (c) => mcpOut.push(c.toString()));
-  mcp.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "release-smoke", version: "0" } } })}\n`);
-  const mcpOk = await poll("mcp initialize", () => mcpOut.join("").includes('"jsonrpc"'), 30_000);
-  ok(mcpOk && mcpOut.join("").includes("cospi"), `MCP stdio 门面 initialize(${tail(mcpOut.join(""), 160)})`);
-  mcp.kill();
+  // ---- ⑧ MCP 单面(issue#151):生成工程无 stdio 门面残影;发布 tarball 集合无 cospi-mcp(10 包);config/mcp.json 非自指向/非 stdio ----
+  {
+    const mcpCfg = JSON.parse(readFileSync(join(plain, "config", "mcp.json"), "utf8"));
+    ok(!("cospi" in (mcpCfg.mcpServers ?? {})), "生成工程 config/mcp.json 无自指向 cospi 条目(自引用被拒)");
+    ok(!Object.values(mcpCfg.mcpServers ?? {}).some((s) => s && typeof s === "object" && ("command" in s || "args" in s)), "mcp.json 无 stdio command/args 条目");
+    const retiredMcp = ["@cospi", "mcp"].join("/");
+    ok(
+      !(retiredMcp in { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}), ...(pkg.overrides ?? {}) }),
+      "生成工程声明/overrides 无已退场的 stdio 门面包(#151)",
+    );
+    ok(!tarballs.some((t) => /cospi-mcp-/.test(t)), `发布 tarball 集合无 cospi-mcp(10 包: ${tarballs.length})`);
+  }
 
   // ---- ④ Starter Kits:personal/team 产物核对 + team doctor/audit 不崩 ----
   const createKit = (dir, args) => sh(cospiBin, ["create", dir, "--pm", "npm", "--no-install", ...args], { cwd: box, timeout: 120_000 });

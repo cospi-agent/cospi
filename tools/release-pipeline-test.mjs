@@ -29,7 +29,7 @@ ok(uses >= 3, `publish.yml 三处(dry-run/实发/终检)共用单一真源(引�
 ok(!/for name in core repofs/.test(pub) && !/for dir in \/tmp\/cospi-publish\/\*/.test(pub), "无残留字母序/字面量循环");
 
 // ④ 发后完整性终检 + 幂等恢复语义(#71-2/3)
-ok(pub.includes("publish integrity check") && pub.includes("npm view"), "publish 有 11 包完整性终检");
+ok(pub.includes("publish integrity check") && pub.includes("npm view"), "publish 有 10 包完整性终检");
 ok(pub.includes("已在 npm,跳过") && pub.includes("workflow_dispatch"), "幂等跳过 + 手动重跑入口");
 
 // ⑤ bump 覆盖面(#71-8):roundtrip 后全 manifest 一致且依赖区间为 ^<版本>

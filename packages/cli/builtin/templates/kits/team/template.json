@@ -271,11 +271,6 @@
       "required": true,
       "secret": true,
       "desc": "github-mr/github-sync 进化流令牌"
-    },
-    {
-      "name": "COSPI_MCP_USER",
-      "required": false,
-      "desc": "MCP 门面归属名(经 magpie Library→MCP 接入时在 mcpServers.env 里填;见 docs/integration.md §2)"
     }
   ],
   "overlay": [

@@ -138,6 +138,8 @@ interface DeliverOpts {
   /** #136 durable 收口要素(票/派遣身份;与 ChannelManagerOpts.effects 齐备才入队 once_key)。 */
   ticketId?: string;
   assignmentId?: string;
+  /** #155 洞③:发送方(person/user)——在途流槽按发送方分槽,同会话跨人不互掐(缺省=会话级单槽旧行为)。 */
+  sender?: string;
 }
 
 /** 远端投递载荷(#128 统一形 + #137 跨形态一致,无 card 中间形):text 已由本地完成渲染/脱敏(兜底);doc/format=同一份已脱敏整份文档与 format 身份(远端同步认;纯文本源无此二字段);degraded=本轮降级原因(可选)。 */
@@ -274,7 +276,11 @@ export class ChannelManager implements ChannelBus {
         if (!st) {
           const ticketId = typeof data.ticketId === "string" ? data.ticketId : "";
           const trow = ticketId
-            ? this.db.select({ channel: schema.ticket.channel, visibility: schema.ticket.visibility }).from(schema.ticket).where(eq(schema.ticket.id, ticketId)).get()
+            ? this.db
+                .select({ channel: schema.ticket.channel, visibility: schema.ticket.visibility, person: schema.ticket.person, user: schema.ticket.user })
+                .from(schema.ticket)
+                .where(eq(schema.ticket.id, ticketId))
+                .get()
             : undefined;
           const channel = typeof trow?.channel === "string" ? trow.channel : "";
           const sep = channel.indexOf(":");
@@ -287,6 +293,7 @@ export class ChannelManager implements ChannelBus {
           const adapter = this.adapters.get(adapterName);
           const scope = adapter?.resolveTarget?.(target)?.kind ?? "dm";
           const visibility = trow?.visibility ?? "owner";
+          const sender = trow?.person ?? trow?.user ?? undefined; // #155 洞③:按发送方分槽(同会话跨人不互掐)
           // §33.5 群隔离(#139):非 public 群票的 assistant 全文**不许进直播面**。脱敏只在文档装配层做,管不到这条面——
           //   逐 delta 喂的是 raw text,流出去就收不回;所以这里直接不开流,留给 notify() 走摘要文档(那条路两形态同一份脱敏文档)。
           if (!adapter || (scope === "group" && visibility !== "public")) {
@@ -307,7 +314,14 @@ export class ChannelManager implements ChannelBus {
           st = { queue, sessionKey: channel, seq: 0, text: "", ticketId: ticketId };
           states.set(assignmentId, st);
           // 走到这里只剩两种情形:私聊(全文照出,收件人=票主)或 public 群票(显式公开)→ 票面 visibility 照实带上,别让缺省 owner 背锅。
-          void this.deliverOutput(adapterName, target, queue, { sessionKey: channel, subject: `assignment:${assignmentId}`, format: "report", visibility, redacted: false }).catch((err) => {
+          void this.deliverOutput(adapterName, target, queue, {
+            sessionKey: channel,
+            subject: `assignment:${assignmentId}`,
+            format: "report",
+            visibility,
+            redacted: false,
+            ...(sender ? { sender } : {}),
+          }).catch((err) => {
             console.warn(`channel ${adapterName} live output:`, err);
           });
         }
@@ -331,7 +345,7 @@ export class ChannelManager implements ChannelBus {
     adapterName: string,
     target: string,
     src: DeliverSource,
-    opts: { visibility?: string; redacted?: boolean; sessionKey?: string; subject?: string; format?: string; ref?: string } = {},
+    opts: { visibility?: string; redacted?: boolean; sessionKey?: string; subject?: string; format?: string; ref?: string; sender?: string } = {},
   ): Promise<void> {
     const adapter = this.adapters.get(adapterName);
     if (!adapter) throw new Error(`channel ${adapterName}: 未注册(拒绝投递,不静默丢输出)`);
@@ -344,6 +358,7 @@ export class ChannelManager implements ChannelBus {
       ...(opts.subject ? { subject: opts.subject } : {}),
       ...(opts.format ? { format: opts.format } : {}),
       ...(opts.ref ? { ref: opts.ref } : {}),
+      ...(opts.sender ? { sender: opts.sender } : {}),
     };
     // issue#131 投递面收口 + #142:带引用(ref=触发本次投递的动作引用)时先只读反查(=getActionRef 一次,不消费)——
     // 取不到(查无此引用/已消费/非 open)= 交互面不可用 → 落 `action.error{kind:"ref_unavailable"}`(非静默)并回退纯文本(内容不能丢)。
@@ -373,8 +388,12 @@ export class ChannelManager implements ChannelBus {
    */
   private async deliver(endpoint: ChannelEndpoint, target: string, src: DeliverSource, opts: DeliverOpts): Promise<void> {
     const chatKey = `${endpoint.name}:${target}`;
-    // ① 同一条会话上绝不让两条投递流交叠(#143:只做会话级——跨会话的流彼此独立,串行化它们只会让别的会话白等)。
-    await this.clearLive(chatKey);
+    // #155 洞③:在途流槽按**发送方**(opts.sender=ticket.person/user)分槽——同会话跨人不互掐;
+    // 无 sender(纯文本/旧调用)沿用会话级单槽。前缀清场仍兼容(`<adapter>:<target>::<sender>` 以 `<w>:` 开头)。
+    const slotKey = opts.sender ? `${chatKey}::${opts.sender}` : chatKey;
+    // ① 同一条会话上同一发送方绝不让两条投递流交叠(#143;跨发送方/跨会话的流彼此独立,串行化它们只会白等)。
+    await this.clearLive(slotKey);
+    let frames: AbortableFrameStream | undefined;
     try {
       // 纯文本(对话回复 / 引用回执)不是"降级输出":直投 send,不虚报 output.degraded。
       if (typeof src === "string") {
@@ -388,8 +407,8 @@ export class ChannelManager implements ChannelBus {
       // ② 四条件齐备才认渠道真有实时面(fail-closed):stream 方法 + caps.stream + formats 覆盖本 format + capabilities 含 scope。
       const streamable = local !== null && this.streamCapable(local, scope, formatId ?? "report");
       // ③ 帧流挂进在途登记:reload/stop/下一条投递才可能把它中断(不登记=插件卸载后没人能停这条流)。
-      const frames = streamed ? abortableOutputFrames(src) : undefined;
-      if (frames) this.liveStreams.set(chatKey, frames);
+      frames = streamed ? abortableOutputFrames(src) : undefined;
+      if (frames) this.liveStreams.set(slotKey, frames);
       let to: DegradeTo = "text";
       const streamFn = streamable ? local?.stream : undefined;
       const shim: OutputChannel = {
@@ -421,7 +440,9 @@ export class ChannelManager implements ChannelBus {
         r.degraded ?? (streamed ? (streamable ? undefined : "channel-no-stream") : streamable ? "no-stream-source" : "channel-no-stream");
       if (reason) this.emitDegraded(opts, reason, r.mode === "stream" ? "stream" : to);
     } finally {
-      await this.clearLive(chatKey); // 这条投递自己的在途流收摊(reload/stop 的清场仍按渠道名前缀兜底)
+      // #155 洞③:只收摊本投递自己注册的那条流(只清本槽 + identity 检查)——不误杀同会话他人的流/同槽后来者;
+      // reload/stop 清场仍按渠道名前缀兜底。
+      if (frames && this.liveStreams.get(slotKey) === frames) await this.clearLive(slotKey);
     }
   }
 
@@ -576,7 +597,7 @@ export class ChannelManager implements ChannelBus {
         error: err,
       };
       // 错误态是**整份文档**(不是流式):渠道能流式就经 stream 收口(它自己会折叠),否则纯文本直投。
-      await this.deliver(adapter, target, doc, { visibility: "owner", redacted: false, sessionKey: channel }).catch((e) => console.error(`channel ${adapterName} send:`, e));
+      await this.deliver(adapter, target, doc, { visibility: "owner", redacted: false, sessionKey: channel, ...(user ? { sender: user } : {}) }).catch((e) => console.error(`channel ${adapterName} send:`, e));
     };
     try {
       const res = await fetch(`${this.baseUrl}/chat`, {
@@ -639,6 +660,7 @@ export class ChannelManager implements ChannelBus {
         visibility: ticket.visibility ?? "owner",
         redacted,
         sessionKey: ticket.channel,
+        ...(ticket.person ?? ticket.user ? { sender: String(ticket.person ?? ticket.user) } : {}),
         subject: `ticket:${ticket.id}`,
         format: doc.format,
         // #136 终稿 durable 要素(与 deliver_report 的 once_key 同键 `deliver:<ticketId>:<assignmentId>`)。

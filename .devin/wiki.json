@@ -252,7 +252,7 @@
     },
     {
       "title": "MCP Facade & Magpie Plugin",
-      "purpose": "packages/mcp main.ts facade, mcp.json config, install test; magpie-plugin example package.",
+      "purpose": "HTTP /v1/mcp tool face (daemon, single face after #151), mcp.json resource manifest, install shape guard; magpie-plugin example package.",
       "parent": "Extensions: Plugins, Channels & Skills",
       "page_notes": [
         {

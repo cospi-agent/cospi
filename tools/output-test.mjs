@@ -6,7 +6,6 @@
 //   ④ format 注册表:插件命名空间 <plugin>:<id>、重复注册拒、坏 schema/空 description 装载期拒(插件装载失败)、
 //      越权(无 report 域)拒、宿主关停/重载注销;工程偏好 config/output.json 通配 "*" 与 fail-closed。
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -328,74 +327,6 @@ const allBlocksDoc = () => ({
   ok(text.includes("卡点: 卡点") && text.includes("推荐动作: 推荐动作") && text.includes("[批准](ok)") && text.includes("- 名字*") && text.includes("———"), "OutputDocToText:FourLine/Approval/Form/Divider");
   ok(text.includes("错误(turn_error): 超时了"), "OutputDocToText:错误态显式呈现,不静默");
   console.log("⑤ config/output.json + 能力位 + 降级文本: OK");
-}
-
-// ⑥ 第四个消费者(MCP 资源面):output-formats.json / output-formats.md 挂得上、读得出;坏 config/output.json fail-closed
-{
-  const home = mkdtempSync(join(tmpdir(), "output-mcp-"));
-  mkdirSync(join(home, "config"), { recursive: true });
-  writeFileSync(join(home, "config", "output.json"), JSON.stringify({ version: 1, channels: { "*": { format: "report" }, "tui-x": { format: "brief" } } }));
-  const child = spawn(process.execPath, ["packages/mcp/src/main.ts"], {
-    cwd: process.cwd(),
-    env: { ...process.env, COSPI_HOME: home, COSPI_URL: "http://127.0.0.1:1/v1", COSPI_TOKEN: "" },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  let buf = "";
-  let seq = 0;
-  const pending = new Map();
-  child.stdout.on("data", (c) => {
-    buf += c;
-    for (;;) {
-      const nl = buf.indexOf("\n");
-      if (nl < 0) break;
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (!line) continue;
-      const msg = JSON.parse(line);
-      if (msg.id !== undefined && pending.has(msg.id)) {
-        pending.get(msg.id)(msg);
-        pending.delete(msg.id);
-      }
-    }
-  });
-  const rpc = (method, params, notify = false) => {
-    const id = ++seq;
-    const payload = { jsonrpc: "2.0", method, params };
-    if (notify) {
-      child.stdin.write(JSON.stringify(payload) + "\n");
-      return Promise.resolve(null);
-    }
-    payload.id = id;
-    child.stdin.write(JSON.stringify(payload) + "\n");
-    return new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error("mcp rpc timeout " + method)), 8000);
-      pending.set(id, (m) => {
-        clearTimeout(t);
-        resolve(m);
-      });
-    });
-  };
-  try {
-    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "output-test", version: "0" } });
-    await rpc("notifications/initialized", {}, true);
-    const list = await rpc("resources/list", {});
-    const uris = (list.result?.resources ?? []).map((r) => r.uri);
-    ok(uris.includes("cospi://output-formats.json") && uris.includes("cospi://output-formats.md"), "MCP 资源:output-formats.json/.md 已挂出(resources/list)");
-    const jr = await rpc("resources/read", { uri: "cospi://output-formats.json" });
-    const parsed = JSON.parse(jr.result?.contents?.[0]?.text ?? "{}");
-    ok(jr.result?.contents?.[0]?.mimeType === "application/json" && parsed.formats?.map((f) => f.id).join(",") === "report,approval,brief", "MCP 读 output-formats.json:内置三 spec + JSON Schema");
-    ok(parsed.channels?.["tui-x"]?.format === "brief", "MCP 资源带工程偏好(config/output.json 精确渠道)");
-    const mr = await rpc("resources/read", { uri: "cospi://output-formats.md" });
-    ok(mr.result?.contents?.[0]?.mimeType === "text/markdown" && mr.result.contents[0].text.includes("### approval"), "MCP 读 output-formats.md:Markdown 目录");
-    // 坏 config/output.json → 资源读显式报错(fail-closed,不静默兜底)
-    writeFileSync(join(home, "config", "output.json"), "{ broken");
-    const bad = await rpc("resources/read", { uri: "cospi://output-formats.json" });
-    ok(bad.error !== undefined && /不是合法 JSON/.test(JSON.stringify(bad.error)), "坏 config/output.json:资源读显式报错(fail-closed)");
-    console.log("⑥ MCP 资源面(output-formats.json/.md): OK");
-  } finally {
-    child.kill();
-    rmSync(home, { recursive: true, force: true });
-  }
 }
 
 if (fails) {

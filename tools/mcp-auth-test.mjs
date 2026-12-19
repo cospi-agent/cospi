@@ -1,25 +1,21 @@
-// issue#119 切片 C 验收:MCP 一票通行 + skills over MCP。
+// issue#119 切片 C 验收(issue#151 单面化:原 stdio 门面退场,MCP 通道 = daemon HTTP /v1/mcp):
 //   ① 一票通行:同一张自助票(packages/cli/src/tokens.ts issueToken 造)打 REST(/v1/chat、/v1/usage、/v1/auth/check)
-//      与 MCP 工具双通道均生效;具名票身份贯穿两通道(自报 user 作废,票面 user 强制);他票两通道同 404(不可见与不存在同形);
-//   ② scope 准入矩阵(DESIGN §4.2 登记表):worker 调 submit_task/skill_run 被拒(错误文案含所需 scope),
-//      worker task_status 仅本人票;worker 可调输出契约只读查询 format_list/format_get(#134,四档全开);chat 可派单且归属=票面 user;
-//   ③ skill_list 可见性:admin 票见全部、chat 票不见 admin-only skill(未授权 skill 不可见);
+//      与 MCP 工具面(/v1/mcp JSON-RPC)双通道均生效;具名票身份贯穿两通道(自报 user 作废,票面 user 强制);他票两通道同 404(不可见与不存在同形);
+//   ② scope 准入矩阵(DESIGN §4.2 登记表):worker 档在 HTTP 面整面 403(§82 白名单不含 /v1/mcp);
+//      chat 可派单且归属=票面 user;chat 调 admin 专属工具 403(档位矩阵与 tools/list 收窄同源);
+//   ③ skill_list 可见性:admin 票见全部(含 admin-only),chat 票不见 admin-only skill(scope 档位闸 且 grants 闸 #146/#147);
 //   ④ skill_run 链:daily-brief → { ticket_id }(票面 person/user=token 用户,简报=SKILL.md 指示文档)→
-//      finishAssignment 模拟 worker → task_status/票面 report 含场景产物(调用→出结果);
+//      finishAssignment 模拟 worker → ticket_query/票面 report 含场景产物(调用→出结果);
 //   ⑤ 审计与 TTL:domain_events 落 mcp.tool_called / mcp.tool_denied(带 tool/scope/user);过期/撤销/无票两通道同 401。
-// 启动形制同 tools/mcp-smoke-test.mjs(stdio JSON-RPC 子进程)与 tools/openapi-test.mjs(真 Engine + createGwServer)。
 // 自含、确定性,CI 常跑。
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { Engine, schema, inArray } from "../packages/core/src/index.ts";
+import { join } from "node:path";
+import { Engine, Grants, schema, inArray } from "../packages/core/src/index.ts";
 import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 import { issueToken, readPrincipals, revokeToken, writePrincipals } from "../packages/cli/src/tokens.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let failures = 0;
 const ok = (cond, name) => {
   if (cond) console.log(`  ✓ ${name}`);
@@ -71,6 +67,13 @@ writeFileSync(
     "",
   ].join("\n"),
 );
+// issue#146/#147:HTTP 技能面 = scope 档位闸 且 grants 闸(skill:<id> read/use,资源 id=skills/ 下相对路径去扩展名)。
+{
+  const gx = new Grants(engine.db);
+  gx.grant("person:root", "skill:daily-brief/SKILL", "use");
+  gx.grant("person:root", "skill:admin-report/SKILL", "use");
+  gx.grant("person:alice", "skill:daily-brief/SKILL", "use");
+}
 
 // 同一张自助票(issueToken 造):chat 档 alice(主线)/ admin 档 root / worker 档 w1。
 const chatTok = issueToken(stateDir, { user: "alice", scope: "chat" }).token;
@@ -117,59 +120,19 @@ const web = createGwServer({
 await new Promise((r) => web.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${web.address().port}`;
 
-// ---- MCP stdio 子进程(一票一进程:COSPI_TOKEN=票面,门面 stateDir=同一 stateDir)----
-const children = [];
-async function startMcp(token) {
-  const child = spawn(process.execPath, [join(root, "packages/mcp/src/main.ts")], {
-    env: { ...process.env, COSPI_URL: base + "/v1", COSPI_HOME: stateDir, COSPI_TOKEN: token ?? "", COSPI_MCP_USER: "mcp", COSPI_MCP_PERSON: "" },
-    stdio: ["pipe", "pipe", "inherit"],
+// ---- MCP 通道:单面 HTTP /v1/mcp(每请求 Bearer 面票;无进程/无 session,直接 tools/call)----
+let rpcSeq = 0;
+async function mcpRpc(token, method, params) {
+  const r = await fetch(base + "/v1/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcSeq, method, params }),
   });
-  children.push(child);
-  const pending = new Map();
-  let buf = "";
-  let seq = 0;
-  child.stdout.on("data", (chunk) => {
-    buf += chunk;
-    for (;;) {
-      const nl = buf.indexOf("\n");
-      if (nl < 0) break;
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (!line) continue;
-      const msg = JSON.parse(line);
-      if (msg.id !== undefined && pending.has(msg.id)) {
-        pending.get(msg.id)(msg);
-        pending.delete(msg.id);
-      }
-    }
-  });
-  const rpc = (method, params, notify = false) => {
-    const id = ++seq;
-    const payload = { jsonrpc: "2.0", method, params };
-    if (notify) delete payload.id;
-    else payload.id = id;
-    child.stdin.write(JSON.stringify(payload) + "\n");
-    if (notify) return Promise.resolve(null);
-    return new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error("rpc timeout " + method)), 8000);
-      pending.set(id, (m) => {
-        clearTimeout(t);
-        resolve(m);
-      });
-    });
-  };
-  await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "mcp-auth-test", version: "0" } });
-  await rpc("notifications/initialized", {}, true);
-  return {
-    call: async (name, args) => {
-      const res = await rpc("tools/call", { name, arguments: args ?? {} });
-      return { isError: res.result?.isError === true, text: (res.result?.content ?? []).map((c) => c.text).join(""), raw: res };
-    },
-    close: () => {
-      child.stdin.end();
-      child.kill();
-    },
-  };
+  return { status: r.status, body: await r.json().catch(() => null) };
+}
+async function mcpCall(token, name, args) {
+  const { status, body } = await mcpRpc(token, "tools/call", { name, arguments: args ?? {} });
+  return { status, isError: body?.result?.isError === true, text: (body?.result?.content ?? []).map((c) => c.text).join(""), raw: body };
 }
 
 const rest = (pathname, token, init) =>
@@ -183,8 +146,7 @@ const rest = (pathname, token, init) =>
   });
 
 try {
-  // ---- ① 一票通行:同一张 chat 票,REST 与 MCP 双通道均生效;身份贯穿两通道 ----
-  const chat = await startMcp(chatTok);
+  // ---- ① 一票通行:同一张 chat 票,REST 与 MCP(/v1/mcp)双通道均生效;身份贯穿两通道 ----
   {
     const r = await rest("/v1/chat", chatTok, { method: "POST", body: JSON.stringify({ message: "hi", user: "mallory" }) });
     const body = await r.json();
@@ -200,77 +162,72 @@ try {
     ok(chk.ok === true && chk.user === "alice", "①REST /v1/auth/check 同一张票已验证(user=alice)");
   }
   {
-    const u = await chat.call("usage_query", {});
+    const u = await mcpCall(chatTok, "usage_query", {});
     const rows = JSON.parse(u.text).rows ?? [];
     ok(!u.isError && rows.length > 0 && rows.every((x) => x.user === "alice"), "①MCP usage_query 同一张 chat 票生效(仅本人台账行): " + u.text.slice(0, 100));
-    const st = await chat.call("task_status", {});
+    const st = await mcpCall(chatTok, "ticket_query", {});
     const tickets = JSON.parse(st.text).tickets ?? [];
     ok(
       !st.isError && tickets.some((t) => t.id === publicTicket.ticketId) && tickets.every((t) => t.user === "alice" || t.visibility === "public"),
-      "①MCP task_status 同一张 chat 票生效(本人票+public)",
+      "①MCP ticket_query 同一张 chat 票生效(本人票+public)",
     );
   }
   {
     // 他票=不可见与不存在同形:REST 与 MCP 同 404(双通道同效)。
     const r = await rest(`/v1/admin/ticket?id=${bobTicket.ticketId}`, chatTok);
     ok(r.status === 404, `①REST 他票 404(got ${r.status})`);
-    const st = await chat.call("task_status", { ticket_id: bobTicket.ticketId });
+    const st = await mcpCall(chatTok, "ticket_query", { ticket_id: bobTicket.ticketId });
     ok(st.isError && st.text.startsWith("404"), "①MCP 他票 404 同形: " + st.text.slice(0, 80));
+    const sw = await mcpCall(chatTok, "ticket_query", { ticket_id: w1Ticket.ticketId });
+    ok(sw.isError && sw.text === st.text, "①MCP worker 票对 chat 票同 404 同形(不可见=不存在)");
     // admin 票面读写全量:REST 与 MCP 同效。
-    const admin = await startMcp(adminTok);
     const ar = await rest(`/v1/admin/ticket?id=${bobTicket.ticketId}`, adminTok);
     ok(ar.status === 200, `①admin REST 查他票全量(got ${ar.status})`);
-    const ast = await admin.call("task_status", { ticket_id: bobTicket.ticketId });
-    ok(!ast.isError && ast.text.includes(bobTicket.ticketId), "①admin MCP task_status 全量(REST 同口径)");
+    const ast = await mcpCall(adminTok, "ticket_query", { ticket_id: bobTicket.ticketId });
+    ok(!ast.isError && ast.text.includes(bobTicket.ticketId), "①admin MCP ticket_query 全量(REST 同口径)");
 
     // ---- ③ skill_list 可见性:admin 见全部,chat 不见 admin-only ----
-    const asl = await admin.call("skill_list", {});
+    const asl = await mcpCall(adminTok, "skill_list", {});
     const adminSkills = JSON.parse(asl.text).skills ?? [];
     ok(
       !asl.isError && adminSkills.some((s) => s.name === "admin-report") && adminSkills.some((s) => s.name === "daily-brief"),
       "③skill_list admin 票见全部(含 admin-only)",
     );
-    const csl = await chat.call("skill_list", {});
+    const csl = await mcpCall(chatTok, "skill_list", {});
     const chatSkills = JSON.parse(csl.text).skills ?? [];
     ok(!csl.isError && chatSkills.some((s) => s.name === "daily-brief") && chatSkills.every((s) => s.name !== "admin-report"), "③skill_list chat 票不见 admin-only skill(未授权不可见)");
     const daily = chatSkills.find((s) => s.name === "daily-brief");
     ok(!!daily && typeof daily.description === "string" && daily.description.includes("每日简报") && daily.category === "automation" && daily.scope === null, "③skill_list 条目带名称/描述/分类(scope 缺省=全档)");
     // 不可见与不存在同形:chat 跑 admin-only skill=404。
-    const deniedRun = await chat.call("skill_run", { skill: "admin-report" });
+    const deniedRun = await mcpCall(chatTok, "skill_run", { skill: "admin-report" });
     ok(deniedRun.isError && deniedRun.text.startsWith("404"), "③chat 跑 admin-only skill=404(不可见与不存在同形): " + deniedRun.text.slice(0, 80));
-    admin.close();
   }
 
-  // ---- ② scope 准入矩阵:worker 越权被拒(错误文案含所需 scope);chat 派单归属=票面 user ----
+  // ---- ② scope 准入矩阵:worker 档 HTTP 面整面 403(§82 白名单不含 /v1/mcp);chat 派单归属=票面 user ----
   {
-    const w = await startMcp(workerTok);
-    const d1 = await w.call("submit_task", { text: "越权派单" });
-    ok(d1.isError && d1.text.startsWith("403") && d1.text.includes("requires scope: admin|panel|chat"), "②worker 调 submit_task 被拒(文案含所需 scope): " + d1.text.slice(0, 120));
-    const d2 = await w.call("skill_run", { skill: "daily-brief" });
-    ok(d2.isError && d2.text.startsWith("403") && d2.text.includes("requires scope: admin|panel|chat"), "②worker 调 skill_run 被拒(文案含所需 scope): " + d2.text.slice(0, 120));
-    // worker task_status=MCP 门过但 daemon 转发被 rank 闸拦(/v1/* 白名单只到 exec 面)——两通道同一闸,拒因同形。
-    const st = await w.call("task_status", {});
-    ok(st.isError && st.text.includes("403"), "②worker task_status 被拒(两通道同一套闸,worker 仅 exec 面+模型端点): " + st.text.slice(0, 80));
+    const d1 = await mcpCall(workerTok, "submit_task", { text: "越权派单" });
+    ok(d1.status === 403 && String(d1.raw?.error ?? "").includes("cannot access"), "②worker 调 submit_task 被拒(整面 403@鉴权闸): " + JSON.stringify(d1.raw).slice(0, 120));
+    const d2 = await mcpCall(workerTok, "skill_run", { skill: "daily-brief" });
+    ok(d2.status === 403, "②worker 调 skill_run 被拒(整面 403@鉴权闸)");
+    const d3 = await mcpCall(workerTok, "format_list", {});
+    ok(d3.status === 403, "②worker 调 format_list 亦被拒(HTTP 单面 worker 整面不可达,#159)");
     // worker 白名单面自证:/v1/exec/* 与模型端点可用(403 之外通道本身通)。
     const execList = await rest("/v1/exec/health", workerTok);
     ok(execList.status !== 403, `②worker 打 exec 面白名单不被 scope 闸拦(got ${execList.status})`);
-    // issue#134:输出契约只读查询(门面侧计算,不走 daemon 转发)四档全开——worker 产出前要查契约,可调(本 stateDir 无 config/output.json=出厂全表)。
-    const fl = await w.call("format_list", {});
-    ok(!fl.isError && JSON.parse(fl.text).formats.length === 3 && !fl.text.includes("$schema"), "②worker 可调 format_list(只读输出契约查询,四档准入): " + fl.text.slice(0, 100));
-    const fg = await w.call("format_get", { id: "report" });
-    ok(!fg.isError && fg.text.includes("$schema") && fg.text.includes("文本块(Text)"), "②worker 可调 format_get(完整 JSON Schema): " + fg.text.slice(0, 80));
-    w.close();
     // chat 可派单(矩阵 admin/panel/chat):归属=票面 user,自报 user 作废(on-behalf-of 不换人)。
-    const s = await chat.call("submit_task", { text: "chat 派单", user: "mallory" });
+    const s = await mcpCall(chatTok, "submit_task", { text: "chat 派单", user: "mallory" });
     const out = JSON.parse(s.text);
-    ok(!s.isError && !!out.ticketId, "②chat 调 submit_task 放行");
-    const t = engine.getTicket(out.ticketId);
+    ok(!s.isError && typeof out.ticket_id === "string", "②chat 调 submit_task 放行");
+    const t = engine.getTicket(out.ticket_id);
     ok(!!t && t.user === "alice" && t.person === "alice", "②MCP 侧具名票身份贯穿:票面 person/user=token 用户");
+    // chat 档调 admin 专属工具 → 工具闸 403(与 tools/list 收窄同源)。
+    const rq = await mcpCall(chatTok, "registry_query", {});
+    ok(rq.isError && rq.text.startsWith("403"), "②chat 调 registry_query=403(档位矩阵同源): " + rq.text.slice(0, 80));
   }
 
   // ---- ④ skill_run 链:调用 → ticket_id → 派发完成 → report 含场景产物 ----
   {
-    const run = await chat.call("skill_run", { skill: "daily-brief" });
+    const run = await mcpCall(chatTok, "skill_run", { skill: "daily-brief" });
     const payload = JSON.parse(run.text);
     const ticketId = payload.ticket_id;
     ok(!run.isError && typeof ticketId === "string" && ticketId.startsWith("tkt_"), "④skill_run 回 { ticket_id }: " + run.text.slice(0, 100));
@@ -283,27 +240,25 @@ try {
       engine.finishAssignment(show.assignments[0].id, true, { result: "场景产物: 日报已生成(进展/风险/待办三段)" });
       const done = engine.getTicket(ticketId);
       ok(done.stage === "ready" && done.report.includes("场景产物"), `④票派发完成(got stage=${done.stage})`);
-      // 调用→出结果:结果经 task_status/票面 report 可取。
-      const st = await chat.call("task_status", { ticket_id: ticketId });
-      ok(!st.isError && st.text.includes("场景产物"), "④task_status 取回 report 含场景产物(调用→出结果)");
+      // 调用→出结果:结果经 ticket_query/票面 report 可取。
+      const st = await mcpCall(chatTok, "ticket_query", { ticket_id: ticketId });
+      ok(!st.isError && st.text.includes("场景产物"), "④ticket_query 取回 report 含场景产物(调用→出结果)");
       const r = await rest(`/v1/admin/ticket?id=${ticketId}`, chatTok);
       const show2 = await r.json();
       ok(r.status === 200 && show2.ticket?.report?.includes("场景产物"), "④票面 report 亦经 REST 可取(双通道)");
     }
   }
 
-  // ---- ⑤ TTL 三态:过期/撤销/无票两通道同 401(先打后审:被拒事件随之落库) ----
-  for (const [label, token, want] of [
-    ["过期票", expiredTok, "expired"],
-    ["撤销票", revokedTok, "401"],
-    ["无票", "", "401"],
+  // ---- ⑤ TTL 三态:过期/撤销/无票两通道同 401 ----
+  for (const [label, token] of [
+    ["过期票", expiredTok],
+    ["撤销票", revokedTok],
+    ["无票", ""],
   ]) {
-    const m = await startMcp(token);
-    const r = await m.call("usage_query", {});
-    ok(r.isError && r.text.startsWith("401") && r.text.includes(want), `⑤${label} MCP 侧 401(含 ${want}): ` + r.text.slice(0, 80));
+    const r = await mcpCall(token, "usage_query", {});
+    ok(r.status === 401, `⑤${label} MCP 侧 401(同票双通道同拒): got ${r.status}`);
     const http = await rest("/v1/usage", token || undefined);
     ok(http.status === 401, `⑤${label} REST 侧 401(同票双通道同拒,got ${http.status})`);
-    m.close();
   }
 
   // ---- ⑤ 审计:domain_events 落 mcp.tool_called / mcp.tool_denied(带 tool/scope/user) ----
@@ -318,17 +273,13 @@ try {
     const denied = (tool, user) => events.find((e) => e.type === "mcp.tool_denied" && e.data.tool === tool && e.data.user === user);
     ok(!!called("skill_run", "alice"), "⑤审计 mcp.tool_called(skill_run/user=alice)");
     ok(!!called("submit_task", "alice") && events.every((e) => typeof e.data.scope === "string" || e.data.scope === null), "⑤审计带 tool/scope/user");
-    const wd = denied("submit_task", "w1");
-    ok(!!wd && wd.data.scope === "worker" && String(wd.data.reason).includes("admin|panel|chat"), "⑤审计 mcp.tool_denied(submit_task/scope=worker,含所需 scope)");
-    ok(events.some((e) => e.type === "mcp.tool_denied" && e.subject === null), "⑤审计覆盖无票被拒(mcp.tool_denied)");
-    ok(events.some((e) => e.type === "mcp.tool_denied" && String(e.data.reason).includes("expired")), "⑤审计覆盖过期票被拒");
-    ok(events.some((e) => e.type === "mcp.tool_denied" && String(e.data.reason).includes("bad token")), "⑤审计覆盖撤销票被拒");
+    const cd = denied("registry_query", "alice");
+    ok(!!cd && cd.data.scope === "chat" && String(cd.data.reason).includes("admin"), "⑤审计 mcp.tool_denied(registry_query/scope=chat,含所需档位): " + JSON.stringify(cd?.data ?? {}).slice(0, 120));
+    // 注:HTTP 面未登录/过期/撤销在鉴权闸即 401(路由之外,无领域事件)——上条 ⑤ 已断言双通道同 401。
   }
 
-  chat.close();
   console.log(`mcp-auth-test: ${failures === 0 ? "all green" : failures + " failure(s)"}`);
 } finally {
-  for (const c of children) c.kill();
   web.close();
   engine.db.$client.close();
   rmSync(stateDir, { recursive: true, force: true });

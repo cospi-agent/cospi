@@ -653,6 +653,19 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
     } catch {
       /* 非 git 仓:不警告 */
     }
+    // issue#157:旧默认 `*→*` 通配种子(事实全开,含匿名/冒名)在升级计划里**显式告警**,不静默放过;
+    // 授权真源归用户,不自动改写(提示用 owner 白名单 / cospi grant 收紧)。
+    try {
+      const gf = join(home, "config", "grants.json");
+      if (existsSync(gf)) {
+        const g = JSON.parse(readFileSync(gf, "utf8")) as { grants?: { subject?: string; resource_id?: string }[] };
+        if ((g.grants ?? []).some((x) => x.subject === "*" && (x.resource_id === "*" || x.resource_id === undefined))) {
+          report.warnings.push("config/grants.json 仍含旧默认通配行 `*→*`(issue#157:事实全开,含匿名/冒名)——请用 owner 白名单或 `cospi grant` 收紧(不自动改写你的授权)");
+        }
+      }
+    } catch {
+      /* 坏 grants.json:不阻塞升级计划(doctor/grant-audit 会报) */
+    }
     const plan: ManagedPlanItem[] = planManagedFiles(home);
     report.managed = {
       update: plan.filter((p) => p.action === "write").map((p) => p.rel),
