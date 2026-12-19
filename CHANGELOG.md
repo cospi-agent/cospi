@@ -295,3 +295,18 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.6.15] - 2026-12-19
+
+### 变更(issues)
+- #174 [人工] T11 两台全链对账（create→跨机取数→撤grant→uninstall 复原）
+- #173 [人工] T10 passkey 登录（WebAuthn，仅 localhost）
+- #172 [人工] T9 面板「技能」tab 第二批（grant 可视 + 双 reader 并 can）
+- #171 [人工] T8 grant 授权 CLI 与两闸 AND（grant 命令/skill share）
+- #170 [人工] T7 /mcp-proxy 回环代理（daemon 侧鉴权面）
+- #169 [人工] T6 worker per-ticket mcp.json 真读（僵尸注入修复）
+- #168 [人工] T5 会话/历史隔离（cancel 串、历史桶、sessionKey 人维）
+- #167 [人工] T4 跨机取数四态（B→A）
+- #166 [人工] T3 daemon 重启/升级存活（读通道不回退、过期票不复活、面板入口）
+- #165 [人工] T2 cospi uninstall 全链（dry-run→执行→拒删反例→登记注销）
+- #164 [人工] T1 create 落位与全局实例登记（含 magpie 可见性）
