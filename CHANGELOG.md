@@ -247,3 +247,8 @@
 
 ### 变更(issues)
 - #154 [bug] 总线事件自带 actionRef → 引用被"审计事件自己"二次消费:max_uses 配额被吃掉、cospi:action.* 订阅永远收不到
+
+## [0.6.9] - 2026-12-19
+
+### 变更(issues)
+ 无关联 issue

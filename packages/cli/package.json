@@ -1,6 +1,6 @@
 {
   "name": "@cospi/cli",
-  "version": "0.6.8",
+  "version": "0.6.9",
   "description": "cospi — 省 token 的个人数字员工平台:cospi init 初始化目录,cospi start 起 daemon,全程可查可管可迁移",
   "type": "module",
   "bin": {
