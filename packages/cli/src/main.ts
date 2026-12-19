@@ -30,7 +30,7 @@ import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, 
 import { createHash } from "node:crypto";
 import { setPluginReloader, adminRouter, recordOtlpFlush } from "./routes.ts";
 import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
-import { skillView, skillsInventory } from "./skills.ts";
+import { skillResourceId, skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
@@ -2500,8 +2500,11 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
   case "skill":
     await cmdSkill(positional, flags);
     break;
+  case "grant":
+    cmdGrant(positional, flags);
+    break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|uninstall [dir] [--yes|--dry-run]|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|uninstall [dir] [--yes|--dry-run]|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|grant [list]|add <subject> <resource> [--level read|use]|remove <subject> <resource>|skill share <n> --to <subject>|unshare <n> --to <subject>|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 
@@ -2619,6 +2622,38 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
     console.log(`remove → ${name}(删 ${r.removed.length} 个 managed 文件${r.kept.length ? `,保留改过的:${r.kept.join(", ")}` : ""})`);
     return;
   }
+  // issue#146:分享入口——`cospi skill share <名> --to <person:alice|@dev|group:dev|*> [--level read|use]` / unshare。
+  if (sub === "share" || sub === "unshare") {
+    const to = flags.to ?? args[2] ?? "";
+    if (!name || !to) {
+      console.error(`用法: cospi skill ${sub} <name> --to <person:alice|@dev|group:dev|*> [--level read|use]`);
+      process.exitCode = 1;
+      return;
+    }
+    const id = skillResourceId(stateDir, name);
+    if (id === undefined) {
+      console.error(`未安装技能:${name}(先 cospi skill install <名>)`);
+      process.exitCode = 1;
+      return;
+    }
+    const subject = normalizeGrantSubject(to);
+    withGrants((g) => {
+      if (sub === "share") {
+        const level = flags.level === "read" ? "read" : "use";
+        g.grant(subject, id, level, "cli skill share");
+        console.log(`share → ${name}(${id})给 ${subject} [${level}]`);
+      } else {
+        const gone = g.revoke(subject, id);
+        if (!gone) {
+          console.error(`没有这条授权:${subject} → ${id}`);
+          process.exitCode = 1;
+          return;
+        }
+        console.log(`unshare → 收回 ${subject} 对 ${name} 的授权`);
+      }
+    });
+    return;
+  }
   const idx = await loadSkillIndex(indexUrl!);
   const entry = idx.skills.find((s) => s.name === name);
   if (!entry && sub !== "market") {
@@ -2664,7 +2699,77 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
     printEnvGaps();
     return;
   }
-  console.error("用法: cospi skill market [--category <词>] [--search <词>]|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use] [--from 源]");
+  console.error("用法: cospi skill market [--category <词>] [--search <词>]|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use] [--from 源]|share <n> --to <subject> [--level read|use]|unshare <n> --to <subject>");
+  process.exitCode = 1;
+}
+
+/** issue#146:授权 subject 归一(裸名→person:<名>;`@dev`→group:@dev;person:/group:/* 原样)。 */
+function normalizeGrantSubject(raw: string): string {
+  const t = raw.trim();
+  return t.startsWith("person:") || t.startsWith("group:") || t === "*" ? t : t.startsWith("@") ? `group:${t}` : `person:${t}`;
+}
+
+/** issue#146:CLI 授权面 = 同一 Grants 真源(config/grants.json 写穿 + git 提交),与 daemon/面板同一写链。 */
+function withGrants<T>(fn: (g: Grants) => T): T {
+  const engine = openEngine(stateDir);
+  try {
+    const truthPath = join(stateDir, "config", "grants.json");
+    const g = new Grants(engine.db, { truth: { path: truthPath, commit: (msg) => gitCommit(stateDir, msg, ["config/grants.json"]) } });
+    if (existsSync(truthPath)) importGrantsText(engine.db, readFileSync(truthPath, "utf8"), truthPath);
+    else g.syncTruth();
+    g.syncCatalog(loadResources(stateDir).all);
+    return fn(g);
+  } finally {
+    engine.db.$client.close();
+  }
+}
+
+/** issue#146:分享入口——`cospi grant [list]|add <subject> <resource> [--level read|use] [--note …]|remove <subject> <resource>`。 */
+function cmdGrant(args: string[], flags: Record<string, string>): void {
+  const sub = args[0] ?? "list";
+  if (sub === "list") {
+    withGrants((g) => {
+      const rows = g.grants();
+      if (rows.length === 0) {
+        console.log("(无 grant;默认策略 deny——除显式授权外没人能用)");
+        return;
+      }
+      for (const r of rows) console.log(`${r.subject}\t→\t${r.resource_id}\t[${r.level}]${r.note ? `  ${r.note}` : ""}`);
+    });
+    return;
+  }
+  if (sub === "add" || sub === "remove" || sub === "rm" || sub === "revoke") {
+    const subjectRaw = args[1] ?? "";
+    const resource = args[2] ?? "";
+    if (!subjectRaw || !resource) {
+      console.error(`用法: cospi grant ${sub === "add" ? "add" : "remove"} <subject> <resource-id> [--level read|use] [--note 说明]`);
+      process.exitCode = 1;
+      return;
+    }
+    const subject = normalizeGrantSubject(subjectRaw);
+    withGrants((g) => {
+      if (sub === "add") {
+        if (g.resource(resource) === undefined) {
+          console.error(`未登记资源:${resource}(先装/建资源并同步 catalog,不给悬空 grant)`);
+          process.exitCode = 1;
+          return;
+        }
+        const level = flags.level === "read" ? "read" : "use";
+        g.grant(subject, resource, level, flags.note ?? "cli grant");
+        console.log(`grant + ${subject} → ${resource} [${level}]`);
+        return;
+      }
+      const gone = g.revoke(subject, resource);
+      if (!gone) {
+        console.error(`没有这条 grant:${subject} → ${resource}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`grant - ${subject} → ${resource}`);
+    });
+    return;
+  }
+  console.error("用法: cospi grant [list]|add <subject> <resource> [--level read|use] [--note 说明]|remove <subject> <resource>");
   process.exitCode = 1;
 }
 

@@ -137,6 +137,8 @@ Plugins live in `<stateDir>/plugins/` and migrate with state. Default store: the
 | `cospi skill install <name> [--from <source\|url>]` | Drop into `skills/` and write `config/skills.lock.json`; reinstalling the same name updates |
 | `cospi skill update <name>` / `cospi skill remove <name>` / `cospi skill list` | Update / remove / list |
 | `cospi skill source [add\|remove\|use]` | Multi-source management (same semantics as `plugin source`) |
+| `cospi skill share <name> --to <person:alice\|@dev\|group:dev\|*> [--level read\|use]` / `cospi skill unshare <name> --to <subject>` | Share / revoke skill grants (writes the `config/grants.json` source of truth; bare name normalizes to `person:<name>`, `@dev` to a group) |
+| `cospi grant [list]\|add <subject> <resource-id> [--level read\|use] [--note text]\|remove <subject> <resource-id>` | Generic grant surface (same rules for skill/mcp/workflow/pi_ext; unregistered resources are refused — no dangling grants) |
 
 SKILL.md front matter can declare required environment variables in an `env:` block list (`- name: KEY / required: true / secret: true / desc: where to get it` — **key names only; values never enter the repo or the output**). `cospi skill inspect/install` lists missing keys and prints a `cospi env set <KEY> <value>` hint (a missing required key never blocks installation; it only points the way). Malformed declarations (no `name`, a `scope:` entry, a bad boolean) are refused by the security gate (fail-closed; `cospi doctor` also flags them). Skills are **only written to disk** (the agent follows SKILL.md; scripts are never executed). Source resolution: explicit `--from` > `COSPI_SKILLS_URL` > registered sources; official default: [cospi-agent/skills](https://github.com/cospi-agent/skills).
 

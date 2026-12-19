@@ -156,6 +156,8 @@ jobs:
         run: node tools/concept-test.mjs
       - name: resource grants (catalog/grant/组/懒建、lower-upper 视图、双向检测)
         run: node tools/grant-test.mjs
+      - name: grant CLI（cospi grant add/list/remove + cospi skill share/unshare，#146）
+        run: node tools/grant-cli-test.mjs
       - name: ci test manifest (issue#28:tools/*-test.mjs 漏登即红)
         run: node tools/ci-test-manifest.mjs
       - name: create (标准树/写边界/脏闸/GC+repofs 落点)
