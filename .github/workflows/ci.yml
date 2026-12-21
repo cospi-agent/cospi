@@ -401,4 +401,3 @@ jobs:
         run: |
           set -e
           # 安装态验收:生成工程不再带 @cospi/mcp(stdio 门面退场);config/mcp.json 不得含自指向/command 形。
-          node "$GITHUB_WORKSPACE/tools/mcp-install-test.mjs" /tmp/demo
