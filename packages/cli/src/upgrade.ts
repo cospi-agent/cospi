@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 import { resolveRuntime, writeAtomic, SqliteDeployStore, contentDigest, openDb } from "@cospi/core";
 import { createBackup } from "./backup.ts";
 import { withWriteLock } from "./lock.ts";
+import { chainGates, chainSourcesOf, compareStateFace, mainRepoRoot, readChainFile, resolveModuleRefs, stateFace } from "./marketresolve.ts";
 import { cliCospiDeps, detectPm, detectPmByLock, planManagedFiles, PM_LOCKFILES, MANAGED_RECORD, type ManagedPlanItem, type PackageManager } from "./scaffold.ts";
 
 const COSPI_PREFIX = "@cospi/";
@@ -40,6 +41,15 @@ export function cliVersion(): string {
 function selfCli(): string {
   const js = join(import.meta.dirname, "main.js");
   return existsSync(js) ? js : join(import.meta.dirname, "main.ts");
+}
+
+/** 已记号的迁移 id(防重放):读不到账本 = 空数组(不是「没有迁移」的断言)。 */
+function appliedMigrations(home: string): string[] {
+  try {
+    return readUpgradeRecord(home).migrations;
+  } catch {
+    return [];
+  }
 }
 
 /** daemon pid(存活才有);Windows 跨会话/跨用户 EPERM=进程在,只是不许探(同 cmdStop 口径)。 */
@@ -557,6 +567,8 @@ export interface UpgradeReport {
   probes: ProbeResult[];
   rolledBack: boolean;
   rollbackProbes: ProbeResult[];
+  /** issue#176 面比对缺项(升级后该有的文件/表/列/授权键没了):非空 = 拒本升级(与探针失败同口径)。 */
+  refused: string[];
   warnings: string[];
   durationMs: number;
   error: string | null;
@@ -619,6 +631,7 @@ function emptyReport(opts: UpgradeOpts, pm: PackageManager): UpgradeReport {
     probes: [],
     rolledBack: false,
     rollbackProbes: [],
+    refused: [],
     warnings: [],
     durationMs: 0,
     error: null,
@@ -673,6 +686,39 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
     };
     report.schema.before = readUserVersion(join(home, "cospi.db"));
 
+    // ② 主链解析 + 链判(issue#176):两条链两码事 = 主仓直读链(COSPI_REPO / 别名 COSPI_ROOT,缺省 ../cospi,
+    // 相对 cwd)与主链直读链(COSPI_MARKETPLACE_URL:file:/本地路径相对 cwd;git:/裸名 = 显式跳空)。
+    // 未配置主链源 = 合法空清单(只点名不拒,否则 4 类主仓自验直读的离线脚本全红 = 误报);
+    // 扫 (from,to] 标 break 的链条目:缺配套迁移或 rollback:"none" ⇒ 拒 + 点名(缺哪个键/字段/文件)。
+    const chainSources = chainSourcesOf(home, process.env);
+    report.warnings.push(...chainSources.map((s) => `主链 ${s.kind}:${s.spec}${s.skip === undefined ? "" : ":" + s.skip}`));
+    const chainRoot = chainSources.find((s) => s.root !== null);
+    const chainFile = chainRoot === undefined || report.to === null ? null : readChainFile(chainRoot.root!, report.to);
+    if (chainFile?.note) report.warnings.push(chainFile.note);
+    if (chainFile !== null && report.to !== null) report.refused.push(...chainGates(chainFile.chain, report.from, report.to, chainRoot?.root ?? null, appliedMigrations(home)));
+
+    // 引用面双反例(issue#176):① plugins.json 不留指向不存在文件的引用;② 空 node_modules 不许静默 0 可载
+    // 0 渠道(包名形态一律点名)。两条主链两码事:文件形态查三处落点,包名形态走 createRequire 单实例。
+    for (const file of [join(home, "plugins.json"), join(home, ".cospi", "plugins.json")]) {
+      if (!existsSync(file)) continue;
+      let list: unknown = null;
+      try {
+        list = JSON.parse(readFileSync(file, "utf8"));
+      } catch (e) {
+        report.warnings.push(`${file} 读不动:${String((e as Error)?.message ?? e).slice(0, 80)}(不参与比对)`);
+        continue;
+      }
+      if (!Array.isArray(list)) continue;
+      const refs = (list as Record<string, unknown>[]).map((x) => (typeof x?.["module"] === "string" ? (x["module"] as string) : "")).filter((x) => x !== "");
+      const unresolved = resolveModuleRefs(refs, [home, join(home, ".cospi"), mainRepoRoot(home, process.env)]).filter((r) => r.dir === null && r.resolved === null);
+      report.refused.push(...unresolved.map((r) => `${file}:引用 ${r.ref} 三处落点(工程内 plugins/、stateDir/plugins/、项目 node_modules)都不可解析`));
+    }
+    if (report.refused.length > 0) {
+      report.error = `主链/引用面比对不上(${report.refused.length} 项),已拒绝本升级,未动任何文件`;
+      report.durationMs = Date.now() - t0;
+      return report;
+    }
+
     // ② 计划预览(--dry-run 在此退出:零写入、不启停 daemon、不取锁)
     if (opts.dryRun) {
       report.ok = true;
@@ -718,6 +764,10 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
     const snapDigest = (): string => contentDigest([...managedSnap.entries()].map(([rel, buf]) => `${rel}:${buf ? contentDigest(buf) : "-"}`).sort().join("\n"));
     const preAssets = snapDigest();
 
+    // ⑤→⑥ 前后各跑一次数据面比对(.cospi 与 plugins/ 两树 sha256 + 库表/列 + grants 键,issue#176):
+    // 缺项 = 升级静默吞掉老用户数据 ⇒ 与探针失败同口径(拒 + 自动回滚 + 非零码),不静默降档。
+    const faceBefore = stateFace(home);
+    const faceExempt = managedRels;
     const mutated = withWriteLock(lockPath, () => {
       const rt = resolveRuntime(home);
       if (opts.backup !== false) {
@@ -768,11 +818,29 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
       runCli(home, ["service", "start"]); // 拉起的是新装 CLI 的 daemon(升级对象自证)
       report.daemon.restarted = true;
     }
+    const faceAfter = stateFace(home);
+    report.refused.push(...compareStateFace(faceAfter, faceBefore, faceExempt).map((g) => `数据面 ${g}`));
     const after = await runProbes(home, report.to, expectDaemon);
     report.probes = after.probes;
     report.schema.after = readUserVersion(join(home, "cospi.db"));
+    if (report.refused.length > 0) {
+      report.error = `升级后数据面缺项(${report.refused.length} 项,详见 --json 的 refused):已回滚,未落账`;
+      if (report.backup) report.warnings.push(`恢复指令:cospi restore ${report.backup} --force`);
+      deployStore.put({ id: deployId, assets: snapDigest(), components, config: configPrint(), status: "failed", ts: new Date().toISOString(), error: `面比对: ${report.refused.slice(0, 4).join("; ").slice(0, 200)}` });
+      await stopDaemon(home);
+      withWriteLock(lockPath, () => {
+        writeAtomic(pkgPath, pkgBytes);
+        const lockName2 = PM_LOCKFILES.find(([, p]) => p === pm)?.[0] ?? "package-lock.json";
+        const lp2 = join(home, lockName2);
+        if (lockBytes) writeAtomic(lp2, lockBytes);
+        else rmSync(lp2, { force: true });
+        restoreManaged(home, managedSnap);
+      });
+      report.durationMs = Date.now() - t0;
+      return report;
+    }
 
-    if (after.probes.every((p) => p.ok)) {
+    if (after.probes.every((p) => p.ok) && report.refused.length === 0) {
       const rec = readUpgradeRecord(home);
       rec.lastVersion = report.to;
       writeUpgradeRecord(home, rec);
@@ -808,7 +876,7 @@ export async function runUpgrade(opts: UpgradeOpts): Promise<UpgradeReport> {
     const rolled = await runProbes(home, report.from, expectDaemon);
     report.rollbackProbes = rolled.probes;
     report.rolledBack = rolled.probes.every((p) => p.ok);
-    report.error = `试跑失败(${after.probes.filter((p) => !p.ok).map((p) => `${p.name}: ${p.detail}`).join("; ")})`;
+    report.error = `试跑失败(${after.probes.filter((p) => !p.ok).map((p) => `${p.name}: ${p.detail}`).join("; ")})${report.refused.length > 0 ? `;数据面缺 ${report.refused.length} 项:${report.refused.slice(0, 4).join("; ")}` : ""}`;
     if (!report.rolledBack) report.warnings.push(`回滚后仍未验活通过:cospi restore ${report.backup ?? "(见 runtime/upgrade-backups/)"} --force`);
     // issue#76:回滚=re-activate 上一版(留痕写清;不撤销已发副作用,语义见 §13)。
     deployStore.put({ id: deployId, assets: preAssets, components, config: configPrint(), status: "failed", ts: new Date().toISOString(), error: `${report.error};${report.rolledBack ? `已 re-activate 上一版 ${report.from}` : "回滚未完成,按 cospi restore 人工收口"}` });

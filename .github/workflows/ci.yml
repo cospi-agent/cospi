@@ -118,6 +118,8 @@ jobs:
         run: node tools/panel-agents-test.mjs
       - name: "plugin upgrade (#121: 版本三态 no-op·升·降拒/三保配置保留·快照回滚·重载单例/outdated+doctor 行)"
         run: node tools/plugin-upgrade-test.mjs
+      - name: "upgrade main-chain resolve (#176: 两链分离/4 道闸拒+点名/面比对双反例/0-0 空清单点名)"
+        run: node tools/marketresolve-test.mjs
       - name: event unsubscribe (issue #62: onEvent 退订幂等 / stop() 统一清理 / onEffect kind 注销)
         run: node tools/event-unsubscribe-test.mjs
       - name: runner + functions (issue #64: Runner 协议两档能力 / fn:<name> 资源闸 / 生命周期 / 安全硬闸)
