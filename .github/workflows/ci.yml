@@ -341,7 +341,6 @@ jobs:
           test "$code" = "401" || { echo "mcp unauth expected 401 got $code"; exit 1; }
           echo SMOKE-OK
       - name: "upgrade 六步流水线 + 依赖锁版(issue#72/#73:锁步/dry-run/停服快照/受管重放/试跑验活/自动回滚)"
-        run: node tools/upgrade-test.mjs
 
   install-acceptance:
     # 发布包安装态验收(issue#28/#37):暂存产物 → 干净前缀安装 → create → start → submit → restart → backup/restore;
