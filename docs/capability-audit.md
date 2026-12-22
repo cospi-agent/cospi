@@ -55,5 +55,5 @@
 | 市场 / 分发 | 主仓侧实存；**市场仓不在本地** | `marketresolve.ts` 全函数 + `marketresolve-test.mjs`（`file:` 本地 / `git:` clone / loopback 真 HTTP / 裸名 404 降级各有断言） |
 | 身份与信任 | 实存 | `principal.ts` + `identity.ts`（`cospi:who{kind,id}` + 三跳 + `kindIdFromSubject`/`samePrincipal`/`subjectMatches`） |
 | 工作区 Workspace | 实存 | `workspace.ts:162-167`；`workfile.ts:36-42`（四道闸 = `file:line`，**不是主链 id**） |
-| 交付 Delivery / Artifact | 效果面实存；**0 个 artifact 表** | `schema.ts` 33 张表内 `report_artifact`/`artifact` **0 命中**（列 `context_sha256` 1 命中，非 artifact） |
+| 交付 Delivery / Artifact | 关联面**已落地**（2026-12-22） | 新增 `report_artifact` 表 + `packages/core/src/artifactlink.ts`（`putArtifactLink`/`listArtifactLinks`/`auditArtifactLinks`/`purgeArtifactLinks`）；`tools/artifactlink-test.mjs` 13 断言 |
 | 文档面（文档=可跑产品面） | **实存且正确** | `docs/{,en/}upgrade.md:43/:59` 的 `l3-replay.mjs` + `typecheck` + `concept-audit` = 与实存口径一致 |
