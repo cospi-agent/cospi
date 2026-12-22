@@ -342,7 +342,6 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/mcp -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')
           test "$code" = "401" || { echo "mcp unauth expected 401 got $code"; exit 1; }
           echo SMOKE-OK
-      - name: "upgrade 六步流水线 + 依赖锁版(issue#72/#73:锁步/dry-run/停服快照/受管重放/试跑验活/自动回滚)"
 
   install-acceptance:
     # 发布包安装态验收(issue#28/#37):暂存产物 → 干净前缀安装 → create → start → submit → restart → backup/restore;
@@ -399,7 +398,3 @@ jobs:
           cospi backup /tmp/backup.tgz
           COSPI_HOME=/tmp/demo2 cospi restore /tmp/backup.tgz --force
           COSPI_HOME=/tmp/demo2 cospi ls | grep -q install-acceptance
-      - name: mcp HTTP single face — install shape guard (issue #151/#37)
-        run: |
-          set -e
-          # 安装态验收:生成工程不再带 @cospi/mcp(stdio 门面退场);config/mcp.json 不得含自指向/command 形。
