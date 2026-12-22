@@ -5,7 +5,7 @@
 ## 1. 仓库形态与运行契约
 
 - **技术栈**：Node.js ≥ 23.6、TypeScript（源码零构建直跑）、pnpm monorepo、SQLite（`node:sqlite`）+ Drizzle。
-- **包布局**：10 个锁步发布的 `@cospi/*` 包，发布拓扑序单一真源在 `tools/publish-order.mjs`（`core → repofs → plugin → kernel → modelgw → channel → router → webview → magpie-plugin → cli`），禁止在别处另写清单。
+- **包布局**：10 个锁步发布的 `@cospi/*` 包。发布拓扑序的**唯一真源 = `tools/publish-order.mjs` 的 `PUBLISH_ORDER`**，本文件与其它文档一律引用指针、不重抄清单（重抄 = 第二份真源，改一处必漏另一处）。
 - **主仓内置插件**：`plugins/` 仅保留与内核同生命周期的 `webapp` 与 `console`；其余渠道/集成/算力插件均归 `cospi-agent/marketplace`，不再回流主仓。
 - **外部生态仓库**：
   - `cospi-agent/marketplace`：官方插件与 L2 Runner 后端市场；
@@ -16,7 +16,7 @@
 
 - **五词概念链**：`Event → Trigger → Ticket → Executor → Report(+ledger)`。新能力先归位到 `EventSource / Executor / Tool / Storage` 四条缝；概念预算 `+1` 必须并 `1`。
 - **`packages/core` 零具体来源名**：文件名与内容不得出现 `feishu / qqbot / telegram / deepwiki / openclaw / webapp / hooks` 等产品/来源词（`tools/concept-audit.mjs` 硬拦）。
-- **四次合并不可破坏**：cron 全局单调度器、hooks 与 `api.onEvent` 单一事件总线、`loadResources` 单一资源扫描、channel 只保留 event source + 回推。
+- **四次合并不可破坏**：清单见 `docs/DESIGN.md` §2「四次合并（不变量）」——本文件不重抄，判「有没有破坏」以 DESIGN 那段为准。
 - **边界裁定**：
   - MCP 接入推荐走 magpie，cospi 不自建 MCP 商店，只维护 daemon HTTP `POST /v1/mcp` 单一工具面（无状态，登记表见 DESIGN §4.2；#151 起不再有第二面，也不维护第二份清单）；
   - ACP 仅限本地 stdio（`cospi acp`），不扩展远端；跨机协同统一走 `agent-mesh` 插件；
@@ -26,7 +26,7 @@
 ## 3. 安全、凭据与不可自改清单
 
 - **凭据不进仓**：`.env*`（除 `.env.example/.sample/.template`）、`*.secret`、`*.pem`、`*.key` 均在 `.gitignore`；配置里统一使用 `"env:VAR"` 引用，缺失即 fail-closed。
-- **不可自改清单（`packages/core/src/selfdev.ts` `DENY_PATHS`）**：`engine / db / selfdev / principal / otlp`、modelgw `auth / oauth`、`archive`、`.github/workflows/**`、`tools/selfdev-test.mjs` 等一律人工审核合并。
+- **不可自改清单**：唯一真源 = `packages/core/src/selfdev.ts` 的 `DENY_PATHS`（正则数组，按路径前缀硬拦）。本文件**不重抄**条目——曾经只列 engine/db/selfdev/principal/otlp + modelgw `auth/oauth` + `archive` + `workflows`，比代码里的真源少 `grants`/`perms`/`schema`/`paths`/`subscription`/`events`/`catalog`/`workview`/`evolve`/`drift`/`runtime`/`secrets` 与 cli `routes`/`audit`/`lock`，照抄本文件判断就会漏拦 ⇒ 判「能不能自改」一律读 `DENY_PATHS`（含 `checkPatchPaths` 的词法规范化，`./`、`../` 绕不过）。
 - **发布包装载边界（#69）**：`@cospi/<name>` 与包名引用的 `module` 解析只认随包 `builtin/`、`stateDir/plugins/` 与项目 `node_modules`（`createRequire(stateDir)`），不得依赖仓库源码路径。
 
 ## 4. 发布、升级与依赖锁版纪律（#70/#71/#72/#73）
@@ -45,9 +45,13 @@
 
 ```bash
 pnpm typecheck
-node tools/concept-audit.mjs
+node tools/concept-audit.mjs          # 输出 = packages/core/src 扫面数，不是「已验证主链数」
+node tools/ci-test-manifest.mjs       # 测试链 ↔ ci.yml 双向登记：漏登与悬空引用双向判红
+node tools/docs-anchor-test.mjs       # 文档抄写的链名/扫描数 ↔ 真源对账：0 命中引用与计数漂移即红
 # 改动对应模块时运行对应 tools/*-test.mjs，发布相关改动必跑：
 node tools/release-pipeline-test.mjs
 ```
+
+**口径纪律**：文件数 / 测试链数 / 拓扑序都是**派生数**，写进契约文本就一定会腐——`concept-audit` 报的 `N files scanned` 是 `packages/core/src` 扫面数（**不是**「已验证主链数」，也不是 CI 子集），`tools/*-test.mjs` 条数由 `tools/ci-test-manifest.mjs` 与 `.github/workflows/ci.yml` 双向对账。引用链名或 id 前先反查这两处真源，0 命中 = 假引用，停下追问；`docs/capability-audit.md` 里的历史数字只作当次取证记录，不作依据。
 
 破坏性动作（合并主干、发版、改 CI/安全路径）一律人工确认，绝不自动合并主干。

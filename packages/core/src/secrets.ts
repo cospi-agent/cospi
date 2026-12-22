@@ -1,24 +1,41 @@
 /**
- * 密钥不落盘(§49):配置里的 `"env:VAR"` 字符串在加载时解析为 `process.env[VAR]`——
- * gw.json 的 key、plugins.json 的 token/secret、oauth.json 的 secret 都走这一约定。
- * fail-closed:变量缺失=加载即拒(空密钥是静默故障,响亮失败才是对的)。
- * 解析深度=全结构递归(对象/数组);非 env: 前缀的字符串原样通过。
+ * 密钥不落盘(§49):配置里的引用串在加载时解析成实值——`"env:VAR"` / `"cospienv://VAR"`(同一变量面,
+ * 后者=resolver 统一面的内置特例)解析为 `process.env[VAR]`;`"sha256:<64hex>"`/裸 40 位 hex 等**引用形态**
+ * 不注入值(摘要不是密钥,但也不许当明文喂给上游)。
+ * fail-closed:变量缺失或 provider 未登记=加载即拒(空密钥是静默故障,响亮失败才是对的;#148/#169 教训)。
+ * 解析深度=全结构递归(对象/数组);其余字符串原样通过。
  */
+
+import { defaultResolvers, isResolverRef, resolverRefPath, type ResolverRegistry } from "./resolver.ts";
 
 const ENV_PREFIX = "env:";
 
-export function resolveSecrets<T>(value: T): T {
+/** 是否引用形态(要给 resolver 解析的串);普通文本/普通 URL 不算。 */
+export function isSecretRef(value: string, registry: ResolverRegistry = defaultResolvers()): boolean {
+  if (value.startsWith(ENV_PREFIX) || value.startsWith("cospienv://")) return true;
+  return isResolverRef(value, registry);
+}
+
+/** 引用里的路径/键段(供比较与脱敏);非引用 = null。 */
+export function resolverRefPathOf(value: string, registry: ResolverRegistry = defaultResolvers()): string | null {
+  return resolverRefPath(value, registry);
+}
+
+export function resolveSecrets<T>(value: T, registry: ResolverRegistry = defaultResolvers()): T {
   if (typeof value === "string") {
-    if (!value.startsWith(ENV_PREFIX)) return value;
-    const name = value.slice(ENV_PREFIX.length).trim();
-    const got = name ? process.env[name] : undefined;
-    if (got === undefined || got === "") throw new Error(`环境变量未设置: ${name}(配置引用 env:${name})`);
-    return got as unknown as T;
+    if (!isSecretRef(value, registry)) return value;
+    const got = registry.resolve(value, { env: process.env });
+    if (!got.ok) throw new Error(`配置引用解析失败 ⇒ 拒(fail-closed):${got.reason}`);
+    if (got.spec.kind !== "secret") return value; // 摘要/传输引用:引用面认得,但不往配置里注值
+    const name = got.spec.key;
+    const raw = process.env[name];
+    if (raw === undefined || raw === "") throw new Error(`环境变量未设置: ${name}(配置引用 ${value})`);
+    return raw as unknown as T;
   }
-  if (Array.isArray(value)) return value.map((v) => resolveSecrets(v)) as unknown as T;
+  if (Array.isArray(value)) return value.map((v) => resolveSecrets(v, registry)) as unknown as T;
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = resolveSecrets(v);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = resolveSecrets(v, registry);
     return out as unknown as T;
   }
   return value;
@@ -31,7 +48,8 @@ export function hasInlineSecrets(cfg: unknown, fields = ["key", "token", "secret
     if (Array.isArray(v)) return v.some(walk);
     if (v && typeof v === "object") {
       for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-        if (fields.includes(k) && typeof val === "string" && val.length > 0 && !val.startsWith(ENV_PREFIX) && val !== "any-string") return true;
+        // 引用形态(可换、不落盘)不算明文;认不出的 scheme 也不算 ⇒ 由 resolveSecrets 那一侧 fail-closed
+        if (fields.includes(k) && typeof val === "string" && val.length > 0 && !isSecretRef(val) && val !== "any-string") return true;
         if (walk(val)) return true;
       }
     }

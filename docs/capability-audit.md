@@ -2,28 +2,35 @@
 
 **口径**：只有「代码**或**测试有证据」才算已实现。README / DESIGN / 市场货架描述**不算**。
 
-**取证时点**：HEAD `bae4c5f`。
+**取证时点**：HEAD `d641f91`（#189 重取证；`bae4c5f` 时点的 44 / 117 两个数在下面基线表里已按现值改写）。
 
 ## 全仓扫描基线（跑过且绿的，才算起点）
 
 | 检查 | 结果 |
 |---|---|
 | `pnpm typecheck`（`tsc --noEmit -p .`） | 无报错 |
-| `node tools/concept-audit.mjs` | clean（44 files scanned） |
-| `tools/*-test.mjs` | **117 个，117 exit 0 / 0 红**（另 12 个 `tools/*.mjs` 为 helper / `build-packages` / `bump-version` / `concept-audit` / `l3-replay` / `market-live` / `marketresolve` / `plugin-e2e` / `plugin-module` / `plugin-static` / `skill-category` / `template`，不是独立链） |
+| `node tools/concept-audit.mjs` | clean（**45** files scanned = `packages/core/src` 现有文件数） |
+| `tools/*-test.mjs` | **120 个文件，全部登记在 `.github/workflows/ci.yml`**（`ci-test-manifest.mjs` 双向守卫：漏登 + 悬空引用都判红）。非 test 的 helper 另 12 个：`build-packages` `bump-version` `ci-test-manifest` `concept-audit` `external-agent-demo` `grant-audit` `l3-replay` `openapi-gen` `portable-core-audit` `publish-order` `release-smoke` `stage-builtin`（旧版此处误列 `market-live`/`marketresolve`/`plugin-e2e`/`plugin-module`/`plugin-static`/`skill-category`/`template`——那些或是 `*-test.mjs` 链、或已不存在） |
+| 本次实跑 | `webapp-channel-test` / `output-webapp-test` / `channel-contract-test` / `action-callback-test` **4 个 exit 0**；`concept-audit` exit 0（45 文件）；`ci-test-manifest` exit 0（118 全登） |
 
-**形制陷阱**：形制名 = `<功能>-test.mjs`，但 `tools/l3-replay.mjs` **实存**（跑过 exit 0，离线 5 案例）而 `tools/l3-replay-test.mjs` **已删**（`dc53183`）⇒ 照名硬跑必红。`grep -rl upgrade-test.mjs` 会**假命中** `plugin-upgrade-test.mjs`（子串陷阱）⇒ 据此判「CI 断链」= 误判。
+**44 数口径（#189 纠正）**：44 = `concept-audit.mjs` 扫 `packages/core/src` 的**文件扫面数**（真值以 `node tools/concept-audit.mjs` 输出为准 ⇒ 抄数即腐），**不是「已验证主链数」、也不是「CI 只跑 44 个链」的 CI 子集**。CI 实跑清单的真源 = `.github/workflows/ci.yml` + `tools/ci-test-manifest.mjs`，不在文档里抄数。
+
+**形制陷阱**：形制名 = `<功能>-test.mjs`，但 `tools/l3-replay.mjs` **实存**（跑过 exit 0，离线 5 案例）而 `tools/l3-replay-test.mjs` **已删**（`dc53183`）⇒ 照名硬跑必红。`grep -rl upgrade-test.mjs` 会**假命中** `plugin-upgrade-test.mjs`（子串陷阱）⇒ 据此判「CI 断链」= 误判。同族第 3 例：`cf-runner-test.mjs` 已在 `1beae4d`（#64 移除厂商专属件，同批删 `plugins/cfworker.ts` + `packages/cli/builtin/cfworker.ts` + `cf/runner/`）删除，后继链 = `runner-fn-test.mjs`（Runner 协议 + `fn:<name>` 资源闸）⇒ `docs/{,en/}capabilities.md` 的「三档算力」证据段已按此改写。
 
 ## 4 类主仓自验直读：已核实存在（不是 0 命中）
 
 主仓直读**合法**（§2 / §4.3），因此这 4 处不是缺口，也不属「引用主仓 ⇒ 打回 + 点名」范围：
 
-- `tools/action-callback-test.mjs:66` → `join(ROOT, "plugins/webapp.ts")`
-- `tools/channel-contract-test.mjs:217` → `join(ROOT, "packages/cli/builtin/webapp.ts")`
-- `tools/webapp-channel-test.mjs:63` → `join(ROOT, "plugins/webapp.ts")`
-- `tools/output-webapp-test.mjs:56-61` → 两处**都**取（且带 `existsSync` 三元降级）
+- `tools/action-callback-test.mjs:66` → `join(process.cwd(), "plugins/webapp.ts")`
+- `tools/channel-contract-test.mjs:217` → `join(process.cwd(), "plugins/webapp.ts")`（旧版误记成 `cli/builtin`）
+- `tools/webapp-channel-test.mjs:63` → `join(process.cwd(), "plugins/webapp.ts")`
+- `tools/output-webapp-test.mjs:61` → `join(process.cwd(), "packages/cli/builtin/webapp.ts")`
 
-`plugins/` 实存 **2** 个 webapp.ts（`webapp.ts` + `console.ts`）；`plugins/webapp.ts` 与 `packages/cli/builtin/webapp.ts` 的 **md5 同为 `a23a76c3c886285bc260cffa17494164`**（逐字节同源）⇒ 「4 副本」= **2 文件 2 形制**，不是 4 份可各改的清单。
+= **3 处读 `plugins/` + 1 处读 `cli/builtin/`**，不是「1 份 2 落位 × 4 处」。
+
+**没有静默跳过**（#190 唯一待核项，已取证）：4 处都没有 `existsSync` 三元降级——路径直接 `join` 后写进 `plugins.json`，由 PluginHost 装载；文件缺失 = 装载失败 + 依赖它的断言必红（`output-webapp-test.mjs:73` 就数 `web?.send` 与 `caps.stream`，拿不到即红）。反证实验：把 `webapp-channel-test.mjs` 里的路径改成 `plugins/webapp-MISSING.ts` 后真跑 ⇒ **exit 1**（`ERR_MODULE_NOT_FOUND` + `FAIL: SSE 流建立`）⇒ 「1 份缺失 ⇒ 假绿」不成立，**#190 按 §5 判据归 B 案（不立项）**：不在 CI 外的子集里、也不存在两落位内容漂移。
+
+`plugins/` 实存 **2** 个插件（`webapp.ts` + `console.ts`）；两两 md5 同源（webapp `a23a76c3c886285bc260cffa17494164`、console `459e48e7c84491ecd5cbfd123e3f9c8a`），且 `stage-builtin.mjs --check` 已在 ci.yml 作为 byte-parity 步骤常驻 ⇒ 内容漂移会被 CI 拦，不需要再钉路径。
 
 ## 已核实的 0 命中 / 已删清单（引用前照抄，别再核查硬跑）
 
@@ -31,6 +38,7 @@
 |---|---|
 | `test:unit` | **从来不存在**（`package.json` scripts 只有 `daemon` / `cospi` / `docs:dev` / `docs:build` / `docs:preview` / `typecheck`） |
 | `tools/upgrade-test.mjs` | **已删**（`a0aafcc`）；`docs/` 命中**只在 `dist/` 构建产物**（`dist/assets/*.js`、`dist/{,en/}upgrade.html`），**不是源码** ⇒ 不构成「文档超前于实现」，且**不可引用** |
+| `tools/cf-runner-test.mjs` | **已删**（`1beae4d`，#64 同批删 cfworker 两副本 + `cf/runner/`）⇒ 真后继 = `runner-fn-test.mjs`；`docs/{,en/}capabilities.md` 的「三档算力」行曾把它写成 L2 证据 + 引「DESIGN §25」（DESIGN 只到 §13 = 假锚点），2026-12-22 已改写 |
 | 主链 id `4` / `3` / `5` / `7` + 22 处交叉引用 | **0 命中 = 编造**（主仓无 id 登记表；§4.2 只登记模块，不登记 id） |
 | `l3:chatui` / `l3:docs-bridge` 类 id | **0 命中 = 编造** ⇒ 不可引用 |
 
@@ -57,3 +65,18 @@
 | 工作区 Workspace | 实存 | `workspace.ts:162-167`；`workfile.ts:36-42`（四道闸 = `file:line`，**不是主链 id**） |
 | 交付 Delivery / Artifact | 关联面**已落地**（2026-12-22）| 新增 `report_artifact` 表（PK `assignment_id, artifact_ref, target`）+ `packages/core/src/artifactlink.ts`（`putArtifactLink`/`listArtifactLinks`/`auditArtifactLinks`/`purgeArtifactLinks`）；`tools/artifactlink-test.mjs` 13 断言；**`once_key` 形状与 4 处引用未改** |
 | 文档面（文档=可跑产品面） | **实存且正确** | `docs/{,en/}upgrade.md:43/:59` 的 `l3-replay.mjs` + `typecheck` + `concept-audit` = 与实存口径一致 |
+| Storage 缝四接口（Version / Deploy / Cursor / Session，#188） | **2 实（Deploy / Cursor）+ 2 空（Version / Session）** | 见下节三问表 |
+
+## §13 四层 Storage 缝四接口：谁调 / 谁测 / 能否删（#188 落点 3）
+
+| 接口 | 谁调（生产调用方） | 谁测 | 能否删 |
+|---|---|---|---|
+| `VersionStore`（`stores.ts` / `localstores.ts`：`DirVersionStore`、`GitObjectProvider`） | **零生产 new**：`evolve.ts` 只把 `VersionStore` 当 `proposeEvolution` 的可选入参，daemon 装配处不传 ⇒ 与 `SessionStore` 同类 | `four-layer-test.mjs:38/69/160`（三实现全 new 过） | **同 `SessionStore` 二选一**（接线 or 删）；§13 的 `fetch→verify→materialize` 能力面不删 |
+| `DeployStore`（`SqliteDeployStore`） | `cli/src/upgrade.ts:760`（升级流水线激活留痕）+ `deploy.ts` `Deployer` | `four-layer-test.mjs` | **不可删**：升级主链唯一留痕面（§11 收编项） |
+| `CursorStore`（`otlp.ts`，`fileCursorStore` 缺省） | `otlp.ts` `OtlpExporter` 构造参数 | `otlp-test.mjs` | 不可删（三流游标落点） |
+| `SessionStore`（`SqliteSessionStore`） | **零生产调用方**：`supervisor.ts` 只 import pi 私有类型；`logsink`/`modelgw`/`router` 的 `.append` 各为其自有契约 | `four-layer-test.mjs:130`（自建实例自测） | **二选一，不吊着**：接生产写入方 or 声明空缺并删 ⇒ 前置 = #187 四格分层 + #185「session 入链 = 快照制」定案 |
+
+- **`SessionStore ↔ ArtifactLink` 零引用连接**（#185 记为「关联模型建好但无实例化」）：`stores.ts` 与 `artifactlink.ts` 互不 import ⇒ 在写入方归谁定案前，session 整体入链 = 空转链（不可写代码）。
+- **跨机传输并存审计**：`sync.ts` = **事实摘要搬运**（ticket/message/event/ledger/chat 五类行级摘要 + 游标，`sync_record` 唯一键 `(origin_node, entity_type, entity_id, seq)` 幂等，只增不改），**不是**版本对象搬运；§13 同步层三种可同数据 = 版本对象 / 会话检查点 / 审计事件 ⇒ 本仓无「第二条版本对象搬运」，但**已有** `sync_record`（事实摘要）与 `sync_deploy`（deployed 状态面）两张面并存，且 `session_event` 若改用同步面直写就会绕过 #52 那套幂等重放 ⇒ 归 DESIGN §13 新条「同步层的事实面边界」管。
+- **410 口径**：410 只存在于**拉取协议 HTTP 面**（`heartbeat` 租约失效，见 DESIGN §5.1 + `openapi.ts:775/782` + `exec-live-test.mjs:249`）；会话层的防双写是 `SqliteSessionStore.assertGeneration` 抛错（`stores.ts:281`）+ `sessionHot` 60s 冷却（`engine.ts:1239`，只推迟不拒绝）⇒ 写「410 拒写」= 误记，两种子会话不得混写。
+- **`router_message` 会话键**：PRIMARY KEY `(session_id, seq)`，`session_id` = `(person ?? legacy:<user>):<session>`（**两段**，`packages/router/src/store.ts:20-35`）⇒ 「三段复合 `conversationKey:sessionKey:person`」= 误记；#155/156/168 的跨人隔离断言在 `isolation-test.mjs`（404 同形 + 列表滤他人票）与 `acl-test.mjs` 在场且 CI 常跑。

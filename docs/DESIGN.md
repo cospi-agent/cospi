@@ -25,9 +25,15 @@ Event → Trigger → Ticket → Executor → Report(+ledger)
 
 其余均为修饰词、**禁止**再造成概念：skill=注入上下文的说明；MCP=外部 tool 来源；hook=事件订阅；plugin=装载代码的容器；channel=event source + 回推；workspace=按 person 的数据目录。
 
+**会话三名（#187 同词双读清零）**：「会话 / session」裸写**禁止**，必须指名是三者之一——① **执行会话**（assignment 粒度，五件套=资产版本 + 模型引用 + 工具权限快照 + 消息与工具调用记录 + 恢复检查点；落点 SQLite `session_meta`/`session_event` + `workers/<id>/session/*`）；② **投递归属键 `sessionKey`**（= `ticket.channel`，只决定投递并入哪张 live 卡，**不是**会话本体）；③ **会话历史桶 `router_message`**（键 = `(person ?? legacy:<user>):<session>` 两段复合 + `seq`，按桶回放）。②③ 都不蕴含 ①，① 也不蕴含 ②③；跨人不互串由 ③ 的 `person` 段与 ① 的 `session_dir` 隔离各自独立成立，**禁止**用「同会话键 = 同桶 = 同一会话」推权限。
+
+**Artifact 三义（#185 同上）**：`Artifact` 作**内容面**时 = 可核验整体，判据三问全才是：① 完整可具名（有边界 + 稳定 digest）② 事后可被 `fetch(引用)` 校验（摘要不符 = 点名拒，不静默）③ 可脱离对话存在（回合结束仍在）。§5.2 的破坏性档 `artifact`（评审即审批）是**风险档名**，与内容面同名不同义——引用文档**必须**写「`artifact` 档」或「Artifact（产物）」之一，不留双读；档名本身是否改名属待点，改名前以本段的限定写法为准。**delta / 片段 = 流式原料，非 artifact、不入关联面**。
+
 **概念预算**：新增一个概念**必须**同时并掉一个（+1 merge 1）。新能力**必须**先归位到四条缝之一：`EventSource`（事件从哪来）、`Executor`（谁干活）、`Tool`（工具面）、`Storage`（存哪里）；归不进去**禁止**开新概念。
 
-**四次合并（不变量）**：cron 全局单调度器（全部定时声明走同一 runner 与同一队列）；hooks 与 `onEvent` 共用单一事件总线；skills / MCP / workflow 由单一资源加载器一次扫描；channel 只保留 event source 与回推两种身份。
+**四次合并（不变量）**：cron 全局单调度器（全部定时声明走同一 runner 与同一队列）；hooks 与 `onEvent` 共用单一事件总线；`loadResources` 单一资源扫描（skills / MCP / workflow 一次扫描）；channel 只保留 event source 与回推两种身份。清单只在本节列一次，**禁止**在其它文档另抄一份副本（副本 = 漂移源）。
+
+**引用形态（ref）与传输形态分家（#186）**：`env:VAR` / `cospienv://` / `file:` / `git:` / `digest:` / `mcp:<id>` 这类引用串**禁止**同时承担「身份」与「路由」两职——资源 id 不随 transport 或 URL 改写而漂移（#158 的根因就是这个双用），provider 名 + key 与 transport URL 分两段书写。**新增 provider 必须登记入表**（未登记 = 显式 fail-closed 拒，对齐下面 MCP 工具登记表同口径）**并同步链测试**：只注入不接线 = 僵尸注入（#148 B 路 → #169 教训），「解析得出但没人调」不算接上。
 
 ## 3. 总体架构
 
@@ -118,8 +124,9 @@ HTTP 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28
 
 - 反问**必须**给候选选项；回执**必须**属于候选；超时按默认选项继续并标 `assumed`。
 - human 执行票超时**禁止**代答，必须 `failed` 升级。
-- 破坏性四档：`readonly`（无审批）、`artifact`（评审即审批）、`reversible`（窄接口审批）、`irreversible`（**必须** dry-run 清单 + 人批，审批超时 fail-closed 按拒绝处理）。
+- 破坏性四档：`readonly`（无审批）、`artifact`（评审即审批；**风险档名**，≠ §13 产物域的 Artifact）、`reversible`（窄接口审批）、`irreversible`（**必须** dry-run 清单 + 人批，审批超时 fail-closed 按拒绝处理）。
 - 互审**必须**更换执行体（重写或评审的 alias 相同即拒），写者不能审自己的产出。
+- **三面分离（#185）**：内容面（Artifact，1 unit = 1 份可核验整体）≠ 投递动作（deliver = 一次「发给谁 + 用的哪份内容 + 从哪条链派来」，有状态：待投 / 已投 / 重放 / 429 退让 / 超时）≠ 投递方式（pull 模式，§4.2 与 #137/#180 已收口到关联面）。**行数 = artifact 数 × target 数**，整包对外 = 1 unit、各自独立 = 各自计数；同一 `(assignment, ref, target)` 重放 = `deduped` 不新增行（关联面主键形制，与 `effects.once_key` 两段全等串互不替换）。scratch（运行中途耗、终态后不再被引用）不入关联面 = 0 行。
 
 ## 6. 计量、审计、身份与隔离
 
@@ -127,7 +134,7 @@ HTTP 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28
 - **两本账**：`usage_ledger.basis` 区分 `settled` 与 `reported_external`；任何汇总**必须**按 basis 分列，unreported 单独计数，**禁止**并入 0。预算执法只认 `settled`。
 - **预算**：hard 预算在网关转发前预检并 429 拒绝；soft 预算每场景每天至多一条 `budget.soft` 域事件。
 - **场景路由**：`config/routes.json` 的场景 = 路由与预算唯一主体（`usage_ledger.scene`；无场景不设帽只记账）；`routing:"order"` 组内顺序降级（每跳留账，全链尽 fail-closed，场景帽 429 不跳链）；触发人只记 `usage_ledger.user` 不拦截（按人限=同名个人场景）；`principals.json` 的 `hard_cny/soft_cny` 仅作同名个人场景的兼容预算回退（场景配了 budget 则场景优先）。
-- **审计**：`domain_events` 只追加；`auditBundle` 按 `ticket:<id>` 及其 assignment / trigger 收口，**禁止**混入无关事件；会话 JSONL 原样入 archive。
+- **审计**：`domain_events` 只追加；`auditBundle` 按 `ticket:<id>` 及其 assignment / trigger 收口，**禁止**混入无关事件；执行会话 JSONL（工作区文件，= §13 落位四格里的「工作区」格，不是账本格）原样入 archive。
 - **身份**：`person` 与 `identity` 多对一；解析 fail-closed（未映射或已解绑一律无授权，无模糊匹配）。授权收敛在 `Policy.decide` 单点。
 - **检索隔离**：`wiki_acl` 旁表，无行视为 public，坏值 fail-closed；检索 SQL **必须**带 principal 谓词，禁止 per-person 复制索引。
 - **输出隔离**：`ticket.visibility` 默认 `owner`；群聊且非 public **必须**只发状态摘要，全文留面板与私聊。
@@ -141,7 +148,7 @@ HTTP 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28
 
 ## 8. 外部集成
 
-- **magpie 边界**：magpie 管“用哪个模型”（Agents 页写入 `~/.cospi/magpie.json`，按 `magpie-cospi` 计账）；cospi 管“谁能用与怎么执行”（permissions / policy / 台账）；真相源永远是 cospi。
+- **magpie 边界**：magpie 管“用哪个模型”（Agents 页写入 `~/.cospi/magpie.json`，按 agent id `cospi` 计账，key 名 `magpie-cospi`）；cospi 管“谁能用与怎么执行”（permissions / policy / 台账）；真相源永远是 cospi。
 - **GitHub issue 双向同步**：入站必须验签并吞掉 bot 自身回声；回写复用 Effects 幂等；冲突优先级固定：执行中内部为准，外部 close 只作用于未落地票，字段类外部恒赢。
 - **OTLP 出库**：traces / metrics / logs 三流独立成败、各自游标；导出失败不得拖垮 daemon；配置在 `<stateDir>/otlp.json`。
 - **日志出库（LogSink）**：daemon 运行日志流可插拔出库——`LogSink` 契约（`append(batch)` / `flush`）多 sink 并存，失败统一指数退避（超上限丢弃并计数）、单 sink 失败不拖垮 daemon；出进程前统一过脱敏收口（`vault.redact` 同口径），凭据不出去；OTLP logs 只是内置 sink 之一，与外部 sink 并存互不干扰。
@@ -184,6 +191,10 @@ HTTP 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28
 
 - **资产版本层（第一层）**：`AssetVersion` manifest = 内容摘要 + 父版本 + 修改者 + 修改原因 + 条目清单（path → blob digest）+ 差异摘要，内容寻址（sha256，同 digest 恒同内容）。Git commit 只是**开发域生成 manifest 的一种来源**（云端=数据库清单 + 对象存储内容快照）；版本**必须**永远可核验（dirty 工作区也能出 manifest），HEAD sha 降级为来源元数据。范围=声明面 + 执行面（config、skills、workflows、插件声明、functions 执行代码）；knowledge / memory **不入**版本层（事实面，另有 rev + content_hash 与审批流）。
 - **部署层（把版本变成运行中的系统）**：激活记录 = 资产版本 × 组件版本 × 部署配置 → 一次激活结果，状态机 `validate → prepare → activate` 并保留上一版引用。内容取用统一 `fetch(digest) → verify(hash) → materialize`，provider 可插拔（对象库 S3/R2、Git 对象库 `cat-file`、本地目录兜底）。本地激活 = 受管文件重放 + 插件重载/重启——**升级流水线（§11）收编为 Deploy 层首个实现**；云端激活 = 切绑定/生效版本，两边共享契约、不强求同一条命令。回滚 = re-activate 旧 manifest；语义明示：恢复旧版本 **不等于** 撤销已发出的消息/外部提交等副作用。
-- **同步层（只传输与对账，不裁决谁生效）**：可同步=版本对象、会话检查点、审计事件；权限、保留范围、冲突规则各异，**密钥永不同步**（红线原样保留）。`sync_record` 只记「已收到」，**必须**另记 deployed 状态面（收到 ≠ 已部署）；会话防双写 = 租约 + **执行代次**（写入携带代次号，过期即拒）；单机 assignment 租约/watchdog 回收语义不变；声明面同步改为版本对象传输，Git 分支同步退回开发域工具。
+- **同步层（只传输与对账，不裁决谁生效）**：可同步=版本对象、会话检查点、审计事件（三者在主仓都走 `sync.ts` 的摘要搬运面，不按字面理解为「版本对象专用通道」）；权限、保留范围、冲突规则各异，**密钥永不同步**（红线原样保留）。`sync_record` 只记「已收到」，**必须**另记 deployed 状态面（收到 ≠ 已部署）；会话防双写 = 租约 + **执行代次**（写入携带代次号，代次不符即拒：存储层 `assertGeneration` 抛错、拉取面 heartbeat 回 410；410 只属 HTTP 拉取协议面，不属会话存储面）+ **会话目录冷却窗**（`sessionHot`：60s 内有写入 = 视作旧执行体仍活着，推迟重派而非拒写，与执行代次闸并存不互替）；单机 assignment 租约/watchdog 回收语义不变；声明面同步改为版本对象传输，Git 分支同步退回开发域工具。
+- **落位四格（#187）**：**账本**（`domain_events` / `session_event` 类恒等摘要，可回放）≠ **流**（transient：live 槽、逐段 delta）≠ **工作区**（`workers/<ticket>/*`，随执行体生灭，终态后整目录清扫）≠ **产物**（终态冻结的整体，走 `report_artifact` 关联面 ref + digest，§5.2）。落位规律：并发裁决 / 事务 / 幂等键 / 回放查询 → 数据库；内容恒大或含秘 → 文件或对象存储，数据库**只存引用 + 摘要**（**禁止**二进制直入字段）。会话**入链形态 = 快照制**：每代次在终态/快照点冻结一次，digest 按快照算，**不跟 session 活文件飘**（活引用制作废：引用会随源文件继续变化而失真，且重演 #140 类写放大）；purge 只允许删工作区，**禁止**连带删掉仍被关联面引用的整体。
 - **会话层（独立于归档实现）**：Session 记录五件套=当时的资产版本、模型配置引用、工具与权限快照、消息及工具调用记录、恢复检查点；查看历史 / 从检查点续跑 / 从历史节点分叉三种操作**必须**分开。出站副作用靠 Effects `once_key` 幂等，**exec 不保证幂等**，恢复后人工确认（不建重型执行痕迹系统）；会话**必须**钉住开跑时版本，新部署只影响新会话，中途切换显式记录。archive 插件（agent-git）只是 SessionStore/审计导出的一种实现，DO SQLite / R2 等实现互不绑形态。
 - **Git 的定位**：开发域工具（工单分支、patch、评审合入）+ 内容 provider 之一；**不进任何运行时语义**，目标环境全程零 git 进程。Git 不删除，只是不再隐式承担全部系统职责。
+- **落点审计法（#188 与 #186 共用）**：四个 Storage 缝接口（`VersionStore` / `DeployStore` / `CursorStore` / `SessionStore`）与任何 ref 解析面，各自**必须**能当场答出三问——**谁调（生产调用方，不是测试里自己 new）/ 谁测（哪条 `tools/*-test.mjs` 在 CI 跑它）/ 能否删**。答不出「谁调」= 声明空缺 ⇒ 要么接线、要么连声明带测试一起删，**禁止**吊着半成品。**链名 / 主链 id / 文件数都是派生数**：清单真源 = `.github/workflows/ci.yml` + `tools/ci-test-manifest.mjs`（双向守卫），拓扑序真源 = `tools/publish-order.mjs`；文档里抄写这些派生数 = 制造 0 命中假引用。
+- **同步层的事实面边界（#188）**：主仓 `sync.ts` 搬运的是**事实摘要**（ticket / message / event / ledger / chat 五类行级摘要 + 游标），不是版本对象；§13 声明面的「版本对象 / 会话检查点 / 审计事件」三种可同数据按此对号。跨机协同的网络面统一在 marketplace `agent-mesh`（AGENTS §2），主仓只维护数据原语 ⇒ **禁止**在主仓另起第二条跨机搬运面（含把 `session_event` 之类事件流直写 `sync_record` 旁路）。
+- **provider / resolver 注册位（#186 前置，本条不开新面）**：新增 ref 解析 provider **必须**先分层「账本/审计 vs 流式/工作区」两语义（单表双用 = #140 写放大重演 ⇒ 拒），且**必须**登记入表——未登记 = **显式 fail-closed 拒**，不静默跳过；带凭据的 provider **必须**过 vault，出进程前统一过 `vault.redact`。

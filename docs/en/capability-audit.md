@@ -2,28 +2,35 @@
 
 **Standard**: a domain is "implemented" only with **code or test** evidence. README / DESIGN / marketplace shelf text does **not** count.
 
-**Evidence taken at**: HEAD `bae4c5f`.
+**Evidence taken at**: HEAD `d641f91` (re-taken for #189; the 44 / 117 counts below are the current values, not the `bae4c5f`-era ones).
 
 ## Repo-wide scan baseline (green runs, i.e. a valid starting point)
 
 | Check | Result |
 |---|---|
 | `pnpm typecheck` (`tsc --noEmit -p .`) | clean |
-| `node tools/concept-audit.mjs` | clean (44 files scanned) |
-| `tools/*-test.mjs` | **117 files, 117 exit 0 / 0 red** (plus 12 non-test `tools/*.mjs` helpers = `build-packages`, `bump-version`, `concept-audit`, `l3-replay`, `market-live`, `marketresolve`, `plugin-e2e`, `plugin-module`, `plugin-static`, `skill-category`, `template` — not separate chains) |
+| `node tools/concept-audit.mjs` | clean (**45** files scanned = current `packages/core/src` file count) |
+| `tools/*-test.mjs` | **120 files, all registered in `.github/workflows/ci.yml`** (bidirectional guard in `tools/ci-test-manifest.mjs`: unregistered *and* dangling references both go red). The 12 non-test helpers are: `build-packages` `bump-version` `ci-test-manifest` `concept-audit` `external-agent-demo` `grant-audit` `l3-replay` `openapi-gen` `portable-core-audit` `publish-order` `release-smoke` `stage-builtin` (the earlier list mis-named `market-live`/`marketresolve`/`plugin-e2e`/`plugin-module`/`plugin-static`/`skill-category`/`template` — those are either `*-test.mjs` chains or gone) |
+| Actually run this pass | `webapp-channel-test` / `output-webapp-test` / `channel-contract-test` / `action-callback-test` **all exit 0**; `concept-audit` exit 0 (45 files); `ci-test-manifest` exit 0 (118 registered) |
 
-**Chain-name shape trap**: the shape is `<feature>-test.mjs`, yet `tools/l3-replay.mjs` **exists** (exit 0, 5 offline cases) while `tools/l3-replay-test.mjs` was **deleted** (`dc53183`) ⇒ running the latter by name always fails. `grep -rl upgrade-test.mjs` **falsely hits** `plugin-upgrade-test.mjs` (substring trap) ⇒ concluding "CI chain broken" from that hit is a misdiagnosis.
+**The "44" figure (#189)**: 44 was `concept-audit.mjs`'s **scan count over `packages/core/src`** (45 today — any copied-through number rots), **not** a "verified main-chain count" and **not** a CI subset. The truth source for what CI actually runs = `.github/workflows/ci.yml` + `tools/ci-test-manifest.mjs`; do not copy counts into prose.
+
+**Chain-name shape trap**: the shape is `<feature>-test.mjs`, yet `tools/l3-replay.mjs` **exists** (exit 0, 5 offline cases) while `tools/l3-replay-test.mjs` was **deleted** (`dc53183`) ⇒ running the latter by name always fails. `grep -rl upgrade-test.mjs` **falsely hits** `plugin-upgrade-test.mjs` (substring trap) ⇒ concluding "CI chain broken" from that hit is a misdiagnosis. Third case in the same family: `cf-runner-test.mjs` was **deleted** in `1beae4d` (#64, together with `plugins/cfworker.ts`, `packages/cli/builtin/cfworker.ts` and `cf/runner/`) ⇒ its successor chain is `runner-fn-test.mjs` (Runner protocol + `fn:<name>` resource gate); the "three compute tiers" evidence row in `docs/{,en/}capabilities.md` was rewritten accordingly.
 
 ## 4 main-repo self-check anchors: verified to exist (not 0-hit)
 
 Main-repo direct reads are **legal** (§2 / §4.3) — these are not gaps and are outside the "引用主仓 ⇒ 打回 + 点名" boundary:
 
-- `tools/action-callback-test.mjs:66` → `join(ROOT, "plugins/webapp.ts")`
-- `tools/channel-contract-test.mjs:217` → `join(ROOT, "packages/cli/builtin/webapp.ts")`
-- `tools/webapp-channel-test.mjs:63` → `join(ROOT, "plugins/webapp.ts")`
-- `tools/output-webapp-test.mjs:56-61` → **both** paths (with an `existsSync` ternary fallback)
+- `tools/action-callback-test.mjs:66` → `join(process.cwd(), "plugins/webapp.ts")`
+- `tools/channel-contract-test.mjs:217` → `join(process.cwd(), "plugins/webapp.ts")` (the older text mis-recorded this as `cli/builtin`)
+- `tools/webapp-channel-test.mjs:63` → `join(process.cwd(), "plugins/webapp.ts")`
+- `tools/output-webapp-test.mjs:61` → `join(process.cwd(), "packages/cli/builtin/webapp.ts")`
 
-`plugins/` contains **2** webapp.ts files (`webapp.ts` + `console.ts`); `plugins/webapp.ts` and `packages/cli/builtin/webapp.ts` share **md5 `a23a76c3c886285bc260cffa17494164`** (byte-identical) ⇒ the "4 copies" claim is really **2 files, 2 shapes**, not 4 independently editable lists.
+= **3 reads from `plugins/` + 1 from `cli/builtin/`**, not "1 file, 2 landing spots × 4".
+
+**No silent skip** (#190's only open question, now closed): none of the four has an `existsSync` fallback — the path goes straight into `plugins.json` and PluginHost resolves it; a missing file = load failure + every assertion depending on it goes red (`output-webapp-test.mjs:73` asserts `web?.send` and `caps.stream`). Counter-proof: pointing `webapp-channel-test.mjs` at `plugins/webapp-MISSING.ts` and running it ⇒ **exit 1** (`ERR_MODULE_NOT_FOUND` + `FAIL: SSE 流建立`) ⇒ "one copy missing ⇒ false green" does not hold, so **#190 closes as option B (no project)** under the §5 three-condition rule: nothing runs outside CI, and the two landing spots cannot drift in content.
+
+`plugins/` holds **2** plugins (`webapp.ts` + `console.ts`); both pairs are byte-identical with `packages/cli/builtin/` (md5 `a23a76c3c886285bc260cffa17494164` / `459e48e7c84491ecd5cbfd123e3f9c8a`), and `stage-builtin.mjs --check` runs as a permanent `ci.yml` step ⇒ content drift between the two landing spots is caught by CI, no path pinning needed.
 
 ## Verified 0-hit / deleted list (quote it; re-verify before running anything by name)
 
@@ -31,6 +38,7 @@ Main-repo direct reads are **legal** (§2 / §4.3) — these are not gaps and ar
 |---|---|
 | `test:unit` | **never existed** (`package.json` scripts = `daemon` / `cospi` / `docs:dev` / `docs:build` / `docs:preview` / `typecheck` only) |
 | `tools/upgrade-test.mjs` | **deleted** (`a0aafcc`); `docs/` hits are **build artifacts only** (`dist/assets/*.js`, `dist/{,en/}upgrade.html`) — **not sources** ⇒ not a "docs ahead of implementation" case, and **must not be cited** |
+| `tools/cf-runner-test.mjs` | **deleted** (`1beae4d`, #64 — same batch removed both cfworker copies + `cf/runner/`) ⇒ real successor = `runner-fn-test.mjs`; `docs/{,en/}capabilities.md` once cited it as L2 evidence together with "DESIGN §25" (DESIGN ends at §13 = fake anchor), rewritten 2026-12-22 |
 | chain ids `4`/`3`/`5`/`7` + 22 cross-refs | **0 hits = fabricated** (no id registry in main repo; §4.2 registers modules, not ids) |
 | `l3:chatui` / `l3:docs-bridge` | **0 hits = fabricated** ⇒ must not be cited |
 
@@ -57,3 +65,17 @@ Main-repo direct reads are **legal** (§2 / §4.3) — these are not gaps and ar
 | Workspace | exists | `workspace.ts:162-167`; `workfile.ts:36-42` (four gates are `file:line` refs, **not chain ids**) |
 | Delivery / Artifact | association face **landed** (2026-12-22) | new `report_artifact` table (PK `assignment_id, artifact_ref, target`) + `packages/core/src/artifactlink.ts` (`putArtifactLink`/`listArtifactLinks`/`auditArtifactLinks`/`purgeArtifactLinks`); `tools/artifactlink-test.mjs` 13 assertions; **`once_key` shape and its 4 call sites unchanged** |
 | Documentation face (docs = runnable product face) | **exists and correct** | `docs/{,en/}upgrade.md:43/:59` cite `l3-replay.mjs` + `typecheck` + `concept-audit` — consistent with what actually exists |
+
+## §13 four Storage-slice interfaces: who calls / who tests / may it be deleted (#188 landing point 3)
+
+| Interface | Who calls it (production) | Who tests it | May it be deleted |
+|---|---|---|---|
+| `VersionStore` (`stores.ts` / `localstores.ts`: `DirVersionStore`, `GitObjectProvider`) | **zero production `new`**: `evolve.ts` only takes `VersionStore` as the optional `proposeEvolution` argument, and nothing in daemon assembly passes one ⇒ same class as `SessionStore` | `four-layer-test.mjs:38/69/160` (all three implementations constructed there) | **same two options as `SessionStore`** (wire it or delete it); the §13 `fetch→verify→materialize` *capability* stays regardless of implementation |
+| `DeployStore` (`SqliteDeployStore`) | `cli/src/upgrade.ts:760` (activation trail of the upgrade pipeline) + `deploy.ts` `Deployer` | `four-layer-test.mjs` | **no**: only trail carrier of the upgrade main chain (§11 absorbed item) |
+| `CursorStore` (`otlp.ts`, default `fileCursorStore`) | `OtlpExporter` constructor argument | `otlp-test.mjs` | no (cursor landing point of the three streams) |
+| `SessionStore` (`SqliteSessionStore`) | **zero production callers**: `supervisor.ts` imports pi-private types only; `logsink`/`modelgw`/`router` `.append` are each their own contract | `four-layer-test.mjs:130` (constructs its own instance) | **two options, nothing left dangling**: wire a production writer, or declare the gap and delete ⇒ prerequisites = #187's four-cell layering + #185's "session enters the link as a snapshot" decision |
+
+- **`SessionStore ↔ ArtifactLink` have zero cross-references** (recorded by #185 as "association model built but never instantiated"): `stores.ts` and `artifactlink.ts` do not import each other ⇒ until the writer-owner question is settled, pushing whole sessions into the association face would be a **spinning chain** (no code before that decision).
+- **Cross-node transport audit (#188 landing point 2)**: main-repo `sync.ts` carries **fact summaries** (ticket / message / event / ledger / chat row-level summaries + cursor, `sync_record` unique key `(origin_node, entity_type, entity_id, seq)`, insert-only) — **not** version-object transport. No second version-object transport in the main repo, but two faces already coexist (`sync_record` fact summaries + `sync_deploy` deployed state); routing `session_event` through the sync face would bypass #52's idempotent replay ⇒ governed by the new DESIGN §13 "sync-layer fact-face boundary" clause.
+- **The 410 reading**: 410 exists **only on the pull-protocol HTTP face** (`heartbeat` lease expiry — DESIGN §5.1, `openapi.ts:775/782`, `exec-live-test.mjs:249`). Session-layer double-write protection is `SqliteSessionStore.assertGeneration` **throwing** (`stores.ts:281`) plus `sessionHot`'s 60 s cooldown (`engine.ts:1239`, defers only, never refuses) ⇒ writing "410 refuses the write" is a misrecord; the two session kinds must not be conflated.
+- **`router_message` session key**: PRIMARY KEY `(session_id, seq)` where `session_id` = `(person ?? legacy:<user>):<session>` — **two** segments (`packages/router/src/store.ts:20-35`) ⇒ "three-segment `conversationKey:sessionKey:person`" is a misrecord; the #155/#156/#168 cross-person assertions live in `isolation-test.mjs` (404 same-shape + list filters other people's tickets) and `acl-test.mjs`, both present and run in CI.
