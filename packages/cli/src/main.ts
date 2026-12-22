@@ -3152,7 +3152,7 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   seedDb.$client.close();
   // ④ 票面归属(issue#100):默认名即 principal 票面名(#77)——名=归属、token=凭据,二者不冲突。
   const seeded = issueToken(target, { user: userName, scope: "admin" });
-  console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@^${coreVersion};模板:${src.label})`);
+  console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@${coreVersion} 精确锁版;模板:${src.label})`);
   console.log(`  运行根:${target}(cospi start/doctor 从含 cospi.json 的树解析,子目录内亦同根)`);
   console.log(`  标准树:${MANIFEST_NAME} + 顶层[${TOP_LEVEL_WHITELIST.join(", ")}] + runtime 三区(不进 git)`);
   console.log(`  端口:${port}(gw.json;--port 可改,创建时已过占用探测)`);

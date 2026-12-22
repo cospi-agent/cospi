@@ -1,5 +1,6 @@
-// issue#28:CI 测试清单守卫——tools/*-test.mjs 一个不漏地出现在 .github/workflows/ci.yml 里,
+// issue#28:CI 测试清单守卫——tools/*-test.mjs 必须能在 .github/workflows/ci.yml 里被执行到,
 // ci.yml 引用的测试文件也必须真实存在。漏登/悬空引用都让检查红,防"测试写了但 CI 没跑"。
+// 登记判定用「run: 执行命令形状」(node tools/<f>):只在注释或 step 名里出现链名 = 不算登记(防文本包含式假绿)。
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -12,7 +13,7 @@ const tests = readdirSync(toolsDir)
   .sort();
 const ci = readFileSync(ciPath, "utf8");
 
-const missing = tests.filter((f) => !ci.includes(`tools/${f}`));
+const missing = tests.filter((f) => !ci.includes(`node tools/${f}`));
 const referenced = [...ci.matchAll(/tools\/([a-z0-9-]+-test\.mjs)/g)].map((m) => m[1]);
 const dangling = [...new Set(referenced)].filter((f) => !existsSync(join(toolsDir, f)));
 
