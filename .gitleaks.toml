@@ -17,6 +17,8 @@ paths = [
   '''tools/mcp-smoke-test\.mjs''',
   '''tools/obs-features-test\.mjs''',
   '''tools/observability-test\.mjs''',
+  # 2026-12-22 补齐:引用形态测试的同款虚构样本(断言"硬写凭据照旧点名"的反例夹具),与上列同类型同理由。
+  '''tools/resolver-test\.mjs''',
 ]
 
 [[allowlists]]
