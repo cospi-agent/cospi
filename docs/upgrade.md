@@ -56,7 +56,7 @@ npx @cospi/cli@latest upgrade --dry-run # 只打印计划（包 diff / 受管文
 cospi upgrade status                  # 只读体检：各包版本 / 锁步 / 受管文件漂移 / 迁移账
 ```
 
-流水线六步（主仓自验直读链逐条验收，均离线零网络：`tools/marketresolve-test.mjs` 主链解析/链判 4 道闸/数据面比对双反例，`tools/plugin-module-test.mjs` 模块形制，`tools/plugin-upgrade-test.mjs` 插件升级面。注：`tools/upgrade-test.mjs` 已在 `dc53183` 删除 = 不存在，旧引用作废）：
+流水线六步（主仓自验直读链逐条验收，均离线零网络：`tools/marketresolve-test.mjs` 主链解析/链判 4 道闸/数据面比对双反例，`tools/plugin-module-test.mjs` 模块形制，`tools/plugin-upgrade-test.mjs` 插件升级面。注：`tools/upgrade-test.mjs` 已在 `a0aafcc` 删除 = 不存在，`docs/` 里剩下的命中都在 `dist/` 构建产物里 ⇒ 旧引用作废）：
 
 | 步骤 | 做什么 |
 | --- | --- |

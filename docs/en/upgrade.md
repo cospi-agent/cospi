@@ -40,7 +40,7 @@ npx @cospi/cli@latest upgrade --dry-run  # print the plan only (package diff / m
 cospi upgrade status                    # read-only: installed versions / lockstep / managed-file drift / migrations
 ```
 
-The pipeline runs six steps (all covered by the offline main-repo self-verify chains: `tools/marketresolve-test.mjs` chain-resolve/4 gates/face-diff anti-cases, `tools/plugin-module-test.mjs` module forms, `tools/plugin-upgrade-test.mjs` plugin upgrade. Note: `tools/upgrade-test.mjs` was deleted in `dc53183` = does not exist; old references are void):
+The pipeline runs six steps (all covered by the offline main-repo self-verify chains: `tools/marketresolve-test.mjs` chain-resolve/4 gates/face-diff anti-cases, `tools/plugin-module-test.mjs` module forms, `tools/plugin-upgrade-test.mjs` plugin upgrade. Note: `tools/upgrade-test.mjs` was deleted in `a0aafcc` = does not exist; the remaining `docs/` hits sit in `dist/` build output ⇒ old references are void):
 
 1. **Preflight** — detect the package manager (lockfile wins), collect every `@cospi/*` dependency, verify the target version exists and is lockstep-consistent on the registry; refuses to run inside the cospi source repo (use `git pull && pnpm install` there).
 2. **Plan preview** — prints `old → new` per package, which managed files will be refreshed, which are kept because you edited them, and marketplace plugin/skill hints. `--dry-run` stops here.
