@@ -94,6 +94,15 @@ export function migrate(db: Db): void {
     attempts INTEGER NOT NULL DEFAULT 0, next_ts TEXT NOT NULL, last_error TEXT,
     once_key TEXT
   );
+  /* 一产物 N deliver:主键含 target(= 单目标 deliver 一行的关联面);deliver 幂等键形状保持两段。 */
+  CREATE TABLE IF NOT EXISTS report_artifact (
+    assignment_id TEXT NOT NULL, artifact_ref TEXT NOT NULL, target TEXT NOT NULL,
+    ticket_id TEXT NOT NULL, kind TEXT, sha256 TEXT, scope TEXT, ts TEXT NOT NULL,
+    PRIMARY KEY(assignment_id, artifact_ref, target)
+  );
+  CREATE INDEX IF NOT EXISTS idx_report_artifact_ticket ON report_artifact(ticket_id);
+  CREATE INDEX IF NOT EXISTS idx_report_artifact_ref ON report_artifact(artifact_ref);
+
   CREATE TABLE IF NOT EXISTS domain_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
     type TEXT NOT NULL, subject TEXT, data TEXT

@@ -139,6 +139,23 @@ export const effects = sqliteTable(
   (t) => [uniqueIndex("idx_effects_once").on(t.once_key), index("idx_effects_due").on(t.status, t.next_ts)],
 );
 
+// Report↔Artifact 关联面(issue#180):一产物 N deliver = N 行 ⇒ 主键含 target(不含 deliver 键,
+// effects.once_key 单目标语义不动)。缺 scope 列 = 缺省不公开;引用只存 asset key + sha256。
+export const reportArtifact = sqliteTable(
+  "report_artifact",
+  {
+    assignmentId: text("assignment_id").notNull(),
+    artifactRef: text("artifact_ref").notNull(),
+    target: text().notNull(),
+    ticketId: text("ticket_id").notNull(),
+    kind: text(),
+    sha256: text(),
+    scope: text(),
+    ts: text("ts").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.assignmentId, t.artifactRef, t.target] }), index("idx_report_artifact_ticket").on(t.ticketId), index("idx_report_artifact_ref").on(t.artifactRef)],
+);
+
 export const domainEvents = sqliteTable("domain_events", {
   id: integer().primaryKey({ autoIncrement: true }),
   ts: text().notNull(),

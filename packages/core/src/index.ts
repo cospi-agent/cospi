@@ -170,3 +170,7 @@ export type {
   SnapshotCoalescerOptions,
   OutputConfig,
 } from "./output.ts";
+
+// Report↔Artifact 关联面(issue#180):一产物 N deliver = N 行(主键含 target);once_key 单目标语义不动。
+export { putArtifactLink, listArtifactLinks, auditArtifactLinks, purgeArtifactLinks } from "./artifactlink.ts";
+export type { ArtifactLink, AuditIssue } from "./artifactlink.ts";
