@@ -25,6 +25,22 @@ export { resolveEvidence, redactPii, type ResolveResult, type EvidenceRefLike } 
 export { replayCompare, replayStats, candidateDue, checkPatchPaths, decaySkills, capSkills, DENY_PATHS, type ReplayOutcome, type ReplayCompareResult } from "./selfdev.ts";
 export { proposeEvolution } from "./evolve.ts";
 export { OtlpExporter, otlpLogsSink, type OtlpConfig, type CursorStore, type Cursor } from "./otlp.ts";
+// issue#186 引用形态统一面(与 grants.ts 的 ResourceResolver 授权闸分职):登记表 + 双命名空间标记 + 键派生。
+export {
+  ResolverRegistry,
+  defaultResolvers,
+  isResolverRef,
+  resolverRefPath,
+  resolverKeysFromConfig,
+  danglingResolverDecls,
+  resolverDecls,
+  pluginResolvers,
+  type RefParts,
+  type RefKind,
+  type RefLayer,
+  type ResolverEntry,
+  type ResolveOutcome,
+} from "./resolver.ts";
 // issue#87 A7②:daemon 运行日志流可插拔出库(LogSink 契约 + fan-out 管线:统一脱敏/失败退避/丢弃计数)
 export { LogSinkHub, type LogSink, type LogSinkHubOptions, type SinkStats } from "./logsink.ts";
 export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, payloadLeaks, SecretVault, TEMPLATE_CONFIG_NAMES, type RedactResult } from "./secrets.ts";

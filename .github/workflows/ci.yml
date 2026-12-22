@@ -52,6 +52,7 @@ jobs:
         run: node tools/skills-rest-test.mjs
       - name: "MCP 回环代理(#148 B 路③:/mcp-proxy/<name> 每请求现解析 env: 凭据/404 同形/坏形制拒/worker mcp.json 占位)"
         run: node tools/mcp-proxy-test.mjs
+      - run: node tools/resolver-test.mjs
       - name: repofs git-only loopback (worktree/stack/conflict)
         run: node tools/repofs-test.mjs
       - name: auth gate (COSPI_TOKEN bearer/cookie surface)
@@ -169,6 +170,8 @@ jobs:
         run: node tools/grant-cli-test.mjs
       - name: ci test manifest (issue#28:tools/*-test.mjs 漏登即红)
         run: node tools/ci-test-manifest.mjs
+      - name: "docs anchor audit (#188:文档抄写的链名/扫描数与真值对账,0 命中与计数漂移即红)"
+        run: node tools/docs-anchor-test.mjs
       - name: create (标准树/写边界/脏闸/GC+repofs 落点)
         run: node tools/create-test.mjs
       - name: starter kits + 模板叠加 (issue#50:契约/安全闸/worker-interactive 分流/git 叠加)

@@ -2,9 +2,11 @@
 
 本文件按 [语义化版本](https://semver.org/lang/zh-CN/) 记录；细节与动机见各条目引用的 issue。
 
-## [Unreleased] - 2026-12-19
+## [Unreleased] - 2026-12-22
 
 ### Added
+- **引用形态(ref)统一面(#185 #186 #187 #188)**:新增 `packages/core/src/resolver.ts` = 引用面唯一真源(与 `grants.ts` 的 `ResourceResolver` 授权闸**分职**——前者只管「引用是什么形态、怎么解析、怎么脱敏」,后者管「谁能用」)。`refParts` 一个判据同时供注入扫面(`resolverDecls`)、执行期反查(`resolverRefPath`)、权限键派生(`resolverKeysFromConfig`)与 mcp 代理明文闸使用 ⇒ 改 transport 写法不再漂移 grants 键(#158 双用根因收口);双命名空间必须带标记(`sha256:<64hex>` / `gitsha1:<40hex>`),裸 40 位 = 命名空间不明 ⇒ 点名拒;未登记 provider ⇒ 拒并点名,不给静默透传(#148 B 路 ⇒ #169 僵尸注入教训)。新增 `tools/resolver-test.mjs`(32 条断言)并登记入 `ci.yml`。
+
 - **全局实例登记与 `cospi uninstall`(#162 #163)**:新增全局实例登记表 `~/.local/share/cospi/instances/instances.json`(专用子目录,只放 `instances.json`)——`cospi create` 把任意落点的实例(personal 默认 `~/.cospi`,team/plain 可落当前目录 / `--dir` / `COSPI_HOME`)登记成 `{dir, kit, name, lastSeen}`,写穿时顺带剪掉失效条目;新增 `cospi uninstall [dir] [--yes|--dry-run]` 卸载实例(停 daemon → 拆自启服务 → 删实例目录 → 注销登记;最后一个实例卸载后连登记表文件与专用子目录一起删);`cospi doctor` 报失效登记条目并支持 `--prune`;安全闸=目标目录必须含 `cospi.json` 才允许删,非交互环境必须 `--yes`。magpie 插件的检测锚点从写死的 `~/.cospi` 改指这张登记表 → 任意落点的实例都能被 Agents 页认出,没有实例时回到 Missing(不再假阳性)。
 - **面板插件页面区域(#153)**:`PluginApi.page({ name, title, path, html })`(需声明 `http` 权限,沿用 `PluginHttpRegistry`;GET `/v1/plugin/<plugin>/<path>` 直接出 HTML,reload/卸载自动摘页);面板新增 `GET /panel/plugins/pages` 只出元信息清单 + 新 tab「插件页」:按页 iframe(sandbox,不带 Authorization——默认不发 Bearer)渲染;OpenAPI 同步。
 - **本地 passkey 登录(#161)**:`/v1/auth/passkey/{register,login}/{options,verify}` + `/v1/admin/passkeys`(pin `@simplewebauthn/server@14.2.1`);仅 `http://localhost:<port>`(RP ID=localhost,Origin 校验拒非 localhost,面板非 localhost 给可行动提示);只存公钥(`passkey_credential` 表:credential_id/person/public_key/counter/transports/created/last_used/revoked);challenge 一次性+短 TTL+origin 绑定,伪 origin/重放/counter 回退/吊销 → 401;注册仅 admin/legacy(匿名 401/非 admin 403);登录成功发与 `/v1/auth/*` 同形票 + HttpOnly cookie。新增全局 CSRF/Origin 防线:带跨源 `Origin` 头的写请求 → 403。面板 IdentityPanel 加 passkey 注册/登录入口;文档统一面板入口 `http://localhost:3470`。
