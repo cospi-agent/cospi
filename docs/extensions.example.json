@@ -77,9 +77,9 @@
     }
   },
   {
-    "_说明": "worker 型算力插件:把 cf/runner(Cloudflare Code Mode)经 api.exec 注册成远程算力,Router 出现 remote_exec 工具(便宜计算不派 worker)。base=runner 地址,token=RUNNER_TOKEN。",
-    "module": "@cospi/cfworker",
-    "name": "cfworker",
+    "_说明": "【示例形制,非实存包名】worker 型算力插件:把远程算力后端(Runner 协议)经 api.exec 注册进 ExecRegistry。消费方 = `cospi fn run` / `cospi runner`,只在 Ticket 内执行;Router 对话工具面不挂算力工具(派发必经 Ticket)。`module`/`name` 用占位写法(原 cfworker/Code Mode 后端已在 1beae4d 随 plugins/cfworker.ts 与 cf/runner/ 删除,照抄 @cospi/cfworker 会装到不存在的包;算力的厂商后端一律去 marketplace 取)。base=后端地址,token=访问令牌。",
+    "module": "@cospi/plugin-<算力后端名>",
+    "name": "<算力后端实例名>",
     "enabled": false,
     "permissions": [
       "exec"

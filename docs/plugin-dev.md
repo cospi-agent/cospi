@@ -128,7 +128,7 @@ export default function setup(api: PluginApi) {
 | `trigger({kind, text, source?, key?, sameSince?})` | `trigger` | 事件入主动队列（两级过滤），`key` 去重 |
 | `every(seconds, job)` | `cron` | 定时任务；下次触发时刻持久化（重启不重复触发、逾期补跑一次） |
 | `channel({name, manifest_version, send, stream?, onWorkerReport?, resolveSender?, resolveTarget?, caps?, capabilities?})` | `channel` | 注册 IM 渠道；返回 ingest 函数把入站消息推进对话（输出契约 v2 与降级三因见「渠道输出契约与 worker 报告事件面」） |
-| `exec(provider)` | `exec` | 注册远程算力（Router 出现 `remote_exec` 工具） |
+| `exec(provider)` | `exec` | 注册远程算力（只由 `cospi fn run` / `cospi runner` 在 Ticket 内消费；Router 对话工具面无算力工具） |
 | `http({method, path, handler})` | `http` | 挂 `/v1/plugin/<name>/<path>` 路由（webhook 入站面） |
 | `logSink(sink)` | `log_sink` | daemon 运行日志流可插拔出库（LogSink 契约 `append(batch)`/`flush`）：多 sink 并存、失败统一指数退避（超上限丢弃并计数）、单 sink 失败不拖垮 daemon；行出进程前统一脱敏（`vault.redact` 同口径），凭据不出去；sink 名自动命名空间 `<插件名>:<name>` |
 | `effect({kind, payload, once?})` / `onEffect(kind, handler)` | `effect` | 幂等出站队列（`once` 键=同一逻辑效果至多一行，失败退避重试） |

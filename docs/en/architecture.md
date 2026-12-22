@@ -18,9 +18,9 @@ flowchart TB
 
   subgraph L2["② Decision & execution kernel"]
     direction TB
-    R["Router (pi resident session)<br/>history folding · submit_task / remote_exec / wiki_search / ask_user"]
+    R["Router (pi resident session)<br/>history folding · submit_task / wiki_search / ask_user"]
     E["Engine (SQLite state machine)<br/>ticket / assignment / effect · slots · crash recovery · GC"]
-    W["Worker tiers (cold-start per ticket)<br/>L0 local worktree · L1 qemu VM · L2 Cloudflare Worker"]
+    W["Worker tiers (cold-start per ticket)<br/>L0 local worktree · L1 qemu VM · L2 vendor-neutral Runner (backends = marketplace plugins)"]
     R -->|submit| E
     E -->|dispatch| W
   end

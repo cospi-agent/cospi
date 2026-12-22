@@ -128,7 +128,7 @@ No vocabulary additions; new entries declare `requires_host`/`note` per the tabl
 | `trigger({kind, text, source?, key?, sameSince?})` | `trigger` | Push an event into the proactive queue (two-level filtering), `key` dedupes |
 | `every(seconds, job)` | `cron` | Scheduled job; next-run time is persisted (no double fire after restart, overdue jobs run once) |
 | `channel({name, manifest_version, send, stream?, onWorkerReport?, resolveSender?, resolveTarget?, caps?, capabilities?})` | `channel` | Register an IM channel; returns the ingest function that pushes inbound messages into the conversation (output contract v2 and the three degradations: see "Channel output contract & worker-report event surface") |
-| `exec(provider)` | `exec` | Register remote compute (a `remote_exec` tool appears in the Router) |
+| `exec(provider)` | `exec` | Register remote compute (consumed only by `cospi fn run` / `cospi runner` inside a Ticket; the Router chat tool face has no compute tool) |
 | `http({method, path, handler})` | `http` | Mount a route at `/v1/plugin/<name>/<path>` (webhook inbound surface) |
 | `logSink(sink)` | `log_sink` | Pluggable shipping of the daemon runtime log stream (LogSink contract `append(batch)`/`flush`): multiple sinks coexist, unified exponential backoff on failure (drop with a counter past the cap), one sink's failure never drags down the daemon; every line is redacted before leaving the process (`vault.redact` single choke point) so credentials never flow out; sink names are namespaced as `<plugin>:<name>` |
 | `effect({kind, payload, once?})` / `onEffect(kind, handler)` | `effect` | Idempotent outbound queue (`once` key = at most one row per logical effect; failures retry with backoff) |
@@ -196,7 +196,7 @@ No vocabulary additions; new entries declare `requires_host`/`note` per the tabl
 2. **Observation source** (like the trigger surface): external event → `api.trigger` into the filtering queue (rules → cheap model → Router; never burn the big model directly); `key` makes "report each progress point once".
 3. **Outbound integration** (like marketplace `github-sync`; `cospi plugin install github-sync`, then read the source): `api.onEvent` on `stage.changed` → `api.effect` idempotent enqueue → `api.onEffect` sends HTTP; failures retry with backoff without double effect.
 4. **Resource sync** (like marketplace `knowledge-sync`): `api.every` pulls the source on a timer (MCP stdio / HTTP) → `api.knowledge.upsert` into the index / write skills; `cursor/setCursor` for increments.
-5. **Compute** (Runner protocol, #64): `api.exec` registers `{name, capabilities, health, run, deploy?, invoke?, remove?}`; the Router consumes `remote_exec` directly (cheap computation without dispatching a worker); the `deployed` tier backs `cospi fn deploy/invoke` for pinned functions. Vendor backends (OpenCompute / CF / internal FaaS) land as marketplace plugins.
+5. **Compute** (Runner protocol, #64): `api.exec` registers `{name, capabilities, health, run, deploy?, invoke?, remove?}`; `cospi fn run` / `cospi runner` consume it inside a Ticket (the Router chat tool face carries no compute tool); the `deployed` tier backs `cospi fn deploy/invoke` for pinned functions. Vendor backends (OpenCompute / CF / internal FaaS) land as marketplace plugins.
 
 ## 3. Complete minimal example: a daily-brief plugin
 

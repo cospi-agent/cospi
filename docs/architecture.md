@@ -19,9 +19,9 @@ flowchart TB
 
   subgraph L2["② 决策与执行内核"]
     direction TB
-    R["Router（pi 常驻会话）<br/>会话折叠 · submit_task / remote_exec / wiki_search / ask_user"]
+    R["Router（pi 常驻会话）<br/>会话折叠 · submit_task / wiki_search / ask_user"]
     E["Engine（SQLite 域表状态机）<br/>ticket / assignment / effect · slot 并发 · 崩溃恢复重放 · GC"]
-    W["Worker 三档算力（按工单冷启动）<br/>L0 本机 worktree · L1 qemu VM · L2 Cloudflare Worker"]
+    W["Worker 三档算力（按工单冷启动）<br/>L0 本机 worktree · L1 qemu VM · L2 厂商中立 Runner（后端 = marketplace 插件）"]
     R -->|submit| E
     E -->|dispatch| W
   end
