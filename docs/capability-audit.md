@@ -38,14 +38,14 @@
 
 - **主链从哪来**：`packages/cli/src/marketresolve.ts` **已实现** = `chainSourcesOf`（三路：`file:` 本地 / `git:` clone / 裸名 npm）+ `mainRepoRoot`（`COSPI_REPO` 优先 → `COSPI_ROOT`）+ `chainGates`（`test:file:<path>` 只查文件存在，**不跑**，零网络）。`tools/marketresolve-test.mjs` = **32 处 `check()`** 且已在 `.github/workflows/ci.yml:122` 登记 ⇒ 「不要第二 resolver」= 硬约束，新链名先查此文件。
 - **链完整性判定**（被点名的链名 → 反查源码/登记表，0 命中 ⇒ 拒 + 点名）：**已落地** `packages/core/src/evolveperm.ts` = `chainNames` / `chainResolvable` / `unresolvedChains` / `whitelistComplete`（纯函数、零网络、零具体来源名，过 `concept-audit.mjs`）。`evolve.ts` 硬闸② 调用 ⇒ 缺省 `chains: []` = **fail-closed**（不再把缺脚本记成 `✓ 跳过`）。
-- **键名**：`once_key` 的 `deliver:<ticketId>:<assignmentId>` = **单目标**键（`engine.ts:365/1151/1170`、`plugin/index.ts:431`、`channel/index.ts:669`、`output.ts:873-879` 同口径；`observability-test.mjs:147` + `ask-panel-test.mjs:89/115` 在数这把键的行数）⇒ **一产物 N deliver 与之相斥**（重放=复用原行 ⇒ 第 2 个 target 被吞）。
+- **键名**：`once_key` 唯一索引只在**全等串**上生效（`eq(once_key, key)` + `idx_effects_once`）⇒ 给 `deliver:<ticketId>:<assignmentId>` 加分支段 = 拆 #89 守卫（`ask-panel-test.mjs:115` 数行数 + `output-channel-test.mjs:369/374` 等值断言 + `evolve-test.mjs:258-259` 用 `deliver:mr:` 形制）。多产物/多目标由 `report_artifact`（PK `assignment_id, artifact_ref, target`）承载 ⇒ 一产物 N 目标 = N 行互不挤；**#89「同一次派遣 ≤1 行」语义不动**（换键形制会同时拆守卫 + 让 channel 全等查落空 ⇒ 弃）。
 - **id 登记表**：**没有**（§4.2 只登记模块）⇒ 改走「引用前先查 0 命中 / 不存在 ⇒ 停下追问，不硬跑」。
 
 ## 12 域速查
 
 | 域 | 状态 | 证据 |
 |---|---|---|
-| Engine / Ticket / 幂等键 | 实存，但**单目标键与 1:N 相斥** | `schema.ts:121`；`output.ts:873-879`；`plugin/index.ts:431` |
+| Engine / Ticket / 幂等键 | 实存；多目标**已由关联表承载**（2026-12-22） | `schema.ts` `effects.once_key` 唯一索引（全等串匹配）+ 新增 `report_artifact`（PK `assignment_id, artifact_ref, target`）+ `packages/core/src/artifactlink.ts`；`plugin/index.ts:431` `deliver_report` 保留字 |
 | 自进化（进化流） | 实存 | `evolve.ts` 四道硬闸（①不可自改 ②自动验收 ③异构互审 ④单票单变更）+ `customChecks`/`runChecks` |
 | 自审（`selfdev.ts`） | 实存，不是 0 命中 | `replayCompare`（四形制 + 1.5× 一票否决）/ `replayStats`（better 率 + 误判率）/ `candidateDue` / `checkPatchPaths` / `DENY_PATHS` |
 | Trigger / 事件总线 | 实存 | `subscription.ts:236` 直接 `submit`；`router/tools.ts:79` |
@@ -55,5 +55,5 @@
 | 市场 / 分发 | 主仓侧实存；**市场仓不在本地** | `marketresolve.ts` 全函数 + `marketresolve-test.mjs`（`file:` 本地 / `git:` clone / loopback 真 HTTP / 裸名 404 降级各有断言） |
 | 身份与信任 | 实存 | `principal.ts` + `identity.ts`（`cospi:who{kind,id}` + 三跳 + `kindIdFromSubject`/`samePrincipal`/`subjectMatches`） |
 | 工作区 Workspace | 实存 | `workspace.ts:162-167`；`workfile.ts:36-42`（四道闸 = `file:line`，**不是主链 id**） |
-| 交付 Delivery / Artifact | 关联面**已落地**（2026-12-22） | 新增 `report_artifact` 表 + `packages/core/src/artifactlink.ts`（`putArtifactLink`/`listArtifactLinks`/`auditArtifactLinks`/`purgeArtifactLinks`）；`tools/artifactlink-test.mjs` 13 断言 |
+| 交付 Delivery / Artifact | 关联面**已落地**（2026-12-22）| 新增 `report_artifact` 表（PK `assignment_id, artifact_ref, target`）+ `packages/core/src/artifactlink.ts`（`putArtifactLink`/`listArtifactLinks`/`auditArtifactLinks`/`purgeArtifactLinks`）；`tools/artifactlink-test.mjs` 13 断言；**`once_key` 形状与 4 处引用未改** |
 | 文档面（文档=可跑产品面） | **实存且正确** | `docs/{,en/}upgrade.md:43/:59` 的 `l3-replay.mjs` + `typecheck` + `concept-audit` = 与实存口径一致 |
