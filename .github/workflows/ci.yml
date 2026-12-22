@@ -84,6 +84,9 @@ jobs:
         run: node tools/drift-test.mjs
       - name: engine outbox (idempotent outbound / once-key replay)
         run: node tools/outbox-test.mjs
+
+      - name: "Report↔Artifact 关联面（#180：一产物 N deliver = N 行互不挤 / 缺文件与摘要不符 ⇒ 点名 + strict 拒 / scope 缺省不公开 + 悬空 grant 即拒 / purge 空条件拒）"
+        run: node tools/artifactlink-test.mjs
       - name: plan-hash approval binding (tamper invalidates approval)
         run: node tools/plan-hash-test.mjs
       - name: trigger triage + watchdog (two-stage filter zero-cost, dedupe, stall alarm)
