@@ -149,12 +149,16 @@ export class ProcessorRegistry {
     });
   }
 
-  /** issue#117 归因口径(预算帽执法用):处理器累计成本(usage_ledger 按 exec_leases 归到 executor;id 与 processor:id 双名兼容)。 */
-  spend(id: string): number {
+  /**
+   * §6 两本账:预算帽执法只认 settled(网关实测)。reported_external = 外报自账,只进对账不参与执法
+   * (否则执行体少报/晚报就能把预算帽刷满)。与 sceneDayCost / ticketOverBudget 同一口径。
+   * 没有「混算总量」版:唯一执法点就是这里,不留可被误用做预算判断的 helper。
+   */
+  spendSettled(id: string): number {
     const row = this.db.select({ cost: sql<number>`COALESCE(SUM(${schema.usageLedger.cost}), 0)` })
       .from(schema.usageLedger)
       .innerJoin(schema.execLeases, eq(schema.execLeases.assignment_id, schema.usageLedger.assignment))
-      .where(sql`${schema.execLeases.executor} IN (${id}, ${`processor:${id}`})`)
+      .where(sql`${schema.execLeases.executor} IN (${id}, ${`processor:${id}`}) AND ${schema.usageLedger.basis} = 'settled'`)
       .get();
     return row?.cost ?? 0;
   }
@@ -172,8 +176,8 @@ export class ProcessorRegistry {
       const state = (cat?.state ?? "enabled") as ProcessorRow["state"];
       // issue#117 生命周期闸:paused=新票不派;retired=摘牌(IBM FR-01)。
       if (state !== "enabled") continue;
-      // issue#117 管理操作·预算帽:累计成本达帽不接新票(与 executorStats 同一归因口径)。
-      if (d.card?.budgetCap !== undefined && this.spend(d.id) >= d.card.budgetCap) continue;
+      // issue#117 管理操作·预算帽:settled 成本达帽不接新票(§6 执法口径只认 settled)。
+      if (d.card?.budgetCap !== undefined && this.spendSettled(d.id) >= d.card.budgetCap) continue;
       if (opts.staleAfterS !== undefined) {
         const health = this.db.select({ last_seen: schema.execHealth.last_seen })
           .from(schema.execHealth).where(eq(schema.execHealth.executor, `processor:${d.id}`)).get();

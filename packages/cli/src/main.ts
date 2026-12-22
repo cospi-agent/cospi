@@ -220,7 +220,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     memFloorMb: Number(process.env.COSPI_MEM_FLOOR_MB ?? "2048"),
     gwPort: config.port,
   });
-  // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
+  // worker 型算力槽:插件经 api.exec 注册;Router 对话工具面不消费它(§2 主链:派发必经 Ticket)
   const execs = new ExecRegistry();
   // 插件自有 HTTP 路由(/v1/plugin/<plugin>/…):webapp 渠道等 webhook 型接入的入站面
   const pluginHttp = new PluginHttpRegistry();
@@ -304,7 +304,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   if (!isLoopback(bindHost)) console.warn(`⚠ 监听 ${bindHost}:${config.port} 是对外暴露面(建议反代做 TLS 终止);鉴权/分权/审计包 403 语义保持`);
   const router = config.aliases.router
     ? new Router({
-        engine, db: engine.db, gwBaseUrl: `http://${apiHost}:${config.port}/v1`, alias: "router", execs, apiKey: localSecret,
+        engine, db: engine.db, gwBaseUrl: `http://${apiHost}:${config.port}/v1`, alias: "router", apiKey: localSecret,
         // issue#123 场景路由:routes.json 存在才接线(解析顺序 显式>个人场景>purpose>default_alias;空/缺省=现行为零破坏)。
         ...(routes ? { routes, aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias } : {}),
       })

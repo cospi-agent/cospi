@@ -60,7 +60,7 @@ flowchart TB
 | QQ / 飞书插件 | marketplace `plugins/qqbot.ts`、`plugins/feishu.ts`（#63 迁出，`cospi plugin install` 安装） | marketplace 仓 test 面 |
 | Router（折叠/eval/盘点） | `packages/router` | `router-fold-test.mjs`、`router-eval-test.mjs` |
 | Engine 状态机/恢复/GC | `packages/core`、`packages/kernel` | 核心环测试、`gc-mem-test.mjs` |
-| L0/L1/L2 三档算力 | `packages/kernel`（qemu+9p）、functions/ + Runner 协议（#64 平台中立，后端插件在 marketplace） | `runner-fn-test.mjs`、L1 压测（DESIGN §25） |
+| L0/L1/L2 三档算力 | `packages/kernel`（qemu+9p）、functions/ + Runner 协议（#64 平台中立，后端插件在 marketplace） | `runner-fn-test.mjs`（在 CI 清单内）、L1 压测（不在 CI 清单；DESIGN 只到 §13，§25 是假锚点） |
 | ModelGW + ledger | `packages/modelgw` | `auth-test.mjs` + 核心环断言 |
 | Extension Host v2 | `packages/plugin` | `plugin-v2-test.mjs`（含权限闸/依赖环/异步 exec） |
 | agent-git 归档 | marketplace `plugins/archive.ts`（#63 迁出） | marketplace 仓 test 面 |

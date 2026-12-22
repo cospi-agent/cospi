@@ -21,22 +21,10 @@ export interface ToolAuditEntry {
 }
 
 /**
- * Structural view of @cospi/plugin's ExecRegistry — remote-compute providers registered
- * by worker-type plugins. Narrow on purpose: router stays free of an ext dependency.
- */
-export interface ExecToolLike {
-  name: string;
-  run(input: { code: string; args?: unknown; timeoutMs?: number }): Promise<{ ok: boolean; output?: string; logs?: string[]; error?: string }>;
-}
-export interface ExecToolBus {
-  list(): { name: string }[];
-  get(name?: string): ExecToolLike | undefined;
-}
-
-/**
  * Router toolset: the router never executes work itself, it dispatches through the engine.
  * `audit` collects every call (with args + result) for the /v1/chat response and event trail.
- * remote_exec is added only when worker-type plugins have registered exec providers.
+ * 没有「绕过工单直接执行」的工具面:一切派发必经 submit_task(§2 主链 + §6 计量前提),
+ * 所以也不给 Router 挂「模型自己递 code + 60s 内联跑」的入口(那会把执行搬到台账之前)。
  * 返回统一 Record 类型:条件工具的联合返回在 exactOptionalPropertyTypes 下会膨胀出
  * `key?: undefined` 臂,mastra ToolsInput 拒收。
  */
@@ -45,7 +33,6 @@ export function createRouterTools(
   user: string,
   channel: string,
   audit: ToolAuditEntry[],
-  execs?: ExecToolBus,
   person?: string,
   routeOpts?: RouteToolOptions,
 ): Record<string, any> {
@@ -172,34 +159,6 @@ export function createRouterTools(
     },
   });
 
-  // 显式两分支:合并成一条会让 remote_exec 带上 undefined 键,mastra ToolsInput 不接受
-  if (execs && execs.list().length > 0) {
-    return { submit_task: submitTask, task_status: taskStatus, wiki_search: wikiSearch, create_approval: createApproval, remote_exec: buildRemoteExec(execs, audit) };
-  }
+  // 工具面固定四条:没有任何「模型自带 code 就地执行」的口子(§2 主链:派发必经 Ticket)
   return { submit_task: submitTask, task_status: taskStatus, wiki_search: wikiSearch, create_approval: createApproval };
-}
-
-function buildRemoteExec(execs: ExecToolBus, audit: ToolAuditEntry[]) {
-  const names = execs.list().map((x) => x.name);
-  return createTool({
-    id: "remote_exec",
-    description: `Run a self-contained JS snippet on a remote code-mode sandbox instead of spawning a worker. Use for cheap computation (math, data transforms, format conversion, quick scripted checks) — costs no worker. The code is an async function body; the JSON value in \`args\` is available inside it; return the result.`,
-    inputSchema: z.object({
-      code: z.string().describe("JS function body; may reference \`args\`; must return the result"),
-      args: z.unknown().optional().describe("JSON value passed to the snippet as \`args\`"),
-      provider: z.string().optional().describe(`sandbox provider; default "${names[0]}"`),
-    }),
-    execute: async ({ code, args, provider }) => {
-      let result: unknown;
-      const p = execs.get(provider);
-      if (!p) {
-        result = { error: `no exec provider "${provider ?? "(default)"}"; available: ${execs.list().map((x) => x.name).join(", ") || "none"}` };
-      } else {
-        const r = await p.run({ code, args, timeoutMs: 60_000 });
-        result = r.ok ? { output: r.output, logs: r.logs ?? [] } : { error: r.error, logs: r.logs ?? [] };
-      }
-      audit.push({ tool: "remote_exec", args: { provider, code }, result });
-      return result;
-    },
-  });
 }

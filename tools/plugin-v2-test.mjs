@@ -2,7 +2,7 @@
 //  1. requires 拓扑装载 + provides→api.deps 注入
 //  2. 缺依赖 / 依赖环:只失败受影响子树,其余照常装载
 //  3. permissions 硬闸:未声明即抛(含空声明下 log 等非闸面仍可用);声明面正常放行
-//  4. api.exec 注册 → Router remote_exec 工具全链(存在性/默认提供者/结果映射/审计/未知提供者报错)
+//  4. api.exec 注册 → 名册可见(默认提供者 = 首个注册);Router 工具面不再消费该名册(§2 主链:派发必经 Ticket)
 //  5. 真 plugins/cfworker.ts 对 stub CF runner(真 HTTP,按 cf/runner worker.ts 契约应答):
 //     health 映射、/tasks 请求体+bearer、done/401 两类响应映射、exec 未声明权限时装载失败
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -84,15 +84,9 @@ assert(log.includes("exec:ok"), "exec permission registers provider during setup
 assert(execs.list().length === 1 && execs.get("stub"), "provider visible in registry");
 assert(execs.get()?.name === "stub", "get() without name returns first registered");
 
-// —— remote_exec 工具(真 mastra createTool 直调)——
+// —— 工具面:派发必经 submit_task,没有「模型自带 code 就地执行」的口子(§2 主链) ——
 const audit = [];
-const tools = createRouterTools(engine, "tester", "cli", audit, execs);
-assert(tools.remote_exec, "remote_exec tool exists when providers registered");
-assert(!createRouterTools(engine, "u", "c", [], new ExecRegistry()).remote_exec, "no remote_exec with empty registry");
-const r1 = await tools.remote_exec.execute({ code: "return args.a + args.b", args: { a: 2, b: 3 } });
-assert(r1.output === "5" && r1.logs?.[0] === "ran", `remote_exec result mapping: ${JSON.stringify(r1)}`);
-assert(audit.at(-1)?.tool === "remote_exec", "remote_exec audited");
-const r2 = await tools.remote_exec.execute({ code: "1", provider: "nope" });
-assert(String(r2.error).includes("stub"), `unknown provider error lists available: ${JSON.stringify(r2)}`);
+const tools = createRouterTools(engine, "tester", "cli", audit);
+assert(Object.keys(tools).join(",") === "submit_task,task_status,wiki_search,create_approval", `router tool set: ${Object.keys(tools).join(",")}`);
 
 console.log("ext-v2: all ok");

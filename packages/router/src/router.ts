@@ -4,7 +4,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ModelMessage } from "ai";
 import { resolveRoute, type ChatTurnContext, type Db, type Engine, type RoutesConfig, type RouteSelection } from "@cospi/core";
 import { RouterStore, type RouterMessage } from "./store.ts";
-import { createRouterTools, type ExecToolBus, type RouteToolOptions, type ToolAuditEntry } from "./tools.ts";
+import { createRouterTools, type RouteToolOptions, type ToolAuditEntry } from "./tools.ts";
 
 const INSTRUCTIONS = `You are cospi Router, the front desk of a personal agent system.
 
@@ -15,9 +15,6 @@ Rules:
 - After submit_task, reply with the ticket id and one line about what happens next.
 - Reply in the user's language (usually Chinese). Be terse. No pleasantries.`;
 
-/** Appended only when worker-type plugins registered exec providers (remote_exec exists). */
-const EXEC_RULES = `
-- Cheap self-contained computation (math, data crunching, transforms, one-off scripted checks) → remote_exec (sandboxed JS, no worker). Never submit_task for those.`;
 
 export interface ChatContext {
   session: string;
@@ -58,8 +55,6 @@ export interface RouterOptions {
   alias?: string;
   maxSteps?: number;
   historyLimit?: number;
-  /** exec providers registered by worker-type ext plugins; remote_exec tool appears only when non-empty */
-  execs?: ExecToolBus;
   /** 内部凭据(daemon.secret):Router 模型调用走自家网关,闸必开后必须携带(§49)。 */
   apiKey?: string;
   /** issue#123 场景路由:config/routes.json 解析结果;缺省=routes.json 未配置(现行为零破坏)。 */
@@ -142,9 +137,9 @@ export class Router {
     const agent = new Agent({
       id: "cospi-router",
       name: "cospi-router",
-      instructions: (this.opts.execs && this.opts.execs.list().length > 0 ? INSTRUCTIONS + EXEC_RULES : INSTRUCTIONS) + inventory,
+      instructions: INSTRUCTIONS + inventory,
       model: provider(alias),
-      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs, ctx.person, this.routeToolOpts(ctx)),
+      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, ctx.person, this.routeToolOpts(ctx)),
     });
     const messages: ModelMessage[] = [
       ...foldHistory(this.store.history(ctx.person, ctx.session, this.opts.historyLimit ?? 60, ctx.user), 12),

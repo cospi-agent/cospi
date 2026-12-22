@@ -1,4 +1,4 @@
-# Capability audit (12 domains · code/test-evidence edition, 2026-12-22)
+# Capability audit (code/test-evidence edition, 2026-12-22; domain / file / chain counts are deliberately not copied into this file)
 
 **Standard**: a domain is "implemented" only with **code or test** evidence. README / DESIGN / marketplace shelf text does **not** count.
 
@@ -9,11 +9,11 @@
 | Check | Result |
 |---|---|
 | `pnpm typecheck` (`tsc --noEmit -p .`) | clean |
-| `node tools/concept-audit.mjs` | clean (**45** files scanned = current `packages/core/src` file count) |
-| `tools/*-test.mjs` | **120 files, all registered in `.github/workflows/ci.yml`** (bidirectional guard in `tools/ci-test-manifest.mjs`: unregistered *and* dangling references both go red). The 12 non-test helpers are: `build-packages` `bump-version` `ci-test-manifest` `concept-audit` `external-agent-demo` `grant-audit` `l3-replay` `openapi-gen` `portable-core-audit` `publish-order` `release-smoke` `stage-builtin` (the earlier list mis-named `market-live`/`marketresolve`/`plugin-e2e`/`plugin-module`/`plugin-static`/`skill-category`/`template` — those are either `*-test.mjs` chains or gone) |
-| Actually run this pass | `webapp-channel-test` / `output-webapp-test` / `channel-contract-test` / `action-callback-test` **all exit 0**; `concept-audit` exit 0 (45 files); `ci-test-manifest` exit 0 (118 registered) |
+| `node tools/concept-audit.mjs` | clean (exit 0 on the 2026-12-22 run); **the scan count is a derived number** ⇒ its truth source is the live output of that command, never this file |
+| `tools/*-test.mjs` | truth source = `.github/workflows/ci.yml` + `tools/ci-test-manifest.mjs` (bidirectional guard: unregistered *and* dangling references both go red; exit 0 on the 2026-12-22 run). **The chain count is a derived number and is deliberately not copied here.** The five chain names the earlier edition flagged as deleted (`marketresolve-test`/`plugin-module-test`/`plugin-static-test`/`skill-category-test`/`template-test`) **all still exist** — copying that claim would delete chains CI really runs |
+| Actually run this pass (2026-12-22) | `pnpm typecheck` + `concept-audit` + `ci-test-manifest` + `docs-anchor-test` all exit 0; also `plugin-v2-test`/`router-eval-test`/`scene-budget-test`/`audit-test`/`four-layer-test`/`scene-chain-test` — all exit 0 |
 
-**The "44" figure (#189)**: 44 was `concept-audit.mjs`'s **scan count over `packages/core/src`** (45 today — any copied-through number rots), **not** a "verified main-chain count" and **not** a CI subset. The truth source for what CI actually runs = `.github/workflows/ci.yml` + `tools/ci-test-manifest.mjs`; do not copy counts into prose.
+**The scan-count figure (#189)**: what `concept-audit.mjs` prints is a **scan count over `packages/core/src`** — neither a "verified main-chain count" nor a CI subset (any copied-through number rots, so none is quoted here). Truth sources: chain list = `.github/workflows/ci.yml` + `tools/ci-test-manifest.mjs` (bidirectional guard); publish topology = `tools/publish-order.mjs`. Derived numbers stay out of prose.
 
 **Chain-name shape trap**: the shape is `<feature>-test.mjs`, yet `tools/l3-replay.mjs` **exists** (exit 0, 5 offline cases) while `tools/l3-replay-test.mjs` was **deleted** (`dc53183`) ⇒ running the latter by name always fails. `grep -rl upgrade-test.mjs` **falsely hits** `plugin-upgrade-test.mjs` (substring trap) ⇒ concluding "CI chain broken" from that hit is a misdiagnosis. Third case in the same family: `cf-runner-test.mjs` was **deleted** in `1beae4d` (#64, together with `plugins/cfworker.ts`, `packages/cli/builtin/cfworker.ts` and `cf/runner/`) ⇒ its successor chain is `runner-fn-test.mjs` (Runner protocol + `fn:<name>` resource gate); the "three compute tiers" evidence row in `docs/{,en/}capabilities.md` was rewritten accordingly.
 
@@ -49,7 +49,7 @@ Main-repo direct reads are **legal** (§2 / §4.3) — these are not gaps and ar
 - **Key names**: the `once_key` unique index matches on the **whole string** (`eq(once_key, key)` + `idx_effects_once`) ⇒ adding a segment to `deliver:<ticketId>:<assignmentId>` = removing #89's guard (`ask-panel-test.mjs:115` counts rows + `output-channel-test.mjs:369/374` assert equality + `evolve-test.mjs:258-259` uses the `deliver:mr:` shape). Multi-artifact/multi-target rides on `report_artifact` (PK `assignment_id, artifact_ref, target`) ⇒ one artifact to N targets = N rows, no collision; **#89's "one row per dispatch" semantics stays untouched** (a key-shape change would delete that guard and silently break the exact-match channel lookup ⇒ rejected).
 - **Id registry**: **none** (§4.2 registers modules, not ids) ⇒ use "before citing, verify not-0-hit / not-nonexistent; otherwise stop and ask — do not hard-run".
 
-## 12-domain quick reference
+## Domain quick reference (no counts — derived numbers rot)
 
 | Domain | Status | Evidence |
 |---|---|---|

@@ -25,7 +25,7 @@ import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册
  *   Missing dep or cycle fails only the affected entries — everyone else still loads.
  * - `exec`: worker-type capability slot. A plugin registers a remote-compute provider
  *   (e.g. the Cloudflare Code Mode runner) and the kernel exposes it to the Router as
- *   the remote_exec tool. The kernel keeps a registry and nothing else — the capability
+ *   the one-shot `cospi fn`/`cospi runner` process. The kernel keeps a registry and nothing else — the capability
  *   itself is pure plugin code (DESIGN §23 ruling: CF is a plugin, not a kernel tier).
  * - `http`: webhook-style surface. A plugin mounts GET/POST handlers under
  *   `/v1/plugin/<plugin>/<path>` on the daemon port — the inbound lane HTTP-callback
@@ -547,7 +547,7 @@ export interface PluginApi {
     /** 平台能力串(dm/group/media):缺省=空数组(未声明任何平台能力→投递降级为纯文本)。 */
     capabilities?: string[];
   }): (e: { target: string; user: string; text: string; raw?: unknown; ref?: string }) => Promise<void>;
-  /** permission "exec". Register a worker-type remote-compute provider (consumed as Router remote_exec). */
+  /** permission "exec". Register a remote-compute provider; consumed only by `cospi fn run` / `cospi runner` inside a Ticket, never by the Router chat surface. */
   exec(provider: ExecProvider): void;
   /**
    * permission "http". Mount a handler at `/v1/plugin/<this-plugin>/<def.path>` on the daemon

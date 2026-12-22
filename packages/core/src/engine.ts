@@ -606,14 +606,38 @@ export class Engine implements ActionRefLedger {
     return out;
   }
 
-  /** issue#115 账目归根票:树级用量聚合(usage_ledger 按根票聚合执法口径)。 */
-  treeUsage(rootId: string): { tokens: number; cost: number } {
+  /**
+   * issue#115 账目归根票:树级用量聚合(usage_ledger 按根票聚合)。
+   * §6 两本账:按 basis 分列,不把 reported_external 并进 settled;无账行的 done 派遣单独计数(禁止并 0)。
+   */
+  treeUsage(rootId: string): { tokens: number; cost: number; settled: number; reported: number; unreported: number } {
     const members = this.treeMembers(rootId);
-    const row = this.db.select({
-      tokens: sql<number>`COALESCE(SUM(${schema.usageLedger.tokens_in} + ${schema.usageLedger.tokens_out}), 0)`,
+    const rows = this.db.select({
+      basis: sql<string>`COALESCE(basis,'settled')`,
+      tokens: sql<number>`COALESCE(SUM(COALESCE(${schema.usageLedger.tokens_in},0) + COALESCE(${schema.usageLedger.tokens_out},0)), 0)`,
       cost: sql<number>`COALESCE(SUM(${schema.usageLedger.cost}), 0)`,
-    }).from(schema.usageLedger).where(inArray(schema.usageLedger.ticket, members)).get();
-    return { tokens: row?.tokens ?? 0, cost: row?.cost ?? 0 };
+    }).from(schema.usageLedger).where(inArray(schema.usageLedger.ticket, members)).groupBy(sql`1`).all();
+    const unreported = this.db.select({ n: sql<number>`COUNT(*)` })
+      .from(schema.assignment)
+      .where(and(
+        inArray(schema.assignment.ticket_id, members),
+        eq(schema.assignment.status, "done"),
+        sql`NOT EXISTS (SELECT 1 FROM usage_ledger u WHERE u.assignment = ${schema.assignment.id})`,
+      ))
+      .get();
+    let settled = 0;
+    let reported = 0;
+    for (const r of rows) {
+      if (r.basis === "reported_external") reported += Number(r.cost);
+      else settled += Number(r.cost);
+    }
+    return {
+      tokens: rows.reduce((s, r) => s + Number(r.tokens), 0),
+      cost: rows.reduce((s, r) => s + Number(r.cost), 0),
+      settled,
+      reported,
+      unreported: Number(unreported?.n ?? 0),
+    };
   }
 
   /** issue#115 取消传播:父取消→级联取消子票(防孤儿烧钱;pending/running 派遣一并作废,无孤儿 running)。 */
@@ -2083,13 +2107,20 @@ export class Engine implements ActionRefLedger {
     return { ok: true, demoted };
   }
 
-  /** 票级硬顶=达顶即拒下一笔(M9 同款语义):超限返回拒因,未超 null。票面账(settled+外报+未报未知)全计入。 */
+  /**
+   * 票级硬顶=达顶即拒下一笔(M9 同款语义):超限返回拒因,未超 null。
+   * §6 两本账:只认 settled(网关实测)——reported_external 不进执法(只进对账);unreported(无账行的 done 派遣)
+   * 单独计数(不并入 0,也不并入 settled),否则外报一虚报就能把票额刷满并让 recon.diff 失真。
+   */
   ticketOverBudget(ticketId: string): string | null {
     const t = this.getTicket(ticketId);
     if (!t || (t.budget_calls === null && t.budget_tokens === null)) return null;
-    const { calls, tokens } = this.ticketUsage(ticketId);
-    if (t.budget_calls !== null && calls >= t.budget_calls) return `票级调用上限耗尽:${calls} ≥ ${t.budget_calls}`;
-    if (t.budget_tokens !== null && tokens >= t.budget_tokens) return `票级 token 上限耗尽:${tokens} ≥ ${t.budget_tokens}`;
+    const u = this.ticketUsage(ticketId);
+    const calls = u.settled.calls + u.unknown.calls;
+    if (t.budget_calls !== null && calls >= t.budget_calls) {
+      return `票级调用上限耗尽:settled ${u.settled.calls} + 未报 ${u.unknown.calls} ≥ ${t.budget_calls}`;
+    }
+    if (t.budget_tokens !== null && u.settled.tokens >= t.budget_tokens) return `票级 token 上限耗尽:${u.settled.tokens} ≥ ${t.budget_tokens}`;
     return null;
   }
 

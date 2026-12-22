@@ -12,7 +12,7 @@
 | 崩溃恢复恰好一次 | 进程重启重放在飞工单，effect 幂等，日志 `recovered N` | 核心环测试 |
 | 并发与排队 | slot 上限（默认 4），打满 BusyError 排队不丢单；长任务超时 | 核心环 + L1 压测 |
 | stage 级耗时 | 每工单分阶段耗时 + token/成本小票 | ledger + 面板实测 |
-| 三档算力 | L0 worktree / L1 qemu VM（pi-in-VM、9p 产物、Alpine 真内核、按工单冷启动 14s 全 ready）/ L2 CF Worker（Code Mode，sync + `?async=1` 轮询） | `runner-fn-test.mjs`（#64 起 Runner 协议 + `fn:<name>` 资源闸；旧 `cf-runner-test.mjs` 已在 `1beae4d` 随 cfworker 一起删除 = 0 命中，不可照抄；同段的「DESIGN §25」也是假锚点，DESIGN 只到 §13） |
+| 算力档位 | L0 worktree / L1 qemu VM（pi-in-VM、9p 产物、Alpine 真内核、按工单冷启动 14s 全 ready）/ L2 **厂商中立的 Runner 协议 + 固化函数**（后端 = marketplace 插件；原 CF Worker / Code Mode 后端已在 `1beae4d` 随 `cfworker` + `cf/runner/` 一起删除，不再是内核能力） | `runner-fn-test.mjs`（#64 起 Runner 协议 + `fn:<name>` 资源闸；旧 `cf-runner-test.mjs` 已在 `1beae4d` 随 cfworker 一起删除 = 0 命中，不可照抄；同段的「DESIGN §25」也是假锚点，DESIGN 只到 §13） |
 
 ### 执行体接入
 
@@ -85,7 +85,7 @@
 | issue 双向同步 | 带标 issue→建票打 `origin=github:owner/repo#N`（同 origin=归并不重复建票）；bot 自发事件吞（防回声闭环）；HMAC 验签；外部 close 只落未落地票（执行中内部为准，assignment+launch_worker 一并作废） | `sync-test.mjs` §B（活体 webhook） |
 | 幂等回写 | `stage.changed`→effects 队列 `once_key` 全表唯一（同一逻辑回写至多一行）；评论带 `cospi:stage:` 锚点；失败退避重试**复用原行**——重试不重复生效 | `sync-test.mjs` §B（500→重试→评论恰一条） |
 | 日对账 | `reconcile --settlement <file> --rate <pts/CNY>`：ledger=事实层 vs 网关结算层，逐 user diff；阈值内放行、超阈值 EXCEED+exit1（不静默改账） | `sync-test.mjs` §C |
-| PluginApi 受控插件 | `effect/onEffect`（"effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket`+`submit.origin/public`（"submit"）——§32 登记清单扩五件 | `extensions.example.json` 两新条目 |
+| PluginApi 受控插件 | `effect/onEffect`（"effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket`+`submit.origin/public`（"submit"）——§4.2 tool 登记表扩五件（§32 是设计单编号，DESIGN 只到 §13 ⇒ 别再照抄） | `extensions.example.json` 两新条目 |
 
 > 边界：入站只吃 issues 事件（PR 事件按需加）；接公司网关的 prompt 前缀缓存对照是上线前运维动作（cache_read 命中率对照），不进代码；对账对象=公司网关非 magpie（裁定不变）。
 
@@ -230,4 +230,4 @@
 2. ~~自控~~ ✅ **已完成**：principals.json 具名票（已验证归因+scope）+ hard/soft 预算执法。
 3. ~~面板二期~~ ✅ **已完成 2026-12-12**：阶段瀑布 + 审计包导出（JSON/JSONL）+ 近 7 日成本趋势（`audit-test.mjs` CI）。
 4. 之后按使用反馈穿插：ModelQueue 优先级、观察源插件（群聊监控/CI→trigger）、launchd 常驻、端点调度 fallback、渠道补测、GitButler 实战。
-5. **设计单 8 张已开 GitHub issues（label `design`）**：01 总纲（骨架宪法/能力矩阵/不可自改清单/测试五分层）、02 执行体接入（统一工具面/租约/两本账）、03 身份与权限（OAuth2/身份表/检索期隔离/泄漏面）、04 外部对接（magpie 分发/issue 双向同步/对账）、05 数据源场景链、06 排障回路（P0 首发场景）、07 开发助手（破坏性四档）、08 自我进化（重放验证/回滚）。每张附「维护者状态对照」标注与现物差距。**2026-12-12 全部出完并关闭：DESIGN §31–§38。**
+5. **设计单 8 张已开 GitHub issues（label `design`）**：01 总纲（骨架宪法/能力矩阵/不可自改清单/测试五分层）、02 执行体接入（统一工具面/租约/两本账）、03 身份与权限（OAuth2/身份表/检索期隔离/泄漏面）、04 外部对接（magpie 分发/issue 双向同步/对账）、05 数据源场景链、06 排障回路（P0 首发场景）、07 开发助手（破坏性四档）、08 自我进化（重放验证/回滚）。每张附「维护者状态对照」标注与现物差距。**2026-12-12 全部出完并关闭：这 8 张单编号写在 GitHub issues（label `design`）里，DESIGN 只到 §13 ⇒ 文档里出现「DESIGN §31–§38」= 0 命中假引用，别照抄。**

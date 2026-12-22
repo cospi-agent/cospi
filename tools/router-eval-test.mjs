@@ -65,23 +65,11 @@ async function scenario(script, { execs, wiki } = {}) {
   ok(captured.length === 1, "澄清场景只应一轮模型调用");
   ok(reply.toolCalls.length === 0 && reply.reply.includes("哪个用户"), "零工具+原文回显");
 }
-// S3 远程算力:remote_exec 走 stub provider,不派工单
+// S3 主链守卫:工具面只有四条读/派面,没有「自带 code 就地执行」的口子 ⇒ 便宜计算也必须经 submit_task(§2 主链 + §6 计量)
 {
-  let ran = null;
-  const bus = {
-    list: () => [{ name: "stub" }],
-    get: () => ({
-      name: "stub",
-      run: async (i) => {
-        ran = i;
-        return { ok: true, output: "1092" };
-      },
-    }),
-  };
-  const { reply } = await scenario([toolResp("remote_exec", { code: "return args.a*args.b+args.c", args: { a: 23, b: 47, c: 11 } }), textResp("1092")], { execs: bus });
-  ok(ran && ran.args.a === 23, "provider 应收到原始 code/args");
-  ok(reply.toolCalls[0].tool === "remote_exec" && reply.toolCalls[0].result.output === "1092", "审计含 remote_exec 结果");
-  ok(reply.tickets.length === 0, "远程算力不产生工单");
+  const { reply, captured } = await scenario([toolResp("submit_task", { text: "算一下 23*47+11 并给出摘要", alias: "worker" }), textResp("已派单")]);
+  ok(captured[0].tools && !JSON.stringify(captured[0].tools).includes("remote_exec"), "工具面不得出现就地执行体");
+  ok(reply.tickets.length === 1, `便宜计算改走派单后必须产生工单, got ${JSON.stringify(reply.tickets)}`);
 }
 // S4 盘点直答:wiki 目录注入 system,"有哪些项目"零工具,且不派单
 {

@@ -18,7 +18,7 @@ Event → Trigger → Ticket → Executor → Report(+ledger)
 ```
 
 - **Event**：外部或内部发生的事。source 必须属于 `manual | webhook | cron | domain | watchdog | channel`。
-- **Trigger**：事件入 `trigger_queue` 后的两级过滤与去重；过滤只决定“进不进 Router”，不决定“消不消失”，ignore **必须**留痕计数。
+- **Trigger**：事件入 `trigger_queue` 后的两级过滤与去重；过滤只决定“进不进 Router”，不决定“消不消失”，ignore **必须**留痕计数。**只有入队型入站经过本节点**：观察源 / cron / 手动 / admin submit（`POST /v1/trigger` 与 `POST /v1/admin/submit`）；对话式文本（渠道 / webapp → `POST /v1/chat` → 直接 `router.chat`，带 `--ticket` 才建票）**不入队**，因此不经两级过滤与 60s 文本签名去重——对话要求即时，窗口聚合与去重只对观测 / 巡检型事件有意义。`ev.sessionKey`（= `ticket.channel`）只做投递归属键，不是会话本体。
 - **Ticket**：唯一执行单元。Router 派发的一切工作（含子派遣）**必须**以 Ticket 存在；无 Ticket 的模型调用只允许用于 Router / 过滤 / 摘要这类决策与省账用途（以 `purpose` 区分）。
 - **Executor**：执行派遣与租约。本地 pi、L1 VM、L2 Runner、外部 runtime、human 均属 Executor，不是新概念。
 - **Report(+ledger)**：终态交付物、阶段流水与用量台账；出站副作用经 `Effects`（`once_key` 幂等）执行。
@@ -32,6 +32,7 @@ Event → Trigger → Ticket → Executor → Report(+ledger)
 **概念预算**：新增一个概念**必须**同时并掉一个（+1 merge 1）。新能力**必须**先归位到四条缝之一：`EventSource`（事件从哪来）、`Executor`（谁干活）、`Tool`（工具面）、`Storage`（存哪里）；归不进去**禁止**开新概念。
 
 **四次合并（不变量）**：cron 全局单调度器（全部定时声明走同一 runner 与同一队列）；hooks 与 `onEvent` 共用单一事件总线；`loadResources` 单一资源扫描（skills / MCP / workflow 一次扫描）；channel 只保留 event source 与回推两种身份。清单只在本节列一次，**禁止**在其它文档另抄一份副本（副本 = 漂移源）。
+
 
 **引用形态（ref）与传输形态分家（#186）**：`env:VAR` / `cospienv://` / `file:` / `git:` / `digest:` / `mcp:<id>` 这类引用串**禁止**同时承担「身份」与「路由」两职——资源 id 不随 transport 或 URL 改写而漂移（#158 的根因就是这个双用），provider 名 + key 与 transport URL 分两段书写。**新增 provider 必须登记入表**（未登记 = 显式 fail-closed 拒，对齐下面 MCP 工具登记表同口径）**并同步链测试**：只注入不接线 = 僵尸注入（#148 B 路 → #169 教训），「解析得出但没人调」不算接上。
 
@@ -50,7 +51,7 @@ flowchart TB
   GW[ModelGW 唯一模型出口 · ledger · tier · 预算]
   DB[(SQLite 域表与台账)]
   EXT[magpie gateway / 模型端点]
-  CH --> TQ
+  CH -->|/v1/chat 对话式入站·不入队| RT
   T --> TQ
   TQ --> RT
   RT --> ENG
