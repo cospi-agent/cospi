@@ -12,7 +12,7 @@
 | Crash recovery, exactly once | Restart replays in-flight tickets, effects are idempotent, log shows `recovered N` | Core loop test |
 | Concurrency & queueing | Slot cap (default 4), BusyError queueing when full, no dropped tickets; long-task timeouts | Core loop + L1 stress test |
 | Stage-level timing | Per-ticket stage timings + token/cost receipts | ledger + live panel |
-| Three compute tiers | L0 worktree / L1 qemu VM (pi-in-VM, 9p artifacts, real Alpine kernel, cold-start per ticket fully ready in 14s) / L2 CF Worker (Code Mode, sync + `?async=1` polling) | `cf-runner-test.mjs`, DESIGN §25 |
+| Three compute tiers | L0 worktree / L1 qemu VM (pi-in-VM, 9p artifacts, real Alpine kernel, cold-start per ticket fully ready in 14s) / L2 CF Worker (Code Mode, sync + `?async=1` polling) | `runner-fn-test.mjs` (since #64: Runner protocol + `fn:<name>` resource gate; the old `cf-runner-test.mjs` was deleted in `1beae4d` together with cfworker = 0 hits, must not be copied; "DESIGN §25" in the same row was a fake anchor too — DESIGN ends at §13) |
 
 ### Executor integration
 

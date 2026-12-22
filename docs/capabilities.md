@@ -12,7 +12,7 @@
 | 崩溃恢复恰好一次 | 进程重启重放在飞工单，effect 幂等，日志 `recovered N` | 核心环测试 |
 | 并发与排队 | slot 上限（默认 4），打满 BusyError 排队不丢单；长任务超时 | 核心环 + L1 压测 |
 | stage 级耗时 | 每工单分阶段耗时 + token/成本小票 | ledger + 面板实测 |
-| 三档算力 | L0 worktree / L1 qemu VM（pi-in-VM、9p 产物、Alpine 真内核、按工单冷启动 14s 全 ready）/ L2 CF Worker（Code Mode，sync + `?async=1` 轮询） | `cf-runner-test.mjs`、DESIGN §25 |
+| 三档算力 | L0 worktree / L1 qemu VM（pi-in-VM、9p 产物、Alpine 真内核、按工单冷启动 14s 全 ready）/ L2 CF Worker（Code Mode，sync + `?async=1` 轮询） | `runner-fn-test.mjs`（#64 起 Runner 协议 + `fn:<name>` 资源闸；旧 `cf-runner-test.mjs` 已在 `1beae4d` 随 cfworker 一起删除 = 0 命中，不可照抄；同段的「DESIGN §25」也是假锚点，DESIGN 只到 §13） |
 
 ### 执行体接入
 
