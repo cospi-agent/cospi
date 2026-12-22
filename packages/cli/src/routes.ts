@@ -760,7 +760,7 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
       const seen = new Map<string, AggRow>();
       for (const r of rows) {
         const key = (by === "model_class" ? r.model_class : by === "user" ? r.user : by === "channel" ? r.channel : by === "purpose" ? r.purpose : r.transport) ?? "(none)";
-        const k = `${key} ${r.basis}`;
+        const k = `${key}\u0000${r.basis}`;
         let cell = seen.get(k);
         if (!cell) {
           cell = { key, basis: r.basis, calls: 0, tokens_in: 0, tokens_out: 0, cost: 0 };
