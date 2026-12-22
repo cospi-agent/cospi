@@ -1,6 +1,6 @@
 {
   "name": "@cospi/magpie-plugin",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "description": "magpie plugin for cospi: an Agents-page adapter that points cospi at magpie's gateway (Usage attributed as magpie-cospi) plus a page that loads the cospi panel",
   "type": "module",
   "files": ["agent.js", "page", "README.md"],
