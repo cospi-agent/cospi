@@ -27,7 +27,7 @@ const tAlice = engine.submit({ text: "alice 的活", user: "alice", person: "ali
 const tBob = engine.submit({ text: "bob 的私活", user: "bob", person: "bob" });
 const tPub = engine.submit({ text: "公开的活", user: "bob", person: "bob", public: true });
 
-const toolsA = createRouterTools(engine, "alice", "cli", [], undefined, "alice");
+const toolsA = createRouterTools(engine, "alice", "cli", [], "alice");
 const bobView = await toolsA.task_status.execute({ ticket_id: tBob.ticketId });
 const missView = await toolsA.task_status.execute({ ticket_id: "tkt_missing" });
 ok(
@@ -41,7 +41,7 @@ ok(pubView.ticket?.id === tPub.ticketId, "task_status public 票全员可见");
 const idsOf = (r) => (r.tickets ?? []).map((t) => t.id);
 const idsA = idsOf(await toolsA.task_status.execute({}));
 ok(idsA.includes(tAlice.ticketId) && idsA.includes(tPub.ticketId) && !idsA.includes(tBob.ticketId), "task_status 列表=本人+public,无他人私票");
-const idsB = idsOf(await createRouterTools(engine, "bob", "cli", [], undefined, "bob").task_status.execute({}));
+const idsB = idsOf(await createRouterTools(engine, "bob", "cli", [], "bob").task_status.execute({}));
 ok(idsB.includes(tBob.ticketId) && idsB.includes(tPub.ticketId) && !idsB.includes(tAlice.ticketId), "task_status 列表对 bob 对称");
 const idsAnon = idsOf(await createRouterTools(engine, "u", "c", [], undefined, undefined).task_status.execute({}));
 ok(idsAnon.join() === tPub.ticketId, "未认领主体只见 public(降权)");
