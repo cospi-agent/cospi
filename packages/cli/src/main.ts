@@ -1000,17 +1000,37 @@ async function daemonWrite(path: string, body: unknown): Promise<{ ok: boolean; 
 
 // issue#64:fn/runner 中立 CLI——Runner 注册面走本地 PluginHost(与 daemon 同装载面,零厂商名);
 // 执行闸复用 core 的 runFunction/deployFunction/removeFunction(授权→安全→能力→记账一条链)。
-async function withRunners<T>(fn: (ctx: { engine: Engine; runners: ExecProvider[]; resolver: ResourceResolver }) => Promise<T>): Promise<T> {
+/** 单写者:一程写者与 daemon 并发写同一库 ⇒ 至少 1 次丢写(后写覆盖,前写无人看见)。daemon 全程持 write.lock ⇒ 活着 = acquire() 抛错 = 拒写(fail-closed,不等锁、不静默丢写)。 */
+function acquireWriteLock(): (() => void) | null {
+  try {
+    return new WriteLock(join(stateDir, "write.lock")).acquire();
+  } catch {
+    return null;
+  }
+}
+
+/** 单写者闸:daemon 持锁 = 打印拒因并退出码 1(一程命令拒写;daemon 停机 = 正常)。opts.write 缺省 = true(写面默认取锁);只读面(list/health)显式传 false。 */
+async function withRunners<T>(fn: (ctx: { engine: Engine; runners: ExecProvider[]; resolver: ResourceResolver }) => Promise<T>, opts: { write?: boolean } = { write: true }): Promise<T | undefined> {
+  const release = opts.write ? acquireWriteLock() : null;
+  if (opts.write && !release) {
+    console.error("daemon 正在运行且持有 write.lock:一程写者拒并发写同一库(停机后再跑,或走 daemon 管理面)");
+    process.exitCode = 1;
+    return undefined;
+  }
   const execs = new ExecRegistry();
   const engine = openEngine(stateDir);
   // issue#65:只装载声明了 exec 权限的已启用插件(渠道/HTTP/cron 类不进 CLI 进程,避免与运行中 daemon 冲突)。
   const host = PluginHost.fromConfig({ stateDir, engine, execs, bus: engine.bus, scheduler: new Scheduler(), node: { id: "cli", role: "primary" }, only: ["exec"] });
-  if (!host) throw new Error("plugins.json 缺失或为空(Runner 由插件注册)");
+  if (!host) {
+    release?.();
+    throw new Error("plugins.json 缺失或为空(Runner 由插件注册)");
+  }
   await host.start();
   try {
     const resolver = new ResourceResolver(new Grants(engine.db));
     return await fn({ engine, runners: execs.all(), resolver });
   } finally {
+    release?.();
     await host.stop();
     engine.db.$client.close();
   }
@@ -1032,7 +1052,7 @@ async function cmdRunner(args: string[]): Promise<void> {
     }
     console.error("用法: cospi runner health|list");
     process.exitCode = 1;
-  });
+  }, { write: false });
 }
 
 async function cmdFn(args: string[], flags: Record<string, string>): Promise<void> {
@@ -2363,6 +2383,13 @@ async function cmdPanel(args: string[], flags: Record<string, string>): Promise<
 /** issue#110 agent 发现(magpie 模式):`cospi processor scan`——CLI 触发扫描=唯一执行点(core/daemon 永不扫描,requires_host);
  *  插件声明的扫描规则逐条执行,发现的处理器登记进 resource_catalog(type=processor,授权走 resource_grant)。 */
 async function cmdProcessorScan(): Promise<void> {
+  // 单写者:registerAll 写 resource_catalog,与 daemon 并发 = 丢写 ⇒ daemon 持锁时拒写退出(fail-closed)。
+  const release = acquireWriteLock();
+  if (!release) {
+    console.error("daemon 正在运行且持有 write.lock:processor scan 拒并发写 resource_catalog(停机后再跑)");
+    process.exitCode = 1;
+    return;
+  }
   const engine = openEngine(stateDir);
   const host = PluginHost.fromConfig({ stateDir, engine, bus: engine.bus, scheduler: new Scheduler() });
   try {
@@ -2377,6 +2404,7 @@ async function cmdProcessorScan(): Promise<void> {
     }
     console.log(`processor scan: ${results.length} 条规则,共登记 ${total} 个处理器(catalog type=processor;core 零扫描)`);
   } finally {
+    release();
     await host?.stop();
     engine.db.$client.close();
   }

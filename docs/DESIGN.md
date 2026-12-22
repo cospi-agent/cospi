@@ -67,7 +67,7 @@ flowchart TB
 
 **核心零具体来源名**：`packages/core` 的文件名与内容**禁止**出现具体产品/来源词（`feishu / qqbot / telegram / deepwiki / openclaw / webapp / hooks`），由 `tools/concept-audit.mjs` 扫描，命中即失败。平台对接**必须**写成插件。
 
-**单进程单写者**（单写 = 同进程串行 + 跨进程 `write.lock`；**例外**：`cospi fn/runner` 名册登记、`cospi processor scan` 写 `resource_catalog`、`cospi grant` 写 `resource_grant` 这三条一程 CLI 写者**不取写锁**，与常驻 daemon 并发写同一库 ⇒ 至少 1 次丢写，daemon 活着时禁止并跑，daemon 停机时才可单程跑）；Engine 是 SQLite 的唯一写者；插件**必须**通过 PluginApi 与 Effects/租约边界交互，**禁止**直接 import 内核内部模块。
+**单进程单写者**（单写 = 同进程串行 + 跨进程 `write.lock` 互斥）：一程写者**已执法**——`cospi fn`（run/invoke/deploy/remove）、`cospi runner`（写档取锁，list/health 只读不取）、`cospi processor scan` 在 daemon 持锁时**直接拒写退出**（fail-closed，不等锁、不丢写）。**已知缺口**：`cospi grant` 与 daemon 授权面共用 `withGrants`，尚未拆出「一程 vs daemon 内」两种调用 ⇒ daemon 活着时 grant 直写仍会丢写，人工保持错峰；Engine 是 SQLite 的唯一写者；插件**必须**通过 PluginApi 与 Effects/租约边界交互，**禁止**直接 import 内核内部模块。
 
 ## 4. 扩展面规范
 
