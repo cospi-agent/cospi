@@ -69,6 +69,7 @@ export default defineConfig({
               { text: "Hooks 指南", link: "/hooks" },
               { text: "多机同步与主从协同", link: "/multi-node" },
               { text: "能力清单与差距", link: "/capabilities" },
+              { text: "能力清单审计 12 域（M0）", link: "/capability-audit" },
             ],
           },
           {
@@ -122,6 +123,7 @@ export default defineConfig({
               { text: "Plugin & pi Extension Dev", link: "/en/plugin-dev" },
               { text: "Multi-Node & Hub-Node", link: "/en/multi-node" },
               { text: "Capabilities & Gaps", link: "/en/capabilities" },
+              { text: "Capability Audit (M0, 12 domains)", link: "/en/capability-audit" },
             ],
           },
           {
