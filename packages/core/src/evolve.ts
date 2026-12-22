@@ -22,7 +22,22 @@ import { findSecretText, isSensitivePath } from "./secrets.ts";
 import { PathGuard, archiveToManifest, assetManifestStamp } from "./paths.ts";
 import { checkAssetStamp } from "./host.ts";
 import { contentDigest } from "./stores.ts";
+import { unresolvedChains } from "./evolveperm.ts";
 import type { VersionStore } from "./stores.ts";
+
+/** 验收链的解析根:状态面 + 本次 worktree + 主仓 checkout(相对 cwd 的 `../cospi`;`COSPI_REPO`/`COSPI_ROOT` 可指到别处)。 */
+function chainRootsOf(stateDir: string, wt: string, cwd: string, env: NodeJS.ProcessEnv): string[] {
+  const key = env.COSPI_REPO ?? env.COSPI_ROOT;
+  return Array.from(new Set([stateDir, wt, join(cwd, key && key.trim() ? key.trim() : "../cospi")]));
+}
+
+/** 合法「0 命中/空链」名单(<stateDir>/evolve.json → repos.<repo>.chains;缺省 = 空 ⇒ 0 命中一律拦)。 */
+function chainAllow(stateDir: string, repo: string): string[] {
+  const root = readJsonRecord(join(stateDir, "evolve.json"));
+  const repos = root ? asRecord(root.repos) : null;
+  const repoCfg = repos ? asRecord(repos[repo]) : null;
+  return asStrList(repoCfg?.chains) ?? [];
+}
 
 /**
  * issue#61:把隔离分支推到托管仓 origin(非强推;token 走 env:/credential helper,绝不进命令行/日志)。
@@ -266,7 +281,15 @@ export function proposeEvolution(engine: Engine, opts: { ticket: string; title: 
     }
 
     // ② 自动验收:默认审计套件 + 目标仓自定义命令;结果摘要进返回值(失败 reason)与 MR 描述。
-    const results = runChecks(wt, [...DEFAULT_CHECKS, ...customChecks(engine.stateDir, repoName)]);
+    // 先做链名完整性判定:被引用的主链名若在**解析根**里 0 命中 = 假锚点(#177 禁静默吞 / #178 验收 A2)。
+    const checks = [...DEFAULT_CHECKS, ...customChecks(engine.stateDir, repoName)];
+    const cited = unresolvedChains(
+      [opts.summary, opts.rollback, ...checks.map((c) => `${c.name} ${c.cmd}`)].join("\n"),
+      chainRootsOf(engine.stateDir, wt, process.cwd(), process.env),
+      chainAllow(engine.stateDir, repoName),
+    );
+    if (cited.length) return failAndClean(`硬闸②链名 0 命中(未验证、不作依据):${cited.join(", ")}`);
+    const results = runChecks(wt, checks);
     const summary = summaryLine(results);
     if (results.some((r) => !r.ok)) return failAndClean(`硬闸②自动验收未过:${summary}`);
 
