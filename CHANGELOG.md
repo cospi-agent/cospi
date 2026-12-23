@@ -362,3 +362,14 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.8.0] - 2026-12-23
+
+### 变更(主链)
+- 对话回合落票:/v1/chat 默认包进 engine.execInline(kind=chat 回合票+同步收口);config/chat.json 开关(缺文件=开,ticket:false=回滚直答,非法=400 fail-closed);deliver:false 抑制 deliver_report+worker-report 双回推
+- 台账归因加 ticket/assignment(purpose=router 口径不变);派生链用 ticket.turn_ref 关联(不挂树,决策#2)
+- 插队档:ticket/effects.priority + tick 认领按 (priority desc, id);SubmitInput.priority 只许非负整数(fail-closed)
+- worker 受控落票口 POST /v1/tickets(worker 白名单放行+强制票面归属+幂等键 <assignment>:<sha256(text) 前16位>+每票面 60s ≤20 限流);cliToken 在 worker 环境拒读 daemon.secret;ls/show 按票面主体过滤
+- workerAllowed 加 /mcp-proxy/ 与 /v1/tickets(修 P0-1:worker 侧 MCP 在真 daemon 必 403)
+- 面板默认从列表与统计排除 kind='chat'(?includeChat=1 含);术语「回合票」
+- 测试链:新增 chat-ticket-test(34 断言)重写出站守卫与落票双链;mcp-auth/scene-dispatch/trust 路由桩补 runTurn 同形

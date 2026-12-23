@@ -79,17 +79,17 @@ const principals = () => ({
   ...PRINCIPALS,
   ...Object.fromEntries(engine.workerTokens().map((t) => [t.token, { user: t.user, scope: "worker" }])),
 });
-// /v1/chat 桩:session 以 "s-cancel" 开头=保持挂起直到 AbortSignal(用于 /v1/chat/cancel 主体闸测试,#155 洞①)
-const stubRouter = {
-  chat: async (ctx, message, signal) => {
-    if (typeof ctx.session === "string" && ctx.session.startsWith("s-cancel")) {
-      await new Promise((_, reject) => {
-        signal?.addEventListener("abort", () => reject(new Error("aborted")));
-      });
-    }
-    return { reply: "ok", ...ctx, message };
-  },
+// /v1/chat 桩:session 以 "s-cancel" 开头=保持挂起直到 AbortSignal(用于 /v1/chat/cancel 主体闸测试,#155 洞①)。
+// 落票整改后 /v1/chat 默认走 execInline→router.runTurn(薄壳 chat 委托同形),桩必须两方法同形且收 signal。
+const routerCall = async (ctx, message, signal) => {
+  if (typeof ctx.session === "string" && ctx.session.startsWith("s-cancel")) {
+    await new Promise((_, reject) => {
+      signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+  }
+  return { reply: "ok", ...ctx, message };
 };
+const stubRouter = { chat: routerCall, runTurn: routerCall };
 const cfg = { port: 0, default_alias: "worker", aliases: {} };
 const srv = createGwServer({
   config: cfg,

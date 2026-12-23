@@ -282,7 +282,9 @@ async function harness(script, opts = {}) {
   const dispatch = { routes: cfg, aliasClasses: CLASSES, defaultAlias: "worker" };
   // /v1/chat:显式覆盖从 body 进 Router ChatContext(薄客户端只转发)
   let gotCtx;
-  const stubRouter = { chat: async (ctx) => { gotCtx = ctx; return { session: ctx.session, reply: "ok", tickets: [], toolCalls: [], turn: "t" }; } };
+  // 落票整改后 /v1/chat 默认走 execInline→router.runTurn;桩两方法同形,捕获归因 ctx 供透传断言。
+  const routerCall = async (ctx) => { gotCtx = ctx; return { session: ctx.session, reply: "ok", tickets: [], toolCalls: [], turn: "t" }; };
+  const stubRouter = { chat: routerCall, runTurn: routerCall };
   {
     const req = mockReq("POST", { message: "hi", session: "s1", channel: "cli", scene: "ask", modelAlias: "max-9" });
     setPrincipal(req, { user: "alice", scope: "chat" });
