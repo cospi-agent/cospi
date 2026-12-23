@@ -25,7 +25,7 @@
 | 5 | `sources.json` 静默降级 vs `skillstore` fail-closed | ✅ 真 | `plugin/src/manager.ts` `marketUrl()` + 多源轮询回落首个 enabled ⇄ `cli/src/skillstore.ts` 缺 `sha256` 即拒 | 📝 记「两种纪律并存」；统一成 fail-closed 才算修完 |
 | 6 | plugin 安装允许无 sha256/sha1 降级 | 🟡 真但窄 | `manager.ts` `installPlugin`：缺摘要 ⇒ 全新安装警告放行、**自动升级硬拒**、主链不匹配一律 throw ⇒ 真正缺的是「摘要面要不要全 fail-closed」这个决定 | 📝 改文档措辞（不是「允许降级」，是「首装放行 + 升级硬拒」） |
 | 7 | `deliver` 单目标 vs `report_artifact.target` 预留多目标 | ✅ 真（且 `resolveDeliverTarget` 不存在 = 假引用） | `engine.ts` `on("deliver_report")` 收 `{ticketId, assignmentId}`；`channel/src/index.ts` `im_notify` 主键 `(ticket_id, assignment_id)`；`engine.ts` `deliver:` 幂等串**两种长度混用**（2 段：真派遣 + `mr_link`；8 段：`-<turnSeq>-`） | 改代码：扩主键须**一次动齐** PK + `im_notify` PK + 幂等串形状 + 403/404 同形面 |
-| 8 | `Principal`/`identity` 无 `kind` | 🟡 真但不必扩枚举 | `Principal.assignment` 已存在 ⇒ 员工票可走 worker 档 + 每 workspace 一票（4 段 `sessionKey` 不扩段） | 改文档：`employee-system.md` 把「要加 kind/scope」写成待定 ⇒ 补「可用 assignment 侧车绕开」 |
+| 8 | `Principal`/`identity` 无 `kind` | 🟡 真但不必扩枚举 | `Principal.assignment` 已存在 ⇒ 员工票可走 worker 档 + 每 workspace 一票（`sessionKey` 形态不动 = `ticket.channel`，与 `router_message.session_id` 的两段键不是一回事） | 改文档：`employee-system.md` 把「要加 kind/scope」写成待定 ⇒ 补「可用 assignment 侧车绕开」 |
 
 ## 2. B 簇：能力缺口表（`capabilities.md` §B）
 
@@ -42,7 +42,7 @@
 ## 3. 四个拍板（2026-12-23 已答）
 
 1. **grant 面 = 转发**：已实现 `main.ts` 三入口转发（daemon 在跑 ⇒ POST `/v1/admin/grants`，读侧答真源、写侧先重导真源再写；不可达/停机 ⇒ 回退离线直写 + 2s 超时）⇒ 单写者不破。
-2. **4 处白名单 = 同步**：`RESOLVER_KEYS` **不存在**；真物 = `resolverKeysFromConfig`（引用 → grants 键）+ `resolverRefPath`（**唯一**物理路径 → 资源 id 反查，`resolver.ts` 与 `grants.ts` 两条链都用它）+ `detectHostCapabilities` 的 `exec` 档清单（与 `exec_leases.executor` 列同源）。新目录必须同改的**白名单只有 4 处**：`TOP_LEVEL_WHITELIST`（顶层名单）· `EXTRA_OVERLAY_DIRS` · `VERSIONED_DIRS`（版本层 / 漂移守卫 / 备份的扫描覆盖面）· `TEMPLATE_PROTECTED`（文件名单，与目录名单**不同维度**）⇒ 加第 10 项要把这 4 处一起改。`resolverRefPath` 词表与 `resolverKeysFromConfig` 的 `^function ` 前缀**不算**第三、第四处（前者解析引用串、后者派生 grants 键 ⇒ 塞目录名 = 永不命中的死重量，见 §4 末条）；工具面 `grant-audit.mjs` 自身靠 `resolverKeysFromConfig` 反查 ⇒ 改词表必须连它一起改（漏登 = 审计假绿）。
+2. **4 处白名单 = 同步**：`RESOLVER_KEYS` **不存在**；真物 = `resolverKeysFromConfig`（引用 → grants 键）+ `resolverRefPath`（解析**引用串** → grants 键；物理路径 → 资源 id 的反查在 `ResourceResolver.idForPath`，**不要求**按目录名登记 ⇒ 往引用形态里塞目录名 = 死重量，详见 §4 末条）+ `detectHostCapabilities` 的 `exec` 档清单（与 `exec_leases.executor` 列同源）。新目录必须同改的**白名单只有 4 处**：`TOP_LEVEL_WHITELIST`（顶层名单）· `EXTRA_OVERLAY_DIRS` · `VERSIONED_DIRS`（版本层 / 漂移守卫 / 备份的扫描覆盖面）· `TEMPLATE_PROTECTED`（文件名单，与目录名单**不同维度**）⇒ 加第 10 项要把这 4 处一起改。`resolverRefPath` 词表与 `resolverKeysFromConfig` 的 `^function ` 前缀**不算**第三、第四处（前者解析引用串、后者派生 grants 键 ⇒ 塞目录名 = 永不命中的死重量，见 §4 末条）；工具面 `grant-audit.mjs` 自身靠 `resolverKeysFromConfig` 反查 ⇒ 改词表必须连它一起改（漏登 = 审计假绿）。
 3. **SessionStore = 接**：会话档不进 `resource_catalog`/`resource_grant` 已定（⑩）⇒「接线」落点 = 会话读取口 + p50/p95；新开 HTTP 数据口 = 新开面，`§13` 审计法要求「接 or 删」二选一，若要开得先拍鉴权形制。
 4. **PR-5 执行侧 = 看情况选** ⇒ 本仓答案：**两条并存**。`functions/` 管固化函数（平台中立 + marketplace 后端），`processor.ts` 管 ACP/A2A 卡片侧（自带 `family`/`provides`/活性/预算/生命周期四套码 + 一份 `ProcessorDef.invoke` 判别联合 ⇒ 把 `workflow` 塞进它 = 第 5 类 kind + 第 2 个 `*:*` 语法）。「必须落 1 个真调用方」这条**作废**。
 
