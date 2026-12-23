@@ -1,16 +1,19 @@
 {
   "repo_notes": [
     {
-      "content": ""
+      "content": "Git-native local-first super-agent platform; topology (Router front desk, Engine state machine, ModelGW, PluginHost, pi workers); the Event→Trigger→Ticket→Executor→Report chain",
+      "author": null
     }
   ],
   "pages": [
     {
       "title": "Overview",
       "purpose": "What cospi is: Git-native local-first super-agent platform; topology (Router front desk, Engine state machine, ModelGW, PluginHost, pi workers); the Event→Trigger→Ticket→Executor→Report chain. Links to child pages.",
+      "parent": null,
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -20,7 +23,8 @@
       "parent": "Overview",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -30,7 +34,8 @@
       "parent": "Overview",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -40,16 +45,19 @@
       "parent": "Overview",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
     {
       "title": "Core Engine (@cospi/core)",
       "purpose": "Overview of the single-writer transactional Engine and supporting core modules; links to children.",
+      "parent": null,
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -59,7 +67,8 @@
       "parent": "Core Engine (@cospi/core)",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -69,7 +78,8 @@
       "parent": "Core Engine (@cospi/core)",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -79,7 +89,8 @@
       "parent": "Core Engine (@cospi/core)",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -89,7 +100,8 @@
       "parent": "Core Engine (@cospi/core)",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -99,16 +111,19 @@
       "parent": "Core Engine (@cospi/core)",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
     {
       "title": "Execution Layer",
       "purpose": "Overview of how work is actually executed: supervisor, pi workers, sandbox tiers, external pull executors, repo worktrees.",
+      "parent": null,
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -118,7 +133,8 @@
       "parent": "Execution Layer",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -128,7 +144,8 @@
       "parent": "Execution Layer",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -138,7 +155,8 @@
       "parent": "Execution Layer",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -148,16 +166,19 @@
       "parent": "Execution Layer",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
     {
       "title": "Router & Model Gateway",
       "purpose": "Overview of the front-desk Router agent and the ModelGW proxy; links to children.",
+      "parent": null,
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -167,7 +188,8 @@
       "parent": "Router & Model Gateway",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -177,7 +199,8 @@
       "parent": "Router & Model Gateway",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -187,7 +210,8 @@
       "parent": "Router & Model Gateway",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -197,16 +221,19 @@
       "parent": "Router & Model Gateway",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
     {
       "title": "Extensions: Plugins, Channels & Skills",
       "purpose": "Overview of the extension architecture — everything above the kernel is a plugin.",
+      "parent": null,
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -216,7 +243,8 @@
       "parent": "Extensions: Plugins, Channels & Skills",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -226,7 +254,8 @@
       "parent": "Extensions: Plugins, Channels & Skills",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -236,7 +265,8 @@
       "parent": "Extensions: Plugins, Channels & Skills",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -246,7 +276,8 @@
       "parent": "Extensions: Plugins, Channels & Skills",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -256,16 +287,19 @@
       "parent": "Extensions: Plugins, Channels & Skills",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
     {
       "title": "CLI & Daemon",
       "purpose": "Overview of the cospi CLI entrypoint and daemon lifecycle; links to children.",
+      "parent": null,
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -275,7 +309,8 @@
       "parent": "CLI & Daemon",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -285,7 +320,8 @@
       "parent": "CLI & Daemon",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     },
@@ -295,9 +331,12 @@
       "parent": "CLI & Daemon",
       "page_notes": [
         {
-          "content": ""
+          "content": "",
+          "author": null
         }
       ]
     }
-  ]
+  ],
+  "include_patterns": [],
+  "allow_additional_pages": true
 }
