@@ -349,3 +349,11 @@
 - #195 [design] 装配面：Employee/Workflow 解析与 loadResources 单扫描口 + 授权闸的关系
 - #194 [design] 产物闭环：把 4 个「没有生产调用方的缝」接线（捕获→关联→投递→查询）
 - #193 [design] 员工系统总纲：三态分离 + 主键选型 + 五个撞名术语
+
+## [0.7.7] - 2026-12-23
+
+### 变更(issues)
+- #203 [feature] l3/cases 5 例无执行侧：要做=台架形制重设计，非 5 例补字段
+- #202 [feature] 外部 worker 产物采集缺口：派单收口三处无 collect，产物不进引用面
+- #201 [design] 分发面 + 验证台架 + Panel（PR-3/4/5：channel/template/employee 命令面 + l3 扩容 + 1 个 Employees tab）
+- #200 [design] 员工系统主链：身份与预算面（复用 person/identity/user 槽 + 产物闭环 4 缝 + 装配面）
