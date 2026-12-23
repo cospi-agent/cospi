@@ -357,3 +357,8 @@
 - #202 [feature] 外部 worker 产物采集缺口：派单收口三处无 collect，产物不进引用面
 - #201 [design] 分发面 + 验证台架 + Panel（PR-3/4/5：channel/template/employee 命令面 + l3 扩容 + 1 个 Employees tab）
 - #200 [design] 员工系统主链：身份与预算面（复用 person/identity/user 槽 + 产物闭环 4 缝 + 装配面）
+
+## [0.7.8] - 2026-12-23
+
+### 变更(issues)
+ 无关联 issue
