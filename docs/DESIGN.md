@@ -84,15 +84,15 @@ flowchart TB
 - **Skill**：纯 `SKILL.md` 指示文档，**禁止**夹带可执行脚本与明文密钥；来源为 `cospi-agent/skills`，安装落盘 `skills/<name>/` 并登记 `config/skills.lock.json`，整目录 sha256 不匹配**必须** fail-closed 拒装。frontmatter `scope`（缺省=全档）声明所需最低票面档，`skill_list`/`skill_run` 按票面 scope 过滤（#119；词表外按最高档兜底，不降档）。跨实例 skill 消费的取数窄门 = 只读 REST 面 `GET /v1/skills`（清单：name/path/dirHash sha256/files）与 `GET /v1/skills/<id>/<path>`（正文；带文件 sha256）：scope 档位闸 **且** grants 闸（`skill:<id>` read），不可见/不存在/越界一律 404 同形，符号链接不入包（#148 A 路）。
 - **Hook**：`hooks/<name>/HOOK.md`（frontmatter：`name`、`events`、`schedule`、`permissions`）加 `handler.ts`；handler **必须**只拿声明过的能力与 `AbortSignal`，超时后写口物理封锁。声明 `schedule` **必须**持有 `cron` 权限，occurrence 幂等。
 - **Workflow**：`workflows/<name>/` 文件夹承载（`WORKFLOW.md` 或 `workflow.json`），**禁止**另立调度概念。
-- **MCP 边界**：daemon HTTP `POST /v1/mcp` 是**唯一** MCP 工具面（issue#151：stdio 门面已退场，无第二面/第二份清单），**仅**暴露登记清单内的工具。新增工具**必须**同步登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie（客户端片段见 `docs/mcp.example.json`：url 形 + Bearer 票面）。
+- **MCP 边界**：daemon HTTP `POST /v1/mcp` 是**唯一** MCP 工具面（issue#151：stdio 门面已退场 ⇒ 不再有第二个**运行时工具面**；本仓**不维护第二份工具清单文档**，清单以代码为真源：`modelgw/src/auth.ts` 的 `workerAllowed()` + `SCOPE_RANK` + `rankOfPath()`（worker 档只放 `/v1/chat/completions`、`/v1/models`、`/v1/exec/*`）+ `cli/src/routes.ts` 的 `WEB_MCP_TOOLS`（工具级档位矩阵）+ `core/src/resolver.ts` 的 `ResolverRegistry`/`defaultResolvers()`（4 个缺省 handle：`env:`/`cospienv://`/`sha256:`/`gitsha1:`）），**仅**暴露登记清单内的工具。新增工具**必须**同步代码内登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie（客户端片段见 `docs/mcp.example.json`：url 形 + Bearer 票面）。
 - **magpie 插件**：`@cospi/magpie-plugin` 是 **magpie 侧** agent 适配（Agents 页管理 cospi：magpie 写 `~/.cospi/magpie.json`；cospi ModelGW 以高优先级覆盖 `worker` alias，断开回退，不污染 `gw.json`）+ page 加载 cospi 面板；旧 providers/skills/MCP 资源导出定位已废弃。
 - **ACP 入口**：`cospi acp` 仅限本机 stdio 回环，**禁止**扩展为远端协议；跨机协同**必须**走 agent-mesh 插件。
 
 **MCP 工具登记表**（HTTP 唯一面 `POST /v1/mcp`；新增工具必入本表并同步 `tools/mcp-smoke-test.mjs`，未登记工具一律不暴露）：
 
 > **口径（#151 单面 / #159 已定 / #152）**：
-> ① **单面 = daemon HTTP `POST /v1/mcp`**：stdio 门面已退场（#151），不再有第二面或第二份清单。worker 档**在 HTTP 面整体不可达**（§82 白名单 + `WORKER_ALLOW_PREFIXES` 不含 `/v1/mcp`）。
-> ② **`tools/list` 按票面档位收窄**，可见集与 `tools/call` 准入读同一张矩阵（`routes.ts` `WEB_TOOL_SCOPES`）——看不到=调不到，不留「列得出调不到」半洞；grants 不参与清单收窄，资源级 `skill:<id>` 只在 call 期出 404 同形。
+> ① **单面 = daemon HTTP `POST /v1/mcp`**：stdio 门面已退场（#151），不再有第二个运行时工具面，也不维护第二份工具清单（清单真源 = 代码内 `workerAllowed()`/`SCOPE_RANK`（`modelgw/src/auth.ts`）+ `WEB_MCP_TOOLS`（`cli/src/routes.ts`）+ `ResolverRegistry`（`core/src/resolver.ts`））。worker 档**在 HTTP 面整体不可达**（§82 白名单 + `workerAllowed()` 只列 `/v1/chat/completions`/`/v1/models`/`/v1/exec/*`，不含 `/v1/mcp`）。
+> ② **`tools/list` 按票面档位收窄**，可见集与 `tools/call` 准入读同一份声明（`cli/src/routes.ts` 的 `WEB_MCP_TOOLS[].scopes`，未声明 = `WEB_TOOL_ALL_SCOPES` 缺省）——看不到=调不到，不留「列得出调不到」半洞；grants 不参与清单收窄，资源级 `skill:<id>` 只在 call 期出 404 同形。
 > ③ **原 `task_status` 已退场**：由 `ticket_query` 覆盖（给 `ticket_id`=单票全链详情；不给=列自己的票）。`submit_task` 建票语义与 `/v1/admin/submit` 同口径：归属=票面 Bearer 主体（自报作废）、不给 alias 覆盖、预算走既有闸。
 
 | 工具 | 读/写 | 返回面（token 分权，#77） |
