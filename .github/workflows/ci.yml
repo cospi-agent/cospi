@@ -19,6 +19,10 @@ jobs:
       - run: pnpm --filter @cospi/webview typecheck
       - name: concept audit (issue #14:core 零禁用词,file names+contents)
         run: node tools/concept-audit.mjs
+      - name: cross-package layering (§13:包间依赖不成环、不反向、不未声明)
+        run: node tools/cpal-test.mjs
+      - name: spec ↔ code anchors(§ 锚点 0 命中 / en↔zh 镜像 / 字面量计数)
+        run: node tools/spec-anchor-test.mjs
       # issue#56 发布前自检:密钥扫描(gitleaks 开源免账号;阈值=检出 0 条,基线豁免见 .gitleaks.toml)。
       - name: secret scan (gitleaks)
         run: |
@@ -176,6 +180,8 @@ jobs:
         run: node tools/grant-test.mjs
       - name: grant CLI（cospi grant add/list/remove + cospi skill share/unshare，#146）
         run: node tools/grant-cli-test.mjs
+      - name: grant single-writer（daemon 持 write.lock 时授权面拒并发写，§3 单写者）
+        run: node tools/grant-lock-test.mjs
       - name: ci test manifest (issue#28:tools/*-test.mjs 漏登即红)
         run: node tools/ci-test-manifest.mjs
       - name: "docs anchor audit (#188:文档抄写的链名/扫描数与真值对账,0 命中与计数漂移即红)"

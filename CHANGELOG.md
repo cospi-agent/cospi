@@ -4,7 +4,11 @@
 
 ## [Unreleased] - 2026-12-22
 
+### Fixed
+- **授权面绕过单写者闸(§3 单写者 / §6 授权收敛)**:`withGrants`(`packages/cli/src/main.ts`)此前直接开库读写,不取 `write.lock`——而 daemon 全程持该锁,`cospi fn`/`cospi runner`/`cospi processor scan` 三类一程写者也都已 fail-closed 拒并发写。后果:`cospi grant add/remove`、`cospi skill share/unshare` 与 daemon 撞车时**静默丢写**(后写覆盖前写,`config/grants.json` 真源与 SQLite 派生索引就此分叉,且没有 409 可查),其中 `grant remove` 丢写 = 授权静默没收回 ⇒ 越权面持续存在且面板显示"已收回"。`grant list` 名义上是读,但每次都整表重导真源 + 重建 `resource_catalog`,同样是写,故一并取锁。取到锁才执行、写完即还,拿不到就打印拒因并以非零退出码结束(与 fn/runner 同口径)。台架 `tools/grant-lock-test.mjs` 判据取双向:空锁放行 / 活锁拒写 / 死锁接管,免得把"永远拒写"也测成绿。
+
 ### Added
+- **包间依赖方向守卫 `tools/cpal-test.mjs`**:检查 `@cospi/*` 之间的 import **方向**(成环 = 红、低层引用高层 = 红、引用未在 `package.json` 声明 = 红),层序从 `tools/publish-order.mjs` 的 `PUBLISH_ORDER` **读取**而不重抄,判据取形状而非写死条数(计数是派生数,写进守卫就会腐)。首跑扫 125 文件 / 9 包:无环、无反向、无未声明引用,15 处同向跨层引用属合法。
 - **worker 派单产物采集链(#202)**:外部 worker 派单三条收口路径(`supervisor.ts` done / agentError / catch)统一在收口前调采集——`Engine.collectWorkProducts(assignmentId, {cwd, prefix, scope?, targets?})` 为采集单入口:worktree 走改动集(`git status --porcelain --untracked-files=all` ⇒ 新建目录逐文件展开,目录外 = 不进引用面)、worker 工作区走顶层文件枚举、≤256KB/文件、排除 `session/`;scope 缺省 = 不公开 ⇒ 默认 deny 有依据,读取端复用 `auditArtifactLinks` 单判定(授权 = 调用方 authorize 入参,撤销立刻回拒);装配位点(`openEngine`/`EngineOpts.assets`)缺省注入 `LocalAssetStore`。台架 `tools/l3-employee-test.mjs` 扩 worker 形制用例(真 `.git` worktree + worker 工作区:4 形态 × 跨执行体互查不到 × 重放不重铸 × 过期不回显),走真采集链而非测试自装配。
 - **引用形态(ref)统一面(#185 #186 #187 #188)**:新增 `packages/core/src/resolver.ts` = 引用面唯一真源(与 `grants.ts` 的 `ResourceResolver` 授权闸**分职**——前者只管「引用是什么形态、怎么解析、怎么脱敏」,后者管「谁能用」)。`refParts` 一个判据同时供注入扫面(`resolverDecls`)、执行期反查(`resolverRefPath`)、权限键派生(`resolverKeysFromConfig`)与 mcp 代理明文闸使用 ⇒ 改 transport 写法不再漂移 grants 键(#158 双用根因收口);双命名空间必须带标记(`sha256:<64hex>` / `gitsha1:<40hex>`),裸 40 位 = 命名空间不明 ⇒ 点名拒;未登记 provider ⇒ 拒并点名,不给静默透传(#148 B 路 ⇒ #169 僵尸注入教训)。新增 `tools/resolver-test.mjs`(32 条断言)并登记入 `ci.yml`。
 

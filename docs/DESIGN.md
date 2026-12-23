@@ -91,7 +91,7 @@ flowchart TB
 **MCP 工具登记表**（HTTP 唯一面 `POST /v1/mcp`；新增工具必入本表并同步 `tools/mcp-smoke-test.mjs`，未登记工具一律不暴露）：
 
 > **口径（#151 单面 / #159 已定 / #152）**：
-> ① **单面 = daemon HTTP `POST /v1/mcp`**：stdio 门面已退场（#151），不再有第二个运行时工具面，也不维护第二份工具清单（清单真源 = 代码内 `workerAllowed()`/`SCOPE_RANK`（`modelgw/src/auth.ts`）+ `WEB_MCP_TOOLS`（`cli/src/routes.ts`）+ `ResolverRegistry`（`core/src/resolver.ts`））。worker 档**在 HTTP 面整体不可达**（§82 白名单 + `workerAllowed()` 只列 `/v1/chat/completions`/`/v1/models`/`/v1/exec/*`，不含 `/v1/mcp`）。
+> ① **单面 = daemon HTTP `POST /v1/mcp`**：stdio 门面已退场（#151），不再有第二个运行时工具面，也不维护第二份工具清单（清单真源 = 代码内 `workerAllowed()`/`SCOPE_RANK`（`modelgw/src/auth.ts`）+ `WEB_MCP_TOOLS`（`cli/src/routes.ts`）+ `ResolverRegistry`（`core/src/resolver.ts`））。worker 档**在 HTTP 面整体不可达**（worker 档白名单 = `workerAllowed()` + `SCOPE_RANK` + `rankOfPath()` 三处同源，只列 `/v1/chat/completions`/`/v1/models`/`/v1/exec/*`，不含 `/v1/mcp`；早期文档抄过的「§82」这类节号在本文 **0 命中**、**does not exist**——本文只到 §13，故一律改写为回代码真源查）。
 > ② **`tools/list` 按票面档位收窄**，可见集与 `tools/call` 准入读同一份声明（`cli/src/routes.ts` 的 `WEB_MCP_TOOLS[].scopes`，未声明 = `WEB_TOOL_ALL_SCOPES` 缺省）——看不到=调不到，不留「列得出调不到」半洞；grants 不参与清单收窄，资源级 `skill:<id>` 只在 call 期出 404 同形。
 > ③ **原 `task_status` 已退场**：由 `ticket_query` 覆盖（给 `ticket_id`=单票全链详情；不给=列自己的票）。`submit_task` 建票语义与 `/v1/admin/submit` 同口径：归属=票面 Bearer 主体（自报作废）、不给 alias 覆盖、预算走既有闸。
 

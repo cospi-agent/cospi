@@ -42,6 +42,8 @@ import { createBackup, restoreBackup } from "./backup.ts";
 import { isInstanceRoot, pruneRegistry, readRegistry, registerInstance, registryDir, sameDir, unregisterInstance } from "./instances.ts"; // issue#162:全局实例登记表(任意落点的实例都要登记/注销)
 
 const stateDir = resolveStateDir(); // P0-1:COSPI_HOME → 含 cospi.json 的最近祖先(create 建的仓库根)→ 兼容 .cospi
+// 单写者闸的持锁句柄:必须声明在命令派发之前(派发是模块顶层执行的,放后面会撞 TDZ)。
+let grantWriteLock: (() => void) | null = null;
 const gwPath = join(stateDir, "gw.json");
 const pidPath = join(stateDir, "daemon.pid");
 
@@ -2772,8 +2774,22 @@ function normalizeGrantSubject(raw: string): string {
   return t.startsWith("person:") || t.startsWith("group:") || t === "*" ? t : t.startsWith("@") ? `group:${t}` : `person:${t}`;
 }
 
-/** issue#146:CLI 授权面 = 同一 Grants 真源(config/grants.json 写穿 + git 提交),与 daemon/面板同一写链。 */
-function withGrants<T>(fn: (g: Grants) => T): T {
+/** issue#146:CLI 授权面 = 同一 Grants 真源(config/grants.json 写穿 + git 提交),与 daemon/面板同一写链。
+ *
+ * 单写者闸:取用前先整表重导真源 + 重建 resource_catalog ⇒ 与 daemon 并发写同一库 = 至少 1 次丢写(后写
+ * 覆盖,前写无人看见)。daemon 全程持 write.lock ⇒ 拿不到锁 = 场上还有别的写者 = 拒写(fail-closed,与
+ * fn/runner/processor scan 同口径)。`grant list` 也走这条:它名义上是读,但重导真源本身就是写库。
+ * 每次取用重新取锁、写完即还(一条命令只取用一次)⇒ 锁在写入期间在场,不留「探测后释放」的窗口。 */
+function withGrants<T>(fn: (g: Grants) => T): T | undefined {
+  if (!grantWriteLock) {
+    try {
+      grantWriteLock = new WriteLock(join(stateDir, "write.lock")).acquire();
+    } catch {
+      console.error("daemon 正在运行且持有 write.lock:授权面拒并发写同一库(停机后再跑,或走 daemon 管理面)");
+      process.exitCode = 1;
+      return undefined;
+    }
+  }
   const engine = openEngine(stateDir);
   try {
     const truthPath = join(stateDir, "config", "grants.json");
@@ -2783,6 +2799,8 @@ function withGrants<T>(fn: (g: Grants) => T): T {
     g.syncCatalog(loadResources(stateDir).all);
     return fn(g);
   } finally {
+    grantWriteLock?.();
+    grantWriteLock = null;
     engine.db.$client.close();
   }
 }
