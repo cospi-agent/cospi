@@ -103,11 +103,16 @@ engine.recordLedger(led("gw-alice", "alice", publicTicket, 0.1));
 engine.recordLedger(led("gw-bob", "bob", bobTicket, 0.2));
 
 // chat 路由桩:记录到达路由的归属(验证具名票 user 强制、自报作废)。
+// 落票整改后 /v1/chat 默认走 execInline→router.runTurn(薄壳 chat 委托同形),桩必须两方法齐备。
 const seenChat = [];
 const routerStub = {
   chat: async (ctx, message) => {
     seenChat.push({ ...ctx, message });
     return { reply: `echo:${message}`, user: ctx.user, person: ctx.person };
+  },
+  runTurn: async (ctx, message, _signal, ids) => {
+    seenChat.push({ ...ctx, message });
+    return { reply: `echo:${message}`, user: ctx.user, person: ctx.person, ...(ids ? { ticketId: ids.ticketId, assignmentId: ids.assignmentId } : {}) };
   },
 };
 const web = createGwServer({
