@@ -337,3 +337,14 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.7.6] - 2026-12-23
+
+### 变更(issues)
+- #199 [design] CLI 与 Panel 落点：三组新命令 + 19 tab 平铺 vs 插件页注册通道
+- #198 [design] 验证面：l3 重放台架扩成「带执行面的 Employee 校验台架」
+- #197 [design] 资产分发面统一：4 类资产源 → 1 个 resolver + 1 个 lock 形状 + 一套信任纪律
+- #196 [design] Package 目录形态与配置层位：create 白名单 / 授权键派生 / 版本层范围三处对撞
+- #195 [design] 装配面：Employee/Workflow 解析与 loadResources 单扫描口 + 授权闸的关系
+- #194 [design] 产物闭环：把 4 个「没有生产调用方的缝」接线（捕获→关联→投递→查询）
+- #193 [design] 员工系统总纲：三态分离 + 主键选型 + 五个撞名术语
