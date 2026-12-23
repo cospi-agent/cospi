@@ -613,6 +613,19 @@
         "note": "admin/legacy 专属(外送端点=数据出口面)"
       },
       {
+        "capability": "授权面写(/v1/admin/grants)",
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/grants"
+        ],
+        "note": "admin/legacy 专属(单写者:daemon 持 write.lock 期间的唯一在线写入口;非 admin 403)"
+      },
+      {
         "capability": "全局搜索(/v1/admin/search)",
         "cells": {
           "admin": "full",
@@ -923,6 +936,109 @@
           },
           "401": {
             "description": "challenge/attestation 校验失败"
+          }
+        }
+      }
+    },
+    "/v1/admin/grants": {
+      "post": {
+        "x-scope": "admin",
+        "summary": "grants 授权面读写(单写者例外面)",
+        "description": "issue#204 单写者:daemon 全程持 write.lock ⇒ daemon 活着时这是唯一能改授权面的路(CLI 那侧取不到锁即拒写)。action=list 为纯读(答真源并把「真源 ⇄ 派生索引」分叉标成 drift,不回填);action=add|remove 先在事件循环内把派生索引整表对回真源(坏真源 = 拒这一笔,不猜),再重建 catalog,最后才动那一行;未登记资源 404(不给悬空 grant)。",
+        "security": [
+          {
+            "adminAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "list",
+                      "add",
+                      "remove"
+                    ]
+                  },
+                  "subject": {
+                    "type": "string"
+                  },
+                  "resource_id": {
+                    "type": "string"
+                  },
+                  "level": {
+                    "type": "string",
+                    "enum": [
+                      "read",
+                      "use"
+                    ]
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ok,source,drift,grants[]}(list)或 {ok,grant}(add)/{ok}(remove)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "drift": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "JSON 坏 / 真源文件坏 / 缺 subject|resource_id / action 非 list|add|remove",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "grant write denied: admin/legacy required(#77)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "description": "非 POST"
+          },
+          "500": {
+            "description": "授权面写失败(抛错即整笔拒,不落半行)"
           }
         }
       }
