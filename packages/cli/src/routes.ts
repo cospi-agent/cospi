@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
+import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
@@ -404,6 +404,7 @@ const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource
   "/v1/admin/identity": { scope: "admin", resource: "identity/person(bind 仅本人,admin/legacy 例外)" },
   "/v1/admin/env": { scope: "admin", resource: "env_kv 写" },
   "/v1/admin/plugin": { scope: "admin", resource: "plugins 写" },
+  "/v1/admin/grants": { scope: "admin", resource: "grants 授权面写(整表重导真源 + 重建派生索引)" },
   "/v1/exec/claim": { scope: "owner", resource: "executor 身份=token 票面(body 自报名与票面不符=伪造 403)" },
   "/v1/admin/ignored-files/clean": { scope: "admin", resource: "被忽略文件清理(仅 cache/、已终态 tmp/、过期日志、孤立无主)" },
   "/v1/admin/drift/scan": { scope: "admin", resource: "工程目录漂移处置(保底/清理/转 MR)" },
@@ -1985,6 +1986,102 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     } finally {
       close();
     } }
+  // 授权面写(issue#204):daemon 全程持 write.lock ⇒ 一程写者面(daemon 管理面)是唯一在线写入口。
+  // 这一面的形状:读=纯读(答真源原文,不碰库);写=先在 daemon 单线程事件循环内把派生索引对回真源,
+  // 再动那一行 ⇒ ① 不与 CLI 抢 write.lock(daemon 活着时 CLI 授权面拒写,这条是唯一的在线改动路);
+  // ② 手工编辑 config/grants.json 后重启 daemon 就生效(过去读的是旧派生索引,漂移无 409 可查)。
+/** 授权面读:解析真源文件(不 importGrantsText、不改库),坏文件回 undefined=拒(不猜)。 */
+function readGrantsTruth(path: string): { subject: string; resource_id: string; level: "read" | "use"; note: string | null }[] | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+  const file = raw as { version?: unknown; grants?: { subject?: unknown; resource_id?: unknown; level?: unknown; note?: unknown }[] };
+  if (!file || typeof file !== "object" || file.version !== 1 || !Array.isArray(file.grants)) return undefined;
+  const out: { subject: string; resource_id: string; level: "read" | "use"; note: string | null }[] = [];
+  for (const g of file.grants) {
+    if (!g || typeof g.subject !== "string" || typeof g.resource_id !== "string" || (g.level !== "read" && g.level !== "use")) return undefined;
+    out.push({ subject: g.subject, resource_id: g.resource_id, level: g.level, note: typeof g.note === "string" ? g.note : null });
+  }
+  return out;
+}
+
+  if (url.pathname === "/v1/admin/grants") {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "POST required" });
+      return true;
+    }
+    if (!isAdminPrincipal(req)) {
+      sendJson(res, 403, { error: `grant write denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/grants"]?.resource}` });
+      return true;
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const action = typeof raw.action === "string" ? raw.action : "list";
+    const truthPath = join(engine.stateDir, "config", "grants.json");
+    try {
+      const grants = new Grants(engine.db, { truth: { path: truthPath } });
+      if (action === "list") {
+        // 读=纯读(与 tools/grant-audit.mjs 同口径):真源在就答真源,并把「文件 vs 派生索引」的分叉标出来。
+        // 只答派生索引 = 把漂移读成"一切正常";整表重导也不会自动追平 ⇒ 必须看得见。
+        if (existsSync(truthPath)) {
+          const truth = readGrantsTruth(truthPath);
+          if (truth === undefined) {
+            sendJson(res, 400, { ok: false, error: `grants 真源文件坏(整表重导会被拒):${truthPath}` });
+            return true;
+          }
+          const db = grants.grants();
+          const seen = new Set(db.map((r) => `${r.subject}\u0000${r.resource_id}\u0000${r.level}`));
+          sendJson(res, 200, {
+            ok: true,
+            source: "truth" as const,
+            drift: truth.some((r) => !seen.has(`${r.subject}\u0000${r.resource_id}\u0000${r.level}`)),
+            grants: truth.map((r) => ({ subject: r.subject, resource_id: r.resource_id, level: r.level, note: r.note })),
+          });
+          return true;
+        }
+        sendJson(res, 200, { ok: true, source: "db" as const, drift: false, grants: grants.grants() });
+        return true;
+      }
+      // 写:先在 daemon 事件循环内把派生索引整表对回真源(坏真源=抛=拒这一笔,不猜),再重建 catalog,最后动那一行。
+      if (existsSync(truthPath)) importGrantsText(engine.db, readFileSync(truthPath, "utf8"), truthPath);
+      else grants.syncTruth();
+      grants.syncCatalog(loadResources(engine.stateDir).all);
+      const subject = typeof raw.subject === "string" ? raw.subject : "";
+      const resourceId = typeof raw.resource_id === "string" ? raw.resource_id : "";
+      if (!subject || !resourceId) {
+        sendJson(res, 400, { error: "subject 与 resource_id 必填" });
+        return true;
+      }
+      if (action === "add") {
+        if (grants.resource(resourceId) === undefined) {
+          sendJson(res, 404, { ok: false, error: `未登记资源:${resourceId}(先装/建资源并同步 catalog,不给悬空 grant)` });
+          return true;
+        }
+        const level = raw.level === "read" ? "read" : "use";
+        grants.grant(subject, resourceId, level, typeof raw.note === "string" ? raw.note : "daemon 管理面");
+        sendJson(res, 200, { ok: true, grant: { subject, resource_id: resourceId, level } });
+        return true;
+      }
+      if (action === "remove") {
+        const gone = grants.revoke(subject, resourceId);
+        sendJson(res, gone ? 200 : 404, gone ? { ok: true } : { ok: false, error: `没有这条 grant:${subject} → ${resourceId}` });
+        return true;
+      }
+      sendJson(res, 400, { error: `action 只认 list|add|remove,收到:${action}` });
+      return true;
+    } catch (e) {
+      sendJson(res, 500, { error: String((e as Error)?.message ?? e) });
+      return true;
+    }
+  }
   if (req.method === "GET" && url.pathname === "/v1/admin/workspace/pending") {
     if (!workspace) {
       sendJson(res, 503, { error: "workspace store unavailable" });

@@ -2564,7 +2564,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdSkill(positional, flags);
     break;
   case "grant":
-    cmdGrant(positional, flags);
+    await cmdGrant(positional, flags);
     break;
   default:
     console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|uninstall [dir] [--yes|--dry-run]|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|grant [list]|add <subject> <resource> [--level read|use]|remove <subject> <resource>|skill share <n> --to <subject>|unshare <n> --to <subject>|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
@@ -2787,17 +2787,64 @@ function withGrants<T>(fn: (g: Grants) => T): T {
   }
 }
 
+/**
+ * 授权面走 daemon 管理面(daemon 活着时唯一写链)。回包三态,不分野路子:
+ *  - ok      = daemon 已答(含"没有这条 grant"这类业务否定,不是"没落")
+ *  - refused = daemon 拒了(403/400/404 等)⇒ 没有另一个写者能绕道改,所以**不**回退离线写
+ *  - unreachable = 连不上(含 2s 超时)⇒ 不等于"没有另一个写者"(与 withWriteLock 同口径)⇒ 回退离线直写
+ * 为什么要有这一面:write.lock 只拦住 daemon ↔ 一程写者的竞争,它不判"库里该有什么"。
+ * 此前 daemon 读面只读派生索引、不重导真源 ⇒ 改完 config/grants.json 不生效也无声可查;
+ * 现在 daemon 单线程事件循环内先整表重导真源再动那一行,两个形态都是单写者。
+ */
+async function grantViaDaemon(body: Record<string, unknown>): Promise<{ kind: "ok" | "refused" | "unreachable"; data?: Record<string, unknown>; error?: string }> {
+  try {
+    const res = await fetch(`${daemonBase()}/v1/admin/grants`, {
+      method: "POST",
+      signal: AbortSignal.timeout(2000),
+      headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) return { kind: "refused", error: String(data.error ?? `HTTP ${res.status}`) };
+    return { kind: "ok", data };
+  } catch (e) {
+    return { kind: "unreachable", error: String((e as Error)?.message ?? e) };
+  }
+}
+
+/** 一行授权的行形(daemon 回包与 withGrants 直读共用,所以形状得一致)。 */
+type GrantRowView = { subject: string; resource_id: string; level: string; note: string | null };
+
+/** 一条链打印:生效面是什么就答什么;与真源不一致时必标出来(否则"显示已收回"这类静默漂移看不见)。 */
+function printGrantRows(rows: GrantRowView[], drift: boolean): void {
+  if (rows.length === 0) {
+    console.log("(无 grant;默认策略 deny——除显式授权外没人能用)");
+    return;
+  }
+  for (const r of rows) console.log(`${r.subject}\t→\t${r.resource_id}\t[${r.level}]${r.note ? `  ${r.note}` : ""}`);
+  if (drift) console.error("⚠ 上面是**生效面**的内容,与真源 config/grants.json 不一致 ⇒ 真源改动未被采用(daemon 只按上一份索引判定);重启 daemon 或走 daemon 管理面才会生效。");
+}
+
 /** issue#146:分享入口——`cospi grant [list]|add <subject> <resource> [--level read|use] [--note …]|remove <subject> <resource>`。 */
-function cmdGrant(args: string[], flags: Record<string, string>): void {
+async function cmdGrant(args: string[], flags: Record<string, string>): Promise<void> {
   const sub = args[0] ?? "list";
   if (sub === "list") {
-    withGrants((g) => {
-      const rows = g.grants();
-      if (rows.length === 0) {
-        console.log("(无 grant;默认策略 deny——除显式授权外没人能用)");
+    // 只读的 list 不取 write.lock:它不写库 ⇒ 取锁会把"daemon 在跑"拖成"daemon 停机才能看"。
+    if (daemonAlive() !== null) {
+      const r = await grantViaDaemon({ action: "list" });
+      if (r.kind === "refused") {
+        console.error(`daemon 拒了:${r.error}`);
+        process.exitCode = 1;
         return;
       }
-      for (const r of rows) console.log(`${r.subject}\t→\t${r.resource_id}\t[${r.level}]${r.note ? `  ${r.note}` : ""}`);
+      if (r.kind === "ok") {
+        printGrantRows(((r.data?.grants ?? []) as GrantRowView[]), r.data?.drift === true);
+        if (r.data?.drift === true) process.exitCode = 1; // 不一致本身就是要人处理的故障,不是"看一眼就过"
+        return;
+      }
+    }
+    withGrants((g) => {
+      printGrantRows(g.grants(), false);
     });
     return;
   }
@@ -2810,6 +2857,26 @@ function cmdGrant(args: string[], flags: Record<string, string>): void {
       return;
     }
     const subject = normalizeGrantSubject(subjectRaw);
+    const level = flags.level === "read" ? "read" : "use";
+    // daemon 活着 = 只有它能改(daemon 全程持 write.lock ⇒ 一程写者拒并发写)⇒ 改动经它的应用内写面落库。
+    // 不可达才回到 withGrants(自取独占锁 + 先重导真源);403/404 等"daemon 明确拒"一律不回退。
+    if (daemonAlive() !== null) {
+      const r = await grantViaDaemon(
+        sub === "add"
+          ? { action: "add", subject, resource_id: resource, level, note: flags.note ?? "cli grant" }
+          : { action: "remove", subject, resource_id: resource },
+      );
+      if (r.kind !== "unreachable") {
+        if (r.kind === "refused") {
+          console.error(`daemon 拒了:${r.error}`);
+          process.exitCode = 1;
+          return;
+        }
+        console.log(sub === "add" ? `grant + ${subject} → ${resource} [${level}](daemon)` : `grant - ${subject} → ${resource}(daemon)`);
+        return;
+      }
+      console.error(`daemon 不可达(${r.error}),回退离线直写:先取 write.lock 再写`);
+    }
     withGrants((g) => {
       if (sub === "add") {
         if (g.resource(resource) === undefined) {
@@ -2817,7 +2884,6 @@ function cmdGrant(args: string[], flags: Record<string, string>): void {
           process.exitCode = 1;
           return;
         }
-        const level = flags.level === "read" ? "read" : "use";
         g.grant(subject, resource, level, flags.note ?? "cli grant");
         console.log(`grant + ${subject} → ${resource} [${level}]`);
         return;

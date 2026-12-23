@@ -71,7 +71,7 @@
 
 | 接口 | 谁调（生产调用方） | 谁测 | 能否删 |
 |---|---|---|---|
-| `VersionStore`（`stores.ts` / `localstores.ts`：`DirVersionStore`、`GitObjectProvider`） | **零生产 new**：`evolve.ts` 只把 `VersionStore` 当 `proposeEvolution` 的可选入参，daemon 装配处不传 ⇒ 与 `SessionStore` 同类 | `four-layer-test.mjs:38/69/160`（三实现全 new 过） | **同 `SessionStore` 二选一**（接线 or 删）；§13 的 `fetch→verify→materialize` 能力面不删 |
+| `VersionStore`（`stores.ts` / `localstores.ts`：`DirVersionStore`、`GitObjectProvider`） | **有生产调用方（2026-12-23 反查，旧记「零生产 new」作废）**：`engine.ts` 的 `host.asset.stamp()` → `createLocalFace` 注入 `DirVersionStore`；`evolve.ts` 把 `assetManifestStamp` 喂 `checkAssetStamp`（自进化基线档） ⇒ 与 `SessionStore` 不同类 | `four-layer-test.mjs:38/69/160`（三实现全 new 过） | 不是「二选一」候选：删 = 同时拆掉升级与自进化的摘要/回滚面。真僵尸只有 `SessionStore` |
 | `DeployStore`（`SqliteDeployStore`） | `cli/src/upgrade.ts:760`（升级流水线激活留痕）+ `deploy.ts` `Deployer` | `four-layer-test.mjs` | **不可删**：升级主链唯一留痕面（§11 收编项） |
 | `CursorStore`（`otlp.ts`，`fileCursorStore` 缺省） | `otlp.ts` `OtlpExporter` 构造参数 | `otlp-test.mjs` | 不可删（三流游标落点） |
 | `SessionStore`（`SqliteSessionStore`） | **零生产调用方**（建 `session_meta`/`session_event` 两表，但 `sessionHot` 与四格分层都不调它）：`supervisor.ts` 只 import pi 私有类型；`logsink`/`modelgw`/`router` 的 `.append` 各为其自有契约 | `four-layer-test.mjs:130`（自建实例自测） | **二选一，不吊着**：接生产写入方 or 声明空缺并删 ⇒ 前置 = #187 四格分层 + #185「session 入链 = 快照制」定案 |

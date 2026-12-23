@@ -561,7 +561,8 @@ export function finalizeTicket(guard: PathGuard, ticketId: string, opts: Finaliz
 export type TicketTier = "normal" | "irreversible" | "selfdev";
 
 /** 版本层范围(DESIGN §13):声明面 + 执行面;知识/记忆等易变态不入版本层(与其他三个存储面明确分离)。 */
-const VERSIONED_DIRS = ["config", "skills", "workflows", "plugins", "functions"];
+// 版本层 = 每票 manifest 摘要 + 漂移守卫 + 备份扫描的共同覆盖面(缺一个 ⇒ 该面不进摘要 ⇒ 回滚看不到)。
+const VERSIONED_DIRS = ["config", "skills", "workflows", "plugins", "functions", "tests", "bundles"];
 const VERSIONED_FILES = ["plugins.json"];
 /** 密钥/易变三件:不入版本层(票面只记 digest,摘要不含密钥正文;状态面归 Session/记忆层)。 */
 const NON_VERSIONED: Record<string, true> = { "credentials.json": true, "session_maps.json": true, "values.json": true };

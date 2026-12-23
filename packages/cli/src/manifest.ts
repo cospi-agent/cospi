@@ -8,7 +8,10 @@ import type { NodeIdentity } from "@cospi/core";
 export const MANIFEST_NAME = "cospi.json";
 
 /** 顶层白名单写死:create 只生成这些,别的不进树。 */
-export const TOP_LEVEL_WHITELIST = ["hooks", "skills", "workflows", "config", "workspaces", "plugins"] as const;
+// 顶层白名单 = 模板可叠面 + create 脚手架面(两处共用同一真源,不在 template.ts 重抄)。
+// `tests/` 与 `bundles/` = 数字员工工程形态(§11-⑧ 已定);`functions/` = 固化函数代码面(§13-1 四子面之一,
+// 与 `VERSIONED_DIRS` 对账 ⇒ 不再出现「已在版本层但不在顶层面」的可寻址/授权脱节)。
+export const TOP_LEVEL_WHITELIST = ["hooks", "skills", "workflows", "config", "workspaces", "plugins", "functions", "tests", "bundles"] as const;
 
 export interface CreateManifest {
   version: 1;
