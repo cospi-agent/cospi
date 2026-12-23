@@ -62,7 +62,8 @@ export function listChangedFiles(cwd: string, limit = DEFAULT_CAPTURE_LIMITS.max
   const out = new Set<string>();
   if (existsSync(join(cwd, ".git"))) {
     try {
-      const raw = execSync("git status --porcelain", { cwd, encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
+      // --untracked-files=all ⇒ 新建目录逐文件展开(默认形制会把整个新目录折叠成一条目录引用 ⇒ 目录外=不进引用面)。
+    const raw = execSync("git status --porcelain --untracked-files=all", { cwd, encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
       for (const line of raw.split("\n")) {
         const rel = line.slice(3).trim().split(" -> ").pop();
         if (rel && rel !== ".") out.add(rel);
@@ -201,4 +202,31 @@ export function sweepAndPurge(
   const purged = purgeArtifactLinks(db, { ticketIds: opts.ticketIds, beforeTs: opts.beforeTs });
   const r = store.sweep();
   return { purged, archived: r.archived, deleted: r.deleted };
+}
+
+export interface CollectOptions {
+  /** 采集根 = 执行体工作目录(worktree 或 worker 工作区)。 */
+  cwd: string;
+  /** 引用面前缀(例:`workers/<ticketId>/session/<assignmentId>`);与 rel 组成 AssetStore key。 */
+  prefix: string;
+  ticketId: string;
+  /** 派遣面;空派遣 ⇒ 只给审计/历史读,不进执行上下文。 */
+  assignmentId?: string;
+  /** deliver 目标(引用面主键含 target);缺省 = [""] ⇒ effects.once_key / deliver 主键语义不动。 */
+  targets?: string[];
+  /** 私密 scope(`scope:<id>`);缺省 null = 不公开(默认 deny 才有依据)。 */
+  scope?: string | null;
+}
+
+/**
+ * 执行侧采集收口(issue#202 线 B):工作区改动 ⇒ AssetStore(内容)+ `report_artifact`(关联)一步做完——
+ * 外部 worker 三处收口(done / turn 错误 / 异常 catch)都走这一条闸,派单收口不再把产物丢在磁盘外 ⇒ 采集面=引用面。
+ * `session/` 与 `.agentdir/` 是执行残留不是产物 ⇒ 整目录排除(会话转写与注入配置不进引用面)。
+ * 坏引用(出根/符号链/超限)仍带原因回 ⇒ 调用方点名,悬挂≠通过;读取仍走 auditArtifactLinks 一条路(不再写第二套鉴权)。
+ */
+export function captureWorkProducts(store: AssetStore, db: Db, opts: CollectOptions): { taken: ArtifactRef[]; inserted: number; deduped: number } {
+  const rels = listChangedFiles(opts.cwd).filter((rel) => !rel.startsWith("session/") && !rel.startsWith(".agentdir/"));
+  const taken = listWorkProducts(store, { cwd: opts.cwd, prefix: opts.prefix, ticketId: opts.ticketId, files: rels });
+  const r = recordWorkProducts(db, { ticketId: opts.ticketId, assignmentId: opts.assignmentId, targets: opts.targets, products: taken, ts: new Date().toISOString(), scope: opts.scope ?? null });
+  return { taken, inserted: r.inserted, deduped: r.deduped };
 }

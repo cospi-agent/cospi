@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, not, or, sql } from "drizzle-orm";
 import type { Db } from "./db.ts";
 import type { AssetStore } from "./assets.ts";
+import { captureWorkProducts, type ArtifactRef } from "./assets/capture.ts";
 import type { DecisionInput, DecisionResult } from "./decision.ts";
 import { openDb } from "./sqlite-node.ts";
 import * as schema from "./schema.ts";
@@ -291,6 +292,9 @@ export interface EngineOpts {
   db?: Db;
   /** 本地宿主能力面(host.ts):磁盘/Git 行为全走这组缝;缺省 createLocalFace(本地全量)。 */
   host?: EngineHost;
+  /** issue#202: 执行侧引用面(资产面)注入位点(采集链唯一后端)。缺省=注入位点决定:openEngine 本地形态缺省建 <stateDir>/assets;
+   *  纯域/云端(显式注入 PURE_HOST 等)⇒ 缺省无 ⇒ 采集链显式关死(不落盘, 不替执行体猜)。 */
+  assets?: AssetStore;
 }
 
 export class Engine implements ActionRefLedger {
@@ -315,6 +319,8 @@ export class Engine implements ActionRefLedger {
   /** issue#101 过期巡检节流(sweepEnvExpiry):daemon 循环里至多 15 分钟一次。 */
   private lastEnvSweep = 0;
   private readonly host: EngineHost;
+  /** issue#202: 执行侧引用面(资产面);缺省=装配位点决定(见 EngineOpts.assets)。 */
+  readonly assets: AssetStore | undefined;
   /** issue#96 进程内执行体在跑的派遣(execInline):tick 恢复不得把在跑当孤儿重派;进程重启即清空=照常重放。 */
   private readonly inlineRuns = new Set<string>();
 
@@ -322,6 +328,7 @@ export class Engine implements ActionRefLedger {
     this.bus = opts.bus ?? new EventBus();
     this.stateDir = stateDir;
     this.host = opts.host ?? createLocalFace(stateDir);
+    this.assets = opts.assets;
     this.host.ensureDirs(stateDir);
     this.workersDir = join(stateDir, "workers");
     this.db = opts.db ?? openDb(join(stateDir, "cospi.db"), opts);
@@ -1123,6 +1130,24 @@ export class Engine implements ActionRefLedger {
       .run();
     const a = this.getAssignment(assignmentId);
     if (a) this.setStage(a.ticket_id, "working");
+  }
+
+  /** issue#202: 执行侧产物采集唯一入口(外部 worker 派单收口三处 + 进程内执行体 + 台架都走这一条闸 ⇒ 采集面=引用面)。
+   *  工作区改动 ⇒ AssetStore(内容)+ report_artifact(关联), 采集/登记/过期复用 assets/capture 一条链(不写第二套鉴权)。
+   *  缺 AssetStore(纯域/无盘 host) ⇒ 显式跳过(不猜内容); 坏引用(出根/符号链/超限)⇒ 随事件点名 ⇒ 悬挂引用不静默给 ✓。 */
+  collectWorkProducts(assignmentId: string, opts: { cwd: string; prefix: string; scope?: string | null; targets?: string[] }): { taken: ArtifactRef[]; inserted: number; deduped: number } | null {
+    if (!this.assets) return null; // 无注入资产面(纯域/云端形态)⇒ 引用面不存在, 采集整体跳过
+    const a = this.getAssignment(assignmentId);
+    if (!a) return null; // 无归属执行窗口 ⇒ 不猜归属
+    try {
+      const r = captureWorkProducts(this.assets, this.db, { cwd: opts.cwd, prefix: opts.prefix, ticketId: a.ticket_id, assignmentId, targets: opts.targets, scope: opts.scope ?? null });
+      const bad = r.taken.filter((p) => p.skipped);
+      this.emit("assignment.work_products", `assignment:${assignmentId}`, { cwd: opts.cwd, collected: r.taken.length - bad.length, inserted: r.inserted, deduped: r.deduped, bad: bad.map((p) => ({ ref: p.ref, why: p.skipped })) });
+      return r;
+    } catch (e) {
+      this.emit("assignment.work_products", `assignment:${assignmentId}`, { cwd: opts.cwd, error: String((e as Error).message ?? e) });
+      return null;
+    }
   }
 
   finishAssignment(assignmentId: string, ok: boolean, data: {

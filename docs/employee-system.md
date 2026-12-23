@@ -35,6 +35,8 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 
 **4 个真缺口（PR-1 必须逐个答"谁调 / 谁测 / 能否删"）**：
 
+**#202 收口（2026-12-23，worker 形制）**：缺口 1/2/4 已有生产者——`supervisor.launch` 三条收口路径（done / agentError / catch）改走同一采集入口 `Engine.collectWorkProducts`（采集 ⇒ putFile ⇒ putArtifactLink；scope 缺省 = 不公开 ⇒ 默认 deny 有依据；读取复用 `auditArtifactLinks` 单判定，不写第二套鉴权）；装配位点（`openEngine`/`EngineOpts.assets`）缺省注入 `LocalAssetStore`；采集同时处理 worktree（`git status --porcelain --untracked-files=all` 改动集，新目录逐文件展开）与 `workers/<工单>/`（顶层文件枚举）两种落点，且不顺手 commit/清空（失败路径留脏供续跑的注释约束保留）。缺口 3（OutputDoc 无 artifact 引用位）本轮未动。⇒ 本清单四格 = **建单时取证快照**，现状以代码主链 + `tools/l3-employee-test.mjs` worker 形制用例为准。
+
 1. worker 产出 → AssetStore 的**自动捕获**：`supervisor.ts:230-320` 三条收口路径只把 `finalText` + token 计数交给 `finishAssignment`；worker 写的文件留在 `workers/<ticket>/` 或 worktree；`gcWorkerSessions`（`engine.ts:482-492`）30 天只删 `workers/<id>/session` 子目录，注释明写"产物目录保留" ⇒ **真缺口是"产物没有生产写入口"，不是"30 天后会被删"**。`maxArtifactBytes` 是**固化函数代码体积上限**，不是产物面（`functions.ts:25/87/103`）。
 2. `putArtifactLink` 无生产写入口 ⇒ 关联面写了没人写。
 3. **`OutputDoc` 没有 artifact 引用位**：`OutputDocSchema`（`output.ts:207`）只有 version/format/docId/sessionKey/blocks/final/error/context，**块词表无 File/Artifact 块** ⇒ #180 里的 `artifact_ref` / `artifactRef` 在现仓**不存在**（那 6 处命中全是 `maxArtifactBytes` 与 `type:"artifact"` 风险档）。

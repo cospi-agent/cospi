@@ -123,6 +123,13 @@ export class Supervisor {
     return new RepoFs(new PathGuard({ home: rt.home, runtime: rt.runtime }));
   }
 
+  /** issue#202: worker 产物采集链 — 工作区改动 ⇒ AssetStore(内容)+ report_artifact(关联), 采集/登记/过期 = core assets/capture 一条链(无第二套采集判断)。
+   *  done 在 commitAll 前采集(commit 后 git porcelain 为空 ⇒ 太迟采集=空转); 错误两处分歧 = 采集当前磁盘快照(留脏给续跑/人审)。
+   *  引用面缺省不公开(scope=null)+ 缺省不指向 deliver 目标(target="") ⇒ once_key/deliver 主键语义不动。 */
+  private collectProducts(spec: WorkerSpec, cwd: string): void {
+    this.engine.collectWorkProducts(spec.assignmentId, { cwd, prefix: `workers/${spec.ticketId}/session/${spec.assignmentId}` });
+  }
+
   async launch(spec: WorkerSpec): Promise<void> {
     if (this.running.size >= this.maxSlots) {
       throw new BusyError(`worker slots full (${this.maxSlots})`);
@@ -258,6 +265,7 @@ export class Supervisor {
       try {
         await promise;
         if (agentError) {
+          this.collectProducts(spec, cwd); // issue#202: 错误收口也采集(错误证据同入引用面)
           const err = turnError(agentError); // issue#86 #3:turn 错误进结果体 {kind,message},不再当"正常结束 0 字"
           this.engine.finishAssignment(spec.assignmentId, false, {
             error: err.message,
@@ -268,6 +276,7 @@ export class Supervisor {
           });
         } else {
           // 成功即收口:脏改动全部提交到 cospi/<ticket> 分支;失败路径故意留脏供续跑/人工检查。
+          this.collectProducts(spec, cwd); // issue#202: 先采集后 commitAll — commit 后 porcelain 为空 ⇒ 太迟采集=空转(采集面=改动面)
           if (spec.repo) {
             try {
               const oid = this.repoFs().commitAll(spec.ticketId, `cospi: ${spec.ticketId}`);
@@ -296,6 +305,7 @@ export class Supervisor {
         clearTimeout(timer);
       }
     } catch (err) {
+      this.collectProducts(spec, cwd); // issue#202: 异常收口也采集(错误现场 = 审计依据, 不清零)
       const e = turnError(err); // issue#86 #3:类名(StreamProviderError 等)随错误进结果体
       this.engine.finishAssignment(spec.assignmentId, false, {
         error: e.message,
