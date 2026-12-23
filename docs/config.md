@@ -1,6 +1,6 @@
 # 配置手册
 
-全部配置住在 **state 目录**（默认 `.cospi/`，`COSPI_HOME` 可换）。本文逐份讲字段；样例文件在 [docs/*.example.json](https://github.com/cospi-agent/cospi/tree/main/docs)。改配置的生效方式各不相同，逐条标注。
+全部配置住在 **state 目录**。解析顺序（真源 = `packages/cli/src/manifest.ts` 的 `resolveStateDir`）：`COSPI_HOME`（绝对路径覆写）→ **cwd 往上最近一个含 `cospi.json` 的目录**（`cospi create` 的落点标记）→ 都没有才兜底到 `<cwd>/.cospi`。⇒ `cospi create` 建在哪，`cospi start`/`doctor` 就跑在哪；只有"在没有 `cospi.json` 的目录里裸跑"才会落到 `.cospi/`。本文逐份讲字段；样例文件在 [docs/*.example.json](https://github.com/cospi-agent/cospi/tree/main/docs)。改配置的生效方式各不相同，逐条标注。
 
 ## 监听与对外地址(issue#81)
 
@@ -201,6 +201,17 @@
 - **键**：`channels.<渠道>.format`（须在 format 注册表内，缺省 `report`）；`capabilities.stream`（渠道是否消费流式帧，**缺省 `false`**——未声明即关，且须渠道 `stream` 方法在位）；`capabilities.formats`（支持的 format 列表，缺省/`["*"]`=不限）；`capabilities.callbacks`（渠道是否回传交互回调，**缺省 `false`**，见 #131）。
 - **actionRef 缺省**（issue #131，引擎级缺省、非本文件键；由 `createActionRef` 的 `maxUses`/`ttlMs` 逐引用覆盖）：`max_uses` 缺省 `1`（单次按钮，点一次即自动失效）；`ttl` 缺省 `86400s`（24 小时，过期按钮不可再点；显式传 `null` 才不过期）。
 
+## config/chat.json —— 对话回合落票（可选，issue #202/#203）
+
+```jsonc
+{ "ticket": true, "maxCalls": 40, "maxTokens": 200000 }
+```
+
+- **位置**：state 目录下 `config/chat.json`。**缺文件 = 默认开**；非法 JSON 或 schema 不通过 = `POST /v1/chat` 当场回 400（fail-closed，不静默按默认跑），与 `output.json` 同一口径。**每次请求现读** ⇒ 改完即生效，不用重启 daemon。
+- `ticket`（缺省 `true`）：对话回合是否落 `kind:'chat'` 回合票。`true` = 回合走 `engine.execInline` 的 `router.runTurn`，有票面 / 阶段 / 台账 / 审计；`false` = 回滚护栏，回到无票直答（`router.chat`），代价 = 该回合无台账、无审计链。
+- `maxCalls` / `maxTokens`（可选，缺省**不设**）：回合票的票级帽；执法点在 ModelGW 429（中途打断 = 回合碎，所以缺省不设）。
+- 关联面：worker 侧的受控落票口 = `POST /v1/tickets`（worker 票面可达，与 `/mcp-proxy/<name>` 同在本仓的 worker 白名单里 ⇒ 名单真源见 DESIGN §4.2）。
+
 ## triage.json —— 主动性/排障行为（可选）
 
 - Trigger 两级过滤（规则 ignore → 廉价模型 YES/NO → Router 复核）、watchdog 停顿阈值、反问预算等。
@@ -259,7 +270,7 @@ cospi env rm sls-shipper:SLS_AK
 
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
-| `COSPI_HOME` | `.cospi` | state 目录 |
+| `COSPI_HOME` | 未设 = 向上找最近的 `cospi.json` 所在目录；都没有才兜底 `<cwd>/.cospi` | state 目录 |
 | `COSPI_TOKEN` | 未设=无鉴权 | 设了全路由要 Bearer/cookie |
 | `COSPI_GC_DAYS` | 30 | 终态工单会话目录回收（0=关） |
 | `COSPI_SLOTS` | 4 | 并发 worker 槽 |

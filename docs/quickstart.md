@@ -64,12 +64,12 @@ npx @cospi/cli token revoke bob                               # 作废
 
 ## 面板一览
 
-打开 `http://localhost:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）——10 个 Tab：
+打开 `http://localhost:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）。导航 = **一整条平铺 TabsList**（条数写死必腐 ⇒ 现查 `packages/webview/ui/src/App.tsx` 的 `<TabsList>`：`approvals` 只在 full 视图（admin / panel / 未配票面的 legacy 共享票）下取到数据才渲染，`identity` 要 admin 票面才渲染）；下表只列常用视图，**不是完整清单**（`kind:'chat'` 回合票默认不进看板与统计，`/panel/state?includeChat=1` 才含 ⇒ 看板与用量同口径）：
 
 | Tab | 一行 |
 | --- | --- |
 | 看板 | 工单列表与票详情（stage 流水 timeline、台账关联 by_basis 两本账分列、report）；票行「审计包 / jsonl」导出入口=一票全记录 |
-| 审批 | curate→review 待审与落地卡壳列表 + 批准/拒绝按钮（留痕）；仅 admin/panel 视角渲染 |
+| 审批 | curate→review 待审与落地卡壳列表 + 批准/拒绝按钮（留痕）；只在 full 视图（admin / panel / 未配票面的 legacy 共享票）下出数据 |
 | 环境变量 | 运行环境变量，只能设不能读（列表只给残影：尾 4 位 + 长度） |
 | 技能 | 已装技能清单（含每个技能要的 env 需求：只给键名与设/未设，行内设值 ＋ 每技能授权覆盖与授权/撤权）＋ 市场浏览/安装更新（写面仅 admin） |
 | 事件 | domain_events 流水 |

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// issue#188 落点 1:文档里的「链名 / 文件数」两类派生数必须可对账，跑一次就能复现 #181 的两类 0 命中。
+// issue#188 落点 1:文档里的「链名 / 文件数 / 行号」三类派生引用必须可对账，跑一次就能复现 #181 的两类 0 命中。
 //  ① 文档把测试链名写成锚点(`tools/x-test.mjs:12` / `x-test.mjs:12`)⇒ 反查 tools/ 与 ci.yml，缺任一侧 = 假引用(照名硬跑必红)。
 //  ② 文档抄写扫描数(`N files scanned` / `N files, N exit`)⇒ 现场重算比对，不等 = 计数漂移(等价于「派生数别抄进文档」)。
 //  ③ `test:<锚点>` 与 `docs/{,en/}<名>` / `tools/{a,b}.mjs` 清单 ⇒ 逐个反查落点;`dist/` 前缀不参与(#181:命中 dist/ ≠ 主链锚点)。
+//  ④ **带行号的文件引用**(`x.ts:123` 这类)⇒ 一律红:行号随代码改动必腐 ⇒ 只写「文件路径 + 符号名」(AGENTS §6 口径纪律)。
 // 「0 命中 / 已删 / never existed」这类**声明不存在**的行整行豁免——那是取证记录，不是引用。
 // 与 tools/ci-test-manifest.mjs(测试↔CI 双向登记)、core/evolveperm.ts(自进化补丁里的链名判定)互补:本脚本专治「文档抄写漂移」。
 import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
@@ -40,6 +41,8 @@ function walk(dir, out = []) {
 const testFiles = listDir(toolsDir).filter((f) => f.endsWith("-test.mjs"));
 const toolsFiles = listDir(toolsDir);
 const coreFiles = walk(coreSrc);
+// ④ 用:能落到真文件的「路径:行号」引用才判红(符号串里的 `deliver:x:0` 这类键形制不参与,避免假红)
+const repoFiles = [...walk(join(root, "packages")), ...walk(join(root, "plugins")), ...walk(join(root, "tools"))];
 const failures = [];
 const fail = (where, text, detail) => failures.push(`${where}: ${detail} — ${text}`);
 
@@ -88,9 +91,16 @@ for (const doc of docs) {
       if (!existsSync(join(root, rel))) fail(where, rel, `引用 ${rel} = 0 命中(主仓无此落点)`);
     }
 
-    // ④ 计数漂移
+    // ④ 带行号的文件引用 = 必腐形态,直接判红(改法:删行号,写「路径 + 符号名」)
+    for (const m of line.matchAll(/`([A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_.-]+)*\.[A-Za-z]{1,5}):([0-9]+(?:[-/][0-9]+)*)`/g)) {
+      const path = m[1];
+      const hits = repoFiles.filter((f) => f === join(root, path) || f.endsWith(`/${path}`));
+      if (hits.length) fail(where, m[0], "写死了行号(行号随代码漂移 ⇒ 只写「文件路径 + 符号名」;要指位置就写 `x.ts` 的 `符号名`)");
+    }
+
+    // ⑤ 计数漂移
     for (const m of line.matchAll(/(\d+) files scanned/g)) {
-      const got = coreFiles.length;
+      const got = coreSrc ? walk(coreSrc).length : 0;
       if (Number(m[1]) !== got) fail(where, m[0], `抄写的扫描数与当下不符(真值 = ${got}:改文案或删数，别钉死)`);
     }
     for (const m of line.matchAll(/(\d+) files?(?:,|\s*,)\s*\1 exit/g)) {
@@ -107,7 +117,7 @@ for (const doc of docs) {
 
 if (failures.length) {
   for (const f of failures) console.log(f);
-  console.error(`docs-anchor-test: ${failures.length} 处漂移(0 命中引用 / 计数漂移)`);
+  console.error(`docs-anchor-test: ${failures.length} 处漂移(0 命中引用 / 行号引用 / 计数漂移)`);
   process.exit(1);
 }
 console.log(`docs-anchor-test: clean(${docs.length} 份文档;真值:core/src ${coreFiles.length} 文件、tools 测试链 ${testFiles.length} 条)`);

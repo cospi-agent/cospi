@@ -31,7 +31,7 @@ Event → Trigger → Ticket → Executor → Report(+ledger)
 
 **概念预算**：新增一个概念**必须**同时并掉一个（+1 merge 1）。新能力**必须**先归位到四条缝之一：`EventSource`（事件从哪来）、`Executor`（谁干活）、`Tool`（工具面）、`Storage`（存哪里）；归不进去**禁止**开新概念。
 
-**四次合并（不变量）**：cron 全局单调度器（全部定时声明走同一 runner 与同一队列）；hooks 与 `onEvent` 共用单一事件总线；`loadResources` 单一资源扫描（skills / MCP / workflow 一次扫描）；channel 只保留 event source 与回推两种身份。清单只在本节列一次，**禁止**在其它文档另抄一份副本（副本 = 漂移源）。
+**四次合并（不变量）**：cron 全局单调度器（全部定时声明走同一 runner 与同一队列）；hooks 与 `onEvent` 共用单一事件总线；`loadResources` 单一资源扫描（扫描面 = `catalog.ts` 里 `loadResources` 的返回集：skills / workflows / MCP / functions 四类，**不在本文抄清单**；hook 由 `subscription.ts` 自扫订阅目录，不走这条）；channel 只保留 event source 与回推两种身份。清单只在本节列一次，**禁止**在其它文档另抄一份副本（副本 = 漂移源）。
 
 
 **引用形态（ref）与传输形态分家（#186）**：`env:VAR` / `cospienv://` / `file:` / `git:` / `digest:` / `mcp:<id>` 这类引用串**禁止**同时承担「身份」与「路由」两职——资源 id 不随 transport 或 URL 改写而漂移（#158 的根因就是这个双用），provider 名 + key 与 transport URL 分两段书写。**新增 provider 必须登记入表**（未登记 = 显式 fail-closed 拒，对齐下面 MCP 工具登记表同口径）**并同步链测试**：只注入不接线 = 僵尸注入（#148 B 路 → #169 教训），「解析得出但没人调」不算接上。
@@ -67,7 +67,7 @@ flowchart TB
 
 **核心零具体来源名**：`packages/core` 的文件名与内容**禁止**出现具体产品/来源词（`feishu / qqbot / telegram / deepwiki / openclaw / webapp / hooks`），由 `tools/concept-audit.mjs` 扫描，命中即失败。平台对接**必须**写成插件。
 
-**单进程单写者**（单写 = 同进程串行 + 跨进程 `write.lock` 互斥）：一程写者**已执法**——`cospi fn`（run/invoke/deploy/remove）、`cospi runner`（写档取锁，list/health 只读不取）、`cospi processor scan` 在 daemon 持锁时**直接拒写退出**（fail-closed，不等锁、不丢写）。**已知缺口**：`cospi grant` 与 daemon 授权面共用 `withGrants`，尚未拆出「一程 vs daemon 内」两种调用 ⇒ daemon 活着时 grant 直写仍会丢写，人工保持错峰；Engine 是 SQLite 的唯一写者；插件**必须**通过 PluginApi 与 Effects/租约边界交互，**禁止**直接 import 内核内部模块。
+**单进程单写者**（单写 = 同进程串行 + 跨进程 `write.lock` 互斥）：一程写者**已执法**——`cospi fn`（run/invoke/deploy/remove）、`cospi runner`（写档取锁，list/health 只读不取）、`cospi processor scan` 在 daemon 持锁时**直接拒写退出**（fail-closed，不等锁、不丢写）。`cospi grant`（`list`/`add`/`remove`）**已收编同一条写链**（不再有「daemon 活着时 grant 直写会丢写」这个缺口）：daemon 可达 ⇒ 一律走 `POST /v1/admin/grants` 管理面，读到的也是 daemon 的**生效面**（与磁盘真源不一致时命令点名打印并以非 0 退出）；daemon 不可达 ⇒ 才回退离线直写，回退前先取 `write.lock`（拿不到锁 = 当场拒写退出，fail-closed），而 403/404 这类「daemon 明确拒」**一律不回退**离线写；Engine 是 SQLite 的唯一写者；插件**必须**通过 PluginApi 与 Effects/租约边界交互，**禁止**直接 import 内核内部模块。
 
 ## 4. 扩展面规范
 
@@ -84,14 +84,14 @@ flowchart TB
 - **Skill**：纯 `SKILL.md` 指示文档，**禁止**夹带可执行脚本与明文密钥；来源为 `cospi-agent/skills`，安装落盘 `skills/<name>/` 并登记 `config/skills.lock.json`，整目录 sha256 不匹配**必须** fail-closed 拒装。frontmatter `scope`（缺省=全档）声明所需最低票面档，`skill_list`/`skill_run` 按票面 scope 过滤（#119；词表外按最高档兜底，不降档）。跨实例 skill 消费的取数窄门 = 只读 REST 面 `GET /v1/skills`（清单：name/path/dirHash sha256/files）与 `GET /v1/skills/<id>/<path>`（正文；带文件 sha256）：scope 档位闸 **且** grants 闸（`skill:<id>` read），不可见/不存在/越界一律 404 同形，符号链接不入包（#148 A 路）。
 - **Hook**：`hooks/<name>/HOOK.md`（frontmatter：`name`、`events`、`schedule`、`permissions`）加 `handler.ts`；handler **必须**只拿声明过的能力与 `AbortSignal`，超时后写口物理封锁。声明 `schedule` **必须**持有 `cron` 权限，occurrence 幂等。
 - **Workflow**：`workflows/<name>/` 文件夹承载（`WORKFLOW.md` 或 `workflow.json`），**禁止**另立调度概念。
-- **MCP 边界**：daemon HTTP `POST /v1/mcp` 是**唯一** MCP 工具面（issue#151：stdio 门面已退场 ⇒ 不再有第二个**运行时工具面**；本仓**不维护第二份工具清单文档**，清单以代码为真源：`modelgw/src/auth.ts` 的 `workerAllowed()` + `SCOPE_RANK` + `rankOfPath()`（worker 档只放 `/v1/chat/completions`、`/v1/models`、`/v1/exec/*`）+ `cli/src/routes.ts` 的 `WEB_MCP_TOOLS`（工具级档位矩阵）+ `core/src/resolver.ts` 的 `ResolverRegistry`/`defaultResolvers()`（4 个缺省 handle：`env:`/`cospienv://`/`sha256:`/`gitsha1:`）），**仅**暴露登记清单内的工具。新增工具**必须**同步代码内登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie（客户端片段见 `docs/mcp.example.json`：url 形 + Bearer 票面）。
+- **MCP 边界**：daemon HTTP `POST /v1/mcp` 是**唯一** MCP 工具面（issue#151：stdio 门面已退场 ⇒ 不再有第二个**运行时工具面**；本仓**不维护第二份工具清单文档**，清单以代码为真源：`modelgw/src/auth.ts` 的 `workerAllowed()` + `SCOPE_RANK` + `rankOfPath()`（worker 档白名单 = 一份封闭路径清单，**本文不抄**：现查 `workerAllowed()`，含 `/mcp-proxy/<name>` 回环代理与 `/v1/tickets` 落票口，**不含** `/v1/mcp`）+ `cli/src/routes.ts` 的 `WEB_MCP_TOOLS`（工具级档位矩阵）+ `core/src/resolver.ts` 的 `ResolverRegistry`/`defaultResolvers()`（4 个缺省 handle：`env:`/`cospienv://`/`sha256:`/`gitsha1:`）），**仅**暴露登记清单内的工具。新增工具**必须**同步代码内登记表与 `tools/mcp-smoke-test.mjs`。cospi **禁止**自建 MCP 商店，外部 MCP 接入推荐走 magpie（客户端片段见 `docs/mcp.example.json`：url 形 + Bearer 票面）。
 - **magpie 插件**：`@cospi/magpie-plugin` 是 **magpie 侧** agent 适配（Agents 页管理 cospi：magpie 写 `~/.cospi/magpie.json`；cospi ModelGW 以高优先级覆盖 `worker` alias，断开回退，不污染 `gw.json`）+ page 加载 cospi 面板；旧 providers/skills/MCP 资源导出定位已废弃。
 - **ACP 入口**：`cospi acp` 仅限本机 stdio 回环，**禁止**扩展为远端协议；跨机协同**必须**走 agent-mesh 插件。
 
 **MCP 工具登记表**（HTTP 唯一面 `POST /v1/mcp`；新增工具必入本表并同步 `tools/mcp-smoke-test.mjs`，未登记工具一律不暴露）：
 
 > **口径（#151 单面 / #159 已定 / #152）**：
-> ① **单面 = daemon HTTP `POST /v1/mcp`**：stdio 门面已退场（#151），不再有第二个运行时工具面，也不维护第二份工具清单（清单真源 = 代码内 `workerAllowed()`/`SCOPE_RANK`（`modelgw/src/auth.ts`）+ `WEB_MCP_TOOLS`（`cli/src/routes.ts`）+ `ResolverRegistry`（`core/src/resolver.ts`））。worker 档**在 HTTP 面整体不可达**（worker 档白名单 = `workerAllowed()` + `SCOPE_RANK` + `rankOfPath()` 三处同源，只列 `/v1/chat/completions`/`/v1/models`/`/v1/exec/*`，不含 `/v1/mcp`；早期文档抄过的「§82」这类节号在本文 **0 命中**、**does not exist**——本文只到 §13，故一律改写为回代码真源查）。
+> ① **单面 = daemon HTTP `POST /v1/mcp`**：stdio 门面已退场（#151），不再有第二个运行时工具面，也不维护第二份工具清单（清单真源 = 代码内 `workerAllowed()`/`SCOPE_RANK`（`modelgw/src/auth.ts`）+ `WEB_MCP_TOOLS`（`cli/src/routes.ts`）+ `ResolverRegistry`（`core/src/resolver.ts`））。daemon 自身的 MCP 工具面 `POST /v1/mcp` **对 worker 档不可达**（worker 档白名单 = `workerAllowed()` + `SCOPE_RANK` + `rankOfPath()` 三处同源，清单只在代码里有一份 ⇒ 本文不抄；`/mcp-proxy/` 是给 worker 侧外呼**上游** MCP server 的回环代理，与 daemon 自身的 `/v1/mcp` 工具面不同物，别拿它当「worker 能调 `/v1/mcp`」的反证；早期文档抄过的「§82」这类节号在本文 **0 命中**、**does not exist**——本文只到 §13，故一律改写为回代码真源查）。
 > ② **`tools/list` 按票面档位收窄**，可见集与 `tools/call` 准入读同一份声明（`cli/src/routes.ts` 的 `WEB_MCP_TOOLS[].scopes`，未声明 = `WEB_TOOL_ALL_SCOPES` 缺省）——看不到=调不到，不留「列得出调不到」半洞；grants 不参与清单收窄，资源级 `skill:<id>` 只在 call 期出 404 同形。
 > ③ **原 `task_status` 已退场**：由 `ticket_query` 覆盖（给 `ticket_id`=单票全链详情；不给=列自己的票）。`submit_task` 建票语义与 `/v1/admin/submit` 同口径：归属=票面 Bearer 主体（自报作废）、不给 alias 覆盖、预算走既有闸。
 
@@ -157,11 +157,11 @@ HTTP 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28
 
 ## 9. 不可自改清单（硬拦）
 
-以下路径**禁止**由自进化或自动流程修改，改动**必须**人工评审合并（文件级硬拦 `DENY_PATHS` + `checkPatchPaths`，fail-closed）：
+以下清单里的路径**禁止**由自进化或自动流程修改，改动**必须**人工评审合并（文件级硬拦 + 词法规范化由 `DENY_PATHS` + `checkPatchPaths` 执行，fail-closed）：
 
-`packages/core/src/{engine,db,selfdev,principal,otlp}.ts`、`packages/modelgw/src/{auth,oauth}.ts`、`plugins/archive.ts`、`.github/workflows/**`、`tools/selfdev-test.mjs`。
+**清单只有一份真源** = `packages/core/src/selfdev.ts` 的 `DENY_PATHS`（正则数组按路径前缀硬拦；`checkPatchPaths` 先做词法规范化 ⇒ `./`、`../` 绕不过）。**本文不抄这份清单**：抄一份 = 第二份真源 ⇒ 改代码不会回流文档。这段此前抄的是一条旧清单，与代码早已不一致（缺 cli `routes`/`audit`/`lock` 等条目）⇒ 照本文判断「能不能自改」会漏拦，所以判「能不能自改」一律回 `DENY_PATHS` 查，别信任何文档里的副本。
 
-概念边界对应：策略 / 守卫 / 台账并入 `engine.ts`，Effects 表结构与迁移并入 `db.ts`，清单自身为 `selfdev.ts`，鉴权为 modelgw `auth/oauth.ts`。
+概念边界对应：策略 / 守卫 / 台账并入 `engine.ts`，Effects 表结构与迁移并入 `db.ts`，清单自身为 `selfdev.ts`，鉴权为 modelgw `auth/oauth.ts` + cli `routes`/`audit`/`lock`（HTTP 写口与单写者锁同列）。
 
 ## 10. 验证与合入
 
@@ -169,7 +169,7 @@ HTTP 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28
 - **L2 集成**（CI 阻断）：新能力**必须**附带真链测试脚本（`tools/*-test.mjs`），不得只靠 mock。
 - **L3 回归**：真实模型重放只看趋势不阻断（`L3_STRICT=1` 才判红）；快照落盘前**必须**过 `redactPii`。
 - **L4 场景人验** 与 **L5 哨兵**（smoke 与域事件哨兵）必须存在。
-- 提交前**必须**跑：`pnpm typecheck`、`node tools/concept-audit.mjs`、所改模块对应的 `tools/*-test.mjs`，发布相关改动另跑 `node tools/release-pipeline-test.mjs`。
+- 提交前**必须**跑：`pnpm typecheck`、`node tools/concept-audit.mjs`、`node tools/spec-anchor-test.mjs`（§ 锚点 / en↔zh 镜像 / 字面量计数）、`node tools/ci-test-manifest.mjs`（测试链 ↔ `ci.yml` 双向登记）、`node tools/docs-anchor-test.mjs`（文档抄写的链名 / 扫描数 ↔ 真源），所改模块对应的 `tools/*-test.mjs`，发布相关改动另跑 `node tools/release-pipeline-test.mjs`。
 
 ## 11. 分发、发布与升级
 

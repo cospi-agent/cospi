@@ -1,6 +1,6 @@
 # CLI 参考
 
-统一入口：`cospi <命令>`（仓库根运行；本文用 `cospi` 代称 `node packages/cli/src/main.ts`——`pnpm cospi <命令>` 或 alias 均可）。全局环境变量：`COSPI_HOME`（state 目录，默认 `.cospi`）、`COSPI_TOKEN`（设了就开鉴权）。
+统一入口：`cospi <命令>`（仓库根运行；本文用 `cospi` 代称 `node packages/cli/src/main.ts`——`pnpm cospi <命令>` 或 alias 均可）。全局环境变量：`COSPI_HOME`（state 目录：**未设 = 向上找最近的 `cospi.json` 所在目录**，都没有才兜底 `<cwd>/.cospi` ⇒ `cospi create` 建在哪就跑在哪）、`COSPI_TOKEN`（设了就开鉴权）。
 
 ## 工程创建
 

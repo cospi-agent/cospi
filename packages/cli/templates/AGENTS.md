@@ -4,7 +4,7 @@
 
 ## 1. 工程结构契约
 
-- 顶层白名单（`cospi.json` manifest）：`hooks/`、`skills/`、`workflows/`、`config/`、`workspaces/`、`plugins/`；`functions/`（固化函数）同为一等资源树。**不要在顶层新建未声明目录**；新资源先归位到既有目录。
+- 顶层白名单（`cospi.json` manifest 的 `topLevel`，真源 = `@cospi/cli` 的 `TOP_LEVEL_WHITELIST`）共 9 项：`hooks/`、`skills/`、`workflows/`、`config/`、`workspaces/`、`plugins/`、`functions/`、`tests/`、`bundles/`。**不要在顶层新建未声明目录**（`assets/`、`workers/` 不在名单内）；新资源先归位到既有目录。
 - `runtime/` 三区**不进 git**：常驻（`sessions/`、`logs/`、`cache/`、`wiki/`）、半持久 `worktrees/<ticket_id>/`、一次性 `tmp/<ticket_id>/`（0700，终态即删）。
 - 密钥不进 git：`daemon.secret`、`*.secret`、`.env*`（模板示例除外）都在 `.gitignore`；配置里密钥一律写 `"env:VAR"` 引用，缺失即 fail-closed。
 - 写入走 `PathGuard`（逻辑相对路径；拒绝绝对路径、`..`、symlink 逃逸）；票只能写自己的 `worktrees/<ticket_id>/` 与 `tmp/<ticket_id>/`。
@@ -14,12 +14,12 @@
 
 - `Event`（trigger_msg：事件入过滤队列，source: manual|webhook|cron|domain|watchdog|channel）→ `Trigger`（两级过滤入队）→ `Ticket`（唯一任务单元）→ `Assignment`（一次执行派遣：执行体含本地/VM/L2 Runner/外部/human）→ `Stage`（`stage_history` 状态推进流水）→ `Effects`（幂等出站副作用，`once_key` 去重）；交付侧 `Report(+ledger)`（交付报告与台账）。库内落账名词以 `assignment` / `stage_history` / `effects` 表为准，别再造词。
 
-其余都是修饰词：skill=注入上下文的说明、MCP=外部 tool 来源、hook=事件订阅、plugin=装载代码的容器、channel=event source+回推、workspace=按 person 的数据目录。**资源目录三处**（资源总目录一次扫描）：`skills/`（递归 `*.md`）、`workflows/<name>/`（`WORKFLOW.md`|`workflow.json`）、`config/mcp.json`。**新东西先归位**：它是 event source、执行体，还是 tool？三者不沾就不加。**概念预算**：+1 必须并 1。
+其余都是修饰词：skill=注入上下文的说明、MCP=外部 tool 来源、hook=事件订阅、plugin=装载代码的容器、channel=event source+回推、workspace=按 person 的数据目录。**资源目录四处**（一次扫描 = `loadResources`，返回集就是这四类）：`skills/`（递归 `*.md`）、`workflows/<name>/`（`WORKFLOW.md`|`workflow.json`）、`config/mcp.json`、`functions/<name>/`（`function.json` + 入口）。hook 由订阅面自扫、plugin 由装载面自扫，不走这条。**新东西先归位**：它是 event source、执行体，还是 tool？三者不沾就不加。**概念预算**：+1 必须并 1。
 
 ## 3. 插件、技能与扩展规范
 
 - **Daemon 插件（plugin v2）**：`plugins/<name>/`（或单文件 `plugins/<name>.ts`），默认导出 `setup(api: PluginApi, config)`。
-  - `permissions` 白名单硬闸（未声明即抛）：`channel / cron / effect / events / exec / http / knowledge / pi_extension / submit / trigger`；
+  - `permissions` 白名单硬闸（未声明即抛；**不给 `permissions` 时沿用 v1 缺省组 `submit / cron / channel / trigger`**）：合法集 = 老 12 词（`channel / cron / effect / events / exec / http / knowledge / log_sink / pi_extension / submit / sync / trigger`）**加七域**（`event / trigger / ticket / executor / report / env / model`）。**新代码写域词**，老词表照旧有效（`LEGACY_PERMISSION_MAP` 零迁移）；`role` 走角色模板 `ROLE_DOMAINS`（`tool` 模板不含 `model` 域 ⇒ 想调模型要显式加 `model`）。清单真源 = `packages/core/src/perms.ts`（`PERMISSIONS` / `DOMAINS` / `ROLE_DOMAINS`），别在这里抄一份。
   - `requires` / `provides`：依赖拓扑装载，`api.deps` 取已装载服务；依赖失败子树显式失败；
   - 本地开发支持相对/绝对路径直接引入；已发布包名引用走工程 `node_modules`（如 `@cospi/magpie-plugin`），绝不依赖源码仓路径；
   - 日常管理：`npx @cospi/cli plugin market|inspect|install|enable|disable|remove|list`。
@@ -36,7 +36,7 @@
 
 ## 5. 安全红线（碰 = 硬拦）
 
-- **不可自改清单**（`selfdev.ts` `DENY_PATHS`）：engine/db/selfdev/principal/otlp、grants/perms/schema/paths/subscription/events/catalog/workview、modelgw auth/oauth、archive 插件、CI、守卫测试。改动一律人工合并。
+- **不可自改清单**：真源 = `@cospi/core` 的 `selfdev.ts` 里那份 `DENY_PATHS`（正则数组 + `checkPatchPaths` 的词法规范化 ⇒ `./`、`../` 绕不过）。**本文件不抄清单**——抄一份 = 第二份真源，改代码不会回流文档（此前这段抄的旧清单就漏了 cli `routes`/`audit`/`lock` 等条目）⇒ 判"能不能自改"一律读 `DENY_PATHS`，别信这里的副本。改动一律人工合并。
 - 不写明文密钥；不给执行体发宿主管理凭据（worker 用窄作用域 token）；`dryrun=plan` 阶段工具层物理只读。
 - `packages/core` 零具体来源名（禁词 CI 扫描：feishu/qqbot/telegram/deepwiki/openclaw/webapp/hooks）；平台对接写成插件，不进核心。
 

@@ -46,12 +46,14 @@
 ```bash
 pnpm typecheck
 node tools/concept-audit.mjs          # 输出 = packages/core/src 扫面数，不是「已验证主链数」
+node tools/cpal-test.mjs              # 包间依赖方向：不成环、不反向、不未声明
 node tools/ci-test-manifest.mjs       # 测试链 ↔ ci.yml 双向登记：漏登与悬空引用双向判红
 node tools/docs-anchor-test.mjs       # 文档抄写的链名/扫描数 ↔ 真源对账：0 命中引用与计数漂移即红
+node tools/spec-anchor-test.mjs       # § 锚点 0 命中 / en↔zh 镜像 / 字面量计数（这三条 + 上一条在 CI 的 typecheck job 里跑，改文档=唯一拦截点）
 # 改动对应模块时运行对应 tools/*-test.mjs，发布相关改动必跑：
 node tools/release-pipeline-test.mjs
 ```
 
-**口径纪律**：文件数 / 测试链数 / 拓扑序都是**派生数**，写进契约文本就一定会腐——`concept-audit` 报的 `N files scanned` 是 `packages/core/src` 扫面数（**不是**「已验证主链数」，也不是 CI 子集），`tools/*-test.mjs` 条数由 `tools/ci-test-manifest.mjs` 与 `.github/workflows/ci.yml` 双向对账。引用链名或 id 前先反查这两处真源，0 命中 = 假引用，停下追问；`docs/capability-audit.md` 里的历史数字只作当次取证记录，不作依据。
+**口径纪律**：文件数 / 测试链数 / 拓扑序都是**派生数**，写进契约文本就一定会腐（同样适用于 tab 数、目录白名单条目数、权限词表长度这类派生数）——`concept-audit` 报的 `N files scanned` 是 `packages/core/src` 扫面数（**不是**「已验证主链数」，也不是 CI 子集），`tools/*-test.mjs` 条数由 `tools/ci-test-manifest.mjs` 与 `.github/workflows/ci.yml` 双向对账。引用链名或 id 前先反查这两处真源，0 命中 = 假引用，停下追问。**取证记录类文档**（`docs/capability-audit.md` 与 `docs/doc-code-drift.md` 是同性质快照）里的数字、符号名与裁定**只作当次取证记录，不作依据**——引用前先回代码反查；**文档里也不写行号引用**（形如「文件名:行号」的反引号引用 ⇒ 行号必腐，只写「文件路径 + 符号名」，`tools/docs-anchor-test.mjs` 会把带行号的引用判红）：里面的行号与符号名会随代码漂移，引用前一律先回代码反查（2026-12-23 那批反查就揪出 `docs/capability-audit.md` 里一整批标着"实存"、真物却是 0 命中的符号名，已就地改正）。
 
 破坏性动作（合并主干、发版、改 CI/安全路径）一律人工确认，绝不自动合并主干。

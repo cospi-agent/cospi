@@ -60,12 +60,12 @@ npx @cospi/cli token revoke bob                               # revoke
 
 ### Panel overview
 
-Open `http://localhost:3470/panel` for the full audited view (one SPA, data scoped by ticket/principal) — 10 tabs:
+Open `http://localhost:3470/panel` for the full audited view (one SPA, data scoped by ticket/principal). Navigation = **one flat TabsList** (never hardcode the tab count — check the `<TabsList>` in `packages/webview/ui/src/App.tsx`: `approvals` renders only when the backend returns approvals data, which happens in the full view only — admin / panel / a legacy shared ticket with no ticket face; `identity` requires an admin ticket face); the table below lists the everyday views, **not the complete list** (`kind:'chat'` tickets stay out of the board and the usage totals by default — `/panel/state?includeChat=1` includes them, one rule for both faces):
 
 | Tab | One line |
 | --- | --- |
 | Board | Ticket list and ticket detail (stage timeline, ledger linkage with the two by_basis books, report); per-ticket "audit bundle / jsonl" export links = the full record of one ticket |
-| Approvals | curate→review pending/stuck lists + approve/reject buttons (all recorded); rendered only for admin/panel principals |
+| Approvals | curate→review pending/stuck lists + approve/reject buttons (all recorded); data is served in the full view only (admin / panel / a legacy shared ticket with no ticket face) |
 | Env | Runtime environment variables: set-only, never readable (list shows a remnant: last 4 chars + length) |
 | Skills | Installed skills with their env requirements (key names and set/unset only; inline set) and per-skill grant coverage with allow/revoke, plus marketplace browse/install/update (writes are admin-only) |
 | Events | domain_events stream |

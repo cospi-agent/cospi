@@ -1,6 +1,6 @@
 # Configuration Guide
 
-All configuration lives in the **state directory** (default `.cospi/`, override with `COSPI_HOME`). Sample files: [docs/*.example.json](https://github.com/cospi-agent/cospi/tree/main/docs). Each entry notes when it takes effect. Full Chinese guide: [配置手册](/config).
+All configuration lives in the **state directory**. Resolution order (source of truth = `resolveStateDir` in `packages/cli/src/manifest.ts`): `COSPI_HOME` (absolute override) → **the nearest ancestor of the cwd that contains `cospi.json`** (the marker `cospi create` leaves) → only if neither exists, `<cwd>/.cospi`. So `cospi start`/`doctor` run wherever `cospi create` built the project; `.cospi/` is reached only when running in a directory tree without a `cospi.json`. Sample files: [docs/*.example.json](https://github.com/cospi-agent/cospi/tree/main/docs). Each entry notes when it takes effect. Full Chinese guide: [配置手册](/config).
 
 ## gw.json —— model gateway (required)
 
@@ -124,6 +124,25 @@ All configuration lives in the **state directory** (default `.cospi/`, override 
 - **actionRef defaults** (issue #131, engine-level defaults, not keys of this file; overridden per reference via `createActionRef`'s `maxUses`/`ttlMs`): `max_uses` defaults to `1` (one-shot button, invalid after one click); `ttl` defaults to `86400s` (24 hours — expired buttons cannot be clicked; only an explicit `null` means non-expiring).
 - Full Chinese guide: [配置手册](/config).
 
+## Listening address and public URL (issue #81)
+
+- `gw.json` `host` (default `127.0.0.1` loopback; the CLI `--host` flag overrides it, and the `COSPI_HOST` env is the last fallback — **priority: flag > config > env > default**).
+- `gw.json` `public_url`: the **advertised public URL** (for panel sharing and links) — kept separate from the bind address: binding `0.0.0.0` does not define what the public address is.
+- **Security red line (fail-closed)**: a non-loopback host (`0.0.0.0` / `::` / a NIC address) is an exposure surface — booting requires a configured token ticket (a non-empty `principals.json` or `COSPI_TOKEN`), otherwise the daemon **refuses to start** with an actionable error (`cospi token issue`); the exposure is also logged at boot.
+- Put a reverse proxy (nginx/caddy) doing TLS termination in front before exposing anything; `cospi acp` stays on local stdio (DESIGN §4.2 red line unchanged).
+
+## config/chat.json — chat-turn ticketing (optional, issues #202/#203)
+
+```jsonc
+{ "ticket": true, "maxCalls": 40, "maxTokens": 200000 }
+```
+
+- **Location**: `config/chat.json` inside the state directory. **A missing file = on by default**; invalid JSON or a schema failure makes `POST /v1/chat` answer **400** (fail-closed, no silent default), same discipline as `output.json`. **Read on every request** ⇒ edits take effect without restarting the daemon.
+- `ticket` (default `true`): whether each chat turn files a `kind:'chat'` ticket. `true` = the turn runs through `engine.execInline` → `router.runTurn`, so it has a ticket face, stages, ledger and audit trail; `false` = rollback guard, back to the ticket-less direct answer (`router.chat`) at the cost of no ledger and no audit chain for that turn.
+- `maxCalls` / `maxTokens` (optional, **unset by default**): per-ticket caps enforced at the gateway (429); interrupting a turn mid-flight shatters it, hence the unset default.
+- Related face: the worker-side controlled ticket-writing endpoint is `POST /v1/tickets` (reachable with a worker ticket, like `/mcp-proxy/<name>` ⇒ the whitelist's source of truth is DESIGN §4.2).
+
+
 ## Other files
 
 - **market.json** —— plugin store URL (optional). Default is the built-in [official marketplace](https://github.com/cospi-agent/marketplace); this file records a switch (`cospi plugin market <url>` or the panel Plugins tab). `cospi plugin market --reset` deletes it.
@@ -147,7 +166,7 @@ Secret fields (`gw.json` `key`, plugin `token`/`secret`, `oauth.json` `secret`) 
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `COSPI_HOME` | `.cospi` | state directory |
+| `COSPI_HOME` | unset = nearest ancestor containing `cospi.json`; only then `<cwd>/.cospi` | state directory |
 | `COSPI_TOKEN` | unset = no auth | when set, all routes require Bearer/cookie |
 | `COSPI_GC_DAYS` | 30 | terminal-ticket session directory GC (0 = off) |
 | `COSPI_SLOTS` | 4 | concurrent worker slots |

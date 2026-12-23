@@ -1,6 +1,6 @@
 # CLI Reference
 
-Single entry: `cospi <command>` (run from the workspace root; this page writes `cospi` for `node packages/cli/src/main.ts` in the source repo — `pnpm cospi <command>` or an alias works too). Global environment variables: `COSPI_HOME` (state directory, default `.cospi`), `COSPI_TOKEN` (enables authentication when set). Full Chinese reference: [CLI 参考](/cli).
+Single entry: `cospi <command>` (run from the workspace root; this page writes `cospi` for `node packages/cli/src/main.ts` in the source repo — `pnpm cospi <command>` or an alias works too). Global environment variables: `COSPI_HOME` (state directory: **unset = the nearest ancestor directory containing `cospi.json`**, and only when none exists `<cwd>/.cospi` — so the daemon always runs in the project `cospi create` built), `COSPI_TOKEN` (enables authentication when set). Full Chinese reference: [CLI 参考](/cli).
 
 ## Workspace creation
 

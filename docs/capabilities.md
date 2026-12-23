@@ -52,7 +52,7 @@
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
 | 同一索引两维 | 外部源落 `wiki_meta.source` + `wiki_acl`；磁盘清扫只清文件行（外部行免疫）；hit/tree/page 带 source 标注；`page()` 无文件走 wiki_doc 回退 | `knowledge-test.mjs` §A |
-| MCP 复用硬规则 | 优先复用现成 MCP server（`plugins/knowledge-sync.ts` 内置 stdio JSON-RPC client）；delta 契约 `{docs,deleted?,next_cursor?}`；没有 server 才写 adapter | 同上 §B（假 MCP server 全链） |
+| MCP 复用硬规则 | 优先复用现成 MCP server（marketplace 侧 `plugins/knowledge-sync.ts` 内置 stdio JSON-RPC client；主仓 `plugins/` 只有 console/webapp，这份插件在主仓只以测试夹具 `tools/fixtures/knowledge-sync.ts` 存在）；delta 契约 `{docs,deleted?,next_cursor?}`；没有 server 才写 adapter | 同上 §B（假 MCP server 全链） |
 | ACL 映射归中心 | readers `{provider,external_id}` 经 identity 映射 person，未映射 **fail-closed 丢弃计 dropped**；显式声明解析空=仅 admin（坏映射不得变 public） | 同上（负向） |
 | 增量同步 | `sync_cursor` 按源持久；删除=delta 报 deleted（ACL 连带清）；权限变更=源重发即重写 acl | 同上（二轮增量） |
 

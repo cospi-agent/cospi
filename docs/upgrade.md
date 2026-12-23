@@ -4,7 +4,7 @@ cospi 的全部数据收敛在**一个目录**（state 目录）：迁移=搬目
 
 ## 1. state 目录解剖（唯一数据单元）
 
-默认 `.cospi/`（相对仓库根），可用 `COSPI_HOME=/path/to/state` 换到任意位置（绝对路径）。
+解析顺序：`COSPI_HOME=/path/to/state`（绝对路径，任意位置）→ **cwd 往上最近一个含 `cospi.json` 的目录**（`cospi create` 留下的落点标记）→ 兜底 `<cwd>/.cospi`。⇒ `cospi create` 建在哪，state 就在哪；只有"在没有 `cospi.json` 的目录树里裸跑"才会兜到 `.cospi/`（真源 = `packages/cli/src/manifest.ts` 的 `resolveStateDir`）。
 
 ```
 state/

@@ -52,7 +52,7 @@
 | Capability | Description | Evidence |
 | --- | --- | --- |
 | One index, two dimensions | External sources land in `wiki_meta.source` + `wiki_acl`; disk sweeps only touch file rows (external rows immune); hit/tree/page carry source tags; `page()` without a file falls back to wiki_doc | `knowledge-test.mjs` §A |
-| MCP reuse hard rule | Prefer an existing MCP server (`plugins/knowledge-sync.ts` ships a stdio JSON-RPC client); delta contract `{docs,deleted?,next_cursor?}`; write an adapter only when no server exists | same §B (fake MCP server, full chain) |
+| MCP reuse hard rule | Prefer an existing MCP server (the marketplace plugin `plugins/knowledge-sync.ts` ships a stdio JSON-RPC client; the main repo keeps only console/webapp under `plugins/`, where this plugin exists solely as the test fixture `tools/fixtures/knowledge-sync.ts`); delta contract `{docs,deleted?,next_cursor?}`; write an adapter only when no server exists | same §B (fake MCP server, full chain) |
 | ACL mapping stays central | readers `{provider,external_id}` map to person via identity; unmapped = **fail-closed drop, counted as dropped**; explicit declaration resolving empty = admin only (a bad mapping never becomes public) | same (negative) |
 | Incremental sync | `sync_cursor` persists per source; deletions = delta reports `deleted` (ACL cleaned along); permission changes = source resends, acl rewritten | same (second incremental round) |
 
@@ -209,7 +209,7 @@
 
 | # | Gap | Status vs target |
 | --- | --- | --- |
-| 4 | Panel depth | Now 9 tabs (Dashboard / Approvals / Env / Events / Triggers / Usage / Plugins / Resources / Runtime files): ticket detail stage waterfall + ledger association + report, ticket-row audit-bundle export (json/jsonl), drift card, daily cost / hard-budget water level — panel phase two landed. Missing: Decision rationale chain detail, Replay rendering, Audit CSV export, p50/p95 |
+| 4 | Panel depth | Single inline TabsList (`webview/ui/src/App.tsx`; **never pin the count — check that file**): ticket detail stage waterfall + ledger association + report, ticket-row audit-bundle export (json/jsonl), drift card, daily cost / hard-budget water level — panel phase two landed. Missing: Decision rationale chain detail, Replay rendering, Audit CSV export, p50/p95 |
 | 5 | Resident ops | `cospi service install` (macOS LaunchAgent / systemd user) and `cospi backup`/`restore` (credential scrubbing, restore reports the re-supply list) landed; missing: magpie degradation drill script ("kill the process, lose nothing" mechanism exists, the drill automation doesn't) |
 | 6 | Endpoint scheduling | ModelGW is one alias one upstream — **no fallback / multi-endpoint scheduling / local-small-model tier routing**; idle compaction not done; panel-side WebLLM/WebMCP (optional) not done |
 | 7 | Audit depth | One-ticket full-record JSON/JSONL audit-bundle export landed (M10 contract); missing: CSV export, Decisions stream (incl. ignore and "would accept") and policy version history tables |
