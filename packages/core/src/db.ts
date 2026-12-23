@@ -51,12 +51,12 @@ export function migrate(db: Db): void {
     model_alias TEXT NOT NULL DEFAULT 'worker', env_tier TEXT NOT NULL DEFAULT 'l0',
     repo TEXT, report TEXT, report_ts TEXT,
     exec_hint TEXT, caps TEXT, exec_attempts INTEGER NOT NULL DEFAULT 0,
-    kind TEXT, budget_calls INTEGER, budget_tokens INTEGER, report_json TEXT, human TEXT,
+    kind TEXT, budget_calls INTEGER, budget_tokens INTEGER, priority INTEGER NOT NULL DEFAULT 0, turn_ref TEXT, report_json TEXT, human TEXT,
     person TEXT, visibility TEXT NOT NULL DEFAULT 'owner', origin TEXT,
     destructive TEXT NOT NULL DEFAULT 'readonly', review_of TEXT, dryrun TEXT,
     asset_sha TEXT, asset_dirty INTEGER NOT NULL DEFAULT 0, plan_hash TEXT,
     hop_count INTEGER NOT NULL DEFAULT 0, origin_node TEXT,
-    sub_policy TEXT, on_behalf_of TEXT,
+    parent_id TEXT, sub_policy TEXT, on_behalf_of TEXT,
     -- issue#131 回执链:派生本票的那条动作回执引用(与 schema.ts 逐列对齐)。
     action_ref TEXT
   );
@@ -92,7 +92,7 @@ export function migrate(db: Db): void {
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
     payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
     attempts INTEGER NOT NULL DEFAULT 0, next_ts TEXT NOT NULL, last_error TEXT,
-    once_key TEXT
+    once_key TEXT, priority INTEGER NOT NULL DEFAULT 0
   );
   /* 一产物 N deliver:主键含 target(= 单目标 deliver 一行的关联面);deliver 幂等键形状保持两段。 */
   CREATE TABLE IF NOT EXISTS report_artifact (
@@ -244,6 +244,9 @@ export function migrate(db: Db): void {
   "ALTER TABLE ticket ADD COLUMN sub_policy TEXT",
   "ALTER TABLE ticket ADD COLUMN on_behalf_of TEXT",
   "ALTER TABLE ticket ADD COLUMN action_ref TEXT",
+  "ALTER TABLE ticket ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE ticket ADD COLUMN turn_ref TEXT",
+  "ALTER TABLE effects ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE assignment ADD COLUMN action_ref TEXT",
   "ALTER TABLE resource_catalog ADD COLUMN state TEXT",
   "ALTER TABLE resource_catalog ADD COLUMN card TEXT",

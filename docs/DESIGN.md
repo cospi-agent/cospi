@@ -18,7 +18,7 @@ Event → Trigger → Ticket → Executor → Report(+ledger)
 ```
 
 - **Event**：外部或内部发生的事。source 必须属于 `manual | webhook | cron | domain | watchdog | channel`。
-- **Trigger**：事件入 `trigger_queue` 后的两级过滤与去重；过滤只决定“进不进 Router”，不决定“消不消失”，ignore **必须**留痕计数。**只有入队型入站经过本节点**：观察源 / cron / 手动 / admin submit（`POST /v1/trigger` 与 `POST /v1/admin/submit`）；对话式文本（渠道 / webapp → `POST /v1/chat` → 直接 `router.chat`，带 `--ticket` 才建票）**不入队**，因此不经两级过滤与 60s 文本签名去重——对话要求即时，窗口聚合与去重只对观测 / 巡检型事件有意义。`ev.sessionKey`（= `ticket.channel`）只做投递归属键，不是会话本体。
+- **Trigger**：事件入 `trigger_queue` 后的两级过滤与去重；过滤只决定“进不进 Router”，不决定“消不消失”，ignore **必须**留痕计数。**只有入队型入站经过本节点**：观察源 / cron / 手动 / admin submit（`POST /v1/trigger` 与 `POST /v1/admin/submit`）；对话式文本（渠道 / webapp → `POST /v1/chat` → 包进 `engine.execInline` 的 `router.runTurn`，回合外**不入队**）**不入队**，因此不经两级过滤与 60s 文本签名去重——对话要求即时，窗口聚合与去重只对观测 / 巡检型事件有意义。不入队不等于不落票:默认每个对话回合落一张 `kind=chat` 回合票(有票面/阶段/台账/审计;`config/chat.json` 缺文件=开,`ticket:false`=回滚为无票直答)。`ev.sessionKey`（= `ticket.channel`）只做投递归属键，不是会话本体。
 - **Ticket**：唯一执行单元。Router 派发的一切工作（含子派遣）**必须**以 Ticket 存在；无 Ticket 的模型调用只允许用于 Router / 过滤 / 摘要这类决策与省账用途（以 `purpose` 区分）。
 - **Executor**：执行派遣与租约。本地 pi、L1 VM、L2 Runner、外部 runtime、human 均属 Executor，不是新概念。
 - **Report(+ledger)**：终态交付物、阶段流水与用量台账；出站副作用经 `Effects`（`once_key` 幂等）执行。
@@ -51,7 +51,7 @@ flowchart TB
   GW[ModelGW 唯一模型出口 · ledger · tier · 预算]
   DB[(SQLite 域表与台账)]
   EXT[magpie gateway / 模型端点]
-  CH -->|/v1/chat 对话式入站·不入队| RT
+  CH -->|/v1/chat 对话式入站·不入队·落回合票| RT
   T --> TQ
   TQ --> RT
   RT --> ENG

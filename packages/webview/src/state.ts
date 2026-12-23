@@ -846,12 +846,15 @@ export function agentsView(engine: Engine): AgentRow[] {
   });
 }
 
-export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = [], scope?: { user: string; full: boolean }, piExtensions: PiExtensionView[] = []): PanelState {
+export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = [], scope?: { user: string; full: boolean }, piExtensions: PiExtensionView[] = [], includeChat = false): PanelState {
   const full = scope?.full ?? true;
   // §33.6 泄漏面:chat/降权主体只见本人票;跨 user 聚合(用量/趋势/事件)对其关闭——panel/admin/legacy 全量。
-  const tickets: TicketRow[] = full
+  // 回合落票整改(决策 #6):kind='chat' 默认不进看板(回合票≠派工单元,默认满板=噪音);`?includeChat=1` 才含——列表与统计同口径,禁两把刀。
+  const showChat = includeChat === true;
+  const tickets: TicketRow[] = (full
     ? engine.listTickets()
-    : engine.listTickets(undefined, scope!.user); // 过滤下推 SQL(低危#10):不再被别人的 100 条挤掉
+    : engine.listTickets(undefined, scope!.user)) // 过滤下推 SQL(低危#10):不再被别人的 100 条挤掉
+    .filter((t) => showChat || t.kind !== "chat");
   const listed = new Set(tickets.map((t) => t.id));
 
   const allDurations = engine.stageDurations();
@@ -965,7 +968,11 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
       failedTotal: sql<number>`COALESCE(SUM(CASE WHEN stage = 'failed' THEN 1 ELSE 0 END), 0)`,
     })
     .from(schema.ticket)
-    .where(full ? undefined : or(eq(schema.ticket.user, scope!.user), eq(schema.ticket.person, scope!.user)))
+    // 总量与列表同源:非 includeChat 时 kind='chat' 不进行也不进位(全表口径=列表口径)。
+    .where(and(
+      full ? undefined : or(eq(schema.ticket.user, scope!.user), eq(schema.ticket.person, scope!.user)),
+      showChat ? undefined : sql`${schema.ticket.kind} IS NOT 'chat'`,
+    ))
     .get() as unknown as { tickets: number; active: number; doneToday: number; failedToday: number; failedTotal: number };
   let calls = 0;
   let tokensIn = 0;

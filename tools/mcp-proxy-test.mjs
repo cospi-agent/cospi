@@ -8,7 +8,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Grants, ResourceResolver, openEngine, setPrincipal } from "../packages/core/src/index.ts";
+import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 import { handleMcpProxy, parseMcpServerConfig, proxyMcpEntry } from "../packages/cli/src/mcpproxy.ts";
+import { adminRouter } from "../packages/cli/src/routes.ts";
 import { writeAgentDir } from "../packages/kernel/src/agentdir.ts";
 
 let failures = 0;
@@ -152,6 +154,50 @@ const call = async (path, opts = {}) => {
   ok(parseMcpServerConfig("s", { url: "ftp://x/y" }) === null, "非 http(s) 协议拒");
   ok(parseMcpServerConfig("s", { url: "not a url" }) === null, "坏 url 拒");
   ok(parseMcpServerConfig("s", { url: upUrl, headers: { Authorization: "sk-1234567890abcdef" } }) === null, "明文凭据 header 拒");
+}
+
+// ⑤ 真鉴权闸(makeAuthGate,不再用 setPrincipal 伪造票面绕闸):worker 白名单必须放行 /mcp-proxy/ 与 /v1/tickets(落票整改 P0-1 + 受控落票口)。
+{
+  process.env.UP_TOKEN = "Bearer token-1";
+  const stateDir5 = join(sandbox, "gate");
+  mkdirSync(join(stateDir5, "config"), { recursive: true });
+  writeFileSync(join(stateDir5, "config", "mcp.json"), JSON.stringify({ mcpServers: { up: { url: upUrl, headers: { Authorization: "env:UP_TOKEN" } } } }));
+  const engine5 = openEngine(stateDir5);
+  const grants5 = new Grants(engine5.db, { defaultPolicy: "deny" });
+  grants5.upsertResource({ id: "mcp:up", type: "mcp", path: join(stateDir5, "config", "mcp.json") });
+  grants5.grant("person:w1", "mcp:up", "use"); // 主体键=person:<user>(与主链 `person:alice` 同形制;裸 user 查不到=404)
+  const resolver5 = new ResourceResolver(grants5);
+  const asg = engine5.submit({ text: "母票", user: "w1", channel: "cli" });
+  const gate = makeAuthGate(undefined, () => ({
+    "wk-tok": { user: "w1", scope: "worker", assignment: asg.assignmentId },
+    "panel-tok": { user: "viewer", scope: "panel" },
+  }));
+  const server5 = createGwServer({
+    config: { aliases: {} },
+    reload: () => ({ aliases: {} }),
+    recordLedger: () => {},
+    auth: gate,
+    // 必须 await:handleMcpProxy 是 async,不 await 则 Promise 真值让 `||` 短断 → /v1/tickets 永远进不了 adminRouter。
+    admin: async (req, res, url) => (await handleMcpProxy(req, res, url, { engine: engine5, resolver: resolver5, stateDir: stateDir5 })) || adminRouter(engine5, undefined, req, res, url),
+  });
+  await new Promise((r) => server5.listen(0, "127.0.0.1", r));
+  const base5 = `http://127.0.0.1:${server5.address().port}`;
+  const call5 = async (path, token, body) => {
+    const r = await fetch(base5 + path, { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body ?? { jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+    return { status: r.status, text: await r.text() };
+  };
+  const wk = await call5("/mcp-proxy/up", "wk-tok");
+  ok(wk.status === 200 && JSON.parse(wk.text).ok === true, `真闸:worker 票面打 /mcp-proxy/up 放行(got ${wk.status};修复前=403「任务面白名单外」)`);
+  const panel = await call5("/mcp-proxy/up", "panel-tok");
+  ok(panel.status === 403, `对照:panel 票面同路 = 403(白名单收窄未扩面)(got ${panel.status})`);
+  const wkTickets = await call5("/v1/tickets", "wk-tok", { text: "派生:核对账单" });
+  ok(wkTickets.status === 201, `真闸:worker 票面打 /v1/tickets 放行到 handler(201;修复前=gate 403)(got ${wkTickets.status})`);
+  const panelTickets = await call5("/v1/tickets", "panel-tok", { text: "派生:核对账单" });
+  ok(panelTickets.status === 403, "panel 票面 /v1/tickets=403(任务面封闭词表未扩面)");
+  server5.close();
+  server5.closeAllConnections?.();
+  engine5.db.$client.close();
+  rmSync(stateDir5, { recursive: true, force: true });
 }
 
 upstream.close();

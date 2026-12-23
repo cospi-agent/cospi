@@ -89,11 +89,15 @@ export interface SubmitInput {
   execHint?: "external" | "human";
   /** 任务声明能力(§32 封闭词表);缺省=最小集 fail-closed。 */
   caps?: string[];
-  /** 票种:triage=排障链(证据链报告契约+宿主裁决可用);analysis=问一问分析链(结论=数据+引用,报告语义照常)。 */
-  kind?: "triage" | "analysis" | "token-request";
+  /** 票种:triage=排障链(证据链报告契约+宿主裁决可用);analysis=问一问分析链(结论=数据+引用,报告语义照常);chat=对话回合票(同步回包,不经派工);task/todo=worker 派生/待办标签(POST /v1/tickets 白名单,引擎无特判)。 */
+  kind?: "triage" | "analysis" | "token-request" | "chat" | "task" | "todo";
   /** 票级硬顶(M12):网关预检执法,超限 429——不能只靠模型自觉收口。 */
   maxCalls?: number;
   maxTokens?: number;
+  /** 派工排队档(插队):0=常规(缺省),>0=高优——tick 认领按 (priority desc, id) 出队,只改认领顺序,不动并发/预算/审批闸。 */
+  priority?: number;
+  /** 回合关联键:回合票=turn id;派生票=所属回合/幂等键(<assignment>:<hash16>),供归因反查;不进 origin(外部单据归并键)语义。 */
+  turnRef?: string;
   /** M14 委托人(identity 表解析后的 person id;未映射=调用方不传,票面 null)。 */
   person?: string;
   /** M15 输出侧隔离(§33.5):true=public(群/渠道可发全文);默认 owner=全文只回私聊+面板。 */
@@ -138,6 +142,8 @@ export interface InlineExecResult {
   tokensIn?: number;
   tokensOut?: number;
   cost?: number;
+  /** false=收口时抑制投递面:不入 deliver_report、不发 worker-report(对话回合直答给提问者,不再向渠道推卡)。 */
+  deliver?: boolean;
 }
 
 export interface LedgerRecord {
@@ -822,7 +828,7 @@ export class Engine implements ActionRefLedger {
    * 缺键要素即抛(fail-fast);崩溃重放/恢复自动去重,「恰好一次」名实相符。
    * 出站回写=同一逻辑效果失败重试复用原行,绝不重复生效。
    */
-  addEffect(kind: string, payload: unknown, onceKey?: string): { effectId: number; deduped: boolean } {
+  addEffect(kind: string, payload: unknown, onceKey?: string, priority = 0): { effectId: number; deduped: boolean } {
     let key = onceKey;
     if (!key && kind === "launch_worker") {
       const p = payload as { assignmentId?: string };
@@ -840,7 +846,7 @@ export class Engine implements ActionRefLedger {
       if (dup) return { effectId: dup.id, deduped: true };
     }
     const r = this.db.insert(schema.effects)
-      .values({ kind, payload: JSON.stringify(payload), status: "pending", next_ts: now(), once_key: key ?? null })
+      .values({ kind, payload: JSON.stringify(payload), status: "pending", next_ts: now(), once_key: key ?? null, priority })
       .run();
     return { effectId: Number(r.lastInsertRowid), deduped: false };
   }
@@ -935,6 +941,8 @@ export class Engine implements ActionRefLedger {
       this.emit("ticket.hop_limit_exceeded", `node:${input.origin_node ?? "unknown"}`, { hop_count: hops, max: maxHops, origin_node: input.origin_node ?? null, text: input.text.slice(0, 120) });
       throw new Error(`hop_count ${hops} 超上限 ${maxHops}(跨节点委派防环,fail-closed 拒建单)`);
     }
+    // 插队档(回合落票整改):priority 只许非负整数,非法即抛(fail-closed,与 maxUses 同款纪律;只影响认领排序)。
+    if (input.priority !== undefined && (!Number.isInteger(input.priority) || input.priority < 0)) throw new Error(`priority 非法: ${String(input.priority)}(只许非负整数,fail-closed)`);
     // issue#76 新口径:票面版本戳=manifest digest(内容可核验 → 永远可回滚;旧 assetVersion() 三态已废弃)。
     // 不可逆/自进化档要求全部内容可核验(读不出显式进 unverified → fail-closed)。issue#74:打点走宿主注入(纯域记 `(pure)`)。
     const stamp = this.host.asset.stamp();
@@ -1034,6 +1042,8 @@ export class Engine implements ActionRefLedger {
         repo: input.repo ?? null, exec_hint: input.execHint ?? null,
         caps: caps?.length ? JSON.stringify(caps) : null,
         kind: input.kind ?? null,
+        priority: input.priority ?? 0,
+        turn_ref: input.turnRef ?? null,
         // issue#115 预算从父票切/继承:子票落切片值(缺省=父帽,一子继承即占满,多子须显式切),兄弟累计受根帽执法。
         budget_calls: parentRow ? (input.maxCalls ?? parentRow.budget_calls ?? null) : (input.maxCalls ?? null),
         budget_tokens: parentRow ? (input.maxTokens ?? parentRow.budget_tokens ?? null) : (input.maxTokens ?? null),
@@ -1052,7 +1062,7 @@ export class Engine implements ActionRefLedger {
       this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage: "open", from_stage: null, ts: now(), note: null }).run();
       if (!noLocalWorker) {
         this.db.insert(schema.assignment).values({ id: assignmentId, ticket_id: ticketId, created_ts: now(), status: "pending", action_ref: input.actionRef ?? null }).run();
-        this.addEffect("launch_worker", { assignmentId, ticketId });
+        this.addEffect("launch_worker", { assignmentId, ticketId }, undefined, input.priority ?? 0);
       }
       // issue#131 回执链落账:引用通过闸即记一笔(与"引用已扣一次消费"同一事务,不给"消费了但没账"的空账面)。
       // 20 路并发只有 1 路过得了引用闸 → 账也恰 1 行(重放=拒,不重记);不新建幂等表(去重靠 exec_action_ref 的 (once_key, action_type))
@@ -1157,6 +1167,8 @@ export class Engine implements ActionRefLedger {
     /** turn 级错误 kind(issue#86 #3,如 StreamProviderError):与 error 组成结果体 error 形 {kind,message}(已脱敏)。 */
     errorKind?: string;
     tokensIn?: number; tokensOut?: number; cost?: number;
+    /** false=抑制投递面(对话回合直答):跳过 deliver_report 入队与 worker-report 事件,回复只回请求方。 */
+    deliver?: boolean;
   }): void {
     // issue#41:worker 回包先过脱敏再落库。这一处同时喂三张出口(派遣行→面板、
     // ticket.report→IM 回推、以及面板详情),漏一处就是三处一起漏。
@@ -1164,6 +1176,8 @@ export class Engine implements ActionRefLedger {
     const error = this.scrubOut(data.error, "assignment.error", `assignment:${assignmentId}`);
     const errorKind = this.scrubOut(data.errorKind ?? "error", "assignment.error", `assignment:${assignmentId}`) ?? "error";
     const turnError = error ? { kind: errorKind, message: error } : undefined;
+    // 对话回合落票:deliver=false 时两处 deliver_report 入队与末尾 worker-report 一并抑制(否则渠道会再推一张同文卡)。
+    const suppressDelivery = data.deliver === false;
     this.db.update(schema.assignment).set({
       status: ok ? "done" : "failed", ended_ts: now(), result: result ?? null, error: error ?? null,
       tokens_in: data.tokensIn ?? 0, tokens_out: data.tokensOut ?? 0, cost: data.cost ?? 0,
@@ -1197,7 +1211,7 @@ export class Engine implements ActionRefLedger {
         }
       }
       // issue#89 once_key=同一次派遣至多一行:崩溃重放/重复回写复用原行,绝不二次投递。
-      this.addEffect("deliver_report", { ticketId: a.ticket_id, assignmentId }, `deliver:${a.ticket_id}:${assignmentId}`);
+      if (!suppressDelivery) this.addEffect("deliver_report", { ticketId: a.ticket_id, assignmentId }, `deliver:${a.ticket_id}:${assignmentId}`);
     } else {
       this.setStage(a.ticket_id, "failed", error ?? "assignment failed"); // issue#41:未净化的报错会进 stage_history.note 与 stage.changed
       // issue#86 #3:turn 级错误必须成为 turn 结果/Report 数据的一部分(结果体带 error 形 {kind,message},已脱敏)——
@@ -1216,7 +1230,7 @@ export class Engine implements ActionRefLedger {
       }
       // 错误也是结果:失败同样回流渠道(错误态卡)——此前失败分支不派 deliver_report,渠道只见静默。
       // issue#89 once_key=同一次派遣至多一行:崩溃重放/重复回写复用原行,绝不二次投递。
-      this.addEffect("deliver_report", { ticketId: a.ticket_id, assignmentId }, `deliver:${a.ticket_id}:${assignmentId}`);
+      if (!suppressDelivery) this.addEffect("deliver_report", { ticketId: a.ticket_id, assignmentId }, `deliver:${a.ticket_id}:${assignmentId}`);
     }
     // issue#115 票树联动:子票终态→聚合回填(全部完成才汇回);子失败→父按策略升级(waiting_human/重派)。
     const kid = this.getTicket(a.ticket_id);
@@ -1239,15 +1253,18 @@ export class Engine implements ActionRefLedger {
     }
     // issue#86 #2:worker 报告也是 Event——报告回流处发 worker-report 进单一事件总线(api.onEvent 同源),
     // 事件体带 ticketId/body/sessionKey 归属(sessionKey=ticket.channel,与会话归属同源),渠道侧据此并入会话 live 卡。
-    const ticket = this.getTicket(a.ticket_id);
-    this.emit("worker-report", `ticket:${a.ticket_id}`, {
-      ticketId: a.ticket_id,
-      assignmentId,
-      sessionKey: ticket?.channel ?? "",
-      ok,
-      body: ok ? (result ?? "") : (error ?? ""),
-      ...(turnError ? { error: turnError } : {}),
-    });
+    // 对话回合直答(deliver=false)不发:回合回复已经走 HTTP 回请求方,再发事件=渠道二次推同一张卡。
+    if (!suppressDelivery) {
+      const ticket = this.getTicket(a.ticket_id);
+      this.emit("worker-report", `ticket:${a.ticket_id}`, {
+        ticketId: a.ticket_id,
+        assignmentId,
+        sessionKey: ticket?.channel ?? "",
+        ok,
+        body: ok ? (result ?? "") : (error ?? ""),
+        ...(turnError ? { error: turnError } : {}),
+      });
+    }
   }
 
   startLoop(ms = 400): void {
@@ -1339,7 +1356,7 @@ export class Engine implements ActionRefLedger {
       .select({ id: schema.effects.id, kind: schema.effects.kind, payload: schema.effects.payload, attempts: schema.effects.attempts })
       .from(schema.effects)
       .where(and(eq(schema.effects.status, "pending"), lte(schema.effects.next_ts, now())))
-      .orderBy(schema.effects.id)
+      .orderBy(desc(schema.effects.priority), schema.effects.id)
       .limit(8)
       .all() as EffectRow[];
     for (const row of due) {

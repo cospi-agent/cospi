@@ -676,8 +676,28 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   process.on("SIGTERM", shutdown);
 }
 
-/** daemon 凭据(§49):COSPI_TOKEN 优先,否则读本机 daemon.secret(0600,CLI 自动携带)。 */
+/** 执行体内环境判定(落票整改):COSPI_ATTR=Supervisor 注入的任务归因(票面 JSON),COSPI_MCP_TOKEN=worker 票面。任一在场=worker 环境。 */
+function inWorkerEnv(): boolean {
+  return !!(process.env.COSPI_ATTR || process.env.COSPI_MCP_TOKEN);
+}
+
+/** worker 环境下的票面归因人(COSPI_ATTR 的 user;解析不出=null=fail-closed 全过滤)。自报不采信:面由 Supervisor 注入,CLI 只读不改权。 */
+function workerFaceUser(): string | null {
+  try {
+    const attr = JSON.parse(process.env.COSPI_ATTR ?? "") as { user?: unknown } | null;
+    return attr && typeof attr.user === "string" && attr.user !== "" ? attr.user : null;
+  } catch {
+    return null;
+  }
+}
+
+/** daemon 凭据(§49):COSPI_TOKEN 优先,否则读本机 daemon.secret(0600,CLI 自动携带)。worker 环境禁用=fail-closed(与 worker 工具面白名单「绝不下发执行体」同口径;合法落票口=POST /v1/tickets)。 */
 function cliToken(): string {
+  if (inWorkerEnv()) {
+    console.error("worker 环境禁用 daemon 凭据(提权旁路已禁):用 worker 票调 POST /v1/tickets 落票(Bearer <worker 票面>);其余升档动作请停机走人/面板");
+    process.exitCode = 1;
+    return "";
+  }
   if (process.env.COSPI_TOKEN) return process.env.COSPI_TOKEN;
   try {
     return readFileSync(join(stateDir, "daemon.secret"), "utf8").trim();
@@ -1091,7 +1111,11 @@ async function cmdFn(args: string[], flags: Record<string, string>): Promise<voi
 }
 function cmdLs(stage?: string): void {
   const engine = openEngine(stateDir, { readOnly: true });
-  for (const t of engine.listTickets(stage)) {
+  // worker 环境(执行体内环境)默认按票面收窄(落票整改):只见票面 person/user 的票;票面缺失/解析不出=空清单(fail-closed)。
+  const worker = inWorkerEnv();
+  const faceUser = worker ? workerFaceUser() : null;
+  const rows = worker ? (faceUser === null ? [] : engine.listTickets(stage, faceUser).filter((t) => t.user === faceUser || t.person === faceUser)) : engine.listTickets(stage);
+  for (const t of rows) {
     console.log(`${t.id}  ${t.stage.padEnd(7)} ${t.model_alias.padEnd(7)} ${t.user.padEnd(10)} ${t.created_ts.slice(11, 19)}  ${t.title}`);
   }
   engine.db.$client.close();
@@ -1100,6 +1124,13 @@ function cmdLs(stage?: string): void {
 function cmdShow(id: string): void {
   const engine = openEngine(stateDir, { readOnly: true });
   const v = engine.ticketShow(id);
+  // worker 环境非票面票=与不存在同形(落票整改):不泄露他人票的存在性;票面按 COSPI_ATTR(Supervisor 注入,自报不采信)。
+  const faceUser = inWorkerEnv() ? workerFaceUser() : null;
+  if (v.ticket && inWorkerEnv() && (faceUser === null || (v.ticket.user !== faceUser && v.ticket.person !== faceUser))) {
+    console.error(`no ticket ${id}`);
+    process.exitCode = 1;
+    return;
+  }
   if (!v.ticket) {
     console.error(`no ticket ${id}`);
     process.exitCode = 1;

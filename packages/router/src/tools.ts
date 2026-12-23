@@ -35,6 +35,8 @@ export function createRouterTools(
   audit: ToolAuditEntry[],
   person?: string,
   routeOpts?: RouteToolOptions,
+  /** 回合关联键:派生票记 turn_ref=本回合 turn(归因反查;不占 origin 的外部单据语义)。 */
+  turn?: string,
 ): Record<string, any> {
   const submitTask = createTool({
     id: "submit_task",
@@ -43,8 +45,9 @@ export function createRouterTools(
     inputSchema: z.object({
       text: z.string().describe("Self-contained task brief for the worker; the worker sees nothing else"),
       alias: z.string().optional().describe("Optional model alias override (e.g. scout/cheap); default worker"),
+      priority: z.enum(["normal", "high"]).optional().describe("Dispatch queue priority; high = jump the tick queue (rare, only when the request is urgent)"),
     }),
-    execute: async ({ text, alias }) => {
+    execute: async ({ text, alias, priority }) => {
       let chosen = alias;
       if (routeOpts?.routes) {
         // issue#123 派工选模:解析顺序 显式(--model-alias / 工具 alias≠默认)＞ 个人场景(user 名)＞ purpose 场景("worker")＞ default_alias。
@@ -63,9 +66,10 @@ export function createRouterTools(
         chosen = sel.alias;
         engine.emit("route.selected", `scene:${sel.scene}`, { scene: sel.scene, chain: sel.chain, hop: sel.hop, user: sel.user });
       }
-      const r = engine.submit({ text, user, channel, alias: chosen, person });
+      // 派工排队档:high=插队(1),其余=0(只改 tick 认领顺序,不动并发/预算/审批闸)。
+      const r = engine.submit({ text, user, channel, alias: chosen, person, priority: priority === "high" ? 1 : 0, turnRef: turn });
       const result = { ticket_id: r.ticketId, assignment_id: r.assignmentId, status: "queued" };
-      audit.push({ tool: "submit_task", args: { text, alias: chosen }, result });
+      audit.push({ tool: "submit_task", args: { text, alias: chosen, ...(priority ? { priority } : {}) }, result });
       return result;
     },
   });

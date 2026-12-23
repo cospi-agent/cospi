@@ -63,8 +63,10 @@ jobs:
         run: node tools/plugin-v2-test.mjs
       - name: "plugin page area（#153:api.page + 权限闸 + /panel/plugins/pages + HTML 页服务）"
         run: node tools/plugin-page-test.mjs
-      - name: chat direct-answer guard (对话式入站不入队不建票, fake gw)
+      - name: chat direct-answer guard (对话式入站:不入队但默认落回合票;开关关闭=0 票回滚护栏, fake gw)
         run: node tools/chat-direct-test.mjs
+      - name: "chat turn-ticket (对话回合落票:一回合一票/台账归因/零投递/派生票 turn_ref/失败回合 502/worker 受控落票口/高优插队, fake gw)"
+        run: node tools/chat-ticket-test.mjs
       - name: router history fold (digest + last-12 raw, fake gw)
         run: node tools/router-fold-test.mjs
       - name: router eval scenarios (dispatch/clarify/remote_exec/inventory, scripted gw)

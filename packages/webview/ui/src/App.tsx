@@ -2344,7 +2344,9 @@ export function App() {
     <div className="min-h-screen bg-background">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4">
         <div>
-          <h1 className="text-lg font-semibold">cospi 任务看板</h1>
+          <h1 className="text-lg font-semibold">
+            cospi 任务看板 <Term id="turn-ticket" />
+          </h1>
           <p className="text-xs text-muted-foreground">刷新于 {fmtTime(state.generated_ts)}</p>
         </div>
         <form

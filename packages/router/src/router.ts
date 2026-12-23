@@ -37,6 +37,9 @@ export interface ChatReply {
   toolCalls: ToolAuditEntry[];
   /** issue#87 A2:本回合关联键——每笔网关调用按它入 usage_ledger.turn_ref,对账「调用↔回合」。 */
   turn: string;
+  /** 回合票归因:带 `ids` 执行时回带回合票/派遣 id(归因头与台账据此对账;薄壳 `chat()` 无票时缺省)。 */
+  ticketId?: string;
+  assignmentId?: string;
   /**
    * issue#145 渠道 footer 原料(与 #144 的 `OutputDoc.context` 同词表,但**另起一栏、不进 reply 正文**):
    * 把「这次回答用了什么模型、烧了多少 token/钱」交给渠道自己渲染。
@@ -91,7 +94,13 @@ export class Router {
     return this.store.history(person, session, this.opts.historyLimit ?? 30, user);
   }
 
+  /** 薄壳:与 `runTurn(ctx, text, signal)` 同形(无回合票上下文=无票归因)。现有调用方(webview ask / triage / 测试链)照用此口;daemon `/v1/chat` 落票走 `runTurn`+`engine.execInline`。 */
   async chat(ctx: ChatContext, text: string, signal?: AbortSignal): Promise<ChatReply> {
+    return this.runTurn(ctx, text, signal);
+  }
+
+  /** 回合执行本体(纯执行):`ids`=回合票上下文(引擎在 execInline 里给的 ticketId/assignmentId);给定时归因头带 ticket/assignment,台账可按票对账。 */
+  async runTurn(ctx: ChatContext, text: string, signal?: AbortSignal, ids?: { ticketId: string; assignmentId: string }): Promise<ChatReply> {
     const baseAlias = this.opts.alias ?? "router";
     // issue#123 派发选模(解析顺序):显式 --scene/--model-alias ＞ 个人场景(user 名)＞ purpose 场景("router")＞ 缺省 alias。
     // routes.json 未配置=仍用既有 opts.alias(空配置零破坏);调用照走 ModelGW 出口记账(红线不动)。
@@ -125,7 +134,7 @@ export class Router {
       apiKey: this.opts.apiKey ?? "cospi-router",
       headers: {
         // issue#123:场景归因随调用入账(简化记账仍走 ModelGW 出口;显式覆盖仍归属解析场景)。
-        "x-mastrap-attribution": JSON.stringify({ user: ctx.user, channel: ctx.channel, purpose: "router", ...(selection ? { scene: selection.scene, chain: selection.chain } : {}) }),
+        "x-mastrap-attribution": JSON.stringify({ user: ctx.user, channel: ctx.channel, purpose: "router", ...(selection ? { scene: selection.scene, chain: selection.chain } : {}), ...(ids ? { ticket: ids.ticketId, assignment: ids.assignmentId } : {}) }),
       },
       fetch: linkFetch,
     });
@@ -139,7 +148,7 @@ export class Router {
       name: "cospi-router",
       instructions: INSTRUCTIONS + inventory,
       model: provider(alias),
-      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, ctx.person, this.routeToolOpts(ctx)),
+      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, ctx.person, this.routeToolOpts(ctx), turn),
     });
     const messages: ModelMessage[] = [
       ...foldHistory(this.store.history(ctx.person, ctx.session, this.opts.historyLimit ?? 60, ctx.user), 12),
@@ -163,6 +172,7 @@ export class Router {
         }),
       toolCalls: audit,
       turn,
+      ...(ids ? { ticketId: ids.ticketId, assignmentId: ids.assignmentId } : {}),
       context: this.turnContext(turn, alias),
     };
   }

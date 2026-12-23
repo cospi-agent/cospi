@@ -71,7 +71,21 @@
           "POST /v1/chat",
           "POST /v1/chat/cancel"
         ],
-        "note": "归因铁律:identity/user 只来自已验证票面或受信渠道面;在途取消会话级 abort"
+        "note": "归因铁律:identity/user 只来自已验证票面或受信渠道面;在途取消会话级 abort。对话回合默认落 kind=chat 回合票(execInline;chat.json ticket:false 回滚直答)"
+      },
+      {
+        "capability": "worker 受控落票口(/v1/tickets,替代读 daemon.secret 的提权歪路)",
+        "external": true,
+        "cells": {
+          "admin": "deny",
+          "panel": "deny",
+          "chat": "deny",
+          "worker": "full"
+        },
+        "ops": [
+          "POST /v1/tickets"
+        ],
+        "note": "worker 票面(带 assignment 绑定)专属;user/person 取票面,kind 白名单 task|todo;幂等键 <assignment>:<hash16(text)>;限流 20/60s。非 worker 一律 403(handler 二道闸,fail-closed)"
       },
       {
         "capability": "提交任务(建票)",
@@ -422,13 +436,13 @@
         "cells": {
           "admin": "full",
           "panel": "deny",
-          "chat": "full",
+          "chat": "deny",
           "worker": "deny"
         },
         "ops": [
           "POST /v1/plugin/reload"
         ],
-        "note": "开发期口(当前无二道闸,rank≥chat 可达)"
+        "note": "开发期口(P0-2 止血后加二道闸:仅 admin/legacy,其余带票 403——重载=代码与工具注入面)"
       },
       {
         "capability": "插件 HTTP 入站(/v1/plugin/{name}/{path})",
@@ -1353,6 +1367,14 @@
                     "turn": {
                       "type": "string",
                       "description": "本回合关联键(usage_ledger.turn_ref 对账「调用↔回合」)"
+                    },
+                    "ticket_id": {
+                      "type": "string",
+                      "description": "对话回合票 id(kind=chat;config/chat.json ticket 开=默认时存在,可供台账/审计反查)"
+                    },
+                    "assignment_id": {
+                      "type": "string",
+                      "description": "本回合绑定的派遣 id(与 ticket_id 成对;回滚直答模式缺省)"
                     }
                   }
                 },
@@ -1363,7 +1385,9 @@
                     "t-8f2c…"
                   ],
                   "toolCalls": [],
-                  "turn": "as-2026…"
+                  "turn": "as-2026…",
+                  "ticket_id": "tkt_c3a1…",
+                  "assignment_id": "asg_9e12…"
                 }
               }
             }
@@ -1461,6 +1485,130 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/tickets": {
+      "post": {
+        "x-scope": "worker",
+        "x-scope-note": "worker 受控落票口(仅 worker 票面且带 assignment 绑定可用;其余带票 403):user/person 强制取票面,kind 只接 task|todo",
+        "x-curl": "curl -X POST http://127.0.0.1:3470/v1/tickets \\\n  -H 'authorization: Bearer <worker 票面>' -H 'content-type: application/json' \\\n  -d '{\"text\":\"把运行仓库的 CI 缓存脚本收拾干净\",\"kind\":\"task\"}'",
+        "summary": "worker 受控落票(派生票)",
+        "description": "执行体内环境的合法落票口(落票整改:替代「读 daemon.secret 落票」的提权歪路,与「绝不下发执行体」口径对齐)。身份=assignment 绑定的 worker 票面(无票 401;非 worker 或无绑定 403);user/person 强制取 assignment 绑定票面,body 自报一律忽略;kind 白名单 task|todo,不接 destructive/public/onBehalfOf(worker 不可自升档,fail-closed)。幂等键=<assignment>:<sha256(text) 前16位> 记入 ticket.turn_ref(重放=200 deduped,不重复建票);限流每票面 60s ≤20 票(超限 429)。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "description": "派生任务正文(幂等键=assignment+hash16(text))"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "task",
+                      "todo"
+                    ],
+                    "description": "票种标签白名单(缺省 task;白名单外 400)"
+                  }
+                }
+              },
+              "example": {
+                "text": "把运行仓库的 CI 缓存脚本收拾干净",
+                "kind": "task"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "幂等重放:命中已有票(200 {ok,ticket_id,deduped:true})",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "ticket_id": {
+                      "type": "string"
+                    },
+                    "deduped": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "新建派生票(201 {ok,ticket_id,assignment_id})",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "ticket_id": {
+                      "type": "string"
+                    },
+                    "assignment_id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid JSON / text 缺失 / kind 白名单外 / 建票被引擎拒(fail-closed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized(无票面)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "非 worker 票面 / 无 assignment 绑定 / 绑定派遣已不存在(worker 不可自升档)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "限流:每票面 60s 窗口 ≤20 票",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -4518,8 +4666,8 @@
     },
     "/v1/plugin/reload": {
       "post": {
-        "x-scope": "admin|chat",
-        "x-scope-note": "开发期口(当前无二道闸,rank≥chat 可达)",
+        "x-scope": "admin",
+        "x-scope-note": "开发期口(P0-2 止血:二道闸=isAdminPrincipal,仅 admin/legacy;rank≥chat 的普通带票 403)",
         "summary": "单插件热重载(开发期)",
         "description": "issue#68:开发期单插件热重载口;daemon 侧回调由装配点注入,路由只做鉴权转发。name 缺失 400;重载面未接线 400。",
         "requestBody": {

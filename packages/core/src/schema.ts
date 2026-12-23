@@ -37,6 +37,9 @@ export const ticket = sqliteTable("ticket", {
   kind: text(),
   budget_calls: integer(),
   budget_tokens: integer(),
+  // 对话回合落票整改:priority=派工插队档(0=常规,>0=高优;tick 认领排序键);turn_ref=回合/幂等关联键(回合票与派生票归因用)。
+  priority: integer().notNull().default(0),
+  turn_ref: text(),
   report_json: text(),
   human: text(),
   person: text(),
@@ -135,6 +138,8 @@ export const effects = sqliteTable(
     last_error: text(),
     // 幂等键:出站回写同一逻辑效果至多一行,失败重试复用原行(NULL 互不撞,与原 partial unique 等价)
     once_key: text(),
+    // 派工排队档:tick 出队按 (priority desc, id) 排序——高优派工插队,只改认领顺序不动并发/退避。
+    priority: integer().notNull().default(0),
   },
   (t) => [uniqueIndex("idx_effects_once").on(t.once_key), index("idx_effects_due").on(t.status, t.next_ts)],
 );

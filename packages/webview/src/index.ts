@@ -591,7 +591,8 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       const ticket = url.searchParams.get("ticket") ?? undefined;
       let body: string;
       try {
-        const state = buildState(engine, ticket, opts.budgets?.() ?? [], scope, opts.piExtensions?.() ?? []);
+        // 回合落票整改(决策 #6):回合票默认从看板排除;?includeChat=1 显式包含(列表与统计同步)。
+        const state = buildState(engine, ticket, opts.budgets?.() ?? [], scope, opts.piExtensions?.() ?? [], url.searchParams.get("includeChat") === "1");
         // issue#77 审批面按 principal 出数据(admin/panel 全量;chat=无面,UI 不渲染同一份 SPA)。
         if (scope?.full && opts.approvals) state.approvals = opts.approvals();
         if (opts.publicUrl) state.public_url = opts.publicUrl;

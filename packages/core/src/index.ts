@@ -13,6 +13,8 @@ export { ProcessorRegistry, ProcessorScanner, capsCover, processorCatalogCount, 
 export type { ProcessorDef, ProcessorFamily, ProcessorScanRule, ProcessorRow, ProcessorRosterRow, AgentCard } from "./processor.ts";
 export { Inbox } from "./inbox.ts";
 export type { InboxItem, InboxLines } from "./inbox.ts";
+// 对话回合落票整改:config/chat.json 解析(纯函数;daemon/CLI 各自热读,非法=抛→400/fail-closed)。
+export { parseChatConfig, type ChatConfig } from "./chatconfig.ts";
 export type { DecisionMode, DecisionPoint, DecisionStep, DecisionInput, DecisionResult, DecisionProviders, DecisionPointSpec, RuleHit, SlotOutcome } from "./decision.ts";
 export { WikiIndex } from "./wiki.ts";
 export type { WikiHit, WikiPageRef, WikiPage } from "./wiki.ts";

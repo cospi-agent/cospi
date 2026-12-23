@@ -6,12 +6,12 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, loadResources, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
+import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
 import { dirHash } from "./skillstore.ts";
-import type { Router } from "@cospi/router";
+import type { ChatReply, Router } from "@cospi/router";
 import { registryView } from "@cospi/webview";
 import {
   DEFAULT_MARKETPLACE_URL, installPlugin, listMarketplace, listPlugins, marketUrl, removePlugin, setEnabled, setMarketUrl,
@@ -414,6 +414,10 @@ const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource
   "/v1/admin/agents/lifecycle": { scope: "admin", resource: "子 agent 生命周期(启停/退役)" },
   "/v1/tokens/request": { scope: "owner", resource: "token 自助申请(本人 scoped 票;档位不得高于自身,admin 档仅 admin)" },
   "/v1/tokens/requests": { scope: "owner", resource: "token 申请状态(仅申请人本人或 admin;全票仅发放时回一次)" },
+  // 落票整改 P0-2 止血:插件热重载=代码与工具注入面,此前任何带票请求可打;现收 admin/legacy(闸在 handler 内)。
+  "/v1/plugin/reload": { scope: "admin", resource: "插件热重载(仅 admin/legacy)" },
+  // 落票整改:worker 受控落票口(worker 白名单放行,票面归属强制;与 modelgw workerAllowed 同步)。
+  "/v1/tickets": { scope: "owner", resource: "worker 派生票(归属=票面绑定;幂等键=<assignment>:<sha256(text) 前16位>)" },
 };
 
 /** admin/legacy(受信内部面)判定;具名票一律不算。 */
@@ -489,6 +493,27 @@ function readOutputText(engine: Engine): string | null {
   } catch {
     return null;
   }
+}
+/** 落票整改:读 <stateDir>/config/chat.json(缺文件=默认开;非法=抛→400,fail-closed 同 output.json 口径)。 */
+function readChatConfigText(engine: Engine): string | null {
+  try {
+    return readFileSync(join(engine.stateDir, "config", "chat.json"), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+// 落票整改:POST /v1/tickets 防刷(每 worker 票面 60s 窗口 ≤20 票);过期窗口条目随用随清,表有界。
+const ticketPortRate = new Map<string, { n: number; since: number }>();
+function ticketPortRateLimited(assignmentId: string, nowMs: number): boolean {
+  for (const [k, v] of ticketPortRate) if (nowMs - v.since >= 60_000) ticketPortRate.delete(k);
+  const e = ticketPortRate.get(assignmentId);
+  if (!e) {
+    ticketPortRate.set(assignmentId, { n: 1, since: nowMs });
+    return false;
+  }
+  e.n++;
+  return e.n > 20;
 }
 
 /**
@@ -951,6 +976,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const body = (await readReqBody(req).then((b) => JSON.parse(b.toString("utf8"))).catch(() => ({}))) as { name?: unknown };
     const name = typeof body.name === "string" ? body.name : "";
     if (!pluginReloader) { sendJson(res, 400, { error: "reload 面未接线(daemon bug)" }); return true; }
+    // 落票整改 P0-2:插件热重载收口 admin/legacy(与面板写面同款纪律)——带票不等于有权,重载=注入面。
+    if (!isAdminPrincipal(req)) { sendJson(res, 403, { error: `plugin reload denied: ${SENSITIVE_WRITE_PORTS["/v1/plugin/reload"]?.resource}` }); return true; }
     if (!name) { sendJson(res, 400, { error: "缺 name" }); return true; }
     const ok = await pluginReloader(name).catch((e: unknown) => { sendJson(res, 500, { error: String(e instanceof Error ? e.message : e).slice(0, 160) }); return null; });
     if (ok !== null) sendJson(res, 200, { ok });
@@ -1023,17 +1050,109 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const explicitScene = str(raw.scene);
     const explicitAlias = str(raw.modelAlias) ?? str(raw["model-alias"]);
     try {
-      const r = await router.chat(
-        { session: sessionKey, user, channel: str(raw.channel) ?? "chat", person, ...(explicitScene ? { scene: explicitScene } : {}), ...(explicitAlias ? { modelAlias: explicitAlias } : {}) },
-        message,
-        ctrl.signal,
-      );
-      sendJson(res, 200, r);
+      // 落票整改(决策 #1/#2):对话回合默认落票——execInline 带票+派遣跑 runTurn(台账可按票对账;deliver=false 不向渠道回推)。
+      // chat.json 缺文件=默认开;`ticket:false`=回滚老直答(无票无台账,回滚护栏);配置非法=400(fail-closed,不猜开关)。
+      let chatCfg: ChatConfig;
+      try {
+        chatCfg = parseChatConfig(readChatConfigText(engine));
+      } catch (e) {
+        sendJson(res, 400, { error: String(e instanceof Error ? e.message : e) });
+        return true;
+      }
+      const chatChannel = str(raw.channel) ?? "chat";
+      const chatCtx = { session: sessionKey, user, channel: chatChannel, person, ...(explicitScene ? { scene: explicitScene } : {}), ...(explicitAlias ? { modelAlias: explicitAlias } : {}) };
+      if (chatCfg.ticket === false) {
+        const r = await router.chat(chatCtx, message, ctrl.signal);
+        sendJson(res, 200, r);
+      } else {
+        const turnOut: { reply?: ChatReply; error?: { kind: string; message: string } } = {};
+        const run = await engine.execInline(
+          {
+            text: message, user, channel: chatChannel, alias: "router", kind: "chat", person,
+            // 票级帽默认不设(执法点在网关 429,中途打断=回合碎);chat.json 显式给 maxCalls/maxTokens 才设。
+            ...(chatCfg.maxCalls ? { maxCalls: chatCfg.maxCalls } : {}),
+            ...(chatCfg.maxTokens ? { maxTokens: chatCfg.maxTokens } : {}),
+          },
+          async (ids) => {
+            try {
+              const r = await router.runTurn(chatCtx, message, ctrl.signal, ids);
+              if (ctrl.signal.aborted) return { ok: false, error: "cancelled", errorKind: "AbortError", deliver: false };
+              turnOut.reply = r;
+              return { ok: true, result: r.reply, deliver: false };
+            } catch (e) {
+              const kind = e instanceof Error ? e.name || "error" : "error";
+              const messageText = e instanceof Error ? e.message : String(e);
+              turnOut.error = { kind, message: messageText };
+              return { ok: false, error: messageText, errorKind: kind, deliver: false };
+            }
+          },
+        );
+        // HTTP 语义不变:取消=499,上游/模型失败=502(但两种都已有票可查:stage=failed + report_json.error)。
+        if (ctrl.signal.aborted) sendJson(res, 499, { error: "cancelled" });
+        else if (turnOut.error) sendJson(res, 502, { error: turnOut.error.message });
+        else if (turnOut.reply) sendJson(res, 200, { ...turnOut.reply, ticket_id: run.ticketId, assignment_id: run.assignmentId });
+        else sendJson(res, 502, { error: "chat failed" });
+      }
     } catch (e) {
       if (ctrl.signal.aborted) sendJson(res, 499, { error: "cancelled" });
       else sendJson(res, 502, { error: e instanceof Error ? e.message : String(e) });
     } finally {
       chatAborts.delete(`${sessionKey}::${person ?? user}`);
+    }
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/tickets") {
+    // worker 受控落票口(落票整改决策 #4):执行体内环境不再靠读 daemon.secret 提权落票——这里就是合法落票口。
+    // 身份=票面绑定(worker scope 且带 assignment);user/person 强制取 assignment 绑定票面,body 自报一律忽略;
+    // kind 白名单 task|todo,不接 destructive/public/onBehalfOf(worker 不可自升档,fail-closed)。
+    const wp = principalOf(req);
+    if (!wp) {
+      sendJson(res, 401, { error: "unauthorized" });
+      return true;
+    }
+    if (wp.scope !== "worker" || !wp.assignment) {
+      sendJson(res, 403, { error: `ticket write denied: ${SENSITIVE_WRITE_PORTS["/v1/tickets"]?.resource}` });
+      return true;
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const text = typeof raw.text === "string" ? raw.text.trim() : "";
+    if (!text) {
+      sendJson(res, 400, { error: "text required" });
+      return true;
+    }
+    const kindRaw: unknown = raw.kind ?? "task";
+    if (kindRaw !== "task" && kindRaw !== "todo") {
+      sendJson(res, 400, { error: 'kind 只接 "task" | "todo"(worker 不可自设票种档)' });
+      return true;
+    }
+    const asg = engine.getAssignment(wp.assignment);
+    const bound = asg ? engine.getTicket(asg.ticket_id) : undefined;
+    if (!asg || !bound) {
+      // 无绑定/已收口派遣 = 无归属上下文,拒(fail-closed:不接自报身份,也不凭空造无主票)。
+      sendJson(res, 403, { error: `assignment not found for this principal: ${SENSITIVE_WRITE_PORTS["/v1/tickets"]?.resource}` });
+      return true;
+    }
+    const key = `${wp.assignment}:${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
+    const dup = engine.db.$client.prepare("SELECT id FROM ticket WHERE turn_ref = ? LIMIT 1").get(key) as { id: string } | undefined;
+    if (dup) {
+      sendJson(res, 200, { ok: true, ticket_id: dup.id, deduped: true });
+      return true;
+    }
+    if (ticketPortRateLimited(wp.assignment, Date.now())) {
+      sendJson(res, 429, { error: "rate limit: 每票面每分钟 ≤20 票(防刷闸)" });
+      return true;
+    }
+    try {
+      const r = engine.submit({ text, user: bound.user, person: bound.person ?? undefined, channel: bound.channel, alias: "worker", kind: kindRaw, source: "channel", turnRef: key });
+      sendJson(res, 201, { ok: true, ticket_id: r.ticketId, assignment_id: r.assignmentId });
+    } catch (e) {
+      sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
     }
     return true;
   }

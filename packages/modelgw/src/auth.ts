@@ -30,9 +30,10 @@ export interface AuthGate {
 // /v1/admin、插件、配置写口、派单一律拒(即使票面在场);panel/chat/admin 的面不变。
 const SCOPE_RANK = { worker: 0, panel: 1, chat: 2, admin: 3 } as const;
 
-/** worker 票面可达的任务面(白名单,fail-closed:不列=拒)。 */
+/** worker 票面可达的任务面(白名单,fail-closed:不列=拒)。落票整改两处补口:/mcp-proxy/(P0-1:此前真 daemon 里 worker 侧 MCP 必 403)
+ *  与 /v1/tickets(worker 受控落票口,替代读 daemon.secret 的提权歪路)。 */
 function workerAllowed(path: string): boolean {
-  return path === "/v1/chat/completions" || path === "/v1/models" || path.startsWith("/v1/exec/");
+  return path === "/v1/chat/completions" || path === "/v1/models" || path.startsWith("/v1/exec/") || path.startsWith("/mcp-proxy/") || path === "/v1/tickets";
 }
 
 /** 配置重载口:改的是**运行中**的网关配置(别名/上游/密钥),改坏一次全体 worker 立刻断线。
