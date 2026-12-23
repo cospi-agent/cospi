@@ -377,3 +377,8 @@
 - workerAllowed 加 /mcp-proxy/ 与 /v1/tickets(修 P0-1:worker 侧 MCP 在真 daemon 必 403)
 - 面板默认从列表与统计排除 kind='chat'(?includeChat=1 含);术语「回合票」
 - 测试链:新增 chat-ticket-test(34 断言)重写出站守卫与落票双链;mcp-auth/scene-dispatch/trust 路由桩补 runTurn 同形
+
+## [0.8.1] - 2026-12-23
+
+### 变更(issues)
+ 无关联 issue
