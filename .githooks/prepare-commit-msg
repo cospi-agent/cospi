@@ -1,0 +1,21 @@
+#!/bin/sh
+# 开发流闸①（prepare-commit-msg，跑在 commit-msg **之前**）：给 `test:`/`ref:`/`chore:`/`docs:` 主题补 ` (#<issue>)`。
+# 主仓**没有** `commit-msg` 钩子；将来若新增，它的 `(#\d+)` 判定必须**从整条主题取**（`--perl-regexp '[^#]*\(#190\)'` 式）——
+# 默认式允许 `#` 在 50 个任意字符之后的**任意位置**，只认"必须在末尾"会把 `Merge commit 'x (#190)'` 与 `* x (#190)` 一起判错。
+# 注入放这一步（而不是 `commit-msg`）还有第二个理由：默认合并 = **Squash** ⇒ 落主干的那条 subject 里
+# ` (#190)` 与 `[skip-release]` 必须**都在**，`[skip-release]` 才不会被挤出真源清单的匹配范围。
+# 分支名取号要吃到 `cospi/issue-190` 这种 `字母-数字` 形制 ⇒ 用「最后一个非数字字符之后的尾部数字」而不是「最后一个斜杠后的纯数字」。
+file=$1
+[ -e "$file" ] || exit 0
+head=$(sed -n '1p' "$file")
+case "$head" in
+  test:*|ref:*|chore:*|docs:*) : ;;
+  *) exit 0 ;;
+esac
+branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+issue=$(printf '%s' "$branch" | sed -n 's#.*[^0-9]\([0-9][0-9]*\)$#\1#p')
+[ -n "$issue" ] || issue=$(basename "$PWD" | sed -n 's#.*[^0-9]\([0-9][0-9]*\)$#\1#p')
+[ -n "$issue" ] || exit 0
+case "$head" in *"(#$issue)") exit 0 ;; esac
+printf '%s (#%s)\n' "$head" "$issue" > "$file"
+exit 0

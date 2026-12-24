@@ -1,0 +1,9 @@
+#!/bin/sh
+# 开发流闸③：PR 合并 = `git merge` ⇒ 触发本钩子；`gh pr merge --squash --delete-branch`（含网页面）**不**触发本地 hook，
+# 而 `git -C <worktree> pull` 在 `--detach` 下**根本不动** ⇒ HEAD/index 落后与 worktree 注册残留都得在这里收。
+# 两条链要一起跑：只 `worktree prune` 不 `fetch --prune` = 陈旧注册 ⇒ 下一次 `worktree add` 报 `already registered`；
+# 只 `fetch --prune` 不 `worktree prune` = 回收残留吃满磁盘（**别**据此写「主仓 2 处残留 → 默认 prune」：那 2 处都在**仓外**）。
+wt=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+[ -f "$wt/cospi.json" ] || exit 0
+git -C "$wt" worktree prune >/dev/null 2>&1 || true
+exit 0
