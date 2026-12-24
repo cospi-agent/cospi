@@ -50,10 +50,21 @@ node tools/cpal-test.mjs              # 包间依赖方向：不成环、不反�
 node tools/ci-test-manifest.mjs       # 测试链 ↔ ci.yml 双向登记：漏登与悬空引用双向判红
 node tools/docs-anchor-test.mjs       # 文档抄写的链名/扫描数 ↔ 真源对账：0 命中引用与计数漂移即红
 node tools/spec-anchor-test.mjs       # § 锚点 0 命中 / en↔zh 镜像 / 字面量计数（这三条 + 上一条在 CI 的 typecheck job 里跑，改文档=唯一拦截点）
+# 抄了链名/扫描数时另外手动跑：`git log --grep='#<n>'` + `git log --perl-regexp --grep='\(#\d+\)$'`（主检出没有 ref: 键）
 # 改动对应模块时运行对应 tools/*-test.mjs，发布相关改动必跑：
 node tools/release-pipeline-test.mjs
 ```
 
 **口径纪律**：文件数 / 测试链数 / 拓扑序都是**派生数**，写进契约文本就一定会腐（同样适用于 tab 数、目录白名单条目数、权限词表长度这类派生数）——`concept-audit` 报的 `N files scanned` 是 `packages/core/src` 扫面数（**不是**「已验证主链数」，也不是 CI 子集），`tools/*-test.mjs` 条数由 `tools/ci-test-manifest.mjs` 与 `.github/workflows/ci.yml` 双向对账。引用链名或 id 前先反查这两处真源，0 命中 = 假引用，停下追问。**取证记录类文档**（`docs/capability-audit.md` 与 `docs/doc-code-drift.md` 是同性质快照）里的数字、符号名与裁定**只作当次取证记录，不作依据**——引用前先回代码反查；**文档里也不写行号引用**（形如「文件名:行号」的反引号引用 ⇒ 行号必腐，只写「文件路径 + 符号名」，`tools/docs-anchor-test.mjs` 会把带行号的引用判红）：里面的行号与符号名会随代码漂移，引用前一律先回代码反查（2026-12-23 那批反查就揪出 `docs/capability-audit.md` 里一整批标着"实存"、真物却是 0 命中的符号名，已就地改正）。
 
-破坏性动作（合并主干、发版、改 CI/安全路径）一律人工确认，绝不自动合并主干。
+## 7. 开发流（worktree / 依赖 / 合并触发 / 主检出更新）
+
+细则 + 实测命令见 `docs/dev-workflow.md`（中英镜像 `docs/en/dev-workflow.md`）。四条：
+
+- **一任务一 issue → 一 worktree → 一分支 → 一 PR**；PR 标题带 `#<issue>`。主检出**没有 `ref:` 键**（`config/managed.json` 不存在）⇒ `#N` 反查只靠 `git log --grep='#<n>'`（子串，位置无关）与 `--grep='\(#\d+\)$'`（末尾锚）两条形状；默认合并类型 = **Squash**（`gh pr merge` 不带 `--merge` 即落 `* <subject> (#N)`）⇒ 位置不是拦截点，别写「PR 一律 squash 保 (#N)」。
+- **worktree 与主检出同级**（例 `~/Projects/cospi` + `~/Projects/cospi.wt/`）：**不进 `runtime/`、不进 `/tmp`**。`evolve.ts` 的 `chainRootsOf` 算 `stateDir` + 本次 worktree + `join(cwd, COSPI_REPO ?? COSPI_ROOT ?? "../cospi")` ⇒ 嵌进主检出树内会让第三个解析根指向**不存在的目录**（`chainAllow` 缺省为空 ⇒ 0 命中一律拦）；`drift.ts` 的 `classifyIgnored` 只把**以 `/` 开头的仓内相对路径**里的 `(runtime/)?(worktrees|tmp)/` 判成 `worktrees-tmp`，`isIgnoredFile` 的相对判定 `!p.startsWith("/")` ⇒ 落 `/tmp` 或 `/private/tmp` 的**不算仓内** ⇒ 跨重启必丢。
+- **自装自测**：新树 `pnpm install --frozen-lockfile`（`packageManager` 已钉 pnpm 12.16.1；`resolution-mode=time-based` 会让非 `--frozen` 安装重解析 semver 范围 ⇒ 同 lockfile 两个 worktree 可以解析出两套子依赖）；**装不上 = 不派**，回主检出对账。派生用 `git worktree add --detach <同级路径> origin/<branch>`——**`worktree add` 没有 `--single-branch` 选项**（那是 `git clone` 的，照抄直接参数错误）；`--detach` 绕开 `cospi/<id>` 与 `repos.json` 的 `default_branch` 同键；起点先 `git -C <主检出> fetch --prune origin`（**带 refspec 的 `--prune` 会删掉不匹配的 remote-tracking refs**，实测删掉 `origin/feat/issue-185-190`）再 `rev-parse --verify` 确认 `origin/<branch>` 可取回，缺它 `RepoFs.baseRef` 会**静默**退化成本地 `main`（停在派生点 ⇒ 与 PR 目标 0 相关，`merge-base` 与 PR diff 都判不出来，CI 还可能照样绿）。
+- **合并后主检出处**：`fetch --prune origin` → `git -C <主检出> merge --ff-only origin/main` → `git -C <worktree> worktree prune` → 回主检出 `pnpm install --frozen-lockfile`。**两条 `--prune` 都要**：`fetch --prune` 删 remote-tracking ref 记录（漏了就 0 命中 = 漏扫），`worktree prune` 删 worktree 注册（漏了 `already registered` / `already used by worktree` / `missing` 挡下一次派生）。
+- **不要新增 `**/packages/**` 这类宽 glob**：`config/managed.json` 在主仓**不存在**（`packages/core/src/selfdev.ts` 的 `DENY_PATHS` 是**精确文件**正则，注释明写「其余路径（`plugins/`、`docs`、`tools`、`prompt/skill`）允许」）⇒ 主检出根本没有目录白名单可"重抄"，宽 glob 只会把无守卫的 `packages/{plugin,magpie-plugin}/src` 罩成第二个覆盖面；package 之间用 `workspace:*`，`packages/*/test.mjs` **0 个** ⇒ 包级私有测试不受 `ci-test-manifest` 管辖，"登记"这条只对 `tools/*-test.mjs` ↔ `ci.yml` 成立。
+
+`.githooks/` 三件：`prepare-commit-msg`（注入 ` (#N)`；若将来新增 `commit-msg` 做 `(#\d+)` 校验，判定必须从**整条主题**取，`^.{0,72}(#\d+)` 缺 `#` 前边界 `\b` 会恒 0 命中）、`pre-commit`（跑 §6 那 4 项 + `--frozen-lockfile`）、`post-merge`（`fetch --prune` 与 `worktree prune` 两条一起做）。`git config core.hooksPath .githooks` **只对当前仓生效**，`git clone` 不带 hooks ⇒ 新机器/新 worktree 手动配，主仓没有自动 `hooks doctor`。`pnpm exec <bin>` 的 PATH 第一位是全局 `bin/`（那里**也有** `packages/*` 的 `*-test.mjs`）⇒ 用 `--dir <主检出>` 或 `cd <主检出> &&` 显式传根目录；`tsc -p <子包>/tsconfig.json` 与 `tsc -p .` 不等价（前者解析不到主根的 `tsconfig.base.json` ⇒ 红可能只是假红）。

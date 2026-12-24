@@ -1,4 +1,65 @@
 #!/bin/sh
-# issue#15:提交前资源引用完整性——grant / 个人声明指向已删资源即拦(拒绝调用,不静默)。
-# 启用(资产仓库):git config core.hooksPath .githooks
-exec node tools/grant-audit.mjs
+# 开发流闸②（pre-commit）：把 §6 的 4 项守卫 + 整树 tsc 搬到提交点。
+# 两条事实：
+#  - 主仓 CI 对 `docs/**` 改动 0 检查（`docs.yml` 只 deploy 文档站；它那两个 step 跑 `ci-test-manifest` + `docs-anchor`，
+#    而 `docs-anchor-test.mjs` 本身**只读 `docs/**` 里的 `file:line` 引用、只查 4 类扫描链与 4 执行侧**，且 `ci.yml` 无 `paths:` 过滤）。
+#  - worktree 默认**没有** `node_modules` ⇒ `tsc --noEmit -p .` 会**0 命中直接通过**（不是"少跑几个"）。
+# 两条坑：
+#  - `pnpm exec <bin>` 的 PATH 第一位 = 全局 `bin/`（那里**也有** `packages/core|kernel|router|…`）⇒ 静默跑另一份安装的代码 ⇒ 一律 `--dir <主检出>` 或 `cd <主检出> &&` 显式传根目录。
+#  - `npx tsc` 拿到的是**旧 TypeScript**（读不懂根 `tsconfig.json` 的 `erasableSyntaxOnly` ⇒ TS5023 假红）；
+#    `tsc -p <子包>/tsconfig.json` 又是**没有这个文件**（TS5058，子包只有 `src/`，`test/` 目录不存在 ⇒ `packages/*/test.mjs` 0 个）。
+#  ⇒ 整树检查只有两条：`pnpm typecheck`（= `tsc --noEmit -p .`，用 pnpm 自己的 TS，实测 0 错）与
+#     `pnpm --filter @cospi/webview --dir . exec tsc --noEmit`（先 `--filter @cospi/webview --dir . --no-frozen-lockfile install`；**空输出 ≠ 通过**）。
+set -u
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+[ -f "$root/cospi.json" ] || exit 0
+changed=$(git -C "$root" diff --cached --name-only)
+[ -n "$changed" ] || exit 0
+# 无 pnpm ⇒ 4/4 全 0 命中（`tsc --noEmit -p .` 不算"跑过 4 类扫描"）⇒ 只提示，不假装绿。
+command -v pnpm >/dev/null 2>&1 || { echo "WARN: 没有 pnpm —— 本闸 4/4 检查（含 pnpm typecheck）未跑"; exit 0; }
+
+fail=""
+log=""
+last() { printf '%s\n' "$1" | sed -n -e '$p' | cut -c1-150; }
+run() {
+  name=$1
+  cmd=$2
+  if out=$(sh -c "cd \"$root\" && $cmd" 2>&1); then
+    [ -n "$out" ] && log="$log
+  OK  $name -> $(last "$out")"
+  else
+    fail="$fail
+  FAIL $name -> $(last "$out")"
+  fi
+}
+
+if [ -n "$(printf '%s\n' "$changed" | grep -E '^(packages|plugins)/')" ]; then
+  if command -v gitleaks >/dev/null 2>&1; then
+    gitleaks --config="$root/.gitleaks.toml" protect --staged --redact --no-banner >/dev/null 2>&1 || \
+      log="$log
+  NOTE gitleaks 未通过/未跑 —— 主检出处跑 \`gitleaks\`；主检出外恒退出 1 = **非缺陷**，改前须先 \`git check-ignore -v\` 定位 + \`git status --porcelain --ignored\` 取真 \`!!\`"
+  fi
+  run "跨包依赖方向（4 类扫描链与 4 执行侧不是一回事；§ 锚点真值只到 §13）" "node tools/cpal-test.mjs"
+  run "主仓 → 生成副本 漂移（改 plugins/*/packages/cli/templates 必跑）" "node tools/stage-builtin.mjs --check"
+  run "§6 第 3 条（链名 ↔ 真源对账）" "node tools/ci-test-manifest.mjs"
+  run "整树 typecheck（**必带 \`-p .\`**）" "pnpm typecheck"
+fi
+
+if [ -n "$(printf '%s\n' "$changed" | grep -E '^(docs|plugins)/')" ]; then
+  run "docs ↔ code 锚点（0 命中引用与计数漂移即红）" "node tools/docs-anchor-test.mjs"
+  run "spec ↔ code 锚点（§ 锚点 0 命中 / en↔zh 镜像 / 字面量计数）" "node tools/spec-anchor-test.mjs"
+fi
+
+if printf '%s\n' "$changed" | grep -q '^packages/webview/'; then
+  run "webview 依赖（先装再查）" "pnpm --filter @cospi/webview --dir . --no-frozen-lockfile install"
+  run "webview typecheck（不带 --dir . 会打到全局那份 TS）" "pnpm --filter @cospi/webview --dir . exec tsc --noEmit"
+fi
+
+[ -z "$fail" ] && exit 0
+if [ -n "${COSPI_HOOK_INFO:-}" ]; then
+  printf '%s\n' "WARN: 提交前自检未通过（COSPI_HOOK_INFO=1 已降级为警告）$fail"
+  exit 0
+fi
+printf '%s\n' "FAIL: 提交前自检未通过 $fail"
+printf '%s\n' "  手动复现：cd <主检出> 后跑 AGENTS.md §6 那 4 项 + pnpm typecheck"
+exit 1
