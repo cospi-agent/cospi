@@ -11,7 +11,7 @@ import { EventBus, isEventSource, type EventSource, type SysEvent } from "./even
 import type { EngineHost } from "./host.ts";
 import { createLocalFace } from "./paths.ts";
 import { WikiIndex } from "./wiki.ts";
-import { envExpired, ENV_EXPIRING_LEAD_MS, SECRET_ENV_HINT } from "./envdecl.ts";
+import { envDeclsOf, envExpired, envGet, ENV_EXPIRING_LEAD_MS, SECRET_ENV_HINT, type EnvScopeKey, type PluginEnvDecl } from "./envdecl.ts";
 import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
 import { SecretVault } from "./secrets.ts";
@@ -2814,8 +2814,23 @@ export class Engine implements ActionRefLedger {
   }
 
   /**
-   * 运行面供给唯一读口(api.env;外部出口照旧零明文):未过期才给值,
-   * 缺失/过期=undefined——过期即失效,读取视同缺失(issue#101)。
+   * 某个命名空间「能拿到的环境变量」= 全局键(无前缀)+ 该空间自己 scope 的键(`<插件名>:<KEY>`)。
+   * `space` 传插件名 ⇒ 给该插件用;传 `""` ⇒ 无命名空间面(场景 env 清单 / 技能声明 / MCP 代理 header)。
+   * 引用合法性由 resolver 统一面判 ⇒ 这条只解析;解析不到键 ⇒ 空数组 ⇒ 不给值(fail-closed)。
+   */
+  /** 一批 env 需求在该空间对应哪些可查键(清单聚合 + 缺项判定同一判据)。 */
+  envDeclsOf(space: string, needs: readonly (PluginEnvDecl | string)[]): EnvScopeKey[] {
+    return envDeclsOf(space, needs);
+  }
+
+  /** 该引用/键名在该空间的当前值(未过期才算有);读不到 ⇒ undefined。值只在面内流转,绝不回显给清单/日志。 */
+  envGet(space: string, ref: string, decls?: readonly (PluginEnvDecl | string)[]): string | undefined {
+    return envGet(space, ref, this.envRows(), decls);
+  }
+
+  /**
+   * 单键直取(不经引用解析):未过期才给值,缺失/过期=undefined——过期即失效,读取视同缺失(issue#101)。
+   * 要按「某个空间能拿到哪些环境变量」判定,用 envDeclsOf/envGet;这条只认写死的键名。
    */
   envValue(key: string): string | undefined {
     const r = this.db.select({ value: schema.envKv.value }).from(schema.envKv).where(eq(schema.envKv.key, key)).get();

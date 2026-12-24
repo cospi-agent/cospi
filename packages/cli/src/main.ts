@@ -5,7 +5,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { openEngine, envEntries, envDeclKey, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel } from "@cospi/core";
+import { openEngine, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
@@ -1886,8 +1886,9 @@ async function cmdDoctor(flags: Record<string, string> = {}): Promise<void> {
       for (const e of extEntries.filter((x) => x.enabled)) {
         for (const i of envDeclIssues(e.env)) gaps.push(`${e.name ?? e.module}: ${i}`);
         for (const d of e.env ?? []) {
-          const key = envDeclKey(e.name ?? e.module, d);
-          if (d.required === true && !engine.envValue(key)) gaps.push(`${key}(${d.desc})——cospi env set ${key} <值>`);
+          const keys = envDeclsOf(e.name ?? e.module, [d]);
+          if (keys.length === 0) { gaps.push(`${e.name ?? e.module}: env 声明 "${d.name}" 的键名不在可读面(写在他插件命名空间里 ⇒ 谁也读不到)`); continue; }
+          for (const { key } of keys) if (d.required === true && !engine.envValue(key)) gaps.push(`${key}(${d.desc})——cospi env set ${key} <值>`);
         }
       }
       row("env 缺口", gaps.length ? `${gaps.length} 项(装载将跳过+告警,跳过≠失败)` : "✓ 无(全插件 env 需求已满足)");
@@ -2250,8 +2251,9 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
         const engine = withDb ? openEngine(stateDir, { readOnly: true }) : undefined;
         try {
           for (const d of envDecls) {
-            const key = envDeclKey(m.name, d);
-            const state = !engine ? "(未建库,供给状态未知)" : engine.envValue(key) ? "已设置" : d.required === true ? `✗ 未设置(required,装载将跳过)——cospi env set ${key} <值>` : `✗ 未设置——cospi env set ${key} <值>`;
+            const keys = envDeclsOf(m.name, [d]);
+            const key = keys[0]?.key ?? `${d.name}(读不到)`;
+            const state = !engine ? "(未建库,供给状态未知)" : keys.length === 0 ? "✗ 读不到(写在他插件命名空间里)" : engine.envValue(key) ? "已设置" : d.required === true ? `✗ 未设置(required,装载将跳过)——cospi env set ${key} <值>` : `✗ 未设置——cospi env set ${key} <值>`;
             console.log(`    · ${key.padEnd(28)} ${tags(d).padEnd(18)} ${d.desc || "(缺 desc)"}  ${state}`);
           }
         } finally {
@@ -2993,7 +2995,7 @@ async function cmdEnv(args: string[], flags: Record<string, string>): Promise<vo
   const secretOf = (key: string): boolean => {
     for (const e of listPlugins(stateDir)) {
       for (const d of e.env ?? []) {
-        if (envDeclKey(e.name ?? e.module, d) === key) return d.secret === true;
+        if (envDeclsOf(e.name ?? e.module, [d]).some((k: { key: string }) => k.key === key)) return d.secret === true;
       }
     }
     return false;

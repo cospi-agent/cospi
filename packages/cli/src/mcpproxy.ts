@@ -90,12 +90,16 @@ function sendJson(res: ServerResponse, status: number, body: unknown, extra: Rec
   res.end(JSON.stringify(body));
 }
 
-/** `env:VAR` 引用现解析(daemon env_kv 与 process.env 同一口径);缺失=undefined(fail-closed,报 502 不回显细节)。 */
+/**
+ * `env:VAR` 引用现解析(只认**全局键**与未过期的值;缺失=undefined,fail-closed,报 502 不回显细节)。
+ * 带命名空间段的写法(`env:<插件名>:<KEY>`)点的是某个 provider 服务自己的鉴权面 ⇒ 不在 env_kv 供给面里 ⇒ 同样不给值。
+ */
 function resolveEnvRef(engine: Engine, value: string): string | undefined {
   if (value.startsWith("env:")) {
     const name = value.slice(4).trim();
     if (name === "") return undefined;
-    return engine.envValue(name) ?? process.env[name];
+    // 无命名空间面 ⇒ 只有全局键可读;`env:<插件名>:<KEY>` 这类写法压根不在 env_kv 供给面里(fail-closed ⇒ 502,不回显细节)。
+    return engine.envGet("", name) ?? process.env[name];
   }
   if (value.startsWith("${") && value.endsWith("}")) return process.env[value.slice(2, -1).trim()];
   return value;

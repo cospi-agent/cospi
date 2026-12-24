@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isFlatName } from "@cospi/core";
 import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
-import { resolveSecrets, validatePermissions, effectiveDomains, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, ProcessorRegistry, ProcessorScanner, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, qualifyFormatId, formatRegistry, type Db, type Engine, type Permission, type Domain, type EventSource, type OccurrenceJournal, type OutputDoc, type ChannelCapabilities, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl, type ProcessorDef } from "@cospi/core";
+import { resolveSecrets, validatePermissions, effectiveDomains, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, envDeclsOf, envKeysFor, parseEnvKeyName, ProcessorRegistry, ProcessorScanner, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, qualifyFormatId, formatRegistry, type Db, type Engine, type Permission, type Domain, type EventSource, type OccurrenceJournal, type OutputDoc, type ChannelCapabilities, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl, type ProcessorDef } from "@cospi/core";
 export { principalOf, BUILTIN_OUTPUT_FORMATS, OutputDocToText } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份、内置输出 format 表与 OutputDoc 纯文本渲染,不必直依赖 core
 export type { OutputDoc, ChannelCapabilities } from "@cospi/core"; // issue#128 输出契约型(单一真源 core):渠道插件 send/stream 直接可用
 export type { NodeIdentity, SyncRecord, SyncCursor, SyncDelta, SyncImportResult } from "@cospi/core"; // issue#52:节点身份与同步原语型(单一真源 core)
@@ -114,12 +114,16 @@ export function manifestGateReason(entry: PluginEntry): string | null {
 export function envGateReason(entry: PluginEntry, has: (key: string) => boolean): string | null {
   const decls = entry.env ?? [];
   if (decls.length === 0) return null;
-  const issues = envDeclIssues(decls);
+  const issues = envDeclIssues(decls, entry.name ?? entry.module);
   if (issues.length) return `env 声明不合规:${issues.join("；")}`;
   const plugin = entry.name ?? entry.module;
-  const missing = decls.filter((d) => d.required === true && !has(envDeclKey(plugin, d)));
+  const missing = decls.filter((d) => {
+    if (d.required !== true) return false;
+    const keys = envDeclsOf(plugin, [d]);
+    return keys.length > 0 && !keys.some((k) => has(k.key)); // 不在可读面 ⇒ 由「不合规」分支点名;在可读面但没值 ⇒ 缺
+  });
   if (missing.length) {
-    const list = missing.map((d) => `${envDeclKey(plugin, d)}(${d.desc})——cospi env set ${envDeclKey(plugin, d)} <值>`).join("；");
+    const list = missing.map((d) => { const key = envDeclKey(plugin, d.name) || d.name; return `${key}(${d.desc})——cospi env set ${key} <值>`; }).join("；");
     return `缺 required env:${list}(过期=同样缺失)`;
   }
   return null;
@@ -1132,11 +1136,22 @@ export class PluginHost {
     };
     let everySeq = 0; // 每插件独立声明序号:job id 与其他插件的装载顺序无关
     // issue#101 env scope 收口:声明才给(private=<插件名>:<KEY>,shared=全局键),跨插件/未声明一律 fail-closed。
-    const envLookup = (envName: string): { decl: PluginEnvDecl; value: string | undefined } => {
-      if (envName.includes(":")) throw new Error(`env "${envName}" 读拒(fail-closed):插件只能读自己 scope,键名不带命名空间(api.env.get("<KEY>"))`);
-      const decl = (entry.env ?? []).find((d) => d.name === envName);
-      if (!decl) throw new Error(`env "${envName}" 未在 manifest env 声明(fail-closed):声明即给,未声明不给`);
-      return { decl, value: host.engine.envValue(envDeclKey(name, decl)) };
+    /**
+     * 插件 env 读取面:只能读自己**声明过**、且落在自己命名空间里的键。
+     * `NAME` 与 `<本插件名>:NAME` 是同一把键的两种写法(先查自己 scope,再查全局);
+     * 写在他插件命名空间里的键 ⇒ 拒(不给跨插件 scope);没声明过 ⇒ 拒(声明才给)。
+     */
+    /**
+     * 一个插件能拿到的环境变量 = 全局键(无前缀)+ 自己 scope 的键(`NAME` 与 `<本插件名>:NAME` 是同一把键的两种写法)。
+     * 两道闸(fail-closed):① 没在 manifest env 声明过 ⇒ 拒(声明才给);② 写在他插件命名空间里 ⇒ 拒(不给跨插件 scope)。
+     */
+    const envLookup = (envName: string): { key: string; value: string | undefined } => {
+      const parsed = parseEnvKeyName(envName);
+      const own = parsed !== null && (parsed.plugin === null || parsed.plugin === name);
+      const keys = own ? host.engine.envDeclsOf(name, entry.env ?? []).filter((k) => k.name === parsed.name).map((k) => k.key) : [];
+      if (keys.length === 0) throw new Error(`env "${envName}" 读拒(fail-closed):未在 manifest env 声明(或未落在本插件命名空间)——api.env 只给声明过的键`);
+      const key = keys.find((k) => host.engine.envValue(k) !== undefined) ?? keys[0]!;
+      return { key, value: host.engine.envValue(key) };
     };
     return {
       node: { ...host.node }, // issue#52:只读节点身份(无需声明权限)
@@ -1364,13 +1379,13 @@ export class PluginHost {
       env: {
         get: (envName: string): string | undefined => envLookup(envName).value,
         require(envName: string): string {
-          const { decl, value } = envLookup(envName);
-          if (!value) throw new Error(`env "${envName}" 缺失或已过期(读取视同缺失):${decl.desc}——cospi env set ${envDeclKey(name, decl)} <值> 供给`);
+          const { key, value } = envLookup(envName);
+          if (!value) throw new Error(`env "${envName}" 缺失或已过期(读取视同缺失)——cospi env set ${key} <值> 供给`);
           return value;
         },
         invalidate(envName: string): void {
-          const { decl } = envLookup(envName); // 闸:只许动自己 scope 声明的键
-          host.engine.envInvalidate(envDeclKey(name, decl));
+          const { key } = envLookup(envName); // 闸:只许动自己 scope 声明过的键
+          host.engine.envInvalidate(key);
         },
       },
       // ---- issue#109 五词动词面 + 两支撑面(域闸;机制与老成员同源,老成员保持零迁移) ----
