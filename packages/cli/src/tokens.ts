@@ -152,3 +152,13 @@ export function writeTokenRequests(stateDir: string, table: Record<string, Token
 export function tokenByLabel(stateDir: string, label: string): [string, PrincipalDef] | undefined {
   return Object.entries(readPrincipals(stateDir)).find(([, d]) => d.label === label);
 }
+
+/** 票面时效档(小时):session=10 分钟对话档(面板登录不勾选的默认),default=72h 自助申请档,long=720h=30 天持久档(勾选「记住此设备」)。
+ *  Set-Cookie 的 Max-Age 与票面 expires_ts 必须同源从此派生——只给一边 = 「cookie 活着、票已死」401 空转。 */
+export const TOKEN_TTL_HOURS = { session: 1 / 6, default: 72, long: 720 } as const;
+export function cookieMaxAgeSeconds(expiresTs?: string): number | undefined {
+  if (!expiresTs) return undefined;
+  const ms = Date.parse(expiresTs) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return undefined;
+  return Math.min(Math.floor(ms / 1000), 30 * 24 * 3600);
+}

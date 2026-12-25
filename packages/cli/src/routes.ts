@@ -7,7 +7,7 @@ import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, 
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
-import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, type TokenScope } from "./tokens.ts";
+import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
 import { dirHash } from "./skillstore.ts";
@@ -361,6 +361,27 @@ function fetchUsageWindow(engine: Engine, startIso: string, endIso: string): Usa
 function intParam(url: URL, key: string, def: number, min: number, max: number): number {
   const v = Number(url.searchParams.get(key) ?? def);
   return Number.isFinite(v) ? Math.min(Math.max(Math.floor(v), min), max) : def;
+}
+
+
+/** 配对/认领码限流(P1 红线):6 位数字=10 万空间/300s,且这些口在 AuthGate.exempt(跳 auth.check 连 Origin 一起跳)。
+ *  每码 60s 窗口内失败 5 次=烧码(回 401 与错码同形,不给爆破者「码存在」的反馈);只在失败时计次。 */
+const codeAttempts = new Map<string, { n: number; until: number }>();
+function codeSpent(code: string): boolean {
+  const hit = codeAttempts.get(code);
+  if (!hit) return false;
+  if (hit.until <= Date.now()) {
+    codeAttempts.delete(code);
+    return false;
+  }
+  return hit.n >= 5;
+}
+function codeTried(code: string): void {
+  if (codeAttempts.size > 1024) codeAttempts.clear();
+  let hit = codeAttempts.get(code);
+  if (!hit || hit.until <= Date.now()) hit = { n: 0, until: Date.now() + 60_000 };
+  hit.n++;
+  codeAttempts.set(code, hit);
 }
 
 /** 已验证具名票 → 票面 user(自报作废);legacy 共享票 / 无票 → undefined(自报是否采信见 selfReportTrusted)。 */
@@ -1034,6 +1055,15 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     let user = verifiedUser(req) ?? (selfReportTrusted(req) ? str(raw.user) : undefined) ?? "local";
     let person = claimedPerson(req, raw);
     const ident = raw.identity as { provider?: unknown; external_id?: unknown } | undefined;
+    // P0-3 冒充面收口:非 legacy 票面/无票自报 identity ⇒ 403 + 落账(面板 pendingIdentities 面可见)。
+    // 此前非 legacy 一律静默忽略 ⇒ `identity:"person:tester"` 这类跨人冒充既不被采信也**不留痕**,审计/面板看不见。
+    if (!selfReportTrusted(req) && (typeof raw.identity === "string" ? raw.identity.length > 0 : ident !== undefined)) {
+      const prov = typeof raw.identity === "string" ? "self-reported" : String(ident?.provider);
+      const ext = typeof raw.identity === "string" ? String(raw.identity) : String(ident?.external_id);
+      engine.identityNote(prov, ext, "ignored");
+      sendJson(res, 403, { error: "identity 自报未验证:无绑定映射且非受信渠道面(先 cospi identity bind 登记,或带已验证票面)" });
+      return true;
+    }
     if (selfReportTrusted(req) && typeof ident?.provider === "string" && typeof ident?.external_id === "string") {
       // §33.4 翻译归插件、映射归中心(受信渠道 resolveSender 入站):未知身份先落账(降权),命中映射才换 person。
       engine.identityNote(ident.provider, ident.external_id, "chat");
@@ -1174,6 +1204,13 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     // P0-3 person 出身 = resolvePerson(identity) ?? body person,同样只走受信面/本人。
     let person = claimedPerson(req, raw);
     const ident = raw.identity as { provider?: unknown; external_id?: unknown } | undefined;
+    if (!selfReportTrusted(req) && (typeof raw.identity === "string" ? raw.identity.length > 0 : ident !== undefined)) {
+      const prov = typeof raw.identity === "string" ? "self-reported" : String(ident?.provider);
+      const ext = typeof raw.identity === "string" ? String(raw.identity) : String(ident?.external_id);
+      engine.identityNote(prov, ext, "ignored");
+      sendJson(res, 403, { error: "identity 自报未验证:无绑定映射且非受信渠道面(先 cospi identity bind 登记,或带已验证票面)" });
+      return true;
+    }
     if (selfReportTrusted(req) && typeof ident?.provider === "string" && typeof ident?.external_id === "string") {
       engine.identityNote(ident.provider, ident.external_id, "submit");
       person = engine.resolvePerson(ident.provider, ident.external_id) ?? person;
@@ -1825,22 +1862,31 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
         return true;
       }
       const code = typeof body.code === "string" ? body.code : "";
+      const persistent = body.remember === true || body.remember === "true";
+      if (code && codeSpent(code)) {
+        sendJson(res, 401, { error: "兑换失败(已失效或被限流)" });
+        return true;
+      }
       if (url.pathname === "/v1/auth/claim") {
         // 受邀认领:认领码(claim_code 语义,一次性)→ person 绑定 → 发 chat 级设备票(§33.6 按人收窄面)。
         const person = typeof body.person === "string" ? body.person : "";
         const claimed = engine.claimBind(code, person);
         if (!claimed.ok) {
+          codeTried(code);
           sendJson(res, 401, { error: claimed.error });
           return true;
         }
-        const invitee = issueToken(engine.stateDir, { user: person, scope: "chat", label: `邀请认领:${person}` });
+        // 时效两源同调(勾选=30 天档,不勾=10 分钟会话档):cookie Max-Age 与票面 expires_ts 必须同时给,
+        // 否则「cookie 活着、票已死」→ 每次请求 401 空转到 cookie 自然过期。
+        const invitee = issueToken(engine.stateDir, { user: person, scope: "chat", label: `邀请认领:${person}`, ttlHours: persistent ? TOKEN_TTL_HOURS.long : TOKEN_TTL_HOURS.session });
         engine.emit(invitee.event, `user:${invitee.user}`, { scope: invitee.scope, by: "invite-claim" });
-        res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(invitee.token)}; Path=/; HttpOnly; SameSite=Strict`);
+        res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(invitee.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${persistent ? 2592000 : 600}`);
         sendJson(res, 200, { ok: true, user: person, scope: "chat" });
         return true;
       }
       const hit = engine.loginTicketConsume(code);
       if (!hit.ok) {
+        codeTried(code);
         sendJson(res, 401, { error: hit.error });
         return true;
       }
@@ -1848,9 +1894,10 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
         user: hit.user,
         scope: hit.scope === "admin" || hit.scope === "panel" || hit.scope === "worker" ? hit.scope : "chat",
         label: hit.kind === "pair" ? "配对设备" : "魔法链接设备",
+        ttlHours: persistent ? TOKEN_TTL_HOURS.long : TOKEN_TTL_HOURS.session,
       });
       engine.emit(device.event, `user:${device.user}`, { scope: device.scope, by: hit.kind });
-      res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(device.token)}; Path=/; HttpOnly; SameSite=Strict`);
+      res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(device.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${persistent ? 2592000 : 600}`);
       sendJson(res, 200, { ok: true, user: hit.user, scope: hit.scope });
       return true;
     }
@@ -1895,7 +1942,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       }
       const tk = { read: readPrincipals, mask: maskToken, issue: issueToken, rotate: rotateToken, revoke: revokeToken };
       if (req.method === "GET") {
-        sendJson(res, 200, Object.entries(tk.read(engine.stateDir)).map(([t, d]) => ({ token: tk.mask(t), user: d.user, scope: d.scope ?? "chat", label: d.label ?? null, created_ts: d.created_ts ?? null })));
+        // 时效随清单一同回显:面板/CLI 要能分辨「这张票还有多久死」,否则 401 时只能猜。
+        sendJson(res, 200, Object.entries(tk.read(engine.stateDir)).map(([t, d]) => ({ token: tk.mask(t), user: d.user, scope: d.scope ?? "chat", label: d.label ?? null, created_ts: d.created_ts ?? null, expires_ts: d.expires_ts ?? null })));
         return true;
       }
       if (req.method !== "POST") {
@@ -1916,7 +1964,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
           ? tk.rotate(engine.stateDir, who)
           : action === "revoke"
             ? tk.revoke(engine.stateDir, who)
-            : tk.issue(engine.stateDir, { user: who, scope: (raw.scope as "admin" | "panel" | "chat" | "worker" | undefined) ?? "chat", ...(typeof raw.hard_cny === "number" ? { hard_cny: raw.hard_cny } : {}), ...(typeof raw.soft_cny === "number" ? { soft_cny: raw.soft_cny } : {}), ...(typeof raw.label === "string" ? { label: raw.label } : {}) });
+            : // --ttl 两把尺收口:CLI 在线走 daemon 命令面时也要带时效(ttl_hours→ttlHours),与 /v1/tokens/request 同一把尺(上限 720h)。
+              tk.issue(engine.stateDir, { user: who, scope: (raw.scope as "admin" | "panel" | "chat" | "worker" | undefined) ?? "chat", ...(typeof raw.hard_cny === "number" ? { hard_cny: raw.hard_cny } : {}), ...(typeof raw.soft_cny === "number" ? { soft_cny: raw.soft_cny } : {}), ...(typeof raw.label === "string" ? { label: raw.label } : {}), ...(typeof raw.ttl_hours === "number" ? { ttlHours: Math.min(Math.max(raw.ttl_hours, 0), 720) } : {}) });
       if (!out) {
         sendJson(res, 404, { error: "无匹配凭据(who=用户名或旧票)" });
         return true;

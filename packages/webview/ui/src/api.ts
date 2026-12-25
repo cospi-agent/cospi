@@ -674,12 +674,13 @@ export async function exchangeLogin(code: string): Promise<LoginResult> {
   return postAuth("/v1/auth/exchange", { code });
 }
 
-export async function pairLogin(code: string): Promise<LoginResult> {
-  return postAuth("/v1/auth/pair", { code });
+/** remember=勾选「记住此设备 30 天」:发 720h 设备票;不勾=10 分钟会话票(过期即 401,不再静默空转到 30 天)。 */
+export async function pairLogin(code: string, remember = false): Promise<LoginResult> {
+  return postAuth("/v1/auth/pair", { code, ...(remember ? { remember: "true" } : {}) });
 }
 
-export async function claimInvite(code: string, person: string): Promise<LoginResult> {
-  return postAuth("/v1/auth/claim", { code, person });
+export async function claimInvite(code: string, person: string, remember = false): Promise<LoginResult> {
+  return postAuth("/v1/auth/claim", { code, person, ...(remember ? { remember: "true" } : {}) });
 }
 
 /** issue#161:本地 passkey(WebAuthn)注册/登录——仅 http://localhost:<port> 可用(RP ID=localhost)。 */
@@ -757,10 +758,29 @@ return r.ok; }
 
 export async function fetchState(ticket?: string): Promise<PanelState> {
   const url = ticket ? `/panel/state?ticket=${encodeURIComponent(ticket)}` : "/panel/state";
+  // 401 风暴止血:会话过期后 30s 兜底 timer + SSE 事件触发的刷新,60s 窗内超过 10 次就不再打服务器(与 detail 抽屉同一把 graceOk)。
+  if (!graceOk(`state:${url}`)) throw new UnauthorizedError();
   const r = await fetch(url);
   if (r.status === 401) throw new UnauthorizedError();
+  if (r.status === 403) throw new Error(`panel/state ${r.status}(无本人切面,非权威)`);
   if (!r.ok) throw new Error(`panel/state ${r.status}`);
   return (await r.json()) as PanelState;
+}
+
+/** 401/403 冷却:同一 key 每 60s 窗口 ≤10 请求(面板常驻每 250ms debounce + 30s 兜底 timer,会话过期后不再 20 tab 量级白打;403 与 500 同形走 error)。 */
+const grace = new Map<string, { until: number; n: number }>();
+function graceOk(key: string): boolean {
+  const now = Date.now();
+  let hit = grace.get(key);
+  if (!hit || hit.until <= now) {
+    grace.clear(); // 窗口滚动即清空:与 /v1/exec 同纪律,重复请求不会棘轮
+    hit = { until: now + 60_000, n: 1 };
+    grace.set(key, hit);
+    return true;
+  }
+  if (hit.n >= 10) return false;
+  hit.n++;
+  return true;
 }
 
 /**
@@ -780,6 +800,8 @@ export function createDetailLoader(load: (ticket: string) => Promise<PanelState>
   const pull = (): void => {
     const ticket = selected;
     if (!ticket) return;
+    // 会话过期后详情抽屉也停cooldown内不再白打(与 fetchState 同一把 graceOk,窗口 60s×10)。
+    if (!graceOk(`detail:${ticket}`)) return;
     const mine = ++seq;
     load(ticket).then(
       (s) => {

@@ -214,6 +214,10 @@ export interface PanelState {
   profile?: PanelProfile;
   /** issue#117 子 agent 管理面(herdr 三态投影;全局管理面随 full 出,非 full 缺席=UI 不渲染)。 */
   agents?: AgentRow[];
+  /** issue#124 身份清单(读面,full 主体才出):person 名册 + 已绑定 identity + 待认领。给 OIDC 接入与渠道对账用,写面恒在 CLI(`cospi identity`/`cospi token`)。 */
+  persons?: { id: string; display: string | null; role: string }[];
+  identities?: { provider: string; external_id: string; person_id: string | null; claimed_ts: string | null; revoked_ts: string | null }[];
+  pendingIdentities?: { provider: string; external_id: string; note: string | null }[];
 }
 
 /** 审批行(curate 提审 / 落地卡壳可重试)。 */

@@ -1667,11 +1667,18 @@ async function cmdToken(args: string[], flags: Record<string, string>): Promise<
   if (sub === "issue" || sub === "rotate" || sub === "revoke") {
     const target = who ?? flags.user ?? "";
     if (!target) {
-      console.log("usage: cospi token list | issue --user <名> [--scope admin|panel|chat|worker] [--hard <N>] | rotate <用户|旧票> | revoke <用户|旧票>");
+      console.log("usage: cospi token list | issue --user <名> [--scope admin|panel|chat|worker] [--hard <N>] [--ttl <小时,<=720>] | rotate <用户|旧票> | revoke <用户|旧票>");
       process.exitCode = 1;
       return;
     }
-    const body = { action: sub, who: target, scope, ...(flags.hard !== undefined ? { hard_cny: Number(flags.hard) } : {}), ...(flags.soft !== undefined ? { soft_cny: Number(flags.soft) } : {}) };
+    // --ttl <小时>:0.1667=10 分钟会话档,720=30 天持久档;不给=不过期(现状)。与 Set-Cookie 的 Max-Age 同源(cookieMaxAgeSeconds)。
+    const ttlHours = flags.ttl !== undefined ? Number(flags.ttl) : undefined;
+    if (ttlHours !== undefined && (!Number.isFinite(ttlHours) || ttlHours <= 0 || ttlHours > 720)) {
+      console.error(`token ${sub}: --ttl 只许 0 < 小时 <= 720(30 天),收到 ${flags.ttl}`);
+      process.exitCode = 1;
+      return;
+    }
+    const body = { action: sub, who: target, scope, ...(flags.hard !== undefined ? { hard_cny: Number(flags.hard) } : {}), ...(flags.soft !== undefined ? { soft_cny: Number(flags.soft) } : {}), ...(ttlHours !== undefined ? { ttl_hours: ttlHours } : {}) };
     const via = await daemonWrite("/v1/admin/tokens", body);
     if (via) {
       const out = via.body as { token?: string; revoked?: string; user?: string; event?: string };
@@ -1682,7 +1689,7 @@ async function cmdToken(args: string[], flags: Record<string, string>): Promise<
     const action = withWriteLock(join(stateDir, "write.lock"), () => {
       const out =
         sub === "issue"
-          ? issueToken(stateDir, { user: target, scope, ...(flags.hard !== undefined ? { hard_cny: Number(flags.hard) } : {}), ...(flags.soft !== undefined ? { soft_cny: Number(flags.soft) } : {}) })
+          ? issueToken(stateDir, { user: target, scope, ...(flags.hard !== undefined ? { hard_cny: Number(flags.hard) } : {}), ...(flags.soft !== undefined ? { soft_cny: Number(flags.soft) } : {}), ...(ttlHours !== undefined ? { ttlHours } : {}) })
           : sub === "rotate"
             ? rotateToken(stateDir, target)
             : revokeToken(stateDir, target);
