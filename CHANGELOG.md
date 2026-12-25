@@ -412,3 +412,21 @@
 
 ### 变更(issues)
 - #229 [plugin] 引用形状/依赖形状双真源未收敛:主仓直读面绕开 plugin-paths.ts ⇒ 主仓升级即断,已就地降级
+
+## [0.8.8] - 2026-12-25
+
+### 变更(issues)
+- #230 docs(plugin-market)+发布面: 跨包子路径引用必须走 exports 表(已修) + 文档假引用与假计数已删(防抄回)
+- #222 [design] 插件系统规范化 · 总纲与拆单地图（23+5 决策已定 · 12 子单索引）
+- #221 [manual-test] 新人 8 步验收：从零写插件并上架（脚手架 → 依赖 → 本地安装 → 能力查询 → 测试 → 上架 → 版本口径 → 声明来源）
+- #220 [docs] 文档重写：docs/plugin-dev.md（zh+en，包形态优先）+ 新增 docs/plugin-market.md + skills 仓 plugin-dev 技能
+- #219 [design] 市场 monorepo（cospi-agent/marketplace）：pnpm workspace + package.json.cospi 真源 + 脚本生成 marketplace.json + validate 重写
+- #218 [design] 模板收敛（templates 仓 + 主仓 template.ts）：只给 版本+链接，声明面不再由模板抄；channelChoices 去 permissions
+- #217 [design][单独立项·人工评审] PluginHost 双轨运行时：进程内（缺省）/ bun-isolated 子进程 JSON-RPC + createRemoteApi
+- #216 [design] bun 运行时 ① 获取链路：钉版本 + sha256 校验 + 缓存落点 + COSPI_BUN + doctor/面板 5 落点（不进 HOST_CAPABILITIES）
+- #215 [design] 插件包形态 ① 主仓装载面：package.json.cospi 单一真源 + 目录/tarball 装载 + 升级回滚重做 + 依赖安全闸
+- #214 [design] 一次性票链接 ③ plugin/channel：api.ticket.link/issueLink/trace + OutputContext.link + ChatTurnContext.ticketId + 脱敏开口
+- #213 [design] 一次性票链接 ② panel：#link= 与登录票 #ticket= 分键 + ticket-read 只读模式 + ?ticket= 定位票详情
+- #212 [design] 一次性票链接 ① core：engine.ticketLinkIssue/Consume + link_session 表 + ticket-read 档（闸签名 pathname→url）+ POST /v1/auth/link
+- #211 [design] Plugin SDK ②：两处静默降级改显式失败（manifest_version 不符 / role 非法）+ send/stream opts.context 类型补齐
+- #210 [design] Plugin SDK ①：@cospi/plugin 作者/宿主入口拆分 + 运行时面补齐（z/词表/类型/错误码）+ pluginApi 版本轴
