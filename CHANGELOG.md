@@ -430,3 +430,8 @@
 - #212 [design] 一次性票链接 ① core：engine.ticketLinkIssue/Consume + link_session 表 + ticket-read 档（闸签名 pathname→url）+ POST /v1/auth/link
 - #211 [design] Plugin SDK ②：两处静默降级改显式失败（manifest_version 不符 / role 非法）+ send/stream opts.context 类型补齐
 - #210 [design] Plugin SDK ①：@cospi/plugin 作者/宿主入口拆分 + 运行时面补齐（z/词表/类型/错误码）+ pluginApi 版本轴
+
+## [0.8.9] - 2026-12-25
+
+### 变更(issues)
+ 无关联 issue
