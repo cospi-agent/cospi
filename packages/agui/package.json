@@ -1,6 +1,6 @@
 {
   "name": "@cospi/agui",
-  "version": "0.8.9",
+  "version": "0.8.10",
   "type": "module",
   "description": "AG-UI envelope crosswalk (issue #231 / #235): 31 类事件词表 + 三面向映射 + 回合显示模型 + 测试替身。零运行时依赖(无 fetch、无 @ag-ui/* SDK);在 publish 拓扑(PUBLISH_ORDER,0 依赖边)。",
   "exports": {
