@@ -61,7 +61,7 @@ npx @cospi/cli doctor
 | 凭据与数据保护 | 敏感文件拦截、临时区排除出备份、已知凭据与特征脱敏；[配置](./config) · [迁移](./upgrade) |
 | 身份与权限 | principals、OAuth2/OIDC、identity ↔ person、版本化 grants 与审计 |
 | 计量与可观测 | 五维台账、reconcile、OTLP、面板 SSE；`npx @cospi/cli usage` |
-| 插件与市场 | PluginHost 权限、requires、cron、HTTP/SSE、[官方市场](https://github.com/cospi-agent/marketplace)；[插件开发](./plugin-dev) |
+| 插件与市场 | PluginHost 权限、requires、cron、HTTP/SSE、[官方市场](https://github.com/cospi-agent/marketplace)；[插件开发](./plugin-dev) · [市场与分发面](./plugin-market) |
 | MCP 工具面（HTTP 单面） | daemon `POST /v1/mcp`（#151 起唯一面，13 个登记工具：submit_task / ticket_query / usage_query / event_query / registry_query / effect_query / format_list / format_get / drift_inspect / skill_list / skill_get / skill_run / wiki_search）；[客户端接入](./integration) |
 | magpie 插件 | Agents 页管理 cospi（写入 `~/.cospi/magpie.json` 全局覆盖）+ page 加载 cospi 面板；[插件指南](./magpie) |
 | pi 执行期扩展 | 手工与插件声明合并、逐票授权、计划段收窄、required 预检；[开发指南](./plugin-dev) |

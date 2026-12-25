@@ -223,6 +223,12 @@ Advanced notes:
 
 ## 4. Dependencies and service injection
 
+**Reference face ≠ dependency face**: the same text appears either on the `plugins` face / `module` (a reference)
+or on `deps` / `resolverKeys` (a dependency). The shape vocabulary is shared while the meaning is not (one answers
+"which landing point holds this plugin", the other "which third-party dependencies does this package need").
+The single source of truth for the shape vocabulary and the resolution chain is `docs/en/plugin-market.md`;
+§7 only records the trade-offs taken here.
+
 ```json
 { "name": "consumer", "requires": ["provider"], "permissions": ["submit"] }
 ```
@@ -230,6 +236,10 @@ Advanced notes:
 The dependency exports `export function provides() { return { fetchThing: ... }; }`, and the consumer calls `api.deps.provider.fetchThing()`. Loading is topologically sorted; a missing dependency or a cycle only fails the affected subtree.
 
 ## 5. Testing your plugin
+
+The main repository has **no** `packages/plugin/test/` fixture surface (zero package-private tests), ⛔ do not copy
+main-repo test chain names into a plugin repository's tests. When a package needs the types of `@cospi/plugin`, it
+takes them via `peerDependencies` plus the `@cospi/plugin` **root entry** (⛔ this package has no `./test` subpath).
 
 Load in-process, no network (follow the skeleton of `tools/knowledge-test.mjs`):
 
@@ -271,6 +281,12 @@ For `api.http` routes, send requests straight at the `PluginHttpRegistry` in tes
 Related: [Configuration Guide · plugins.json](/config) (ZH) · [Integration testing guide](/integration) (ZH) · built-in plugin sources `plugins/*.ts` (the best documentation).
 
 ## 7. Install & distribute (local + marketplace)
+
+The four reference shapes and the resolution chain live in `docs/en/plugin-market.md`; this section adds only the two
+local trade-offs: **main-repo `plugins/` direct read** (a segment relative to `plugins/` and the `plugins/`-prefixed form
+are **equivalent**, ⛔ never prefix the state root — that would escape the repository) and **main-chain single instance**
+(`@cospi/<name>` and `<name>` share **one key** ⇒ main-repo `plugins/<name>.ts` wins, `<name>@<version>` strips the
+version first; ⛔ never treat `file:` or `x@ver` as npm dependencies to guess in `node_modules`).
 
 Plugins **stay local**: user plugins live in `<stateDir>/plugins/`, backed up / migrated together with the state dir (`cospi backup` takes the whole package); the repo's `plugins/` is the built-in reference — user plugins never enter the repo.
 

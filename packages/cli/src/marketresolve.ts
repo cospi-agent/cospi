@@ -17,6 +17,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { isModuleRef, resolveModuleRefs as resolveModuleRefsShared } from "@cospi/plugin/plugin-paths"; // issue#215:引用形制与依赖形制的唯一真源(⛔ 不在主仓重抄 4 形 ⇒ 改一处 = 两条链同时生效)
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -156,42 +157,9 @@ export function chainGates(chain: ChainEntry[], from: string | null, to: string,
  * 空 node_modules ⇒ 包名形态一律 `resolved:null`(反例②:0 可载 0 渠道必须点名是谁拦的)。
  * `roots` = 解析根(通常 [stateDir, projectRoot, 主仓 checkout 根])。
  */
+/** 引用形制判定不在这里重抄:交给 `@cospi/plugin` 的唯一真源(两条链共用一套 ⇒ 改一处 = 两条链同时生效)。 */
 export function resolveModuleRefs(refs: readonly string[], roots: readonly string[]): ModuleRef[] {
-  const out: ModuleRef[] = [];
-  for (const raw of refs) {
-    const ref = raw.trim();
-    if (ref === "") continue;
-    const bare = ref.replace(/^plugins\//, "").replace(/\.ts$/, "");
-    const name = bare.replace(/^@[^/]+\//, "").replace(/\.ts$/, "");
-    if (ref.startsWith("plugins/") || ref.startsWith("./") || ref.startsWith("/") || ref.includes("://")) {
-      let dir: string | null = null;
-      for (const r of roots) {
-        for (const cand of [join(r, ref), join(r, ".cospi", "plugins", `${name}.ts`), join(r, ".cospi", "plugins", `${name}.js`), join(r, "plugins", `${name}.ts`), join(r, "plugins", `${name}.js`)]) {
-          if (existsSync(cand)) {
-            dir = dirname(cand);
-            break;
-          }
-        }
-        if (dir !== null) break;
-      }
-      out.push({ kind: "file", ref, dir, resolved: dir === null ? null : ref });
-      continue;
-    }
-    let resolved: string | null = null;
-    for (const r of roots) {
-      try {
-        const req = createRequire(join(r, "noop.js"));
-        const pkg = req.resolve(`${ref}/package.json`);
-        const json = JSON.parse(readFileSync(pkg, "utf8")) as { name?: string; version?: string };
-        resolved = `${json.name ?? ref}@${json.version ?? "?"}`;
-        break;
-      } catch {
-        /* 下一个解析根;全空 ⇒ resolved 保持 null ⇒ 调用方必须点名(不许静默) */
-      }
-    }
-    out.push({ kind: "npm", ref, dir: null, resolved });
-  }
-  return out;
+  return resolveModuleRefsShared(refs, roots).map((r) => ({ ...r, kind: r.kind === "file" ? ("file" as const) : ("npm" as const) }));
 }
 
 function hashFile(path: string): string {

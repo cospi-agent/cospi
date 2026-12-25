@@ -220,6 +220,10 @@ export default function setup(api: PluginApi, config: { target: string; at_hour?
 
 ## 4. 依赖与服务注入
 
+**引用面 ≠ 依赖面**:同一段文字出现在 `plugins` 面/`module`(引用)与 `deps`/`resolverKeys`(依赖)两个面上,
+形状词表相同但含义不同(一个是「这条插件在哪个落点」,一个是「这个包要装哪些第三方依赖」)。
+形状词表与解析链的单一真源见 `docs/plugin-market.md`,§7 只写这里的取舍口径。
+
 ```json
 { "name": "consumer", "requires": ["provider"], "permissions": ["submit"] }
 ```
@@ -227,6 +231,9 @@ export default function setup(api: PluginApi, config: { target: string; at_hour?
 被依赖方 `export function provides() { return { fetchThing: ... }; }`，消费方 `api.deps.provider.fetchThing()`。装载按拓扑排序；依赖缺/环只失败受影响子树。
 
 ## 5. 测试你的插件
+
+主仓**没有** `packages/plugin/test/` 这个测试夹具面(包级私有测试 0 个),⛔ 不要把主仓测试链的名字抄进插件仓的测试里;
+插件若要 import `@cospi/plugin` 的型别,靠 `peerDependencies` + `@cospi/plugin` **根入口**(⛔ 本包没有 `./test` 子路径)。
 
 进程内装载，不起网络（照 `tools/knowledge-test.mjs` 的骨架）：
 
@@ -268,6 +275,11 @@ host.stop();
 相关：[配置手册 · plugins.json](./config#extensionsjson-——-插件装载清单) · [接入测试指南](./integration) · 内置插件源码 `plugins/*.ts`（最好的文档）。
 
 ## 7. 安装与分发（本地 + 插件市场）
+
+引用 4 形与解析链口径见 `docs/plugin-market.md`；本节的取舍只补两条：**主仓 `plugins/` 直读链**（相对 `plugins/`
+的相对段与带 `plugins/` 前缀形**同值**，⛔ 不给它加 state 根前缀 = 飞仓外）与**主链单实例**
+（`@cospi/<name>` 与 `<name>` **同键** ⇒ 主仓 `plugins/<name>.ts` 优先，`<name>@<version>` 先剥版本段；
+⛔ 不把 `file:` 与 `x@ver` 当 npm 依赖去 `node_modules` 猜）。
 
 插件**留在本地**：用户插件住 `<stateDir>/plugins/`，随 state 目录一起备份/迁移（`cospi backup` 整包带走）；仓库里的 `plugins/` 是内置参照，用户插件不进仓库。
 

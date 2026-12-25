@@ -57,7 +57,7 @@ Requires Node.js ≥ 23.6, npm, and Git. Published packages run compiled JavaScr
 
 | Layer | Responsibility | Reference |
 | --- | --- | --- |
-| Channel bus | Thin adapters for signature checks, identity translation, and delivery | [Plugin guide (ZH)](/plugin-dev) |
+| Channel bus | Thin adapters for signature checks, identity translation, and delivery | [Plugin guide (ZH)](/plugin-dev) · [Marketplace and distribution face (ZH)](/plugin-market) |
 | Router | Conversation, history folding, inventory injection, and dispatch | [Architecture](./architecture) |
 | Engine | Single writer, tickets, durable effects, triggers, and resource grants | [Design (ZH)](/DESIGN) |
 | Executors | L0 worktree, L1 VM, vendor-neutral L2 Runner, external/human execution | [CLI (ZH)](/cli) |
