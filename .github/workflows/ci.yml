@@ -57,6 +57,7 @@ jobs:
       - name: "MCP 回环代理(#148 B 路③:/mcp-proxy/<name> 每请求现解析 env: 凭据/404 同形/坏形制拒/worker mcp.json 占位)"
         run: node tools/mcp-proxy-test.mjs
       - run: node tools/resolver-test.mjs
+      - run: node tools/agui-envelope-test.mjs
       - name: repofs git-only loopback (worktree/stack/conflict)
         run: node tools/repofs-test.mjs
       - name: auth gate (COSPI_TOKEN bearer/cookie surface)

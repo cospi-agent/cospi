@@ -66,6 +66,7 @@ flowchart TB
 | agent-git 归档 | marketplace `plugins/archive.ts`（#63 迁出） | marketplace 仓 test 面 |
 | repofs 虚拟分支 | `packages/repofs` | `repofs-test.mjs` |
 | MCP 工具面（HTTP 单面，#151） | daemon `/v1/mcp`（`packages/cli/src/routes.ts`） | `mcp-smoke-test.mjs`、`mcp-auth-test.mjs` |
+| AG-UI 信封（agent→人 流式信封 ⊥ A2A ⊥ MCP；#231/#235） | `packages/agui`（草稿区包：AG-UI 词表 ⊥ 内部文档形态 + 三面向映射 + 测试替身；零运行时依赖，不进 publish 拓扑） | `agui-envelope-test.mjs` |
 | 四层契约接口族（版本/部署/同步/会话） | `packages/core/src/stores.ts`（`AssetVersionManifest`/`VersionStore`/`DeployStore`/`SessionStore`）、`localstores.ts`（`DirVersionStore`/`GitObjectProvider`）、`deploy.ts`（`Deployer`）、`host.ts`（`EngineHost`/`AssetGate`） | `four-layer-test.mjs` |
 | token 体系（签发/轮换/作废/admin 分权） | `packages/cli/src/tokens.ts`（`principals.json` 票面 `tk_*`） | `token-test.mjs`、`playbook-test.mjs` |
 | 面板审批 Tab + 审计包入口 | `packages/webview/src`（`state.ts` approvals、`index.ts` `/panel/audit` json/jsonl 导出） | `audit-test.mjs`、`playbook-test.mjs` |

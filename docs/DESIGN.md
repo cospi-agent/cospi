@@ -34,7 +34,7 @@ Event → Trigger → Ticket → Executor → Report(+ledger)
 **四次合并（不变量）**：cron 全局单调度器（全部定时声明走同一 runner 与同一队列）；hooks 与 `onEvent` 共用单一事件总线；`loadResources` 单一资源扫描（扫描面 = `catalog.ts` 里 `loadResources` 的返回集：skills / workflows / MCP / functions 四类，**不在本文抄清单**；hook 由 `subscription.ts` 自扫订阅目录，不走这条）；channel 只保留 event source 与回推两种身份。清单只在本节列一次，**禁止**在其它文档另抄一份副本（副本 = 漂移源）。
 
 
-**引用形态（ref）与传输形态分家（#186）**：`env:VAR` / `cospienv://` / `file:` / `git:` / `digest:` / `mcp:<id>` 这类引用串**禁止**同时承担「身份」与「路由」两职——资源 id 不随 transport 或 URL 改写而漂移（#158 的根因就是这个双用），provider 名 + key 与 transport URL 分两段书写。**新增 provider 必须登记入表**（未登记 = 显式 fail-closed 拒，对齐下面 MCP 工具登记表同口径）**并同步链测试**：只注入不接线 = 僵尸注入（#148 B 路 → #169 教训），「解析得出但没人调」不算接上。
+**引用形态（ref）与传输形态分家（#186）**：`env:VAR` / `cospienv://` / `file:` / `git:` / `digest:` / `mcp:<id>` 这类引用串**禁止**同时承担「身份」与「路由」两职——资源 id 不随 transport 或 URL 改写而漂移（#158 的根因就是这个双用），provider 名 + key 与 transport URL 分两段书写。**新增 provider 必须登记入表**（未登记 = 显式 fail-closed 拒，对齐下面 MCP 工具登记表同口径）**并同步链测试**：只注入不接线 = 僵尸注入（#148 B 路 → #169 教训），「解析得出但没人调」不算接上。AG-UI（agent→人 流式信封，8 家族 / 31 类）⊥ A2A（agent↔agent）⊥ MCP（外部 tool 来源）：信封 crosswalk 的词表真源在 `packages/agui`（草稿区，零运行时依赖、不进 publish 拓扑；折叠不在信封层复刻——「没有第二份文档折叠」）；若将来接真协议要向 `ResolverRegistry` 登记 `ag-ui` provider 名，走本条登记 + 链测试纪律，现状 = 未登记 ⇒ 引用被拒并点名。
 
 ## 3. 总体架构
 
