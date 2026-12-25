@@ -110,12 +110,11 @@ const call = async (tok, method, path, body) => {
 };
 const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM domain_events WHERE type=?").get(type).n;
 
-// P0-3 ①:具名票面强制归因——/v1/chat 自报 user/person 全作废
+// P0-3 ①(348e013 跟进):具名票+自报 identity(无绑定/非受信渠道面)⇒ 403 整请求拒(不再静默放行;跨人冒充=403+落账,pendingIdentities 可见)
 {
   const r = await call("alice-tok", "POST", "/v1/chat", { message: "hi", user: "mallory", person: "bob", identity: { provider: "im", external_id: "x" } });
-  assert.equal(r.status, 200);
-  assert.equal(r.data.user, "alice", "chat user=票面(自报 mallory 作废)");
-  assert.equal("person" in r.data, false, "具名票不采信 person 声明/身份块(防冒充)");
+  assert.equal(r.status, 403, "自报 identity 无绑定且非受信渠道面=403(跨人冒充三件套不采信,也不静默放行)");
+  assert.ok(r.data?.error?.includes("identity"), "403 带原因(指向 bind 登记/受信渠道面)");
 }
 // P0-3 ②(issue#157 方案 B 反转):legacy 共享票自报 user 归因照旧;自报 person 不再采信(person 只认票面/verified)
 {
@@ -123,7 +122,7 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
   assert.equal(r.data.user, "bob", "legacy 自报 user 归因照旧(CLI/渠道)");
   assert.equal("person" in r.data, false, "legacy 自报 person 不采信(不得 cross-person 冒名)");
 }
-// P0-3 ③:submit 同法——具名票强制 user、拒 person 冒充;legacy 自报+person 照收(门面契约)
+// P0-3 ③:submit 同法——无 identity 键 ⇒ 不走 348e013 的 403 口;具名票强制 user、拒 person 冒充;legacy 自报+person 照收(门面契约)
 {
   const bad = await call("alice-tok", "POST", "/v1/admin/submit", { text: "冒充票", user: "mallory", person: "bob" });
   assert.equal(bad.status, 201);
