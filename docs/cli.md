@@ -127,6 +127,8 @@ key=逻辑路径（S3 语义，拒绝 `../` 与绝对路径）；本地后端上
 | `cospi plugin enable\|disable <name>` | 启停（重启 daemon 生效） |
 | `cospi plugin reload <名>` | 热重载单个插件（需 daemon 运行；失败自动回退旧实例） |
 | `cospi plugin remove <name>` | 卸载（登记+文件） |
+| `cospi plugin upgrade <name> [--from <源名\|url>] [--force --yes] [--no-reload]` | 升级/降级单个已装插件（同版本 = no-op；降级必须 `--force --yes` 人批；失败自动回滚旧版快照 = 三保之一，命令仍非零退出；`--no-reload` 关闭热重载） |
+| `cospi plugin outdated [--from <源名\|url>]` | 列已装插件中落后于注册表版本的条目（比对超时 8s；`cospi doctor` 的「过期插件」行同一真源） |
 
 插件住 `<stateDir>/plugins/` 随 state 迁移；市场契约与写法见 [插件开发指南 §7](./plugin-dev#7-安装与分发本地-插件市场)；默认商店=内置官方市场（[cospi-agent/marketplace](https://github.com/cospi-agent/marketplace)），面板「插件」页可安装/启停/切换商店。
 

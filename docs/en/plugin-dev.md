@@ -121,6 +121,8 @@ No vocabulary additions; new entries declare `requires_host`/`note` per the tabl
 
 ## 1. PluginApi surface (by declared permission)
 
+> `sync` and `page` are also members of this face (the zh section lists them: `sync` needs an explicit permission declaration, `page` goes through the `PluginHttpRegistry`/`PluginPageRegistry` page face).
+
 | Method | Permission | What it does |
 | --- | --- | --- |
 | `submit({text, user?, channel?, alias?, origin?, public?})` | `submit` | Dispatch work (returns ticketId) |

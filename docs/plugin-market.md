@@ -58,7 +58,7 @@
 
 ## 6. 注册表条目形状
 
-`marketplace.json` 条目写 `{name, file, sha256, version, permissions, requires_host, min_core_version, category, verified}`:`file` 用 `plugins/<name>.ts`(平铺式,45 条条目全是这形)或 `plugins/<name>/index.ts`(目录式);⛔ 不带 `file:` 前缀,键名也⛔ 不写作 `integrity`/`unpackedSize`。
+`marketplace.json` 条目写 `{name, file, sha256, version, permissions, requires_host, min_core_version, category, verified}`:`file` 两形混用 —— 平铺式 `plugins/<name>.ts` 或目录式 `plugins/<name>/index.ts`(⛔ 别写「全是平铺式」这类绝对计数,市场仓 `plugins/` 与 `marketplace.json` 条数会各自漂移,要数就回市场仓 `ls plugins/` 反查);⛔ 不带 `file:` 前缀,键名也⛔ 不写作 `integrity`/`unpackedSize`。
 `integrity` / `unpackedSize` 是 `file` 的**修饰项**(不参与 4 形判别);`source` 只作 `name` 的限定器(不引入新实体)。
 ⚠ 一份声明散在多处(源码 `export const manifest` / 文件头注释 / 注册表)⇒ 三处会各自漂移,
 判别方法见 `docs/dev-workflow.md` 的取证纪律(引用前先回代码反查)。
@@ -70,7 +70,7 @@
 
 ## 8. 跨仓形状对账(market ↔ template)
 
-- 市场仓 `marketplace.json`(45 条条目)登记**发布形态**(装哪份包);模板仓 `templates.json` 的 `plugins` 面登记**预装形态**(装哪份包 + 什么运行期条件)。⇒ 两边都只记**主链条目**:市场仓 45 条条目的 `file` 写 `plugins/<name>.ts`(平铺式)或 `plugins/<name>/index.ts`(目录式)+ 另带 `sha256`/`version` 两键;模板仓 `plugins`/`marketPlugins`/`channelChoices` 的引用写 `{kind, ref, version?}`,`ref` 沿同一套形状词(⛔ 少认一种 = 静默装不上)。
+- 市场仓 `marketplace.json` 登记**发布形态**(装哪份包);模板仓 `templates.json` 的 `plugins` 面登记**预装形态**(装哪份包 + 什么运行期条件)。⇒ 两边都只记**主链条目**:市场仓条目的 `file` 写 `plugins/<name>.ts`(平铺式)或 `plugins/<name>/index.ts`(目录式)+ 另带 `sha256`/`version` 两键;模板仓 `plugins`/`marketPlugins`/`channelChoices` 的引用写 `{kind, ref, version?}`,`ref` 沿同一套形状词(⛔ 少认一种 = 静默装不上)。
 - ⛔ 模板仓**没有 `plugins/` 目录**(只有 `config/` + `soul.md` + `AGENTS.md` + `.env.example` + `template.json`);市场仓 `plugins/` 装的是**发布产物**,⛔ 不是主仓 `plugins/`(那里只剩 `console.ts` + `webapp.ts` ⇒ 引用主链 = `file:` 或 `<name>@<精确版本>`,⛔ 不是 `plugins/x` 相对段)。
 - ⛔ 别在模板仓 `plugins/*` 的 `file:` 后**重复**加 `!` 段(形状已含 `@版本` ⇒ 再加是双重标记)。
 - ⛔ 模板仓不引 `@cospi/*` 具体实现 ⇒ 要主链就引 `<name>@<精确版本>`;运行期条件用 `requires_host`(⛔ `requires` 只是依赖声明,给不出可解析的形状词 ⇒ 运行时 4 类形态全 0 命中 = 静默空跑)。

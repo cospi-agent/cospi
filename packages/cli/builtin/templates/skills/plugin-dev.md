@@ -24,8 +24,8 @@ export default async function setup(api: PluginApi, config: { greeting?: string 
 
 ## 权限声明（不写 = 无能力,调用即抛)
 
-九词封闭表:`channel / cron / effect / events / exec / http / knowledge / submit / trigger`。
-只声明真用到的;`requires`/`provides` 声明依赖与服务,`api.deps` 取依赖服务。
+权限词表**唯一真源 = `packages/core/src/perms.ts`**:`PERMISSIONS`(封闭、只增不改)+ `DOMAINS`(七域)+ `ROLE_DOMAINS`(角色→域模板)+ `LEGACY_PERMISSION_MAP`(老词零迁移映射)。⛔ 本文件不抄词表内容与条数(抄了必腐,以那个文件为准)。
+只声明真用到的(**未声明 = 调用即抛 `permission "x" not declared"`**);`role` 按 `ROLE_DOMAINS` 给域,`requires`/`provides` 声明依赖与服务,`api.deps` 取依赖服务。
 
 ## 定时与事件
 

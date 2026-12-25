@@ -137,6 +137,8 @@ export default function setup(api: PluginApi) {
 | `api.deps` | — | `requires` 依赖插件的 `provides()` 导出 |
 | `onStop(fn)` / `log(msg)` / `api.stateDir` | — | 无闸：停机钩子、日志、state 目录路径 |
 | `redact(text)` | — | 无闸：出口脱敏，返回 `{text, hits}`。走引擎那份已知凭据名单（env_kv + 工程 `.env`）+ 特征规则；**只改写文本，读不回原值** |
+| `sync`（`exportDelta`/`importDelta` 等跨节点同步原语） | `sync` | 跨节点同步原语（独立 `sync_record` 表，永不覆盖本地主状态机；**不进默认权限组**，须显式声明）。主从协议本体归 marketplace 插件（node-sync / agent-mesh），主仓只给原语 |
+| `page(def)`（注册插件自带页面） | `http`（页面清单与 http 路由共用 `PluginHttpRegistry`/`PluginPageRegistry` 面，⛔ 不是新权限词） | 注册插件自带 HTML 页面 → `/v1/plugin/<name>/<path>`，面板「插件页」tab 渲染；⛔ 与 `api.http` 路由是两件事：page 是给面板渲染的页面清单 |
 
 **最小样例看随包的 `plugins/console.ts`**（一个渠道插件的完整面，几十行）；其余能力样例在 [marketplace](https://github.com/cospi-agent/marketplace) 按需 `cospi plugin install <名>` 后看源码（#63 起主仓只保留 console/webapp 与内核同生命周期）。
 

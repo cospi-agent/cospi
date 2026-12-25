@@ -125,6 +125,8 @@ Keys are logical paths (S3 semantics; `../` and absolute paths rejected); locall
 | `cospi plugin enable\|disable <name>` | Enable/disable (takes effect on daemon restart) |
 | `cospi plugin reload <name>` | Hot-reload one plugin (daemon required; failure restores the old instance) |
 | `cospi plugin remove <name>` | Uninstall (registry + files) |
+| `cospi plugin upgrade <name> [--from <source\|url>] [--force --yes] [--no-reload]` | Upgrade/downgrade one installed plugin (same version = no-op; downgrade needs `--force --yes`; failure auto-rolls back the previous snapshot, the command still exits non-zero; `--no-reload` skips hot reload) |
+| `cospi plugin outdated [--from <source\|url>]` | List installed plugins that lag behind the registry version (comparison timeout 8s; same source as the "outdated plugins" row in `cospi doctor`) |
 
 Plugins live in `<stateDir>/plugins/` and migrate with state. Default store: the built-in [official marketplace](https://github.com/cospi-agent/marketplace).
 
