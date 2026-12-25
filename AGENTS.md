@@ -5,7 +5,7 @@
 ## 1. 仓库形态与运行契约
 
 - **技术栈**：Node.js ≥ 23.6、TypeScript（源码零构建直跑）、pnpm monorepo、SQLite（`node:sqlite`）+ Drizzle。
-- **包布局**：10 个锁步发布的 `@cospi/*` 包。发布拓扑序的**唯一真源 = `tools/publish-order.mjs` 的 `PUBLISH_ORDER`**，本文件与其它文档一律引用指针、不重抄清单（重抄 = 第二份真源，改一处必漏另一处）。
+- **包布局**：锁步发布的 `@cospi/*` 包(个数 = 派生数,不抄;增删包 = 同处改 `PUBLISH_ORDER` + `build-packages.mjs` 两份)。发布拓扑序的**唯一真源 = `tools/publish-order.mjs` 的 `PUBLISH_ORDER`**，本文件与其它文档一律引用指针、不重抄清单（重抄 = 第二份真源，改一处必漏另一处）。
 - **主仓内置插件**：`plugins/` 仅保留与内核同生命周期的 `webapp` 与 `console`；其余渠道/集成/算力插件均归 `cospi-agent/marketplace`，不再回流主仓。
 - **外部生态仓库**：
   - `cospi-agent/marketplace`：官方插件与 L2 Runner 后端市场；

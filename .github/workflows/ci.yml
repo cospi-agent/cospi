@@ -17,6 +17,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npx tsc --noEmit
       - run: pnpm --filter @cospi/webview typecheck
+      - run: node --test packages/agui/test/
       - name: concept audit (issue #14:core 零禁用词,file names+contents)
         run: node tools/concept-audit.mjs
       - name: cross-package layering (§13:包间依赖不成环、不反向、不未声明)

@@ -34,7 +34,7 @@ Event → Trigger → Ticket → Executor → Report(+ledger)
 **四次合并（不变量）**：cron 全局单调度器（全部定时声明走同一 runner 与同一队列）；hooks 与 `onEvent` 共用单一事件总线；`loadResources` 单一资源扫描（扫描面 = `catalog.ts` 里 `loadResources` 的返回集：skills / workflows / MCP / functions 四类，**不在本文抄清单**；hook 由 `subscription.ts` 自扫订阅目录，不走这条）；channel 只保留 event source 与回推两种身份。清单只在本节列一次，**禁止**在其它文档另抄一份副本（副本 = 漂移源）。
 
 
-**引用形态（ref）与传输形态分家（#186）**：`env:VAR` / `cospienv://` / `file:` / `git:` / `digest:` / `mcp:<id>` 这类引用串**禁止**同时承担「身份」与「路由」两职——资源 id 不随 transport 或 URL 改写而漂移（#158 的根因就是这个双用），provider 名 + key 与 transport URL 分两段书写。**新增 provider 必须登记入表**（未登记 = 显式 fail-closed 拒，对齐下面 MCP 工具登记表同口径）**并同步链测试**：只注入不接线 = 僵尸注入（#148 B 路 → #169 教训），「解析得出但没人调」不算接上。AG-UI（agent→人 流式信封，8 家族 / 31 类）⊥ A2A（agent↔agent）⊥ MCP（外部 tool 来源）：信封 crosswalk 的词表真源在 `packages/agui`（草稿区，零运行时依赖、不进 publish 拓扑；折叠不在信封层复刻——「没有第二份文档折叠」）；若将来接真协议要向 `ResolverRegistry` 登记 `ag-ui` provider 名，走本条登记 + 链测试纪律，现状 = 未登记 ⇒ 引用被拒并点名。
+**引用形态（ref）与传输形态分家（#186）**：`env:VAR` / `cospienv://` / `file:` / `git:` / `digest:` / `mcp:<id>` 这类引用串**禁止**同时承担「身份」与「路由」两职——资源 id 不随 transport 或 URL 改写而漂移（#158 的根因就是这个双用），provider 名 + key 与 transport URL 分两段书写。**新增 provider 必须登记入表**（未登记 = 显式 fail-closed 拒，对齐下面 MCP 工具登记表同口径）**并同步链测试**：只注入不接线 = 僵尸注入（#148 B 路 → #169 教训），「解析得出但没人调」不算接上。AG-UI（agent→人 流式信封，8 家族 / 31 类）⊥ A2A（agent↔agent）⊥ MCP（外部 tool 来源）：信封 crosswalk 的词表真源在 `packages/agui`（草稿区，零运行时依赖;**已入 publish 拓扑**(`PUBLISH_ORDER`,适配层位=紧邻 channel 簇)；折叠不在信封层复刻——「没有第二份文档折叠」）；若将来接真协议要向 `ResolverRegistry` 登记 `ag-ui` provider 名，走本条登记 + 链测试纪律，现状 = 未登记 ⇒ 引用被拒并点名。
 
 ## 3. 总体架构
 
@@ -63,7 +63,7 @@ flowchart TB
   GW --> DB
 ```
 
-**代码布局（10 个锁步发布的 `@cospi/*` 包）**：发布拓扑序的单一真源是 `tools/publish-order.mjs`（`core → repofs → plugin → kernel → modelgw → channel → router → webview → magpie-plugin → cli`），任何位置**禁止**另写一份列表。主仓 `plugins/` **仅允许**保留与内核同生命周期的 `webapp` 与 `console`；其余一律归 `cospi-agent/marketplace`。
+**代码布局（锁步发布的 `@cospi/*` 包）**：发布拓扑序的单一真源是 `tools/publish-order.mjs`（`core → repofs → plugin → kernel → modelgw → channel → router → webview → magpie-plugin → cli`），任何位置**禁止**另写一份列表。主仓 `plugins/` **仅允许**保留与内核同生命周期的 `webapp` 与 `console`；其余一律归 `cospi-agent/marketplace`。
 
 **核心零具体来源名**：`packages/core` 的文件名与内容**禁止**出现具体产品/来源词（`feishu / qqbot / telegram / deepwiki / openclaw / webapp / hooks`），由 `tools/concept-audit.mjs` 扫描，命中即失败。平台对接**必须**写成插件。
 
@@ -174,7 +174,7 @@ HTTP 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28
 ## 11. 分发、发布与升级
 
 - **四仓职责**：主仓 = 内核与 CLI；`cospi-agent/marketplace` = 官方插件、L2 后端与多机协同；`cospi-agent/skills` = 只读技能商店；`cospi-agent/templates` = 官方 Starter Kit 模板。
-- **双轨版本**：10 个 npm 包锁步数字 semver `patch+1`；GitHub Release/tag 用日期名 `vYYYY.MM.DD[.N]`；纯文档提交加 `[skip-release]`。发布循环**必须**按 `PUBLISH_ORDER` 拓扑序，并发互斥、原子推送、发布后完整性终检。
+- **双轨版本**：`PUBLISH_ORDER` 清单内 npm 包锁步数字 semver `patch+1`；GitHub Release/tag 用日期名 `vYYYY.MM.DD[.N]`；纯文档提交加 `[skip-release]`。发布循环**必须**按 `PUBLISH_ORDER` 拓扑序，并发互斥、原子推送、发布后完整性终检。
 - **文档口径**：对外命令统一写 `npx @cospi/cli <命令>`，**禁止**写不存在的 `npx cospi`；源码开发口径单独标注。
 - **全链路精确锁版**：主仓各包依赖、发布产物（`workspace:*` 改写）与 `cospi create` 生成工程（含 `@cospi/*` 与第三方依赖、`overrides`、`.npmrc save-exact`、lockfile 入库）**必须**写精确版本，CI 强制 `pnpm install --frozen-lockfile`（#73）。
 - **升级系统**：用户主路径为 `npx @cospi/cli@latest upgrade`，六步原子流水线：预检 → 计划预览（`--dry-run` 零写入）→ 停服与快照备份 → 锁步更新 → 重放受管文件（`applyManagedFiles`，用户已改文件保留并报告）→ 零模型调用健康探针 + `doctor`，失败自动回滚且仍返回非零退出码；`doctor` / `upgrade status` **必须**同时校验 `@cospi/*` 四层一致与第三方依赖树同 lockfile 一致（#72/#73）。该流水线即 Deploy 层首个实现（四层契约见 §13）。
