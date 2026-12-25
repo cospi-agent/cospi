@@ -53,8 +53,8 @@
 
 ## 5. 测试面
 
-- 市场仓的 `test/*.mjs` 是**独立 `node:child_process` 脚本**(起 `cospi` 子进程跑真命令),⛔ 不是主仓那种 `tools/*-test.mjs` 进程内骨架,也不是 `@cospi/plugin/test` 这种子路径(本包只有 `.` 与 `./plugin-paths` 两个导出)。
-- 只有两条链 `import` 了 `@cospi/plugin/plugin-paths`(`marketplace-validate.mjs` / `template-validate.mjs`),其余都靠子进程 ⇒ ⛔ 不要把主仓测试链的名字抄进市场仓,也别指望市场仓能直读 `../cospi/...`。
+- 市场仓 `test/` 下是**逐插件的独立脚本**(`node:child_process` 起 `cospi` 子进程,或 `module.register` + `pathToFileURL` 把 `@cospi/plugin` 指回主仓源码:先 `COSPI_REPO`/`COSPI_ROOT`,缺省同级 `../cospi`)⇒ ⛔ 主仓既没有 `packages/plugin/test/` 目录,`@cospi/plugin` 也没有 `./test` 子路径(它的 `exports` 只有 `.` 与 `./plugin-paths`)。
+- `console.mjs`/`webapp.mjs`/`harness.mjs`/`node-sync.mjs` 用 **resolve 钩子**把 `@cospi/plugin` 指回主仓 `packages/plugin/src/index.ts`(先查 `COSPI_REPO`/`COSPI_ROOT`,缺省找同级 `../cospi`),主仓未检出 ⇒ **显式失败**(⛔ 不内联假件、不伪绿);`deepwiki.mjs`/`node-sync.mjs` 另用 `execFileSync` 起真 `git` ⇒ ⛔ 市场仓侧不存在 `@cospi/plugin/test` 这种 import 面。
 
 ## 6. 注册表条目形状
 
@@ -71,7 +71,7 @@
 ## 8. 跨仓形状对账(market ↔ template)
 
 - 市场仓 `marketplace.json`(45 条条目)登记**发布形态**(装哪份包);模板仓 `templates.json` 的 `plugins` 面登记**预装形态**(装哪份包 + 什么运行期条件)。⇒ 两边都只记**主链条目**:市场仓 45 条条目的 `file` 写 `plugins/<name>.ts`(平铺式)或 `plugins/<name>/index.ts`(目录式)+ 另带 `sha256`/`version` 两键;模板仓 `plugins`/`marketPlugins`/`channelChoices` 的引用写 `{kind, ref, version?}`,`ref` 沿同一套形状词(⛔ 少认一种 = 静默装不上)。
-- ⛔ 模板仓**根本没有 `plugins/` 目录**(只有 `config/` + `soul.md` + `AGENTS.md` + `.env.example` + `template.json`);市场仓的 `plugins/`(44 个文件)是**发布形态**,⛔ 不是主仓 `plugins/`(那里只剩 `console.ts` + `webapp.ts`)。
+- ⛔ 模板仓**没有 `plugins/` 目录**(只有 `config/` + `soul.md` + `AGENTS.md` + `.env.example` + `template.json`);市场仓 `plugins/` 装的是**发布产物**,⛔ 不是主仓 `plugins/`(那里只剩 `console.ts` + `webapp.ts` ⇒ 引用主链 = `file:` 或 `<name>@<精确版本>`,⛔ 不是 `plugins/x` 相对段)。
 - ⛔ 别在模板仓 `plugins/*` 的 `file:` 后**重复**加 `!` 段(形状已含 `@版本` ⇒ 再加是双重标记)。
 - ⛔ 模板仓不引 `@cospi/*` 具体实现 ⇒ 要主链就引 `<name>@<精确版本>`;运行期条件用 `requires_host`(⛔ `requires` 只是依赖声明,给不出可解析的形状词 ⇒ 运行时 4 类形态全 0 命中 = 静默空跑)。
 

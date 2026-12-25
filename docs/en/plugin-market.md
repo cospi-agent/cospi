@@ -62,12 +62,12 @@ install it again as a third-party dependency (that yields a second instance = un
 
 ## 5. Test face
 
-- `test/*.mjs` in the marketplace repository are **standalone `node:child_process` scripts** (they spawn a real `cospi` process), ⛔ not the in-process `tools/*-test.mjs` skeleton of the main repository and not a subpath such as `@cospi/plugin/test` (this package exports only `.` and `./plugin-paths`).
-- Only two chains import `@cospi/plugin/plugin-paths` (`marketplace-validate.mjs` / `template-validate.mjs`); the rest go through child processes ⇒ ⛔ never copy main-repo test chain names into the marketplace repository, and do not expect it to read `../cospi/...` directly.
+- The marketplace `test/` directory holds **per-plugin standalone scripts** (`node:child_process` spawning `cospi`, or `module.register` + `pathToFileURL` pointing `@cospi/plugin` back at the main-repository source via `COSPI_REPO`/`COSPI_ROOT`, defaulting to the sibling `../cospi`) => ⛔ the main repository has neither a `packages/plugin/test/` directory nor a `./test` subpath in `@cospi/plugin` (its `exports` are `.` and `./plugin-paths` only).
+- ⛔ exactly one cross-package subpath reference exists in the main repository: `packages/cli/src/marketresolve.ts` importing `@cospi/plugin/plugin-paths`. The marketplace repository imports no main-repo test chain => ⛔ never copy main-repo chain names into it, and do not expect it to resolve `../cospi/...` directly (re-derive any count or file list from the repository before quoting it, per the auditing discipline in `docs/en/dev-workflow.md`).
 
 ## 6. Registry entry shape
 
-A `marketplace.json` entry carries `{name, file, sha256, version, permissions, requires_host, min_core_version, category, verified}`;
+A `marketplace.json` entry writes `file` in exactly two forms: `plugins/<name>.ts` (flat) and `plugins/<name>/index.ts` (directory), plus `sha256` and `version`; ⛔ no `file:` prefix, ⛔ no `!` tail, and ⛔ no `integrity` / `unpackedSize` key names.
 `file` has exactly two forms (`plugins/<name>.ts`, flat - used by all 45 entries - and `plugins/<name>/index.ts`, directory), with ⛔ no `file:` prefix, ⛔ no `!` tail and ⛔ no `integrity` / `unpackedSize` key names; `integrity` / `unpackedSize` are **modifiers of `file`** (they do not take part in shape
 discrimination); `source` only qualifies `name` (it never introduces a second entity).
 ⚠ One declaration scattered across several places (source `export const manifest` / file header comment / registry)
@@ -76,7 +76,7 @@ drifts on its own — the auditing discipline lives in `docs/en/dev-workflow.md`
 ## 7. Cross-repository shape reconciliation (market <-> template)
 
 - `marketplace.json` (market repository) records **published** artefacts (which package to install); the `plugins` face of `templates.json` (template repository) records **preinstalled** artefacts (which package plus which runtime conditions). => Both record **main-chain entries only**: the 45 marketplace registry entries write `file` as `plugins/<name>.ts` (flat form) or `plugins/<name>/index.ts` (directory form) plus the `sha256` / `version` keys; the template registry writes references on the `plugins` / `marketPlugins` / `channelChoices` faces as `{kind, ref, version?}` where `ref` follows the same shape vocabulary (⛔ recognising one shape fewer means a silent install failure).
-- ⛔ The template repository has **no `plugins/` directory at all** (only `config/`, `soul.md`, `AGENTS.md`, `.env.example`, `template.json`); the marketplace repository's `plugins/` (44 files / 45 registry entries) holds **published artefacts**, ⛔ not the main repository's `plugins/` (where only `console.ts` and `webapp.ts` remain).
+- ⛔ The template repository has **no `plugins/` directory at all** (only `config/`, `soul.md`, `AGENTS.md`, `.env.example`, `template.json`); the marketplace repository's `plugins/` (44 package directories, 28 with a `.ts`) holds **published artefacts** ⛔, and the main repository's `plugins/` now keeps only `console.ts` and `webapp.ts` (both migrated out) => ⛔ these three `plugins/` faces are never the same thing, identify which one is meant before quoting it.
 - ⛔ Do not append a second `!` segment after a template repository `plugins/*` `file:` entry (the shape already carries `@version`, so a second marker is redundant).
 - ⛔ A template repository must not reference concrete `@cospi/*` implementations; to reference the main chain write `<name>@<exact version>`. Runtime conditions use `requires_host` (⛔ `requires` is a dependency declaration and cannot supply a resolvable shape word => every runtime shape would miss and the plugin would silently no-op).
 

@@ -85,6 +85,15 @@ for (const pkg of packages) {
     cpSync(join(src, "page"), join(dest, "page"), { recursive: true });
     manifest.files = ["dist", "page", "README.md", "LICENSE"];
     cpSync(join(src, "LICENSE"), join(dest, "LICENSE"));
+  } else if (pkg === "plugin") {
+    // issue#215:`marketresolve.ts` 以**跨包**引用 import `@cospi/plugin/plugin-paths`。`rewriteRelativeImportExtensions`
+    // 只改写包内相对路径 ⇒ 跨包标识符在 dist 里原样保留 ⇒ 发布态 `exports` 缺 `./plugin-paths` 就在安装期直接
+    // ERR_PACKAGE_PATH_NOT_EXPORTED(CI run 51729761914 的 install-acceptance 即红在此,整环全红)。
+    manifest.exports = {
+      ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
+      "./plugin-paths": { types: "./dist/plugin-paths.d.ts", default: "./dist/plugin-paths.js" },
+    };
+    if (!existsSync(join(dest, "dist", "plugin-paths.js"))) throw new Error("build-packages: 缺 dist/plugin-paths.js ⇒ 跨包子路径引用会在安装期解析失败");
   } else {
     manifest.exports = { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } };
   }
