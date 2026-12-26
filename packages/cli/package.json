@@ -25,7 +25,8 @@
     "@cospi/repofs": "workspace:*",
     "@cospi/router": "workspace:*",
     "@cospi/webview": "workspace:*",
-    "@simplewebauthn/server": "14.2.1"
+    "@simplewebauthn/server": "14.2.1",
+    "openid-client": "6.9.1"
   },
   "repository": {
     "type": "git",

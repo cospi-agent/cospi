@@ -55,6 +55,12 @@ passkeyRegisterOptions,
 passkeyRegisterVerify,
 passkeyLoginOptions,
 passkeyLoginVerify,
+fetchOidcStatus,
+fetchIdentities,
+createPerson,
+setPersonRole,
+type OidcStatus,
+type IdentityDirectory,
 fetchDevices,
 fetchPluginPages,
 type PanelPluginPage,
@@ -81,6 +87,7 @@ import { BASIS_TERM_ID, STAGE_TERM_ID, Term } from "@/components/term";
 import { Markdown } from "@/components/markdown";
 import { LogsTab } from "./logs";
 import { ComparePanel, OtlpPanel, ReconPanel, SearchSheet } from "./obs";
+import { ArrowRight, ChevronDown, KeyRound, Plus, ShieldCheck, Sparkles, UserPlus, Users, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -1753,6 +1760,15 @@ async function passkeyGetCredential(options: Record<string, unknown>): Promise<u
 function IdentityPanel(): React.ReactElement {
   const [devices, setDevices] = React.useState<DeviceRow[]>([]);
   const [invites, setInvites] = React.useState<InviteRow[]>([]);
+  const [dir, setDir] = React.useState<IdentityDirectory>({ persons: [], identities: [], pending: [] });
+  const [skills, setSkills] = React.useState<PanelSkillsView["installed"]>([]);
+  const [skillHint, setSkillHint] = React.useState<string>("");
+  const [showAddUser, setShowAddUser] = React.useState(false);
+  const [newPerson, setNewPerson] = React.useState("");
+  const [newDisplay, setNewDisplay] = React.useState("");
+  const [grantUser, setGrantUser] = React.useState("");
+  const [grantSkill, setGrantSkill] = React.useState("");
+  const [grantLevel, setGrantLevel] = React.useState<"use" | "read">("use");
   const [ext, setExt] = React.useState("");
   const [msg, setMsg] = React.useState("");
   const [issued, setIssued] = React.useState("");
@@ -1760,12 +1776,262 @@ function IdentityPanel(): React.ReactElement {
   const reload = React.useCallback(() => {
     fetchDevices().then(setDevices).catch((e: unknown) => setMsg(String(e)));
     fetchInvites().then(setInvites).catch(() => undefined);
+    fetchIdentities().then(setDir).catch((e: unknown) => setMsg(String(e)));
+    fetchSkills().then((v) => { setSkills(v.installed); setSkillHint(v.hint ?? ""); }).catch(() => undefined);
   }, []);
   React.useEffect(() => {
     reload();
   }, [reload]);
+  const adminCount = dir.persons.filter((p) => p.role === "admin").length;
+  const totalGrants = skills.reduce((sum, sk) => sum + sk.grants.length, 0);
   return (
-    <div className="grid gap-4">
+    <div className="grid gap-5">
+      <Card className="border-primary/20 shadow-sm">
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 border-b bg-muted/20 p-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-primary" />
+              <CardTitle className="text-base">用户与技能分配</CardTitle>
+              <Badge variant="secondary" className="text-[11px] font-normal">千人千面</Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">企业 OIDC 登录后按域账号自动建档；点击角色徽章切换权限，按人分配可用技能。</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1 text-xs">
+              <span className="text-muted-foreground">用户</span>
+              <span className="font-semibold">{dir.persons.length}</span>
+              <span className="text-muted-foreground/50">·</span>
+              <span className="text-muted-foreground">管理员</span>
+              <span className="font-semibold">{adminCount}</span>
+              <span className="text-muted-foreground/50">·</span>
+              <span className="text-muted-foreground">授权项</span>
+              <span className="font-semibold">{totalGrants}</span>
+            </div>
+            <Button size="sm" variant={showAddUser ? "secondary" : "outline"} onClick={() => setShowAddUser((v) => !v)}>
+              <UserPlus className="mr-1.5 h-3.5 w-3.5" />
+              添加用户
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="grid gap-4 p-4">
+          {showAddUser ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-3">
+              <input value={newPerson} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNewPerson(e.target.value)} placeholder="域账号（如 alice.dev）" aria-label="域账号" className="h-8 w-52 rounded-md border bg-background px-2.5 text-xs" />
+              <input value={newDisplay} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNewDisplay(e.target.value)} placeholder="显示名（可选）" aria-label="显示名" className="h-8 w-40 rounded-md border bg-background px-2.5 text-xs" />
+              <Button
+                size="sm"
+                className="h-8"
+                onClick={() =>
+                  void createPerson(newPerson.trim(), newDisplay.trim() || undefined)
+                    .then((r) => {
+                      if (r.ok) {
+                        setNewPerson("");
+                        setNewDisplay("");
+                        setShowAddUser(false);
+                        setMsg("已创建用户");
+                        reload();
+                      } else {
+                        setMsg(r.error ?? "创建失败");
+                      }
+                    })
+                    .catch((e: unknown) => setMsg(String(e)))
+                }
+              >
+                确认添加
+              </Button>
+            </div>
+          ) : null}
+          {msg ? (
+            <div className="flex items-center justify-between rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-foreground">
+              <span>{msg}</span>
+              <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => setMsg("")} aria-label="关闭提示">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null}
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="w-[220px]">用户</TableHead>
+                <TableHead className="w-[110px]">角色</TableHead>
+                <TableHead className="w-[210px]">登录身份</TableHead>
+                <TableHead>已授权技能</TableHead>
+                <TableHead className="w-[96px] text-right">快捷操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {dir.persons.map((p) => {
+                const isAdm = p.role === "admin";
+                const isSelected = grantUser === p.id;
+                const binds = dir.identities.filter((i) => i.person_id === p.id && !i.revoked_ts);
+                const grantedSkills = skills.flatMap((sk) =>
+                  sk.grants.filter((g) => g.subject === p.id || g.subject === `person:${p.id}`).map((g) => ({ name: sk.name, level: g.level })),
+                );
+                const initials = (p.display || p.id).trim().slice(0, 1).toUpperCase();
+                return (
+                  <TableRow key={p.id} className={cn(isSelected && "bg-primary/5")}>
+                    <TableCell>
+                      <div className="flex items-center gap-2.5">
+                        <div className={cn("flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold", isAdm ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
+                          {initials}
+                        </div>
+                        <div className="min-w-0 leading-tight">
+                          <div className="truncate text-xs font-medium text-foreground">{p.display || p.id}</div>
+                          <div className="truncate font-mono text-[11px] text-muted-foreground">@{p.id}</div>
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <button
+                        type="button"
+                        title="点击切换管理员 / 普通成员角色"
+                        onClick={() =>
+                          void setPersonRole(p.id, isAdm ? "user" : "admin")
+                            .then((r) => {
+                              if (r.ok) {
+                                setMsg(`已将 ${p.id} 切换为 ${isAdm ? "普通成员" : "管理员"}`);
+                                reload();
+                              } else {
+                                setMsg(r.error ?? "切换角色失败");
+                              }
+                            })
+                            .catch((e: unknown) => setMsg(String(e)))
+                        }
+                        className="cursor-pointer"
+                      >
+                        <Badge variant={isAdm ? "default" : "secondary"} className="text-[11px] hover:opacity-80">
+                          {isAdm ? "管理员" : "成员"}
+                        </Badge>
+                      </button>
+                    </TableCell>
+                    <TableCell>
+                      {binds.length ? (
+                        <div className="flex flex-wrap gap-1">
+                          {binds.map((b) => (
+                            <span key={`${b.provider}:${b.external_id}`} className="inline-flex items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                              <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                              {b.provider === "oauth" ? "OIDC" : b.provider}:{b.external_id}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">尚未登录绑定</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap gap-1.5">
+                        {grantedSkills.map((gs) => (
+                          <span
+                            key={`${gs.name}:${gs.level}`}
+                            className={cn(
+                              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                              gs.level === "use"
+                                ? "border-primary/25 bg-primary/10 text-primary"
+                                : "border-border bg-muted/60 text-muted-foreground",
+                            )}
+                          >
+                            {gs.name}
+                            <span className="opacity-70">· {gs.level === "use" ? "运行" : "只读"}</span>
+                            <button
+                              type="button"
+                              title={`撤回 ${gs.name}`}
+                              aria-label={`撤回 ${p.id} 的技能 ${gs.name}`}
+                              className="ml-0.5 rounded-full p-0.5 opacity-70 hover:bg-destructive/15 hover:text-destructive hover:opacity-100"
+                              onClick={() =>
+                                void skillAction({ op: "grant-remove", name: gs.name, subject: p.id })
+                                  .then((r) => {
+                                    if (r.ok) {
+                                      setMsg(`已撤回 ${p.id} 的技能 ${gs.name}`);
+                                      reload();
+                                    } else {
+                                      setMsg(r.error ?? "撤权失败");
+                                    }
+                                  })
+                                  .catch((e: unknown) => setMsg(String(e)))
+                              }
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </span>
+                        ))}
+                        {!grantedSkills.length && <span className="text-xs text-muted-foreground">未分配技能</span>}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        size="sm"
+                        variant={isSelected ? "secondary" : "ghost"}
+                        className="h-7 px-2 text-xs"
+                        onClick={() => setGrantUser(p.id)}
+                      >
+                        <Plus className="mr-1 h-3 w-3" />
+                        授权
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {!dir.persons.length && (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-8 text-center text-xs text-muted-foreground">
+                    暂无用户：通过企业 OIDC 登录后会自动建档，或点击右上角「添加用户」预建域账号。
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+          {dir.persons.length > 0 && skills.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/35 px-3 py-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <Sparkles className="h-3.5 w-3.5 text-primary" />
+                  快捷分配技能
+                </span>
+                <select aria-label="选择用户" value={grantUser} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setGrantUser(e.target.value)} className="h-8 rounded-md border bg-background px-2.5 text-xs">
+                  <option value="">选择用户…</option>
+                  {dir.persons.map((p) => (
+                    <option key={p.id} value={p.id}>{p.display ? `${p.display} (@${p.id})` : p.id}</option>
+                  ))}
+                </select>
+                <select aria-label="选择技能" value={grantSkill} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setGrantSkill(e.target.value)} className="h-8 rounded-md border bg-background px-2.5 text-xs">
+                  <option value="">选择技能…</option>
+                  {skills.map((s) => (
+                    <option key={s.name} value={s.name}>{s.name}</option>
+                  ))}
+                </select>
+                <select aria-label="选择权限级别" value={grantLevel} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setGrantLevel(e.target.value === "read" ? "read" : "use")} className="h-8 rounded-md border bg-background px-2.5 text-xs">
+                  <option value="use">可运行 (use)</option>
+                  <option value="read">仅查看 (read)</option>
+                </select>
+              </div>
+              <Button
+                size="sm"
+                className="h-8"
+                onClick={() => {
+                  if (!grantUser || !grantSkill) {
+                    setMsg("请先选择用户和技能");
+                    return;
+                  }
+                  void skillAction({ op: "grant-add", name: grantSkill, subject: grantUser, level: grantLevel })
+                    .then((r) => {
+                      if (r.ok) {
+                        setMsg(`已授权 ${grantUser} → ${grantSkill}（${grantLevel === "use" ? "可运行" : "仅查看"}）`);
+                        reload();
+                      } else {
+                        setMsg(r.error ?? "授权失败");
+                      }
+                    })
+                    .catch((e: unknown) => setMsg(String(e)));
+                }}
+              >
+                确认分配
+              </Button>
+            </div>
+          ) : dir.persons.length > 0 && skillHint ? (
+            <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">{skillHint}</p>
+          ) : null}
+        </CardContent>
+      </Card>
       <Card>
         <CardHeader className="p-4 pb-2">
           <CardTitle className="text-sm">Passkey（仅本机 http://localhost）</CardTitle>
@@ -2181,6 +2447,11 @@ export function App() {
   const [claimPerson, setClaimPerson] = React.useState("");
   const [pairCode, setPairCode] = React.useState("");
   const [authMsg, setAuthMsg] = React.useState("");
+  const [oidcStatus, setOidcStatus] = React.useState<OidcStatus | null>(null);
+  React.useEffect(() => {
+    if (!needLogin) return;
+    fetchOidcStatus().then(setOidcStatus).catch(() => undefined);
+  }, [needLogin]);
   React.useEffect(() => {
     const hash = window.location.hash;
     const ticket = /[#&]ticket=([^&]+)/.exec(hash)?.[1];
@@ -2197,79 +2468,127 @@ export function App() {
   }, [refresh]);
 
   if (needLogin) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-background">
-        <Card className="w-96">
-          <CardHeader>
-            <CardTitle>面板登录</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <p className="text-xs text-muted-foreground">粘贴 daemon.secret 内容换 httpOnly cookie(同机部署时在 stateDir 下,0600)。</p>
-            <input
-              type="password"
-              value={token}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setToken(e.target.value)}
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-              placeholder="daemon.secret"
-            />
-            <Button className="w-full" onClick={() => void login(token).then((ok) => (ok ? refresh() : setError("登录失败:token 不对"))).catch((e) => setError(`登录失败:${String(e)}`))}>
-              登录
-            </Button>
-            <div className="grid gap-2 border-t pt-3">
-              <p className="text-xs text-muted-foreground">Passkey 登录（仅本机 http://localhost）</p>
-              {passkeyUnavailableReason() !== null ? (
-                <p className="text-xs text-warning">{passkeyUnavailableReason()}</p>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    void (async () => {
-                      try {
-                        const options = await passkeyLoginOptions();
-                        const response = await passkeyGetCredential(options);
-                        const r = await passkeyLoginVerify(response);
-                        if (r.ok) refresh();
-                        else setAuthMsg(r.error ?? "passkey 登录失败");
-                      } catch (e) {
-                        setAuthMsg(String((e as Error)?.message ?? e));
-                      }
-                    })()
+    const oidcOn = Boolean(oidcStatus?.enabled);
+    const localAuthFields = (
+      <div className="space-y-3">
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">粘贴 daemon.secret 内容换 httpOnly cookie（同机部署时在 stateDir 下，0600）。</p>
+          <input
+            type="password"
+            value={token}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setToken(e.target.value)}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+            placeholder="daemon.secret"
+          />
+          <Button
+            className="w-full"
+            variant={oidcOn ? "outline" : "default"}
+            onClick={() => void login(token).then((ok) => (ok ? refresh() : setAuthMsg("登录失败:token 不对"))).catch((e) => setAuthMsg(`登录失败:${String(e)}`))}
+          >
+            使用密钥登录
+          </Button>
+        </div>
+        <div className="grid gap-2 border-t pt-3">
+          <p className="text-xs text-muted-foreground">Passkey 登录（仅本机 http://localhost）</p>
+          {passkeyUnavailableReason() !== null ? (
+            <p className="text-xs text-warning">{passkeyUnavailableReason()}</p>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void (async () => {
+                  try {
+                    const options = await passkeyLoginOptions();
+                    const response = await passkeyGetCredential(options);
+                    const r = await passkeyLoginVerify(response);
+                    if (r.ok) refresh();
+                    else setAuthMsg(r.error ?? "passkey 登录失败");
+                  } catch (e) {
+                    setAuthMsg(String((e as Error)?.message ?? e));
                   }
-                >
-                  用 passkey 登录
-                </Button>
-              )}
+                })()
+              }
+            >
+              用 passkey 登录
+            </Button>
+          )}
+        </div>
+        <div className="grid gap-2 border-t pt-3">
+          <div className="flex gap-2">
+            <input
+              value={pairCode}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPairCode(e.target.value)}
+              className="min-w-0 flex-1 rounded-md border bg-background px-3 py-1.5 text-sm"
+              placeholder="配对码(cospi panel pair)"
+              aria-label="配对码"
+            />
+            <Button size="sm" variant="outline" onClick={() => void pairLogin(pairCode).then((r) => (r.ok ? refresh() : setAuthMsg(r.error ?? "配对失败"))).catch((e: unknown) => setAuthMsg(String(e)))}>
+              配对登录
+            </Button>
+          </div>
+          {claimCode ? (
+            <div className="flex gap-2">
+              <input
+                value={claimPerson}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClaimPerson(e.target.value)}
+                className="min-w-0 flex-1 rounded-md border bg-background px-3 py-1.5 text-sm"
+                placeholder="认领人 id(小写字母开头)"
+                aria-label="认领人"
+              />
+              <Button size="sm" variant="outline" onClick={() => void claimInvite(claimCode, claimPerson.trim()).then((r) => (r.ok ? refresh() : setAuthMsg(r.error ?? "认领失败"))).catch((e: unknown) => setAuthMsg(String(e)))}>
+                认领并登录
+              </Button>
             </div>
-            <div className="grid gap-2 border-t pt-3">
-              <div className="flex gap-2">
-                <input
-                  value={pairCode}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPairCode(e.target.value)}
-                  className="min-w-0 flex-1 rounded-md border bg-background px-3 py-1.5 text-sm"
-                  placeholder="配对码(cospi panel pair)"
-                  aria-label="配对码"
-                />
-                <Button size="sm" variant="outline" onClick={() => void pairLogin(pairCode).then((r) => (r.ok ? refresh() : setAuthMsg(r.error ?? "配对失败"))).catch((e: unknown) => setAuthMsg(String(e)))}>
-                  配对登录
-                </Button>
-              </div>
-              {claimCode ? (
-                <div className="flex gap-2">
-                  <input
-                    value={claimPerson}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClaimPerson(e.target.value)}
-                    className="min-w-0 flex-1 rounded-md border bg-background px-3 py-1.5 text-sm"
-                    placeholder="认领人 id(小写字母开头)"
-                    aria-label="认领人"
-                  />
-                  <Button size="sm" variant="outline" onClick={() => void claimInvite(claimCode, claimPerson.trim()).then((r) => (r.ok ? refresh() : setAuthMsg(r.error ?? "认领失败"))).catch((e: unknown) => setAuthMsg(String(e)))}>
-                    认领并登录
+          ) : null}
+        </div>
+      </div>
+    );
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-muted/30 p-4">
+        <Card className="w-full max-w-md shadow-sm">
+          <CardHeader className="space-y-1.5 pb-4 text-center">
+            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <CardTitle className="text-lg">cospi 控制台</CardTitle>
+            <p className="text-xs text-muted-foreground">
+              {oidcOn ? "推荐使用企业统一账号登录，按身份自动同步权限与技能" : "请选择本地密钥、Passkey 或配对码登录"}
+            </p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {oidcOn && oidcStatus ? (
+              <>
+                <div className="rounded-lg border bg-muted/25 p-3.5">
+                  <Button
+                    className="h-10 w-full justify-between px-4 text-sm font-medium"
+                    onClick={() => { window.location.href = "/v1/auth/oidc/login"; }}
+                  >
+                    <span>使用 {oidcStatus.display_name} 登录</span>
+                    <ArrowRight className="h-4 w-4" />
                   </Button>
+                  <p className="mt-2 text-center text-[11px] text-muted-foreground">通过标准 OIDC / PKCE 认证并自动绑定域账号</p>
                 </div>
-              ) : null}
-              {authMsg ? <p className="text-xs text-destructive">{authMsg}</p> : null}
-            </div>
+                <div className="relative flex items-center py-0.5">
+                  <div className="flex-grow border-t" />
+                  <span className="mx-3 text-[11px] text-muted-foreground">其他方式</span>
+                  <div className="flex-grow border-t" />
+                </div>
+                <details open={Boolean(claimCode)} className="group rounded-lg border bg-background">
+                  <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <KeyRound className="h-3.5 w-3.5" />
+                      本地密钥 / Passkey / 配对码
+                    </span>
+                    <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+                  </summary>
+                  <div className="border-t p-3">{localAuthFields}</div>
+                </details>
+              </>
+            ) : (
+              localAuthFields
+            )}
+            {authMsg ? <p className="text-center text-xs text-destructive">{authMsg}</p> : null}
           </CardContent>
         </Card>
       </div>

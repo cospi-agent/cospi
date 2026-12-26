@@ -7,7 +7,7 @@ import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, 
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
-import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
+import { issueToken, maskToken, readPrincipals, writePrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
 import { dirHash } from "./skillstore.ts";
@@ -1307,6 +1307,51 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     if (op === "revoke") {
       const r = engine.revokeIdentity(str(raw.provider), str(raw.external_id));
       sendJson(res, r.ok ? 200 : 400, r);
+      return true;
+    }
+    if (op === "create_person") {
+      const roleRaw = str(raw.role);
+      if (roleRaw && roleRaw !== "user" && roleRaw !== "admin") {
+        sendJson(res, 400, { error: "role must be user or admin" });
+        return true;
+      }
+      const role = roleRaw === "admin" ? "admin" : "user";
+      const r = engine.ensurePerson(str(raw.person), str(raw.display) || undefined, role);
+      sendJson(res, r.ok ? 200 : 400, r);
+      return true;
+    }
+    if (op === "set_role") {
+      const personId = str(raw.person);
+      const role = str(raw.role);
+      if (!personId) {
+        sendJson(res, 400, { error: "person required" });
+        return true;
+      }
+      if (role !== "user" && role !== "admin") {
+        sendJson(res, 400, { error: "role must be user or admin" });
+        return true;
+      }
+      const r = engine.setPersonRole(personId, role);
+      if (!r.ok) {
+        sendJson(res, 404, r);
+        return true;
+      }
+      // 降权即刻生效(fail-closed):降为 user 时吊销该人所有活跃 admin 票面,防止旧 30 天 admin cookie 继续提权。
+      let revokedAdminTokens = 0;
+      if (role === "user") {
+        const table = readPrincipals(engine.stateDir);
+        for (const [tok, def] of Object.entries(table)) {
+          if (def.user === personId && def.scope === "admin") {
+            delete table[tok];
+            revokedAdminTokens++;
+          }
+        }
+        if (revokedAdminTokens > 0) {
+          writePrincipals(engine.stateDir, table);
+          engine.emit("token.revoked", `user:${personId}`, { scope: "admin", count: revokedAdminTokens, by: "role-demote" });
+        }
+      }
+      sendJson(res, 200, { ok: true, revoked_admin_tokens: revokedAdminTokens });
       return true;
     }
     sendJson(res, 400, { error: `unknown op: ${op || "(empty)"}` });

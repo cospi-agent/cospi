@@ -35,17 +35,22 @@ All configuration lives in the **state directory**. Resolution order (source of 
 - Effective: **read on every request, edits take effect without restart**. Rotate/revoke via `cospi token rotate|revoke` (issue new, void old — the old ticket is rejected immediately, fail-closed; with a running daemon the same semantics go through `/v1/admin/tokens`, admin-only); every action lands in `domain_events`.
 - Coexists with legacy: `daemon.secret` / `COSPI_TOKEN` / compatibility tokens (CLI token scope=admin) keep full read. Template: `docs/principals.example.json`.
 
-## oauth.json —— OAuth resource server (optional)
+## oauth.json —— OAuth2 resource server & OIDC browser login (optional)
 
 ```jsonc
 {
-  "jwt": { "alg": "HS256", "secret": "…" },         // or RS256: { alg:"RS256", "publicKeyPem":"…" }
-  "issuer": "https://your-idp", "audience": "cospi",
-  "auto_project_person": false                      // true = auto-create person for unclaimed identities
+  "issuer": "https://your-idp",
+  "client_id": "cospi",                             // setting issuer + client_id enables one-click OIDC login in the panel (openid-client v6: Discovery + JWKS + PKCE + nonce)
+  "client_secret": "env:OIDC_CLIENT_SECRET",        // optional confidential client secret via env: reference
+  "display_name": "Corporate SSO (OIDC)",           // optional login button label
+  "username_claim": "preferred_username",           // optional domain username claim (defaults to preferred_username -> email prefix -> sub)
+  "audience": "cospi",                              // optional Bearer JWT aud check
+  "secret": "env:OAUTH_HS256_SECRET",               // optional static HS256 secret (or public_key_pem for static RS256)
+  "auto_project_person": false                      // Bearer JWT auto-create person for unclaimed sub (default false)
 }
 ```
 
-- Effective: read at startup. Signature failure never falls back to tickets; an unclaimed identity degrades to `oauth:<sub>`. Template: `docs/oauth.example.json`.
+- Effective: read on every request (edits apply without restart). Browser OIDC login uses OpenID Certified `openid-client` (v6) via `/v1/auth/oidc/login` → `/v1/auth/oidc/callback`, maps the domain username to a `person`, and issues a device token + `cospi_token` HttpOnly cookie; admins manage users, roles, and per-user skill grants in the panel's Identity tab. Works with corporate IAM, Keycloak, or lightweight self-hosted IdPs such as [Pocket ID](https://pocket-id.org/). Template: `oauth.example.json`.
 
 ## plugins.json —— plugin load list
 

@@ -51,7 +51,7 @@ export const OPENAPI_SPEC = {
         capability: "零鉴权面(凭证自证/契约文档/面板壳)",
         external: true,
         public: true,
-        ops: ["GET /openapi.json", "POST /v1/auth", "POST /v1/auth/exchange", "POST /v1/auth/pair", "POST /v1/auth/claim", "POST /v1/auth/passkey/login/options", "POST /v1/auth/passkey/login/verify", "GET /v1/auth/check", "GET /panel"],
+        ops: ["GET /openapi.json", "POST /v1/auth", "POST /v1/auth/exchange", "POST /v1/auth/pair", "POST /v1/auth/claim", "POST /v1/auth/passkey/login/options", "POST /v1/auth/passkey/login/verify", "GET /v1/auth/oidc/status", "GET /v1/auth/oidc/login", "GET /v1/auth/oidc/callback", "GET /v1/auth/check", "GET /panel"],
         note: "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定)",
       },
       {
@@ -379,6 +379,33 @@ export const OPENAPI_SPEC = {
           "401": { description: "bad token(票面无效)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "413": { description: "body too large(>64KiB)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
         },
+      },
+    },
+    "/v1/auth/oidc/status": {
+      get: {
+        "x-scope": "public",
+        summary: "OIDC 登录可用状态（零敏信息）",
+        description: "返回是否已在 oauth.json 配置 OIDC 登录（issuer + client_id）及按钮展示名，供面板登录页决定是否显示 OIDC 登录按钮。",
+        security: [],
+        responses: { "200": { description: "{enabled, display_name}" } },
+      },
+    },
+    "/v1/auth/oidc/login": {
+      get: {
+        "x-scope": "public",
+        summary: "发起 OIDC 浏览器登录（302 跳转 IdP）",
+        description: "基于 openid-client v6 走 OIDC Discovery 与 OAuth 2.0 Authorization Code + PKCE (S256)，生成一次性 state/nonce 与浏览器事务 cookie 后 302 跳转至 IdP 授权页。",
+        security: [],
+        responses: { "302": { description: "Set-Cookie cospi_oidc_tx; Redirect to IdP authorization_endpoint" }, "404": { description: "OIDC 未配置" }, "429": { description: "并发登录事务过多" }, "502": { description: "OIDC discovery 失败" } },
+      },
+    },
+    "/v1/auth/oidc/callback": {
+      get: {
+        "x-scope": "public",
+        summary: "OIDC 登录回调（openid-client 验签 + 域账号映射 + 种 cookie）",
+        description: "校验浏览器事务 cookie 与一次性 state/nonce、执行 authorizationCodeGrant 与 JWKS 验签，按域账号映射/建 person（已吊销身份 403 拒登），签发设备票与 cospi_token HttpOnly cookie 后 302 回 /panel。",
+        security: [],
+        responses: { "302": { description: "Set-Cookie cospi_token; Redirect to /panel" }, "400": { description: "state 或事务 cookie 校验失败" }, "401": { description: "OIDC 回调或 id_token 校验失败" }, "403": { description: "OIDC 身份已被吊销" } },
       },
     },
     "/v1/auth/passkey/login/options": {
@@ -738,8 +765,8 @@ export const OPENAPI_SPEC = {
     "/v1/admin/identity": {
       post: {
         "x-scope": "admin",
-        summary: "身份管理(list/issue/bind/revoke)",
-        description: "admin/legacy 专属(chat/降权票连认领码都发不了)。bind 所有权:具名票只许绑本人(不符 403 + identity.bind_forbidden 留痕)。",
+        summary: "身份管理(list/issue/bind/revoke/create_person/set_role)",
+        description: "admin/legacy 专属(chat/降权票连认领码都发不了)。bind 所有权:具名票只许绑本人(不符 403 + identity.bind_forbidden 留痕)。set_role 降为 user 时立即吊销该人活跃 admin 票面。",
         security: [{ adminAuth: [] }],
         requestBody: {
           required: true,
@@ -749,11 +776,13 @@ export const OPENAPI_SPEC = {
                 type: "object",
                 required: ["op"],
                 properties: {
-                  op: { type: "string", enum: ["list", "issue", "bind", "revoke"] },
+                  op: { type: "string", enum: ["list", "issue", "bind", "revoke", "create_person", "set_role"] },
                   provider: { type: "string" },
                   external_id: { type: "string" },
                   code: { type: "string" },
                   person: { type: "string" },
+                  display: { type: "string" },
+                  role: { type: "string", enum: ["user", "admin"] },
                 },
               },
             },

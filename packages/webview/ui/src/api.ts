@@ -710,6 +710,66 @@ export async function passkeyLoginVerify(response: unknown): Promise<LoginResult
   return r.ok && j.ok ? { ok: true, user: j.user, scope: j.scope } : { ok: false, error: j.error ?? `passkey login ${r.status}` };
 }
 
+/** OIDC 浏览器登录可用状态(零敏信息,匿名可达)。 */
+export interface OidcStatus {
+  enabled: boolean;
+  display_name: string;
+}
+
+export async function fetchOidcStatus(): Promise<OidcStatus> {
+  const r = await fetch("/v1/auth/oidc/status");
+  if (!r.ok) return { enabled: false, display_name: "企业账号 (OIDC)" };
+  return (await r.json()) as OidcStatus;
+}
+
+export interface PersonRow {
+  id: string;
+  display: string | null;
+  role: string;
+}
+
+export interface IdentityRow {
+  provider: string;
+  external_id: string;
+  person_id: string | null;
+  claimed_ts: string | null;
+  revoked_ts: string | null;
+}
+
+export interface IdentityDirectory {
+  persons: PersonRow[];
+  identities: IdentityRow[];
+  pending: { provider: string; external_id: string; note: string | null }[];
+}
+
+export async function fetchIdentities(): Promise<IdentityDirectory> {
+  const r = await fetch("/v1/admin/identity", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ op: "list" }),
+  });
+  if (!r.ok) throw new Error(`identity list ${r.status}`);
+  return (await r.json()) as IdentityDirectory;
+}
+
+export async function createPerson(person: string, display?: string): Promise<{ ok: boolean; error?: string }> {
+  const r = await fetch("/v1/admin/identity", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ op: "create_person", person, ...(display ? { display } : {}) }),
+  });
+  return (await r.json()) as { ok: boolean; error?: string };
+}
+
+export async function setPersonRole(person: string, role: "user" | "admin"): Promise<{ ok: boolean; error?: string }> {
+  const r = await fetch("/v1/admin/identity", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ op: "set_role", person, role }),
+  });
+  return (await r.json()) as { ok: boolean; error?: string };
+}
+
 /** issue#112 已信任设备面(admin):票面=设备(cookie 本体);吊销即 401。 */
 export interface DeviceRow {
   token: string;

@@ -83,6 +83,8 @@ export function createGwFetch(deps: GwAppDeps): (req: Request) => Promise<Respon
       // 处理面 fail-closed(伪造/重用/过期全拒);只开 POST 精确三口,别的一律走闸。
       // issue#161:passkey 登录两口同理匿名可达(challenge 一次性+短 TTL+origin/RP 绑定,fail-closed);注册面不豁免(要 admin 门)。
       (req.method === "POST" && (url.pathname === "/v1/auth/exchange" || url.pathname === "/v1/auth/pair" || url.pathname === "/v1/auth/claim" || url.pathname === "/v1/auth/passkey/login/options" || url.pathname === "/v1/auth/passkey/login/verify")) ||
+      // 标准 OIDC 浏览器登录三口(基于 openid-client v6;status 零敏信息,login/callback 走 state+nonce+PKCE+JWKS)
+      (req.method === "GET" && (url.pathname === "/v1/auth/oidc/status" || url.pathname === "/v1/auth/oidc/login" || url.pathname === "/v1/auth/oidc/callback")) ||
       // /openapi.json:零数据静态契约文档(#84 §2),与入口页零数据静态面同类豁免。
       (req.method === "GET" && (isPanelShell(url.pathname) || url.pathname === "/favicon.ico" || url.pathname === "/openapi.json"));
     if (!exempt && deps.auth) {
