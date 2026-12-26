@@ -18,7 +18,9 @@ type Stage,
 type TicketUsage,
 type TicketUsageView,
 type PanelProfile,
+type StageDurationRow,
 type TicketView,
+type TreeView,
 type TriggerView,
 type UsageGroup,
 IGNORED_CATEGORY_LABEL,
@@ -42,6 +44,7 @@ fetchIgnoredFiles,
 fetchLogTail,
 fetchRegistry,
 fetchState,
+fetchTree,
 fmtBytes,
 fmtCost,
 fmtDuration,
@@ -80,7 +83,7 @@ import { DetailDialog, type ViewerRequest } from "@/components/detail-dialog";
 import { BASIS_TERM_ID, STAGE_TERM_ID, Term } from "@/components/term";
 import { Markdown } from "@/components/markdown";
 import { LogsTab } from "./logs";
-import { ComparePanel, OtlpPanel, ReconPanel, SearchSheet } from "./obs";
+import { ComparePanel, CostTrendCard, OtlpPanel, ReconPanel, SearchSheet, StageTimeCard } from "./obs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -2129,6 +2132,48 @@ function ReportBody({ rv }: { rv: ReportView }): React.ReactElement {
   return <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{rv.raw || "(无)"}</pre>;
 }
 
+/**
+ * issue#241 票树(父子链):锚点票所在的整棵树,按层深缩进画(父恒在子前)。
+ * 每行给该票 stage + 两本账成本 + 总耗时;点一行跳那张票。独立票(无父无子)不占版面。
+ */
+function TicketTreeCard({ tree, onOpen }: { tree: TreeView | null; onOpen: (id: string) => void }): React.ReactElement | null {
+  if (tree === null || tree.members.length < 2) return null;
+  return (
+    <>
+      <div>
+        <h3 className="mb-2 text-sm font-medium">
+          <Term id="ticket-tree" />(父子链)
+        </h3>
+        <p className="mb-2 text-xs text-muted-foreground">
+          根票 {tree.root}
+          {tree.truncated ? "(成员超上限,已截断展示)" : ""};缩进=层深,成本与耗时按每张票自己的账算,不并树级总账。
+        </p>
+        <div className="grid gap-1">
+          {tree.members.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => onOpen(m.id)}
+              className="flex items-center gap-2 rounded-md border bg-card px-2 py-1.5 text-left text-xs hover:bg-accent/40"
+              style={{ marginLeft: `${m.depth * 1.25}rem` }}
+            >
+              <Badge variant={m.stage === "failed" ? "destructive" : "outline"} className="shrink-0">
+                <Term id={STAGE_TERM_ID[m.stage] ?? m.stage} />
+              </Badge>
+              <span className="min-w-0 truncate">{m.title}</span>
+              <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">
+                {fmtCost(m.cost)}
+                {m.cost_external > 0 ? `(外报 ${fmtCost(m.cost_external)} 分列)` : ""} · {fmtDuration(m.total_ms)}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <Separator />
+    </>
+  );
+}
+
 export function App() {
   const [state, setState] = React.useState<PanelState | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -2156,6 +2201,27 @@ export function App() {
   loaderRef.current ??= createDetailLoader(fetchState, (s) => setDetail(s));
   React.useEffect(() => {
     loaderRef.current?.select(selected);
+  }, [selected]);
+
+  // issue#241 票树(父子链):点开某张票时拉一次整棵树,不在 5 秒轮询/SSE 刷新里重复扫(避开 429 退让与全表扫)。
+  const [tree, setTree] = React.useState<TreeView | null>(null);
+  React.useEffect(() => {
+    if (!selected) {
+      setTree(null);
+      return;
+    }
+    let mine = true;
+    fetchTree(selected).then(
+      (t) => {
+        if (mine) setTree(t);
+      },
+      () => {
+        if (mine) setTree(null);
+      },
+    );
+    return () => {
+      mine = false;
+    };
   }, [selected]);
 
   const refresh = React.useCallback(() => {
@@ -2538,6 +2604,8 @@ export function App() {
             <Term id="recon" />:settled 与 reported_external 逐日分列对照,差额可见、不改账;超阈值留 <Term id="recon-diff" /> 事件。什么时候看:两本账对不对得上、外部执行体自报与实测差多少。
           </TabIntro>
           <ReconPanel onOpenViewer={setViewer} />
+          <CostTrendCard rows={state.budgetTrend} />
+          <StageTimeCard rows={state.stageDurations} onOpen={(id: string) => setSelected(id)} />
         </TabsContent>
         <TabsContent value="otlp" className="mt-4">
           <TabIntro>
@@ -2613,6 +2681,7 @@ export function App() {
                 </SheetDescription>
               </SheetHeader>
               <div className="space-y-4 px-6 pb-6">
+                <TicketTreeCard tree={tree} onOpen={setSelected} />
                 <div>
                   <h3 className="mb-2 text-sm font-medium">
                     <Term id="stage" /> 用时

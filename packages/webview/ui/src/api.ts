@@ -257,6 +257,40 @@ export interface StageDurationRow {
   ms: number | null;
 }
 
+/** issue#241 票树一行(镜像 @cospi/webview/src/state.ts 的 TreeMemberView,改一侧两处同步):每子 stage + 每子两本账成本 + 逐 stage 耗时。 */
+export interface TreeMemberView {
+  id: string;
+  parent_id: string | null;
+  /** 距根票的层深(根=0)。 */
+  depth: number;
+  stage: Stage;
+  title: string;
+  user: string;
+  /** 该票 settled 本账成本(元;外报单列在 cost_external,两本账不并账)。 */
+  cost: number;
+  cost_external: number;
+  /** 该票台账行数(两本账合计;只作对照)。 */
+  calls: number;
+  /** 该票逐 stage 耗时(ms;null=该段耗时未知,不伪 0)。 */
+  steps: StageStep[];
+  /** 该票各段耗时之和(null=一段都算不出来)。 */
+  total_ms: number | null;
+}
+
+/** issue#241 票树(父子链)线格式(镜像 state.ts 的 TreeView,改一侧两处同步)。 */
+export interface TreeView {
+  generated_ts: string;
+  /** 查询锚点(点开的票;可以是树里任意一层)。 */
+  ticket: string;
+  /** 锚点所在树的根票 id。 */
+  root: string;
+  /** 锚点距根的层深(根=0)。 */
+  depth: number;
+  members: TreeMemberView[];
+  /** 成员数超上限 = 树被截断展示(不是"没有子票")。 */
+  truncated: boolean;
+}
+
 /** 审批行镜像(与 @cospi/webview/src/state.ts 的 ApprovalRow 同名同形;改一侧两处同步)。 */
 export interface ApprovalRow {
   id: string;
@@ -371,7 +405,15 @@ export async function fetchDrift(ticket: string): Promise<DriftSnapshotView> {
   return (await r.json()) as DriftSnapshotView;
 }
 
-/** issue#84:事件表「加载更多」(GET /panel/events?since=&limit=;since=游标(不含)向更旧翻页)。 */
+/** issue#241:票树(父子链)取数口(GET /panel/tree?ticket=)。点开票详情时拉一次,不在 5 秒轮询里,不给 429 加量。 */
+export async function fetchTree(ticket: string): Promise<TreeView> {
+  const r = await fetch(`/panel/tree?ticket=${encodeURIComponent(ticket)}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/tree ${r.status}`);
+  return (await r.json()) as TreeView;
+}
+
+/** issue#84:事件表「加载更多」(GET /panel/events?since=&limit=;since= 游标(不含)向更旧翻页)。 */
 export async function fetchEventsPage(since: number, limit = 100): Promise<EventsPage> {
   const r = await fetch(`/panel/events?since=${since}&limit=${limit}`);
   if (r.status === 401) throw new UnauthorizedError();

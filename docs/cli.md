@@ -192,8 +192,19 @@ SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- nam
 一票的全记录（**审计包**）从面板票行「审计包 / jsonl」导出入口（票详情内也有）拿，或直接拉端点：
 
 - `GET /panel/audit?ticket=<id>&format=json|jsonl`（Bearer 票面；面板端口默认 3470）
-- `json`=整包存档（`{exported_ts, ticket, assignments, timeline, ledger, events}`）；`jsonl`=一行一记录，六类 `kind`：`export / ticket / assignment / stage / ledger / event`（M10 契约不变）
+- `json`=整包存档（`{exported_ts, ticket, assignments, timeline, ledger, events, tool_history, artifact_links, im_notify, effects}`）；`jsonl`=一行一记录，`kind` 先六类（`export / ticket / assignment / stage / ledger / event`，M10 契约不变），后接 issue#236 追加四类（`tool_history / artifact_link / im_notify / effect`，各带份数上限，`Engine.auditBundle` 收口）
 - 权限：本人 / admin / panel 可拉；chat 票拉**他人**审计包=403（整条执行史，不存在"看一眼"）
+
+### 只读聚合面（issue#236）
+
+面板只读面与 admin 面同形制、数据同源（`Engine.toolTrace` 跨派遣聚合 / `Engine.decisionReplay` 库 ∪ 归档回放；只读零新表零新写）：
+
+- `GET /panel/trace?ticket=<id>&limit=<N>` — `{ticket, chain}` 与 `/v1/admin/trace` 同形制；assignment 节点带 `trace` 数组（每派遣 N 条，≤1024 clamp；面板侧缺省 1024，admin 侧缺省=不带 trace 数组）
+- `GET /panel/tree?ticket=<id>` — 票树（父子链）：`{ticket, root, depth, members[], truncated}`，沿 `ticket.parent_id` 取锚点票所在的整棵树；每个成员带 `depth`（距根层深，根=0）/ `stage` / 两本账成本（`cost`=settled，`cost_external`=reported_external 单列不并账）/ 逐 stage 耗时 `steps` 与 `total_ms`。成员 ≤200 票、耗时行 ≤2000，超限 `truncated=true`（只截断不抛）；非 full 主体只见本人票
+
+- `GET /panel/decisions?point=&subject=&since=&limit=50` — 决策回放：库内 `decision_log` 窗口 ∪ 归档 JSONL（ts 降序，limit ≤200）；非 full 主体只回放本人票的决策
+- `GET /panel/events?scope=ticket|assign|trigger|actions|all` — domain_events 按 category 聚合（`{scope, truncated, groups}`，每行带跳票锚点 `ticket` 字段）；`&format=csv|jsonl`=导出；不带 `scope`=SSE / `?since=` 游标页行为不变
+- `GET /v1/admin/ticket?id=<id>&track=<N>` — 带 `track` 时回包加 `data.tool_trace`（每派遣 N 条，≤1024）
 
 ## 典型巡检流
 

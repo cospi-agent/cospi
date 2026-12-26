@@ -278,6 +278,22 @@ await triage.tick(); // 一次裁决连续两次 submit_task → 两张派生票
   ok(engine.db.$client.prepare("SELECT turn_ref FROM usage_ledger WHERE gw_request_id = 'gw-1'").get().turn_ref === null, "⑧历史账无键=明确未关联");
 }
 
+// ---- ⑨ issue#236:/v1/admin/trace?trace=N(assignment 节点带 trace 数组)+ /v1/admin/ticket?track=N(data.tool_trace);门形状不变 ----
+{
+  engine.logTool(assignmentId, 1, "read", true, 7);
+  engine.logTool(assignmentId, 2, "bash", false, null);
+  const { status, body } = await get(`/v1/admin/trace?ticket=${ticketId}&trace=5`);
+  const asgNode = body.chain.find((n) => n.kind === "assignment");
+  ok(status === 200 && asgNode && asgNode.trace?.length === 2, `⑨trace=5:assignment 节点带 trace 数组(got ${status})`);
+  const tk = await get(`/v1/admin/ticket?id=${ticketId}&track=5`);
+  ok(tk.status === 200 && tk.body.data?.tool_trace?.[assignmentId]?.length === 2, `⑨track=5:data.tool_trace 非空(got ${tk.status})`);
+  const denied = await get(`/v1/admin/trace?ticket=${ticketId}&trace=5`, "chat-tok");
+  ok(denied.status === 403 && !JSON.stringify(denied.body).includes(ticketId), `⑨chat 主体打 trace=5 仍 403(admin 门形状不变)`);
+  const foreignId = engine.submit({ text: "外主探针任务", user: "carol", channel: "im", alias: "worker" }).ticketId;
+  const foreign = await get(`/v1/admin/ticket?id=${foreignId}&track=5`, "chat-tok");
+  ok(foreign.status === 404 && !JSON.stringify(foreign.body).includes(foreignId), `⑨chat 主体打他 user 票=404 且体不含票内容(got ${foreign.status})`);
+}
+
 server.close();
 gw2.close();
 upstream.close();

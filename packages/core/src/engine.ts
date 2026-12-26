@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, not, or, sql } from "drizzle-orm";
 import type { Db } from "./db.ts";
-import type { AssetStore } from "./assets.ts";
+import { LocalAssetStore, type AssetStore } from "./assets.ts";
 import { captureWorkProducts, type ArtifactRef } from "./assets/capture.ts";
 import type { DecisionInput, DecisionResult } from "./decision.ts";
 import { openDb } from "./sqlite-node.ts";
@@ -25,7 +25,6 @@ export type TicketSource = "github" | "tapd" | "channel" | "manual" | "mesh";
 
 /** issue#107 决策留痕行(decision_log;漏斗全路径可回放)。 */
 export type DecisionLogRow = typeof schema.decisionLog.$inferSelect;
-
 /** issue#115 票树深度上限(2–3 层拍板,实现期定 3):超深派生 fail-closed 拒(防套娃)。 */
 export const MAX_TREE_DEPTH = 3;
 
@@ -815,6 +814,45 @@ export class Engine implements ActionRefLedger {
       .limit(limit)
       .all() as { seq: number; tool: string; ok: number; duration_ms: number }[];
     return rows.reverse().map((r) => ({ seq: r.seq, tool: r.tool, ok: r.ok === 1, durationMs: r.duration_ms }));
+  }
+
+  /**
+   * issue#236 跨派遣逐工具轨迹(只读聚合,零新表零新写):跨该票**全部** assignment 读 tool_history。
+   * 每派遣返回 {seq, tool, ok, duration_ms, ts}[] 按 ts 升序(duration_ms 保持原始形:未知=null,不伪 0)。
+   * `trace`=每派遣上限,`limit`=总上限(缺省均 1024;超了 clamp 不抛——面板 5 秒轮询,每请求全表扫的读面必须带份数上限,
+   * 与 auditBundle 事件 500 条上限同口径)。表未建=空集(tool_history 由 logTool 懒建,缺席≠错误,与 gcWorkerSessions 表清理同口径)。
+   */
+  toolTrace(ticketId: string, opts: { trace?: number; limit?: number } = {}): Record<string, { seq: number; tool: string; ok: boolean; duration_ms: number | null; ts: string }[]> {
+    const per = Math.min(Math.max(Math.trunc(opts.trace ?? 1024) || 1, 1), 1024);
+    const total = Math.min(Math.max(Math.trunc(opts.limit ?? 1024) || 1, 1), 1024);
+    const out: Record<string, { seq: number; tool: string; ok: boolean; duration_ms: number | null; ts: string }[]> = {};
+    try {
+      const asgs = this.db.select({ id: schema.assignment.id }).from(schema.assignment).where(eq(schema.assignment.ticket_id, ticketId)).all();
+      for (const a of asgs) out[a.id] = [];
+      if (asgs.length === 0) return out;
+      const rows = this.db
+        .select({
+          assignment_id: schema.toolHistory.assignment_id, seq: schema.toolHistory.seq, tool: schema.toolHistory.tool,
+          ok: schema.toolHistory.ok, duration_ms: schema.toolHistory.duration_ms, ts: schema.toolHistory.ts,
+        })
+        .from(schema.toolHistory)
+        .where(inArray(schema.toolHistory.assignment_id, asgs.map((a) => a.id)))
+        .orderBy(desc(schema.toolHistory.ts), desc(schema.toolHistory.seq))
+        .limit(total)
+        .all() as { assignment_id: string; seq: number; tool: string; ok: number; duration_ms: number | null; ts: string }[];
+      // 总上限=SQL limit 取最新 `total` 条(desc 取尾);反回 ts 升序后按派遣分组,单派遣超 `per` 条留最新(尾部)。
+      const byAsg = new Map<string, { seq: number; tool: string; ok: boolean; duration_ms: number | null; ts: string }[]>();
+      for (const r of rows.reverse()) {
+        const row = { seq: r.seq, tool: r.tool, ok: r.ok === 1, duration_ms: r.duration_ms, ts: r.ts };
+        const list = byAsg.get(r.assignment_id);
+        if (list) list.push(row);
+        else byAsg.set(r.assignment_id, [row]);
+      }
+      for (const [id, list] of byAsg) out[id] = list.length > per ? list.slice(-per) : list;
+    } catch {
+      return {}; // 表未建(无工具历史)=空集,不当错误
+    }
+    return out;
   }
 
   /** 外部来源引用反查(github-sync 归并/回写定位)。 */
@@ -2656,6 +2694,37 @@ export class Engine implements ActionRefLedger {
     return rows;
   }
 
+  /**
+   * issue#236 决策回放(只读):库内 decision_log 窗口 ∪ JSONL 归档(archive/decision_log/),按 point/subject 过滤 +
+   * `since` 时间下限,ts 降序,`limit` 上限 200(缺省 200;超了 clamp 不抛——面板 5 秒轮询,全表扫读面必须带份数上限)。
+   * 归档读取整体包在 try/catch 里:坏档行(JSON.parse 抛)= 归档当空集,回放面不被一行坏档拖死(与 readDecisionArchive 的直读口径互补)。
+   * 归档行与库内行按 id 去重(轮转后库内行已删,正常无重叠;重叠时保库内行)。
+   */
+  decisionReplay(opts: { point?: string; subject?: string; since?: string; limit?: number } = {}): DecisionLogRow[] {
+    const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 200) || 1, 1), 200);
+    const rows = this.decisionLog({
+      limit: 200,
+      ...(opts.point !== undefined ? { point: opts.point } : {}),
+      ...(opts.subject !== undefined ? { subject: opts.subject } : {}),
+    });
+    let archived: DecisionLogRow[] = [];
+    try {
+      const store = this.assets ?? new LocalAssetStore(join(this.stateDir, "assets"));
+      for (const r of this.readDecisionArchive(store)) {
+        if (opts.point !== undefined && r.point !== opts.point) continue;
+        if (opts.subject !== undefined && r.subject !== opts.subject) continue;
+        archived.push(r);
+      }
+    } catch {
+      archived = []; // 无归档面/坏档行=空集:回放面不因单行坏档整体失效
+    }
+    const seen = new Set(rows.map((r) => r.id));
+    const merged = [...rows, ...archived.filter((r) => !seen.has(r.id))];
+    const since = opts.since;
+    const window = since !== undefined ? merged.filter((r) => r.ts >= since) : merged;
+    return window.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0)).slice(0, limit);
+  }
+
   /** issue#112 受邀邀请面:在效未用的 panel 认领码(owner 面板列表;login:* 登录票不在此列)。 */
   inviteList(): { code: string; external_id: string; expires_ts: string }[] {
     return this.db.select({ code: schema.claimCode.code, external_id: schema.claimCode.external_id, expires_ts: schema.claimCode.expires_ts })
@@ -2968,6 +3037,14 @@ export class Engine implements ActionRefLedger {
     output_events: { ts: string; type: string; subject: string; data: string | null }[];
     /** issue#131 回执链证据面:该票(及下属派遣)的 action_ref 名下 action.confirm/action.error/action.expired,500 条上限。 */
     action_events: { ts: string; type: string; subject: string; data: string | null }[];
+    /** issue#236 逐工具轨迹(只读聚合,跨派遣):Record<assignmentId, {seq,tool,ok,duration_ms,ts}[]>,ts 升序,每派遣 ≤1024 条。 */
+    tool_history: Record<string, { seq: number; tool: string; ok: boolean; duration_ms: number | null; ts: string }[]>;
+    /** issue#236 投递账①:该票 report_artifact 关联行(report↔artifact↔deliver 三边),500 条上限(events 同口径)。 */
+    artifact_links: Record<string, unknown>[];
+    /** issue#236 投递账②:该票 im_notify 出站回执(渠道侧懒建,表未建=空集),500 条上限。 */
+    im_notify: Record<string, unknown>[];
+    /** issue#236 投递账③:该票 effects 队列行(payload 的 ticketId/assignmentId 属本票,或 once_key=`deliver:<ticket>:<assignment>` 两段键),500 条上限。 */
+    effects: Record<string, unknown>[];
   } {
     const ticket = this.getTicket(ticketId);
     const assignments = this.db.select().from(schema.assignment)
@@ -3017,6 +3094,41 @@ export class Engine implements ActionRefLedger {
         .limit(500)
         .all() as { ts: string; type: string; subject: string; data: string | null }[])
       : [];
-    return { exported_ts: now(), ticket, assignments, timeline, ledger, events, output_events: outputEvents, action_events: actionEvents };
+    // issue#236 投递账 + 工具轨迹(只读聚合,零新表):工具轨迹/产物关联/出站回执/队列行四类,全部带 500 条上限
+    // (面板 5 秒轮询,每请求全表扫的读面必须带份数上限,与 events/output_events/action_events 的 500 条口径同口径)。
+    const toolHistory = this.toolTrace(ticketId, {});
+    let artifactLinks: Record<string, unknown>[] = [];
+    let notifies: Record<string, unknown>[] = [];
+    let effects: Record<string, unknown>[] = [];
+    try {
+      artifactLinks = this.db
+        .select({ assignment_id: schema.reportArtifact.assignmentId, artifact_ref: schema.reportArtifact.artifactRef, target: schema.reportArtifact.target, ticket_id: schema.reportArtifact.ticketId, kind: schema.reportArtifact.kind, sha256: schema.reportArtifact.sha256, scope: schema.reportArtifact.scope, ts: schema.reportArtifact.ts })
+        .from(schema.reportArtifact)
+        .where(eq(schema.reportArtifact.ticketId, ticketId))
+        .orderBy(schema.reportArtifact.ts, schema.reportArtifact.artifactRef, schema.reportArtifact.target)
+        .limit(500)
+        .all() as Record<string, unknown>[];
+    } catch { /* 表未建(无产物关联) */ }
+    try {
+      notifies = this.db
+        .select({ ticket_id: schema.imNotify.ticket_id, assignment_id: schema.imNotify.assignment_id, sent_ts: schema.imNotify.sent_ts, claim_ts: schema.imNotify.claim_ts })
+        .from(schema.imNotify)
+        .where(eq(schema.imNotify.ticket_id, ticketId))
+        .orderBy(schema.imNotify.sent_ts, schema.imNotify.assignment_id)
+        .limit(500)
+        .all() as Record<string, unknown>[];
+    } catch { /* 表未建(渠道侧懒建,本机无出站回执) */ }
+    try {
+      const deliverRefs = [sql`json_extract(payload,'$.ticketId') = ${ticketId}`, like(schema.effects.once_key, `deliver:${ticketId}:%`)];
+      if (assignments.length > 0) deliverRefs.push(inArray(sql`json_extract(payload,'$.assignmentId')`, assignments.map((a) => a.id)));
+      effects = this.db
+        .select({ id: schema.effects.id, kind: schema.effects.kind, payload: schema.effects.payload, status: schema.effects.status, attempts: schema.effects.attempts, next_ts: schema.effects.next_ts, last_error: schema.effects.last_error, once_key: schema.effects.once_key, priority: schema.effects.priority })
+        .from(schema.effects)
+        .where(or(...deliverRefs))
+        .orderBy(schema.effects.id)
+        .limit(500)
+        .all() as Record<string, unknown>[];
+    } catch { /* 表未建(无队列行) */ }
+    return { exported_ts: now(), ticket, assignments, timeline, ledger, events, output_events: outputEvents, action_events: actionEvents, tool_history: toolHistory, artifact_links: artifactLinks, im_notify: notifies, effects: effects };
   }
 }

@@ -6,6 +6,8 @@
 //   ④ §6 终态回溯:焦点区「失败」灯直达终态过滤态;/panel/history 检索(库内票行 ∪ GC 归档,按 id/时间/状态)+ 归档补丁全文;
 //   ⑤ §7 注册盘点:cron/trigger/hook/channel 四类在面板可见、与 plugins Tab 互链;/panel/registry 真链(含 transport 派生值);
 //   ⑥ 查看器端点真链:/panel/report {ticket,text}、/panel/drift {ticket,diff,files}(200/403/404 契约)+ /panel/events?since= 游标页。
+//   8 issue#241 票树与耗时两列:/panel/tree 父子链契约(200 {ticket,root,depth,members,truncated} · 403 foreign · 404 {error} · 非 full 只见本人票)
+//      + /panel/state 快照的 7d 成本走势列与逐 stage 耗时列确有读者(面板挂卡,不是只有类型声明)。
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -476,6 +478,73 @@ console.log("⑦ 面板 UX 第二批(#113)");
     ok(j2.profile?.soul?.includes("改了立刻见"), "档案改文件刷新即见(热读生效)");
     ok(appText.includes("<ProfileCard") && appText.includes("当前登录人"), "UI 挂载档案区 + 登录人区");
   }
+}
+
+// ---------- 8 issue#241:票树只读面(父子链)+ 快照两列(7d 成本走势 / 逐 stage 耗时) ----------
+console.log("8 issue#241:票树 /panel/tree 契约(200 {ticket,root,depth,members,truncated} · 403 foreign · 404 {error})+ 快照两列");
+{
+  // 造一棵三层树:root(alice)→ child(alice)→ grand(mallory);另造 mallory 的独立票与 alice 的独立票
+  const rootId = engine.submit({ text: "树根票", user: "alice", channel: "test" }).ticketId;
+  const childId = engine.submit({ text: "子票", user: "alice", channel: "test" }).ticketId;
+  const grandId = engine.submit({ text: "孙票(别人的)", user: "mallory", channel: "test" }).ticketId;
+  const foreignId = engine.submit({ text: "别人的独立票", user: "mallory", channel: "test" }).ticketId;
+  const soloId = engine.submit({ text: "独立票", user: "alice", channel: "test" }).ticketId;
+  engine.db.update(schema.ticket).set({ parent_id: rootId }).where(eq(schema.ticket.id, childId)).run();
+  engine.db.update(schema.ticket).set({ parent_id: childId }).where(eq(schema.ticket.id, grandId)).run();
+  engine.setStage(childId, "working", "造数·执行");
+  engine.setStage(childId, "ready", "造数·复核");
+  const ledgerTs = new Date().toISOString();
+  engine.db.insert(schema.usageLedger).values([
+    { gw_request_id: "req-241-a", ts: ledgerTs, user: "alice", ticket: childId, cost: 0.25, basis: "settled" },
+    { gw_request_id: "req-241-b", ts: ledgerTs, user: "alice", ticket: childId, cost: 0.5, basis: "reported_external" },
+  ]).run();
+
+  const t1 = await panelCall(panel, `/panel/tree?ticket=${grandId}`, ADMIN);
+  ok(t1.status === 200, "tree:admin 200");
+  const tj = t1.json();
+  ok(tj.ticket === grandId && tj.root === rootId && tj.depth === 2, `tree:契约 {ticket,root,depth} — 锚点在孙辈时回根 + 层深(${tj.root}/${tj.depth})`);
+  ok(tj.members.length === 3 && tj.members[0].id === rootId && tj.members[1].id === childId && tj.members[2].id === grandId,
+    "tree:整棵树成员按层深排,父恒在子前(不是只回子树)");
+  const kid = tj.members.find((m) => m.id === childId);
+  ok(kid.depth === 1 && kid.parent_id === rootId, "tree:成员带 parent_id + 距根层深(画层级用)");
+  ok(kid.cost === 0.25 && kid.cost_external === 0.5, `tree:两本账分列不并账(cost=${kid.cost} / 外报=${kid.cost_external})`);
+  ok(kid.steps.length >= 2 && kid.steps[0].ms === null && kid.steps.slice(1).every((s) => typeof s.ms === "number"),
+    `tree:逐 stage 耗时到每张子票(首段未知 + 后续段可算:${JSON.stringify(kid.steps.map((s) => s.ms))})`);
+  ok(typeof kid.total_ms === "number", `tree:每子票总耗时可算(total_ms=${kid.total_ms})`);
+  ok(tj.truncated === false, "tree:未超份数上限时 truncated=false");
+
+  const t2 = await panelCall(panel, `/panel/tree?ticket=${childId}`, ADMIN);
+  ok(t2.json().root === rootId && t2.json().members.length === 3, "tree:从中间层进也回整棵树(含祖父与孙)");
+
+  const t3 = await panelCall(panel, `/panel/tree?ticket=${soloId}`, ADMIN);
+  ok(t3.status === 200 && t3.json().root === soloId && t3.json().members.length === 1, "tree:独立票=单成员树(不编造父子链)");
+
+  const t4 = await panelCall(panel, `/panel/tree?ticket=${foreignId}`, ALICE);
+  ok(t4.status === 403 && typeof t4.json().error === "string", "tree:别人的票 403 {error}(与 /panel/audit 同形)");
+  const t5 = await panelCall(panel, `/panel/tree?ticket=${foreignId}`, MALLORY);
+  ok(t5.status === 200 && t5.json().members.length === 1, "tree:本人面只见本人票");
+  const t6 = await panelCall(panel, `/panel/tree?ticket=${childId}`, ALICE);
+  ok(t6.status === 200 && t6.json().members.length === 2 && t6.json().members.every((m) => m.user === "alice"),
+    `tree:降权主体不借道看别人(链上 mallory 的孙票不进回包,实有 ${t6.json().members.map((m) => m.user).join("/")})`);
+  const t7 = await panelCall(panel, "/panel/tree", ADMIN);
+  ok(t7.status === 400, "tree:缺 ticket 参数 400");
+  const t8 = await panelCall(panel, "/panel/tree?ticket=tkt_nope", ADMIN);
+  ok(t8.status === 404 && typeof t8.json().error === "string", "tree:查无此树 404 {error}(与 /panel/audit 同形)");
+
+  // 快照两列:7d 成本走势(user×本地日)+ 逐 stage 耗时(带票锚点)
+  const snap = buildState(engine);
+  const trend = snap.budgetTrend.filter((r) => r.user === "alice");
+  ok(snap.budgetTrend.length > 0 && trend.length > 0 && trend.every((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.day) && typeof r.cost === "number" && typeof r.calls === "number"),
+    `state 快照带 7d 成本走势列(user×本地日 ${snap.budgetTrend.length} 行,alice ${trend.length} 行)`);
+  const dur = snap.stageDurations.filter((r) => r.ticket_id === childId);
+  ok(snap.stageDurations.length > 0 && dur.length >= 2 && dur.some((r) => typeof r.ms === "number"),
+    `state 快照带逐 stage 耗时列(带 ticket_id;子票实有 ${dur.length} 行)`);
+
+  // UI 接线:两列 + 票树都真挂在界面上(有类型声明不等于有读者)
+  ok(appText.includes("<CostTrendCard") && appText.includes("<StageTimeCard"), "成本走势/逐 stage 耗时上界面(成本·对账 Tab 两卡)");
+  ok(appText.includes("state.budgetTrend") && appText.includes("state.stageDurations"), "两列读自 /panel/state 快照(不另开 5 秒轮询读面)");
+  ok(appText.includes("<TicketTreeCard") && appText.includes("fetchTree("), "票树上界面(票详情 Sheet 画派生树)");
+  ok(apiText.includes("/panel/tree?ticket="), "票树经 GET /panel/tree?ticket= 取(面板专用读面,ticketShow 形状不动)");
 }
 
 if (failures) {

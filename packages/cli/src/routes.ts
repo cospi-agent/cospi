@@ -1742,6 +1742,13 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       sendJson(res, 404, { error: "no such ticket (for this principal)" });
       return true;
     }
+    // issue#236 &track=N:回包加 data.tool_trace(每派遣 ≤N 条,≤1024 clamp;跨派遣只读聚合)。缺省(不带 track)= 形状不变。
+    const track = url.searchParams.get("track");
+    if (track !== null && t) {
+      const n = Math.min(Math.max(Number.parseInt(track, 10) || 1, 1), 1024);
+      sendJson(res, 200, { ...show, data: { tool_trace: engine.toolTrace(t.id, { trace: n }) } });
+      return true;
+    }
     sendJson(res, 200, show);
     return true;
   }
@@ -2366,7 +2373,10 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       notifies = engine.db.select().from(schema.imNotify)
         .where(eq(schema.imNotify.ticket_id, ticketId)).all() as typeof notifies;
     } catch { /* 表未建 */ }
-    type ChainNode = { kind: string; id: string; ts: string; summary: string; detail?: unknown };
+    // issue#236 &trace=N:每个 assignment 节点带 trace 数组(每派遣 N 条,≤1024 clamp);缺省(不带 trace)= 链形制不变。
+    const traceN = url.searchParams.get("trace");
+    const traces = traceN !== null ? engine.toolTrace(ticketId, { trace: Math.min(Math.max(Number.parseInt(traceN, 10) || 1, 1), 1024) }) : undefined;
+    type ChainNode = { kind: string; id: string; ts: string; summary: string; detail?: unknown; trace?: unknown };
     const chain: ChainNode[] = [];
     if (t.origin_trigger) {
       const trg = engine.db.select().from(schema.triggerMsg).where(eq(schema.triggerMsg.id, t.origin_trigger)).get();
@@ -2381,6 +2391,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
         kind: "assignment", id: a.id, ts: a.created_ts,
         summary: `${a.status}${a.error ? `: ${snip(a.error, 80)}` : ""}`,
         detail: { status: a.status, started_ts: a.started_ts, ended_ts: a.ended_ts, tokens_in: a.tokens_in, tokens_out: a.tokens_out, cost: a.cost },
+        ...(traces ? { trace: traces[a.id] ?? [] } : {}),
       });
     }
     if (t.report !== null) {
