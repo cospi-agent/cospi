@@ -67,6 +67,6 @@ Requires Node.js ≥ 23.6, npm, and Git. Published packages run compiled JavaScr
 
 ## Explore
 
-[Quick start](./quickstart) · [Architecture](./architecture) · [Comparison](./comparison) · [magpie plugin](./magpie)
+[Quick start](./quickstart) · [Architecture](./architecture) · [Comparison](./comparison) · [magpie plugin](./magpie) · [Capabilities & Gaps](./capabilities) · [Generated Facts (ZH)](/capabilities.generated)
 
 [Integration (ZH)](/integration) · [Plugin development (ZH)](/plugin-dev) · [Hooks (ZH)](/hooks) · [Multi-node (ZH)](/multi-node) · [Backup and upgrade (ZH)](/upgrade)

@@ -18,6 +18,8 @@ const ci = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
 const DECLARATION = /0 ?hits?|0 ?命中|已删|deleted|不存在|never existed|does not exist|not exist/i;
 const docs = [
   "AGENTS.md",
+  "README.md",
+  "README.zh-CN.md",
   "docs/DESIGN.md",
   "docs/capability-audit.md",
   "docs/en/capability-audit.md",
@@ -25,6 +27,8 @@ const docs = [
   "docs/en/upgrade.md",
   "docs/capabilities.md",
   "docs/en/capabilities.md",
+  "docs/capabilities.generated.md",
+  "docs/doc-code-drift.md",
 ];
 
 const listDir = (dir) => readdirSync(dir).filter((f) => statSync(join(dir, f)).isFile());
@@ -41,6 +45,27 @@ function walk(dir, out = []) {
 const testFiles = listDir(toolsDir).filter((f) => f.endsWith("-test.mjs"));
 const toolsFiles = listDir(toolsDir);
 const coreFiles = walk(coreSrc);
+// 生成物锚点真源(docs/capabilities.generated.md 的 `<a id="..."></a>` 或 `{#id}` 节锚点)
+const generatedPath = join(root, "docs", "capabilities.generated.md");
+const generatedText = existsSync(generatedPath) ? readFileSync(generatedPath, "utf8") : "";
+const generatedAnchors = new Set([
+  ...[...generatedText.matchAll(/<a\s+id="([a-z0-9-]+)"><\/a>/g)].map((m) => m[1]),
+  ...[...generatedText.matchAll(/\{#([a-z0-9-]+)\}/g)].map((m) => m[1]),
+]);
+// CI 实际执行的 tools/*.mjs 台架(含 *-test.mjs 与 l3-replay.mjs 等可执行规格)
+const ciExecTools = new Set(
+  [...ci.matchAll(/node tools\/([A-Za-z0-9_.-]+\.mjs)/g)]
+    .map((m) => m[1])
+    .filter((f) => existsSync(join(toolsDir, f))),
+);
+const isExecSpecAnchor = (anchor) => {
+  const norm = anchor.replace(/^docs\//, "");
+  if (generatedAnchors.has(norm)) return true;
+  if (norm.startsWith("capabilities.generated.md#")) return generatedAnchors.has(norm.slice("capabilities.generated.md#".length));
+  if (norm.startsWith("capabilities.generated#")) return generatedAnchors.has(norm.slice("capabilities.generated#".length));
+  const bare = norm.replace(/^tools\//, "");
+  return ciExecTools.has(bare) || ciExecTools.has(`${bare}-test.mjs`) || ciExecTools.has(`${bare}.mjs`);
+};
 // ④ 用:能落到真文件的「路径:行号」引用才判红(符号串里的 `deliver:x:0` 这类键形制不参与,避免假红)
 const repoFiles = [...walk(join(root, "packages")), ...walk(join(root, "plugins")), ...walk(join(root, "tools"))];
 const failures = [];
@@ -63,9 +88,42 @@ for (const doc of docs) {
     continue;
   }
   const lines = readFileSync(docPath, "utf8").split(/\r?\n/);
+  let inCapSectionA = false;
+  let prevRowHadAnchor = false;
+  const isCapDoc = doc === "docs/capabilities.md" || doc === "docs/en/capabilities.md";
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const where = `${doc}:${i + 1}`;
+    if (isCapDoc) {
+      if (/^##\s+A\./.test(line)) {
+        inCapSectionA = true;
+        prevRowHadAnchor = false;
+      } else if (/^##\s+/.test(line)) {
+        inCapSectionA = false;
+        prevRowHadAnchor = false;
+      } else if (!line.startsWith("|")) {
+        prevRowHadAnchor = false;
+      } else if (inCapSectionA) {
+        // ⑥ capabilities.md §A 的每一条已实现能力必须指向 CI 测试台架或生成物锚点(不受 DECLARATION 提前跳过影响)
+        const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim());
+        const isHeaderOrSep = cells.length < 3 || /^[-:\s]+$/.test(cells[0]) || /^(能力|Capability)$/i.test(cells[0]);
+        if (!isHeaderOrSep) {
+          const evidence = cells[cells.length - 1];
+          const hasTestRef =
+            /[A-Za-z0-9_.-]+-test\.mjs/.test(evidence) ||
+            (ciExecTools.has("l3-replay.mjs") && /\bl3-replay\.mjs\b/.test(evidence)) ||
+            /`(?:test|spec):[A-Za-z0-9_./#-]+`/.test(evidence) ||
+            /capabilities\.generated(?:\.md)?#[A-Za-z0-9_-]+/.test(evidence);
+          const inheritsPrev = prevRowHadAnchor && /^(?:同上|same\b)/i.test(evidence);
+          if (!hasTestRef && !inheritsPrev) {
+            fail(where, cells[0], "能力矩阵 §A 条目缺少可执行规格锚点(须指向 CI 登记的 *-test.mjs / l3-replay.mjs / `spec:` 或 `capabilities.generated.md#<id>`)");
+            prevRowHadAnchor = false;
+          } else {
+            prevRowHadAnchor = true;
+          }
+        }
+      }
+    }
     if (DECLARATION.test(line)) continue;
 
     // ① 测试链名引用
@@ -107,10 +165,16 @@ for (const doc of docs) {
       const got = testFiles.length;
       if (Number(m[1]) !== got) fail(where, m[0], `抄写的链数与当下不符(真值 = ${got})`);
     }
-    for (const m of line.matchAll(/`test:([A-Za-z0-9_.-]+)`/g)) {
+    for (const m of line.matchAll(/`(?:test|spec):([A-Za-z0-9_./#-]+)`/g)) {
       const anchor = m[1];
-      const ok = testFiles.includes(`${anchor}-test.mjs`) || testFiles.includes(anchor) || toolsFiles.includes(`${anchor}.mjs`) || existsSync(join(coreSrc, `${anchor}.ts`));
-      if (!ok) fail(where, `test:${anchor}`, "0 命中锚点:既不是链名也不是实存模块(引用前先取证)");
+      if (!isExecSpecAnchor(anchor)) {
+        fail(where, m[0], "0 命中可执行规格锚点:必须命中 CI 登记的 tools/*.mjs 测试或 docs/capabilities.generated.md 节锚点");
+      }
+    }
+    for (const m of line.matchAll(/capabilities\.generated(?:\.md)?#([A-Za-z0-9_-]+)/g)) {
+      if (!generatedAnchors.has(m[1])) {
+        fail(where, m[0], `生成物锚点 #${m[1]} 在 docs/capabilities.generated.md 中不存在(真值 = ${[...generatedAnchors].join(",")})`);
+      }
     }
   }
 }

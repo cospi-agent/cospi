@@ -14,11 +14,11 @@
 - 活体/集成测试（`acl-test`/`exec-live-test` 等）自带临时 `cospi.json` 夹具——daemon 启动是 fail-closed 形态（缺 manifest 报错是预期行为，见 #53 非目标）。
 
 ## 发布流程(数字 semver + 日期 Release + diff 自动发布)
-- **npm 包版本**:标准数字 semver(`0.4.0`),10 包**锁步同版**(单一真源,`tools/version-test.mjs` 把关)。
+- **npm 包版本**:标准数字 semver,`PUBLISH_ORDER`(`tools/publish-order.mjs`) 中的 `@cospi/*` 包**锁步同版**(单一真源,`tools/version-test.mjs` 把关;包清单见 `docs/capabilities.generated.md#packages`,不手抄包数)。
 - **GitHub Release / tag**:**日期名** `vYYYY.MM.DD[.N]`。
 - 合入 main 且 `packages/**` 有 diff → `auto-release` 自动 patch+1、打日期 tag、**CHANGELOG 追加变更(含已关 issues 清单)** → `publish.yml` 按依赖拓扑序发 npm(core→…→cli)+ 建 Release(标题带 npm 版本、正文=CHANGELOG 段落、附装机 tarball)。
 - 手动干预:`node tools/bump-version.mjs --bump|--set <v>` 后照常打 tag;`[skip-release]` 跳过自动发布。
-- 不做各包独立版本:10 包强耦合,独立发版会制造「消费方已发、依赖未上架」的安装窗口(ETARGET)。
+- 不做各包独立版本:工作区包强耦合,独立发版会制造「消费方已发、依赖未上架」的安装窗口(ETARGET)。
 
 ## 提交规范
 
@@ -30,7 +30,7 @@
 
 - Issue 走 `.github/ISSUE_TEMPLATE/` 模板：bug 需复现步骤、期望、环境与日志；feature 写背景/方案/验收/非目标（保持可验收可拆解）。
 - 安全漏洞走 [SECURITY.md](SECURITY.md) 私密渠道，不要开公开 issue。
-- PR 描述关联 issue，勾过自检清单（tsc / 相关测试 / stage-builtin --check / 无凭据）。
+- PR 描述关联 issue，填写必填的「文档影响」（`docs:impact` 或带理由的 `docs:none`），勾过自检清单（tsc / 相关测试 / `gen-capabilities --check` / `stage-builtin --check` / 无凭据）。
 
 ## CI 自检与阈值
 
@@ -40,6 +40,8 @@
 | 依赖审计（`pnpm audit --prod`） | high/critical 即 fail（`--audit-level=high`） | `ci.yml` `dependency audit` 步 |
 | 版本一致性（`tools/version-test.mjs`） | 各 `packages/*/package.json` 版本必须单一真源 | `ci.yml` |
 | 内置插件字节一致（`stage-builtin --check`） | 漂移即 fail | `ci.yml` |
+| PR 文档影响门禁（`tools/docs-impact-gate.mjs`） | 改 `packages/*/src/**` 未改 `docs/**` 且无有效 `docs:none` 即 fail | `ci.yml`（PR 事件） |
+| 能力生成物一致性（`tools/gen-capabilities.mjs --check`） | `docs/capabilities.generated.md` 与代码真源漂移即 fail | `ci.yml`（`gen-capabilities-test.mjs`） |
 
 ## 发布流程（维护者）
 
