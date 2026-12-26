@@ -39,6 +39,11 @@
 
 - **CLI 文档口径**：对外文档统一写 `npx @cospi/cli <命令>`（或明确前提下的 `pnpm exec cospi`），不写不存在的 `npx cospi`，源码开发口径明确区分 `node packages/cli/src/main.ts`。
 - **图示与双语**：架构图与流程图优先用 Mermaid，重要文档保持中英双语同步。
+- **PR 文档影响门禁**：PR 模板（`.github/PULL_REQUEST_TEMPLATE.md`）必填 `docs:impact`（列出受影响的文档路径或 `§` 锚点）或 `docs:none`（附具体理由）。CI 通过 `tools/docs-impact-gate.mjs` 硬拦：diff 命中 `packages/*/src/**` 但未命中 `docs/**` 且无有效 `docs:none` 时直接判红。
+- **能力矩阵生成物**：易变的包拓扑序、插件 manifest/inspect 能力面、CLI 命令注册表、Engine 状态转移表、Drizzle `schema.ts` 表结构、MCP 工具清单、控制面板 Tabs 与 CI 测试链一律由 `tools/gen-capabilities.mjs` 抽取生成至 `docs/capabilities.generated.md`（CI 用 `tools/gen-capabilities-test.mjs` / `--check` 守卫零漂移）。手写文档只引生成物锚点，禁止手抄派生数字。
+- **测试即规格**：`docs/capabilities.md` 与 `docs/en/capabilities.md` §A 的每条已实现能力，以及文档里的 `test:` / `spec:` 锚点，必须命中 CI 登记的测试台架或 `docs/capabilities.generated.md` 锚点（`tools/docs-anchor-test.mjs` 硬拦）。
+- **漂移台账例行清账**：`docs/doc-code-drift.md` 维护为有状态任务表（含 `owner / 判定(真缺口|假引用|已修) / issue`），每周开单批量收口；PR 检出的新漂移由 `.github/workflows/docs-drift-comment.yml` 在 PR 评论自动追加模板行。
+- **README 分层**：仓库 `README.md` / `README.zh-CN.md` 与组织主页只放稳定承诺（一句话定位 + 架构图 + 官方生态仓库表 + 快速开始），易变的包清单与能力矩阵挪到文档站并由生成物填充。
 - **代码复审收敛标准**：只在同时满足「公开接口可触发 + 隔离/数据正确性后果 + 改动小」时开缺陷单；其余只注释已知边界，避免无休止返工。
 
 ## 6. 提交前必跑验收
@@ -48,8 +53,10 @@ pnpm typecheck
 node tools/concept-audit.mjs          # 输出 = packages/core/src 扫面数，不是「已验证主链数」
 node tools/cpal-test.mjs              # 包间依赖方向：不成环、不反向、不未声明
 node tools/ci-test-manifest.mjs       # 测试链 ↔ ci.yml 双向登记：漏登与悬空引用双向判红
-node tools/docs-anchor-test.mjs       # 文档抄写的链名/扫描数 ↔ 真源对账：0 命中引用与计数漂移即红
-node tools/spec-anchor-test.mjs       # § 锚点 0 命中 / en↔zh 镜像 / 字面量计数（这三条 + 上一条在 CI 的 typecheck job 里跑，改文档=唯一拦截点）
+node tools/gen-capabilities.mjs --check # 能力事实矩阵生成物与代码真源一致
+node tools/docs-anchor-test.mjs       # 文档锚点/生成物锚点/可执行规格/行号/计数对账，0 命中即红
+node tools/spec-anchor-test.mjs       # § 锚点 0 命中 / en↔zh 镜像 / 字面量计数（改文档=唯一拦截点）
+node tools/docs-impact-test.mjs       # PR 文档影响门禁单测
 # 抄了链名/扫描数时另外手动跑：`git log --grep='#<n>'` + `git log --perl-regexp --grep='\(#\d+\)$'`（主检出没有 ref: 键）
 # 改动对应模块时运行对应 tools/*-test.mjs，发布相关改动必跑：
 node tools/release-pipeline-test.mjs

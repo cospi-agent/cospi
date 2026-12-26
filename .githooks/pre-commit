@@ -45,7 +45,11 @@ if [ -n "$(printf '%s\n' "$changed" | grep -E '^(packages|plugins)/')" ]; then
   run "整树 typecheck（**必带 \`-p .\`**）" "pnpm typecheck"
 fi
 
-if [ -n "$(printf '%s\n' "$changed" | grep -E '^(docs|plugins)/')" ]; then
+if [ -n "$(printf '%s\n' "$changed" | grep -E '^(docs|plugins|packages|tools)/|^\.github/workflows/ci\.yml$')" ]; then
+  run "能力矩阵生成物一致性（漂移请跑 node tools/gen-capabilities.mjs）" "node tools/gen-capabilities.mjs --check"
+fi
+
+if [ -n "$(printf '%s\n' "$changed" | grep -E '^(docs|plugins|README|AGENTS)')" ]; then
   run "docs ↔ code 锚点（0 命中引用与计数漂移即红）" "node tools/docs-anchor-test.mjs"
   run "spec ↔ code 锚点（§ 锚点 0 命中 / en↔zh 镜像 / 字面量计数）" "node tools/spec-anchor-test.mjs"
 fi

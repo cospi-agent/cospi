@@ -1,6 +1,8 @@
 # 能力清单与数字员工差距
 
 > 判定标准：**已实现 = 有代码 + 有自动验收（CI 常跑）或活体实测**。设计文档写了但代码零命中的，一律进差距表——不给"设计齐了"面子。
+>
+> **事实真源（自动生成）**：发布包拓扑序、插件 manifest 字段与能力词表、CLI 命令注册表、Engine 状态转移表、Drizzle 数据表、MCP 单面工具、控制面板页签与 CI 测试台架全清单均由 `tools/gen-capabilities.mjs` 自动抽取至 [docs/capabilities.generated.md](./capabilities.generated.md)（如 `docs/capabilities.generated.md#cli-commands`、`docs/capabilities.generated.md#panel-tabs`），正文不再手抄派生数字。
 
 ## A. 已实现能力（全量）
 
@@ -8,10 +10,10 @@
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
-| 提交→决策→派单→执行→回报 主环 | Router（pi 常驻会话）承接自然语言，Engine sqlite 状态机管理工单 | 核心环测试（CI） |
-| 崩溃恢复恰好一次 | 进程重启重放在飞工单，effect 幂等，日志 `recovered N` | 核心环测试 |
-| 并发与排队 | slot 上限（默认 4），打满 BusyError 排队不丢单；长任务超时 | 核心环 + L1 压测 |
-| stage 级耗时 | 每工单分阶段耗时 + token/成本小票 | ledger + 面板实测 |
+| 提交→决策→派单→执行→回报 主环 | Router（pi 常驻会话）承接自然语言，Engine sqlite 状态机管理工单 | `stage-machine-test.mjs`、`playbook-test.mjs`、`docs/capabilities.generated.md#stage-transitions` |
+| 崩溃恢复恰好一次 | 进程重启重放在飞工单，effect 幂等，日志 `recovered N` | `outbox-test.mjs`、`four-layer-test.mjs` |
+| 并发与排队 | slot 上限（默认 4），打满 BusyError 排队不丢单；长任务超时 | `gc-mem-test.mjs`、`stage-machine-test.mjs` |
+| stage 级耗时 | 每工单分阶段耗时 + token/成本小票 | `audit-test.mjs`、`observability-test.mjs` |
 | 算力档位 | L0 worktree / L1 qemu VM（pi-in-VM、9p 产物、Alpine 真内核、按工单冷启动 14s 全 ready）/ L2 **厂商中立的 Runner 协议 + 固化函数**（后端 = marketplace 插件；原 CF Worker / Code Mode 后端已在 `1beae4d` 随 `cfworker` + `cf/runner/` 一起删除，不再是内核能力） | `runner-fn-test.mjs`（#64 起 Runner 协议 + `fn:<name>` 资源闸；旧 `cf-runner-test.mjs` 已在 `1beae4d` 随 cfworker 一起删除 = 0 命中，不可照抄；同段的「DESIGN §25」也是假锚点，DESIGN 只到 §13） |
 
 ### 执行体接入
@@ -46,7 +48,7 @@
 | --- | --- | --- |
 | S3 形资产面 | put/get/head/list/delete，key=逻辑路径（穿越/绝对/反斜杠一律拒）；本地文件默认后端，S3 后端同接口可换 | `assets-test.mjs` |
 | 生命周期 | expires_ts 过期即删 → 活跃超 30 天进冷存（仍可 get）→ 归档超 90 天删；boot + 每日 sweep | `assets-test.mjs` |
-| 产出捕获 | `cospi assets put <key> <file>` 捕获 AI 临时产出/网页归档，meta 记票归属与类型 | CLI `assets` |
+| 产出捕获 | `cospi assets put <key> <file>` 捕获 AI 临时产出/网页归档，meta 记票归属与类型 | `assets-test.mjs`、`asset-capture-test.mjs` |
 ### 外部数据源
 
 | 能力 | 说明 | 证据 |
@@ -85,7 +87,7 @@
 | issue 双向同步 | 带标 issue→建票打 `origin=github:owner/repo#N`（同 origin=归并不重复建票）；bot 自发事件吞（防回声闭环）；HMAC 验签；外部 close 只落未落地票（执行中内部为准，assignment+launch_worker 一并作废） | `sync-test.mjs` §B（活体 webhook） |
 | 幂等回写 | `stage.changed`→effects 队列 `once_key` 全表唯一（同一逻辑回写至多一行）；评论带 `cospi:stage:` 锚点；失败退避重试**复用原行**——重试不重复生效 | `sync-test.mjs` §B（500→重试→评论恰一条） |
 | 日对账 | `reconcile --settlement <file> --rate <pts/CNY>`：ledger=事实层 vs 网关结算层，逐 user diff；阈值内放行、超阈值 EXCEED+exit1（不静默改账） | `sync-test.mjs` §C |
-| PluginApi 受控插件 | `effect/onEffect`（"effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket`+`submit.origin/public`（"submit"）——§4.2 tool 登记表扩五件（§32 是设计单编号，DESIGN 只到 §13 ⇒ 别再照抄） | `extensions.example.json` 两新条目 |
+| PluginApi 受控插件 | `effect/onEffect`（"effect"）、`onEvent`（"events"）、`findTicket/getTicket/closeTicket`+`submit.origin/public`（"submit"）——§4.2 tool 登记表扩五件（§32 是设计单编号，DESIGN 只到 §13 ⇒ 别再照抄） | `plugin-api-test.mjs`、`plugin-v2-test.mjs`、`docs/capabilities.generated.md#plugin-manifest` |
 
 > 边界：入站只吃 issues 事件（PR 事件按需加）；接公司网关的 prompt 前缀缓存对照是上线前运维动作（cache_read 命中率对照），不进代码；对账对象=公司网关非 magpie（裁定不变）。
 
@@ -108,8 +110,8 @@
 | 认领流程 | 未知身份入 pending → admin 发一次性码（10 分钟、重发废旧）→ `identity bind <code> <person>` 绑定（person 自动建，id 白名单拦注入）→ `identity.claim` 留痕 | 同上（全周期 8 断言） |
 | OAuth2 资源服务器 | `oauth.json`（HS256 secret 或 RS256 公钥 PEM + issuer/aud）；只验签不发 token；alg=none 拒、**验不过不回落票面**；闸三源=共享票→具名票→JWT | `identity-test.mjs` L1 全分支 |
 | 未认人降权 | 已验签未认领 → `oauth:<sub>` chat 级：可对话、票无委托人、admin 面全关；`auto_project_person` 默认 false（先认证后认人） | 同上（真闸 http 断言） |
-| 渠道身份翻译 | `api.channel` 扩 `resolveSender/resolveTarget/capabilities`：插件只做无状态翻译，映射归中心；webapp=session、qqbot=`user_openid`（c2c/群同人）；命中映射才顶替 IM 自报 user（票面/OAuth 验证身份优先） | `qqbot-mock`/`webapp-channel` + 活体 |
-| 票面委托人 | `ticket.person` 列；chat/submit 带 `identity` 即解析落票；`show` 呈现；`/v1/admin/identity` list/issue/bind/revoke=admin/legacy 专属 | 活体：认人前 null→认人后 alice |
+| 渠道身份翻译 | `api.channel` 扩 `resolveSender/resolveTarget/capabilities`：插件只做无状态翻译，映射归中心；webapp=session、qqbot=`user_openid`（c2c/群同人）；命中映射才顶替 IM 自报 user（票面/OAuth 验证身份优先） | `qqbot-mock-test.mjs`、`webapp-channel-test.mjs` |
+| 票面委托人 | `ticket.person` 列；chat/submit 带 `identity` 即解析落票；`show` 呈现；`/v1/admin/identity` list/issue/bind/revoke=admin/legacy 专属 | `identity-test.mjs`、`trust-test.mjs` |
 
 > 身份边界：认证与登记已齐，**隔离面见下节**——wiki `acl` 检索期过滤与跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤。owner 硬闸现按 `@` 前段 person 匹配，identity 表就绪后可切 person id 直连。
 
@@ -129,7 +131,7 @@
 | 票级硬顶 | `submit --max-calls/--max-tokens`；网关转发前预检（与人级预算同位），达顶拒下一笔 429；票面账 settled+外报全计入 | `triage-test.mjs`（真 gw 桩 429） |
 | 证据链铁律 | 报告=结构化 `report_json`；evidence 须 `type+ref` 齐备才进 findings，无证据 claim 写库处机械降级进 pending + `triage.demoted` 留痕；非 JSON 报告 `triage.report_unstructured` | 同上 |
 | 人回合 | 反问必须给候选（空候选拒装载=不做开放式追问）、回执∈候选、超时按默认继续标 `assumed`（72h 默认，tick 回收）；面板票详情问答+候选按钮 | `triage-test.mjs` + 活体 ask/reply |
-| worker 契约 | `kind=triage` 票的 prompt 注入四段排障契约（回路/报告 schema/降级/反问），运行形态仍单 pi 会话——workflow 语义在宿主执法不在编排 | `workerPrompt` + 活体 |
+| worker 契约 | `kind=triage` 票的 prompt 注入四段排障契约（回路/报告 schema/降级/反问），运行形态仍单 pi 会话——workflow 语义在宿主执法不在编排 | `triage-test.mjs`、`l3-replay.mjs` |
 
 > 排障链边界：机制面已齐，**剩余是数据与运营**——L3 回归集需 ≥2 周真实故障票做基线（设计单要求的 10–20 条历史故障）；反问超 2 次的票内计数由 worker 自律+`triage.decide` 台账侧可稽核，硬拦在 02 终态硬闸；「要不要继续」的 Router 路由决策（人回执后派给谁）复用 02 派发面，未单做。
 
@@ -169,13 +171,13 @@
 | 两级过滤 | 事件队列 `trigger_queue`：规则层（ignore **零模型调用**）→ 廉价模型 YES/NO（`purpose=filter` 入 ledger）→ Router 复核；失败退避不丢事件、key 去重 | `trigger-test.mjs`（7 场景） |
 | Watchdog | running 工单以 session JSONL mtime 为进展证据，停顿超阈值（默认 20 分钟）生成告警事件**免过滤直审**；同一进展点只报一次 | 同上 |
 | 事件三面入队 | `api.trigger` 原语（permission `trigger`，观察者插件入口）/ `POST /v1/trigger` / `cospi trigger` | 同上 + `ext-v2` 权限面 |
-| 面板省账视图 | Trigger 事件流：处置/判决者/“ignore N 次零 Router token”统计 | 面板源码（state/page） |
+| 面板省账视图 | Trigger 事件流：处置/判决者/“ignore N 次零 Router token”统计 | `panel-ux-test.mjs`、`docs/capabilities.generated.md#panel-tabs` |
 
 ### 计量 / 审计 / 安全
 
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
-| token 台账全自建 | user×channel×purpose×model_class×transport 五维归因，不依赖 magpie | 核心环断言 + 面板用量表 |
+| token 台账全自建 | user×channel×purpose×model_class×transport 五维归因，不依赖 magpie | `quota-test.mjs`、`observability-test.mjs`、`docs/capabilities.generated.md#schema-tables` |
 | 鉴权面 | `COSPI_TOKEN` 一闸全路由（模型端点同闸防白嫖）；Bearer + httpOnly cookie + 面板弹层 | `auth-test.mjs` + 活体浏览器 |
 | 具名凭证 | `principals.json`：token→已验证 user；scope（admin/panel/chat/worker）卡访问面，admin=全量读+审批/管理；归因以票面为准、自报 header 作废；legacy 共享票存量零变化 | `quota-test.mjs`、`token-test.mjs` |
 | 预算执法 | hard：网关转发前预检，达顶拒下一笔 429（零模型流量）；soft：ledger 收口处每日一条 `budget.soft` 域事件；面板水位条 | `quota-test.mjs` |
@@ -189,9 +191,9 @@
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
 | Extension Host v2 | 权限显式声明、依赖拓扑、崩溃隔离、原语 submit/cron/channel/http/exec/state/log | `plugin-v2-test.mjs` |
-| agent-git 会话归档 | 会话树增量导出 git commit 归档仓 | 装载面 + 活体 |
+| agent-git 会话归档 | 会话树增量导出 git commit 归档仓 | `drift-test.mjs`、`plugin-test.mjs` |
 | repofs 虚拟分支 | GitButler 同构 headless 集成面 | `repofs-test.mjs` |
-| 面板 | 任务流转/用量汇总/wiki 检索/SSE 实时事件/token 弹层/预算水位/成本趋势/阶段瀑布/审计包导出 | 浏览器实测 |
+| 面板 | 任务流转/用量汇总/wiki 检索/SSE 实时事件/token 弹层/预算水位/成本趋势/阶段瀑布/审计包导出 | `panel-ux-test.mjs`、`audit-test.mjs`、`docs/capabilities.generated.md#panel-tabs` |
 
 ## B. 距离"数字员工"的真实差距
 

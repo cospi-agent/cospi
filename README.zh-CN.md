@@ -90,60 +90,25 @@ npx @cospi/cli usage
 
 Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.md)。
 
-## 核心能力
+## 能力与包清单（由代码生成，不手抄）
 
-**执行与算力分级**
-- 单写者事务状态机、并发 slot、持久化 effects 与崩溃恢复、超时和终态 GC。
-- L0 本机 worktree / L1 [microsoft/quicksand](https://github.com/microsoft/quicksand) 硬件隔离 VM / 平台中立 L2 Runner 与固化函数 / 外部与人类拉取执行体。
-- 破坏性四档治理（readonly / artifact / reversible / irreversible）：计划段只读工具面、审批与 review 换执行体约束。
+为避免易变清单在最难同步的位置腐化，README 仅保留**稳定承诺**（一句话定位、架构图、生态仓库表与快速开始）；包清单、CLI 命令、表结构、面板页签与测试台架等易变事实统一由代码抽取至文档站生成物：
 
-**版本契约与四层职责（DESIGN §13）**
-- **版本层**：`AssetVersionManifest` 内容寻址（sha256）版本契约是第一层真源——内容摘要、父版本、条目清单（path → blob digest）与差异摘要，dirty 工作区也能出版本，票面版本戳 = manifest digest，永远可核验、可回滚；Git 只是开发域来源与内容 provider 之一。
-- **部署层**：validate → prepare → activate 并保留上一版，回滚 = re-activate 旧 manifest（≠ 撤销已发副作用）；升级流水线是首个实现（`cospi upgrade` 全程留痕）。
-- **同步层**：`sync_record` 与 `sync_deploy` 分账（received ≠ deployed），会话写入带执行代次防双写；声明面同步 = 版本对象传输（manifest + blob digest 校验）。
-- **会话层**：Session 五件套（资产版本、模型配置引用、工具与权限快照、消息与工具调用、恢复检查点）钉住开跑版本；查看历史、从检查点续跑、从历史节点分叉分开处理。
+- **能力事实矩阵（自动生成）**：[docs/capabilities.generated.md](docs/capabilities.generated.md)（由 `tools/gen-capabilities.mjs` 生成，CI 通过 `--check` 守卫零漂移）
+  - [发布包拓扑序](docs/capabilities.generated.md#packages)（唯一真源：`tools/publish-order.mjs` `PUBLISH_ORDER`）
+  - [插件 Manifest 与能力面](docs/capabilities.generated.md#plugin-manifest)（`cospi plugin inspect` 核验字段、`HOST_CAPABILITIES`、`DOMAINS`、`ROLE_DOMAINS`、内置 `plugins/`）
+  - [CLI 命令注册表](docs/capabilities.generated.md#cli-commands) · [Engine 状态转移表](docs/capabilities.generated.md#stage-transitions) · [SQLite / Drizzle 数据表结构](docs/capabilities.generated.md#schema-tables)
+  - [MCP HTTP 单面工具（`POST /v1/mcp`）](docs/capabilities.generated.md#mcp-tools) · [控制面板页签](docs/capabilities.generated.md#panel-tabs) · [CI 可执行规格台架](docs/capabilities.generated.md#spec-tests)
+- **能力清单与差距对照**：[docs/capabilities.md](docs/capabilities.md) · [English](docs/en/capabilities.md)（每条已实现能力均以 CI 测试或生成物锚点作可执行规格）。
 
-**安全、治理与可观测**
-- **凭据控制**：`.env*`、私钥、凭证不进 Git、MR 与备份；workers 和 session 临时区排除出备份，恢复拒绝清单外成员。
-- **脱敏链路**：已知凭据库与特征规则覆盖工单、失败路径、漂移补丁、归档及插件出口 `api.redact`。
-- **身份与权限**：具名票、OAuth2/OIDC、identity ↔ person 认领码、版本化 grants 与审计钩子。
-- **Token 分权与轮换**：`cospi token list|issue|rotate|revoke` 管理 `tk_` 票面（登记于 `<stateDir>/principals.json`，改动即生效）；admin / panel / chat / worker 分权，admin token = 全量读 + 审批与管理；轮换发新作旧、旧票即刻拒（fail-closed，无宽限窗）。
-- **审批链与审计包**：`cospi curate` 提审 → `cospi review` 批准/拒绝 → `cospi pending` 看卡壳，全程留痕（面板「审批」Tab 同链路）；审计包（一票全记录，json / jsonl 六类行：export/ticket/assignment/stage/ledger/event）走 `GET /panel/audit?ticket=<id>&format=json|jsonl`，面板票行即导出入口（`cospi audit` 是另一件事=授权审计，pre-commit 闸主体）。
-- **计量与遥测**：五维台账、日对账 reconcile、OTLP 与实时 SSE 面板；无头环境以 `cospi tui` 为备选交互面。观测接入照抄即通：一份 `otlp.json` 即把 traces/metrics/logs 出库到 SkyWalking / Jaeger / Tempo 或任意 OTLP 后端，见[快速上手 §观测快速接入](https://cospi-agent.github.io/cospi/quickstart)。
+## 官方生态仓库
 
-**插件与 pi 执行期扩展**
-- **manifest 能力声明**：五类声明 `permissions` / `requires_host` / `min_core_version` / `manifest_version` / `requires`·`provides`（`transport` 为派生字段）；装载闸不满足（`requires_host ⊄ provides_host`、core 低于 `min_core_version`、清单版本无法解析）= 显式跳过 + 告警，跳过 ≠ 失败、绝不静默降级放行；`cospi plugin inspect` 逐条 ✓/✗，`cospi doctor` 同口径点名。
-- **Daemon 插件**：permissions 权限闸、requires 拓扑依赖、持久化 cron、幂等 effect、自有 HTTP/SSE 路由，以及带 sha256 校验的多源 [插件市场](https://github.com/cospi-agent/marketplace)。
-- **pi 执行期扩展**：手工清单与插件声明合并，按票授权；支持计划段收窄、0600 非敏感配置注入及 required 预检。
-- **magpie**：可选 [magpie 插件](docs/magpie.md) 把 cospi 加到 magpie 的 Agents 页（magpie 写入 `~/.cospi/magpie.json`，ModelGW 作为全局覆盖读取），并在 magpie 窗口里以 page 加载 cospi 面板。
-
-**知识与自我进化**
-- 本地 wiki 的 FTS5 检索、Router 盘点注入与 ACL 知识源同步。
-- 个人 memory / knowledge 与 curate → review 审批。
-- repofs worktree、Git stack / GitButler 协作与受保护的自我进化环。
-
-## 仓库结构
-
-| 包 / 目录 | 职责 |
+| 仓库 | 定位 |
 | --- | --- |
-| `packages/core` | Engine、SQLite + Drizzle 域表、授权、脱敏、drift、wiki、OTLP、自我进化 |
-| `packages/modelgw` | 模型路由、鉴权/OIDC、预算、台账 |
-| `packages/kernel` | pi Worker 监督、逐票 agentdir、L1 VM、最小环境隔离 |
-| `packages/router` | 对话、会话折叠、分派、触发器分流 |
-| `packages/plugin` | PluginHost、权限、市场管理、pi 扩展管线 |
-| `packages/channel` | 渠道总线、出站隔离、去重通知 |
-| `packages/cli` | CLI、脚手架、自检、备份/恢复、服务管理 |
-| `packages/magpie-plugin` | magpie 插件：Agents 页适配 + cospi 面板 page |
-| `packages/repofs` | worktree 隔离与分支集成 |
-| `packages/webview` | 面板与 SSE 事件 |
-| `plugins/` | 内置 webapp、console；其他集成经 marketplace 安装 |
-| `functions/` 与 Runner 协议 | L2 轻量执行与固化函数，后端为 marketplace 插件 |
-
-## 生态与设计方向
-
-- **Starter Kits 与模板**（[#50](https://github.com/cospi-agent/cospi/issues/50)）：plain / personal / team、模板叠加、可选渠道、技能与 pi 扩展；实现范围以当前文档和 issue 状态为准。
-- **多机与主从协同**（[#52](https://github.com/cospi-agent/cospi/issues/52)）：Git 管声明、按节点 JSONL 管事实、永不同步 SQLite，由 marketplace 插件承载异步协同。
-- **市场生态**：[插件](https://github.com/cospi-agent/marketplace) 与 [技能](https://github.com/cospi-agent/skills)，覆盖个人复盘、团队审批、运维与消息渠道薄适配。
+| [`cospi-agent/cospi`](https://github.com/cospi-agent/cospi) | 主仓：核心引擎、ModelGW、Router、kernel、插件宿主、控制面板、CLI 与内置 `webapp`/`console` 插件 |
+| [`cospi-agent/marketplace`](https://github.com/cospi-agent/marketplace) | 官方插件市场（渠道、同步、归档、告警）与厂商 L2 Runner 后端 |
+| [`cospi-agent/skills`](https://github.com/cospi-agent/skills) | 官方只读 `SKILL.md` 技能指示商店 |
+| [`cospi-agent/templates`](https://github.com/cospi-agent/templates) | 官方 Starter Kit 模板索引仓（`plain` / `personal` / `team`） |
 
 ## 给 Coding Agent 的部署 Prompt
 

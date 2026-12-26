@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -24,6 +26,20 @@ jobs:
         run: node tools/cpal-test.mjs
       - name: spec ↔ code anchors(§ 锚点 0 命中 / en↔zh 镜像 / 字面量计数)
         run: node tools/spec-anchor-test.mjs
+      - name: PR docs impact gate (改 packages/*/src/** 须同步 docs/** 或声明 docs:none 附理由)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            CHANGED_FILES=$(git diff --name-only HEAD^1 HEAD)
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            CHANGED_FILES=$(git diff --name-only "$BASE_SHA" HEAD)
+          fi
+          export CHANGED_FILES
+          node tools/docs-impact-gate.mjs
       # issue#56 发布前自检:密钥扫描(gitleaks 开源免账号;阈值=检出 0 条,基线豁免见 .gitleaks.toml)。
       - name: secret scan (gitleaks)
         run: |
@@ -188,6 +204,10 @@ jobs:
         run: node tools/ci-test-manifest.mjs
       - name: "docs anchor audit (#188:文档抄写的链名/扫描数与真值对账,0 命中与计数漂移即红)"
         run: node tools/docs-anchor-test.mjs
+      - name: "PR docs impact gate unit test (packages/*/src/** 缺 docs/** 且无有效 docs:none 必红)"
+        run: node tools/docs-impact-test.mjs
+      - name: "capabilities generated matrix guard (能力事实表生成物与代码真源一致)"
+        run: node tools/gen-capabilities-test.mjs
       - name: create (标准树/写边界/脏闸/GC+repofs 落点)
         run: node tools/create-test.mjs
       - name: starter kits + 模板叠加 (issue#50:契约/安全闸/worker-interactive 分流/git 叠加)
@@ -313,6 +333,8 @@ jobs:
     needs: typecheck
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -372,6 +394,8 @@ jobs:
     needs: typecheck
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
