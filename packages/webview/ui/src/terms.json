@@ -39,5 +39,6 @@
   { "id": "ask", "term": "问一问", "one": "问一问:面板提问入口——问题建票(purpose=analysis)走五词链,执行体按提问者可见面查数据面作答,结论挂票下、谁问的/基于什么数据/花多少 token 全可回溯。", "where": ["问一问卡"] },
   { "id": "analysis", "term": "分析结论", "one": "分析结论:问一问的回贴产物(=该票报告同文)——数据+引用、两本账分列零并账;越权诉求给结构化拒绝+可行动原因。", "where": ["问一问卡·结论"] },
   { "id": "category", "term": "分类", "one": "分类:技能/插件/资源的一级分类,封闭词表 channels/automation/devtools/knowledge/runners/productivity;声明缺或词表外落「未分类」兜底桶(展示归一不改元数据)。词表单一真源 @cospi/core categories,已装清单/资源/注册面三视图同词表同归类。", "where": ["插件 Tab·已装清单分组", "资源 Tab·资源目录分组", "注册 Tab·四类分组"] },
-  { "id": "turn-ticket", "term": "回合票", "one": "回合票:对话回合也落一张 kind=chat 的票——不入触发队列(保及时性),但有票面/阶段/台账/审计;默认不进看板(含统计计数,?includeChat=1 可含)。", "where": ["看板 Tab 头部"] }
+  { "id": "turn-ticket", "term": "回合票", "one": "回合票:对话回合也落一张 kind=chat 的票——不入触发队列(保及时性),但有票面/阶段/台账/审计;默认不进看板(含统计计数,?includeChat=1 可含)。", "where": ["看板 Tab 头部"] },
+  { "id": "ticket-tree", "term": "票树", "one": "票树:派生链。子票挂在父票的 parent_id 下(全树至多 3 层),预算帽、级联取消与账目沿链传播;这里看整棵树的层级与每张子票的账。", "where": ["票详情·票树"] }
 ]

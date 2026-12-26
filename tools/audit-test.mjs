@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Engine } from "../packages/core/src/engine.ts";
+import { setPrincipal } from "../packages/core/src/index.ts";
 import { mountPanel } from "../packages/webview/src/index.ts";
 
 const ok = (c, m) => {
@@ -31,6 +32,14 @@ engine.recordLedger(led("g2", { cost: 0.03 }));
 engine.recordLedger(led("g3", { ticket: "tkt-other", user: "alice", ts: iso(86_400_000), cost: 0.07 }));
 engine.emit("budget.soft", "user:bob", { note: "无关主体,不该进包" });
 engine.emit("worker.note", `assignment:${assignmentId}`, { note: "hi" });
+
+// issue#236 探针料:逐工具轨迹(tool_history 两行;null 时长不伪 0)+ 决策留痕(subject=本票,回放面须非空)。
+engine.logTool(assignmentId, 1, "read", true, 7);
+engine.logTool(assignmentId, 2, "bash", false, null);
+engine.recordDecision(
+  { point: "dispatch.route", state: { text: "回放样本" }, subject: { ticket: ticketId } },
+  { point: "dispatch.route", decision: "to:bob", mode: "rule", confidence: 0.72, funnel: [{ mode: "rule", decision: "to:bob", confidence: 0.72 }], conflict: false, escalated: false, degraded: false },
+);
 
 // 1) bundle 内容收口
 {
@@ -64,6 +73,12 @@ engine.emit("worker.note", `assignment:${assignmentId}`, { note: "hi" });
 const panel = mountPanel(engine);
 const srv = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://x");
+  // issue#236 探针:x-test-principal=<user>:<scope> 模拟降权主体(跨 user 形状探针;不带=无 principal=full 读,与生产同形)。
+  const tp = req.headers["x-test-principal"];
+  if (typeof tp === "string" && tp.includes(":")) {
+    const [user, scope] = tp.split(":");
+    setPrincipal(req, { user, scope });
+  }
   if (!panel(req, res, url)) {
     res.writeHead(404);
     res.end();
@@ -86,8 +101,42 @@ const base = `http://127.0.0.1:${srv.address().port}`;
   ok(lines[0] && JSON.parse(lines[0]).kind === "export", "首行 export 头");
   const kinds = new Set(lines.slice(1).map((l) => JSON.parse(l).kind));
   ok(["ticket", "assignment", "stage", "ledger", "event"].every((k) => kinds.has(k)), `jsonl 记录种类: ${kinds}`);
+  ok(kinds.has("tool_history"), `jsonl 含 tool_history 行(第 7 类): ${[...kinds].join("/")}`);
   const st = await (await fetch(`${base}/panel/state?ticket=${ticketId}`)).json();
   ok(st.budgetTrend.length >= 2 && st.detail?.timeline.length === 3, "state 带 trend+detail");
+}
+
+// 4) issue#236 只读聚合面:/panel/trace + /panel/decisions + /panel/events?scope=(200 非空 + 越权形状)。
+{
+  const tr = await (await fetch(`${base}/panel/trace?ticket=${ticketId}`)).json();
+  const asgNode = tr.chain.find((n) => n.kind === "assignment");
+  ok(tr.ticket?.id === ticketId && asgNode?.trace?.length === 2 && asgNode.trace[0].tool === "read" && asgNode.trace[1].duration_ms === null,
+    `trace:assignment 节点带 trace 数组(2 条,null 时长不伪 0):${JSON.stringify(asgNode?.trace)}`);
+  const tr404 = await fetch(`${base}/panel/trace?ticket=tkt-none`);
+  ok(tr404.status === 404 && (await tr404.text()).includes("no such ticket"), `trace 查无此票=404(got ${tr404.status})`);
+  const dec = await (await fetch(`${base}/panel/decisions?subject=ticket:${ticketId}`)).json();
+  ok(dec.rows?.length === 1 && dec.rows[0].point === "dispatch.route", `decisions:回放行非空(got ${JSON.stringify(dec.rows)?.length ?? 0} 字符)`);
+  const evAll = await (await fetch(`${base}/panel/events?scope=all`)).json();
+  const gAsg = evAll.groups.find((g) => g.subject === `assignment:${assignmentId}`);
+  ok(evAll.scope === "all" && evAll.truncated === false && evAll.groups.some((g) => g.subject === `ticket:${ticketId}`) && gAsg?.ticket === ticketId,
+    `events?scope=all:聚合行非空 + 跳票锚点反查(got ${JSON.stringify(evAll.groups)})`);
+  const evCsv = await (await fetch(`${base}/panel/events?scope=ticket&format=csv`)).text();
+  ok(evCsv.startsWith("category,subject,ticket,count,last_id,last_ts,last_type\n") && evCsv.split("\n").length >= 2, `csv 导出=表头+行(共 ${evCsv.split("\n").length - 1} 行)`);
+  const evBad = await fetch(`${base}/panel/events?scope=bogus`);
+  ok(evBad.status === 400, `events?scope=bogus=400(got ${evBad.status})`);
+}
+
+// 5) issue#236 越权形状:chat 降权主体(mallory,本票 user=bob)——403/404 且响应体不含工单内容。
+{
+  const h = { "x-test-principal": "mallory:chat" };
+  const tr = await fetch(`${base}/panel/trace?ticket=${ticketId}`, { headers: h });
+  const trBody = await tr.text();
+  ok(tr.status === 403 && !trBody.includes(ticketId) && !trBody.includes("审计探针任务"), `trace 他票=403 且体不含票内容(got ${tr.status})`);
+  const dec = await fetch(`${base}/panel/decisions?subject=ticket:${ticketId}`, { headers: h });
+  const decBody = await dec.text();
+  ok(dec.status === 403 && !decBody.includes(ticketId) && !decBody.includes("to:bob"), `decisions 他票=403 且体不含决策内容(got ${dec.status})`);
+  const ev = await (await fetch(`${base}/panel/events?scope=all`, { headers: h })).json();
+  ok(ev.groups.every((g) => !g.subject.includes(ticketId)), `events?scope=all 外主体:不泄漏他票事件(${JSON.stringify(ev.groups.map((g) => g.subject))})`);
 }
 
 srv.close();

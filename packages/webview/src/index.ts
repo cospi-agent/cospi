@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 import { principalOf, parseEnvKeyName, parseEnvExpiry, envExpired, type Engine, type EnvDeclSource } from "@cospi/core";
 import { openEventStream } from "./events.ts";
 import { askQuestion } from "./ask.ts";
-import { archivePreview, buildState, driftSnapshot, envView, eventsPage, historyIndex, registryView, type ArchivePreview, type DriftSnapshotView, type EnvView, type HistoryResult, type PiExtensionView, type RegistryView } from "./state.ts";
+import { archivePreview, buildState, driftSnapshot, envView, eventsAggregate, eventsPage, historyIndex, registryView, traceChain, treeView, type ArchivePreview, type DriftSnapshotView, type EnvView, type EventsAggregate, type EventsPage, type HistoryResult, type PiExtensionView, type RegistryView, type TreeView } from "./state.ts";
 
 export type PanelRouter = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 
@@ -175,6 +175,11 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     const isHistory = path === "/panel/history";
     const isRegistry = path === "/panel/registry";
     const isAsk = path === "/panel/ask";
+    // issue#236 只读聚合面:/panel/trace(全链 trace,assignment 节点带 trace 数组)+ /panel/decisions(决策回放,库 ∪ 归档)。
+    const isTrace = path === "/panel/trace";
+    const isDecisions = path === "/panel/decisions";
+    // issue#241 票树(父子链)只读面:/panel/tree(面板画派生树;父子链真源=ticket.parent_id)。
+    const isTree = path === "/panel/tree";
     const isEventsPage = isEvents && url.searchParams.has("since");
     if (!isPanel && !isState && !isEvents && !isAudit && !isReport && !isDrift && !isHistory && !isRegistry) return false;
 
@@ -415,6 +420,11 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         for (const t of b.timeline) lines.push(JSON.stringify({ ...t, kind: "stage" }));
         for (const l of b.ledger) lines.push(JSON.stringify({ ...l, kind: "ledger" }));
         for (const e of b.events) lines.push(JSON.stringify({ ...e, kind: "event" }));
+        // issue#236 工具轨迹 + 投递账四类行,排在既有 6 类之后(一行一记录流式;auditBundle 同源,各带份数上限)。
+        for (const [asgId, rows] of Object.entries(b.tool_history)) for (const r of rows) lines.push(JSON.stringify({ ...r, kind: "tool_history", assignment: asgId }));
+        for (const a of b.artifact_links) lines.push(JSON.stringify({ ...a, kind: "artifact_link" }));
+        for (const n of b.im_notify) lines.push(JSON.stringify({ ...n, kind: "im_notify" }));
+        for (const ef of b.effects) lines.push(JSON.stringify({ ...ef, kind: "effect" }));
         res.writeHead(200, {
           "content-type": "application/x-ndjson; charset=utf-8",
           "content-disposition": `attachment; filename="audit-${ticket}.jsonl"`,
@@ -429,6 +439,96 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         "cache-control": "no-store",
       });
       res.end(req.method === "HEAD" ? undefined : JSON.stringify(b, null, 2));
+      return true;
+    }
+
+    if (isTrace) {
+      // issue#236 面板全链 trace(只读):{ticket, chain} 与 /v1/admin/trace 同形制;assignment 节点带 trace 数组
+      // (limit=每派遣条数上限,缺省 1024 不截 20;扫描各 ≤500 条,面板 5 秒轮询的读面带份数上限)。
+      // 权限与 /panel/audit 完全同口径:非 full 且该票 user/person 都不等于 scope.user → 403(与 audit 同形);查无此票 → 404(与 audit 同形)。
+      const ticket = url.searchParams.get("ticket");
+      if (!ticket) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "ticket=<id> required" }));
+        return true;
+      }
+      const t = engine.getTicket(ticket);
+      if (!t) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
+        return true;
+      }
+      if (!full && t.user !== scope.user && t.person !== scope.user) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "audit of foreign ticket" }));
+        return true;
+      }
+      const traceCap = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 1024) || 1024, 1), 1024);
+      const body = JSON.stringify(traceChain(engine, ticket, { trace: traceCap }));
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : body);
+      return true;
+    }
+
+    if (isDecisions) {
+      // issue#236 决策回放(只读):库内 decision_log ∪ 归档 JSONL(Engine.decisionReplay 收口,limit ≤200,缺省 50)。
+      // §33.6 同口径:非 full 只回放本人票的决策——subject 直指他人票 = 403(与 audit 同形),其余(含无 subject/trigger:/actionRef:)不外漏。
+      const point = url.searchParams.get("point");
+      const subject = url.searchParams.get("subject") ?? "";
+      const since = url.searchParams.get("since");
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 50) || 50, 1), 200);
+      if (!full && subject.startsWith("ticket:")) {
+        const t = engine.getTicket(subject.slice(7));
+        if (t && t.user !== scope.user && t.person !== scope.user) {
+          res.writeHead(403, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "audit of foreign ticket" }));
+          return true;
+        }
+      }
+      const rows = engine.decisionReplay({
+        limit,
+        ...(point !== null ? { point } : {}),
+        ...(subject !== "" ? { subject } : {}),
+        ...(since !== null ? { since } : {}),
+      });
+      const own = full ? null : new Set(engine.listTickets(undefined, scope.user).map((t) => t.id));
+      const visible = full || own === null ? rows : rows.filter((r) => r.subject !== null && r.subject.startsWith("ticket:") && own.has(r.subject.slice(7)));
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify({ rows: visible }));
+      return true;
+    }
+
+    if (isEvents && url.searchParams.has("scope")) {
+      // issue#236 事件聚合面:scope=ticket|assign|trigger|actions|all(按 category 聚合,每行带跳票锚点)。
+      // 缺省(不带 scope)= SSE / ?since= 游标页行为完全不变(不给 400);带 scope 才走聚合分支(坏值 400)。
+      const cat = (url.searchParams.get("scope") ?? "").toLowerCase();
+      if (!["ticket", "assign", "trigger", "actions", "all"].includes(cat)) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "bad scope(许 ticket/assign/trigger/actions/all)" }));
+        return true;
+      }
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 500) || 500, 1), 500);
+      const agg: EventsAggregate = eventsAggregate(engine, cat, limit, scope);
+      const format = url.searchParams.get("format");
+      if (format === "csv" || format === "jsonl") {
+        // 导出面(与 /panel/audit jsonl 同口径):一行一记录流式喂 grep/jq;CSV 含逗号/引号/换行的字段按 RFC4180 转义。
+        const cell = (x: unknown): string => {
+          const s = String(x);
+          return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        };
+        const lines = format === "csv"
+          ? ["category,subject,ticket,count,last_id,last_ts,last_type", ...agg.groups.map((g) => [g.category, g.subject, g.ticket ?? "", g.count, g.last_id, g.last_ts, g.last_type].map(cell).join(","))]
+          : agg.groups.map((g) => JSON.stringify(g));
+        res.writeHead(200, {
+          "content-type": format === "csv" ? "text/csv; charset=utf-8" : "application/x-ndjson; charset=utf-8",
+          "content-disposition": `attachment; filename="events-${cat}.${format}"`,
+          "cache-control": "no-store",
+        });
+        res.end(req.method === "HEAD" ? undefined : lines.join("\n") + "\n");
+        return true;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify(agg));
       return true;
     }
 
@@ -500,6 +600,37 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       const body = JSON.stringify(snap);
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       res.end(req.method === "HEAD" ? undefined : body);
+      return true;
+    }
+
+    if (isTree) {
+      // issue#241 票树(父子链)只读面:锚点票所在的整棵父子链(父→子层级 + 每子 stage + 每子两本账成本 + 逐 stage 耗时)。
+      // 权限与 /panel/audit、/panel/trace 完全同口径:非 full 且该票 user/person 都不等于 scope.user → 403(与 audit 同形);查无此票 → 404(与 audit 同形)。
+      const ticket = url.searchParams.get("ticket");
+      if (!ticket) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "ticket=<id> required" }));
+        return true;
+      }
+      const t = engine.getTicket(ticket);
+      if (!t) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
+        return true;
+      }
+      if (!full && t.user !== scope.user && t.person !== scope.user) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "audit of foreign ticket" }));
+        return true;
+      }
+      const view: TreeView | null = treeView(engine, ticket, scope);
+      if (!view) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
+        return true;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify(view));
       return true;
     }
 
@@ -641,6 +772,6 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 }
 
 export type { EventRow, RawEventRow } from "./events.ts";
-export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView, BudgetRow, BudgetTrendRow, PiExtensionView, ResourceSummary } from "./state.ts";
-export { archivePreview, driftSnapshot, envView, eventsPage, historyIndex, registryView } from "./state.ts";
-export type { ArchivePreview, DriftSnapshotView, EnvView, EventsPage, HistoryEntry, HistoryResult, RegistryView } from "./state.ts";
+export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView, BudgetRow, BudgetTrendRow, PiExtensionView, ResourceSummary, TreeMemberView, TreeView } from "./state.ts";
+export { archivePreview, driftSnapshot, envView, eventsAggregate, eventsPage, historyIndex, registryView, traceChain } from "./state.ts";
+export type { ArchivePreview, DriftSnapshotView, EnvView, EventsPage, EventsAggregate, EventGroupRow, TraceChainNode, HistoryEntry, HistoryResult, RegistryView } from "./state.ts";

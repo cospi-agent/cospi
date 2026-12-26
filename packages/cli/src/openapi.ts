@@ -128,7 +128,7 @@ export const OPENAPI_SPEC = {
         capability: "看板只读面(/panel/*,本人裁剪)",
         external: true,
         cells: { admin: "full", panel: "full", chat: "self", worker: "deny" },
-        ops: ["GET /panel/state", "GET /panel/audit", "GET /panel/report", "GET /panel/drift", "GET /panel/history", "GET /panel/events"],
+        ops: ["GET /panel/state", "GET /panel/audit", "GET /panel/report", "GET /panel/drift", "GET /panel/history", "GET /panel/events", "GET /panel/tree"],
         note: "panel=只读观察=全量读;chat=仅本人票(归档补丁全文面归 full);/panel/events 的 SSE live 流另需 panel/admin(chat 403),?since= JSON 游标页按 principal 收窄",
       },
       {
@@ -1201,8 +1201,11 @@ export const OPENAPI_SPEC = {
         "x-scope": "admin|chat:self",
         "x-scope-note": "可见性同列表;他票不可见→404(查无,不区分存在与否)",
         summary: "票据详情",
-        description: "#77:可见性同列表;他票不可见 → 404(查无,不区分存在与否)。",
-        parameters: [{ name: "id", in: "query", required: true, schema: { type: "string" } }],
+        description: "#77:可见性同列表;他票不可见 → 404(查无,不区分存在与否)。issue#236 &track=N:回包加 data.tool_trace(跨派遣逐工具轨迹,每派遣 ≤N 条)。",
+        parameters: [
+          { name: "id", in: "query", required: true, schema: { type: "string" } },
+          { name: "track", in: "query", description: "issue#236:每派遣 ≤N 条工具轨迹(1..1024 clamp);带此参回包加 data.tool_trace,缺省=形状不变", schema: { type: "integer", minimum: 1, maximum: 1024 } },
+        ],
         responses: {
           "200": { description: "票 + 阶段/分派等详情", content: { "application/json": { schema: { type: "object" } } } },
           "403": { $ref: "#/components/responses/Forbidden" },
@@ -1540,7 +1543,10 @@ export const OPENAPI_SPEC = {
           "回包 {ticket, chain:[{kind,id,ts,summary,detail?}]},chain 按 ts 升序;kind=event/trigger/ticket/assignment/report/ledger/im_notify/effect。" +
           "回包整体过 vault.redact 出口脱敏。admin 门与 ignored-files 同口径(#77:聚合面对降权主体关闭,普通/降权票一律 403)。",
         security: [{ adminAuth: [] }],
-        parameters: [{ name: "ticket", in: "query", required: true, description: "票 id", schema: { type: "string" } }],
+        parameters: [
+          { name: "ticket", in: "query", required: true, description: "票 id", schema: { type: "string" } },
+          { name: "trace", in: "query", description: "issue#236:每个 assignment 节点带 trace 数组(每派遣 N 条,1..1024 clamp);缺省(不带)=链形制不变", schema: { type: "integer", minimum: 1, maximum: 1024 } },
+        ],
         responses: {
           "200": {
             description: "{ticket, chain};chain 节点 detail 形制随 kind(trigger=来源、ticket=stage_history、ledger=归因、effect=队列行)",
@@ -1770,10 +1776,14 @@ export const OPENAPI_SPEC = {
           "text/event-stream 实时事件尾流(EventSource;cookie 换票见 /v1/auth)。#77:live 流仅 panel/admin/legacy(全量);chat 级 403。" +
           "Accept 不含 text/event-stream 时 406。issue#84 事件表「加载更多」:?since=<id>(已加载最早一条 id,不含)且非 event-stream Accept 时" +
           "切 JSON 游标页 {events,nextSince,eof},向更旧翻页(nextSince=下一页游标,无更多原样回带),limit 1..500(缺省 100);" +
-          "游标页按 principal 收窄(§33.6:非 full 主体只回本人票事件)。SSE 与 406 语义不变。",
+          "游标页按 principal 收窄(§33.6:非 full 主体只回本人票事件)。SSE 与 406 语义不变。" +
+          "issue#236 &scope=ticket|assign|trigger|actions|all:按 category 聚合 {scope,truncated,groups}(每行带跳票锚点 ticket 字段),format=csv|jsonl 走导出;" +
+          "带 scope 才走聚合分支(坏 scope 400),缺省(不带)=SSE/游标页行为完全不变。聚合与游标页同口径按 principal 收窄(§33.6)。",
         parameters: [
           { name: "since", in: "query", description: "游标页模式:已加载最早一条事件 id(不含);缺省走 SSE", schema: { type: "integer" } },
-          { name: "limit", in: "query", description: "游标页每页条数(1..500,缺省 100)", schema: { type: "integer", default: 100, minimum: 1, maximum: 500 } },
+          { name: "scope", in: "query", description: "issue#236 聚合模式:按 category 聚合(与 since 同给 scope 时聚合优先)", schema: { type: "string", enum: ["ticket", "assign", "trigger", "actions", "all"] } },
+          { name: "format", in: "query", description: "导出格式(仅与 scope 同给时生效)", schema: { type: "string", enum: ["csv", "jsonl"] } },
+          { name: "limit", in: "query", description: "每页/每聚合扫描条数(1..500;游标页缺省 100,聚合缺省 500)", schema: { type: "integer", default: 100, minimum: 1, maximum: 500 } },
         ],
         responses: {
           "200": {
@@ -1820,6 +1830,66 @@ export const OPENAPI_SPEC = {
           "400": { description: "ticket=<id> required", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "403": { description: "audit of foreign ticket(#77 foreign=403)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "404": { description: "no such ticket: <id>", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/panel/trace": {
+      get: {
+        "x-scope": "admin|panel|chat:self",
+        "x-scope-note": "权限面与 /panel/audit 完全同口径:chat/降权=仅本人票(他票 403);admin/panel/legacy 全量",
+        summary: "面板全链 trace(只读;与 /v1/admin/trace 同形制)",
+        description:
+          "issue#236:{ticket, chain} 与 /v1/admin/trace 同形制;assignment 节点带 trace 数组(逐工具轨迹,不截 20:limit=每派遣条数上限,1..1024 clamp,缺省 1024)。" +
+          "数据源=Engine.toolTrace 跨派遣聚合 + domain_events/stage_history/usage_ledger/im_notify/effects 同源收口,只读零新表。" +
+          "查无此票 404(no such ticket: <id>),他票 403(audit of foreign ticket),两形与 /panel/audit 逐字同形。回包过 vault.redact 出口脱敏。",
+        parameters: [
+          { name: "ticket", in: "query", required: true, schema: { type: "string" } },
+          { name: "limit", in: "query", description: "每派遣工具轨迹条数上限(1..1024,缺省 1024)", schema: { type: "integer", default: 1024, minimum: 1, maximum: 1024 } },
+        ],
+        responses: {
+          "200": { description: "{ticket, chain};chain 节点同 /v1/admin/trace 形状(assignment 节点多带 trace 数组)", content: { "application/json": { schema: { type: "object" } } } },
+          "400": { description: "ticket=<id> required", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "audit of foreign ticket(与 /panel/audit 同形)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "no such ticket: <id>(与 /panel/audit 同形)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/panel/tree": {
+      get: {
+        "x-scope": "admin|panel|chat:self",
+        "x-scope-note": "权限面与 /panel/audit 完全同口径:chat/降权=仅本人票(他票 403);admin/panel/legacy 全量",
+        summary: "面板票树(父子链,只读)",
+        description:
+          "issue#241:{ticket, root, depth, members[], truncated} — 沿 ticket.parent_id 取锚点票所在的整棵父子链(含根与锚点自身)。" +
+          "每个成员带 depth(距根层深,根=0)/stage/两本账成本(cost=settled,cost_external=reported_external 单列不并账)/逐 stage 耗时 steps 与 total_ms。" +
+          "成员 ≤200 票、逐 stage 耗时行 ≤2000(面板 5 秒轮询的份数上限;超限 truncated=true,只截断不抛)。" +
+          "查无此票 404(no such ticket: <id>),他票 403(audit of foreign ticket),两形与 /panel/audit 逐字同形;非 full 主体回包只含本人票(§33.6 最小可见面)。",
+        parameters: [{ name: "ticket", in: "query", required: true, description: "锚点票 id(可以是树里任意一层)", schema: { type: "string" } }],
+        responses: {
+          "200": { description: "{ticket, root, depth, members[], truncated};members 按 (层深, 建票时刻) 排,父恒排在子前", content: { "application/json": { schema: { type: "object" } } } },
+          "400": { description: "ticket=<id> required", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "audit of foreign ticket(与 /panel/audit 同形)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "no such ticket: <id>(与 /panel/audit 同形)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/panel/decisions": {
+      get: {
+        "x-scope": "admin|panel|chat:self",
+        "x-scope-note": "非 full 只回放本人票的决策(§33.6:subject 直指他人票 403;其余含无 subject/trigger:/actionRef: 不外漏)",
+        summary: "决策点回放(库内 decision_log ∪ 归档 JSONL)",
+        description:
+          "issue#236:Engine.decisionReplay 只读回放——库内 decision_log 窗口 ∪ archive/decision_log/ 归档 JSONL(坏档行当空集),按 point/subject 过滤 + since 时间下限," +
+          "ts 降序,limit 1..200(缺省 50)。回包 {rows};非 full 主体只回本人票的决策行(跨 user 不泄漏工单内容)。",
+        parameters: [
+          { name: "point", in: "query", description: "决策点 id 过滤", schema: { type: "string" } },
+          { name: "subject", in: "query", description: "subject 精确匹配(ticket:<id> / assignment:<id> / …)", schema: { type: "string" } },
+          { name: "since", in: "query", description: "ISO 时间下限", schema: { type: "string" } },
+          { name: "limit", in: "query", description: "行数上限(1..200,缺省 50)", schema: { type: "integer", default: 50, minimum: 1, maximum: 200 } },
+        ],
+        responses: {
+          "200": { description: "{rows:[{id,ts,point,subject,input,mode,decision,confidence,funnel,conflict}]}", content: { "application/json": { schema: { type: "object" } } } },
+          "403": { description: "audit of foreign ticket(subject 直指他人票;与 /panel/audit 同形)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
         },
       },
     },

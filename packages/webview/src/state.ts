@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, eq, gte, or, and, gt, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type EnvEntryView, type EnvDeclSource, type PluginEnvDecl, type Stage, type TicketRow } from "@cospi/core";
+import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, lte, eq, gte, or, and, gt, like, inArray, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type EnvEntryView, type EnvDeclSource, type PluginEnvDecl, type Stage, type TicketRow } from "@cospi/core";
 // issue#117 管理面消费 DB 态名册(直取 core 登记面;发布态=跨包深路径会挂,必须走 @cospi/core 包名出口)。
 import { processorRoster, type AgentCard } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
@@ -398,6 +398,340 @@ export function eventsPage(engine: Engine, since: number, limit: number, scope?:
 }
 
 // ---------- issue#84 §6 终态回溯:历史检索(库内票行 + GC 归档,只读聚合,不改引擎/GC) ----------
+
+// ---------- issue#236 面板只读聚合面(全链 trace / 事件按 category 聚合;只读,不改任何判定/写入语义) ----------
+
+/** 时间线一行摘要:长文本截断(明细别进 summary;与 admin trace 同口径)。 */
+function snip(s: string, n = 160): string {
+  return s.length <= n ? s : s.slice(0, n) + "…";
+}
+
+/** JSON 列读回:坏档原样回字符串,不当错误(与 admin trace 同口径)。 */
+function safeJson(s: string): unknown {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return s;
+  }
+}
+
+/** 出口脱敏:回包字符串叶子逐个过 vault.redact(与 admin trace 的 scrubDeep 同口径)——凭据/派生形式不出进程。 */
+function scrubDeep(engine: Engine, v: unknown): unknown {
+  if (typeof v === "string") return engine.vault.redact(v).text;
+  if (Array.isArray(v)) return v.map((x) => scrubDeep(engine, x));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrubDeep(engine, x)]));
+  return v;
+}
+
+/** /panel/trace 的链节点(与 /v1/admin/trace 同形制;assignment 节点多带 trace 数组)。 */
+export interface TraceChainNode {
+  kind: string;
+  id: string;
+  ts: string;
+  summary: string;
+  detail?: unknown;
+  trace?: { seq: number; tool: string; ok: boolean; duration_ms: number | null; ts: string }[];
+}
+
+/**
+ * issue#236 面板全链 trace(只读聚合,与 /v1/admin/trace 同源形状):一条时间线串起 Trigger→Ticket→Assignment(+trace)→Report(+ledger)→出站。
+ * 每请求全表扫的读面必须带份数上限(面板 5 秒轮询):events/ledger/effects/im_notify 各 ≤500 条(与 auditBundle 的 500 条上限同口径),
+ * 每派遣 trace ≤opts.trace 条(缺省 1024,经 Engine.toolTrace 收口);回包整体过 vault.redact 出口脱敏。
+ */
+export function traceChain(engine: Engine, ticketId: string, opts: { trace?: number } = {}): { ticket: TicketRow | undefined; chain: TraceChainNode[] } {
+  const t = engine.getTicket(ticketId);
+  if (!t) return { ticket: undefined, chain: [] };
+  const assignments = engine.db.select().from(schema.assignment)
+    .where(eq(schema.assignment.ticket_id, ticketId)).orderBy(schema.assignment.created_ts).all() as AssignmentRow[];
+  const stages = engine.db.select({ stage: schema.stageHistory.stage, ts: schema.stageHistory.ts, note: schema.stageHistory.note })
+    .from(schema.stageHistory).where(eq(schema.stageHistory.ticket_id, ticketId)).orderBy(schema.stageHistory.ts, schema.stageHistory.id).all() as { stage: Stage; ts: string; note: string | null }[];
+  // 域事件按 subject 收口(auditBundle/admin trace 同口径):ticket / 全部 assignment / 来源 trigger;≤500 条=份数上限。
+  const subjects = [`ticket:${ticketId}`, ...assignments.map((a) => `assignment:${a.id}`)];
+  if (t.origin_trigger) subjects.push(`trigger:${t.origin_trigger}`);
+  const events = engine.db.select({ id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
+    .from(schema.domainEvents).where(inArray(schema.domainEvents.subject, subjects)).orderBy(schema.domainEvents.id).limit(500).all() as unknown as { id: number; ts: string; type: string; subject: string | null; data: string | null }[];
+  const ledger = engine.db.select().from(schema.usageLedger)
+    .where(eq(schema.usageLedger.ticket, ticketId)).orderBy(schema.usageLedger.ts, schema.usageLedger.id).limit(500).all();
+  // 出站环 effects:载荷 ticketId / assignmentId 命中即属本票(与 admin trace 同收口);≤500 条=份数上限。
+  const effRefs = [sql`json_extract(payload,'$.ticketId') = ${ticketId}`];
+  const asgIds = assignments.map((a) => a.id);
+  if (asgIds.length) effRefs.push(inArray(sql`json_extract(payload,'$.assignmentId')`, asgIds));
+  const effects = engine.db.select().from(schema.effects).where(or(...effRefs)).orderBy(schema.effects.id).limit(500).all();
+  // 出站环 im_notify:渠道侧懒建(表未建=本机无出站回执),缺席按空集,不当错误。
+  let notifies: { ticket_id: string; assignment_id: string; sent_ts: string | null; claim_ts: string | null }[] = [];
+  try {
+    notifies = engine.db.select().from(schema.imNotify)
+      .where(eq(schema.imNotify.ticket_id, ticketId)).limit(500).all() as typeof notifies;
+  } catch { /* 表未建 */ }
+  const traces = engine.toolTrace(ticketId, { trace: opts.trace ?? 1024 });
+  const chain: TraceChainNode[] = [];
+  if (t.origin_trigger) {
+    const trg = engine.db.select().from(schema.triggerMsg).where(eq(schema.triggerMsg.id, t.origin_trigger)).get();
+    if (trg) chain.push({ kind: "trigger", id: trg.id, ts: trg.ts, summary: snip(trg.text), detail: { source: trg.source, channel: trg.channel, sender: trg.sender } });
+  }
+  chain.push({
+    kind: "ticket", id: t.id, ts: t.created_ts, summary: snip(t.title),
+    detail: { stage: t.stage, user: t.user, person: t.person, channel: t.channel, model_alias: t.model_alias, stages },
+  });
+  for (const a of assignments) {
+    chain.push({
+      kind: "assignment", id: a.id, ts: a.created_ts,
+      summary: `${a.status}${a.error ? `: ${snip(a.error, 80)}` : ""}`,
+      detail: { status: a.status, started_ts: a.started_ts, ended_ts: a.ended_ts, tokens_in: a.tokens_in, tokens_out: a.tokens_out, cost: a.cost },
+      trace: traces[a.id] ?? [],
+    });
+  }
+  if (t.report !== null) {
+    chain.push({ kind: "report", id: t.id, ts: t.report_ts ?? t.updated_ts, summary: snip(t.report), detail: { report_ts: t.report_ts, dryrun: t.dryrun } });
+  }
+  for (const l of ledger) {
+    chain.push({
+      kind: "ledger", id: l.gw_request_id, ts: l.ts,
+      summary: `${l.purpose ?? "-"} ${l.model_id ?? ""} cost=${l.cost}`,
+      detail: {
+        gw_request_id: l.gw_request_id, turn: l.assignment, ticket: l.ticket, purpose: l.purpose,
+        alias: t.model_alias, user: l.user, class: l.model_class, channel: l.channel, basis: l.basis, amount: l.cost,
+      },
+    });
+  }
+  for (const e of events) {
+    chain.push({ kind: "event", id: String(e.id), ts: e.ts, summary: e.type, detail: { subject: e.subject, data: e.data !== null ? safeJson(e.data) : null } });
+  }
+  for (const n of notifies) {
+    chain.push({
+      kind: "im_notify", id: `${n.ticket_id}:${n.assignment_id}`, ts: n.sent_ts ?? n.claim_ts ?? t.created_ts,
+      summary: n.sent_ts ? "im 回执已发" : "im 回执占位(在途)", detail: { assignment_id: n.assignment_id, sent_ts: n.sent_ts, claim_ts: n.claim_ts },
+    });
+  }
+  for (const ef of effects) {
+    // effects 无 created/updated 列:时间线用 next_ts(入队=now,退避重试=下次到期)。
+    chain.push({
+      kind: "effect", id: String(ef.id), ts: ef.next_ts,
+      summary: `${ef.kind} ${ef.status}${ef.attempts > 1 ? ` ×${ef.attempts}` : ""}`,
+      detail: { kind: ef.kind, status: ef.status, attempts: ef.attempts, next_ts: ef.next_ts, last_error: ef.last_error, once_key: ef.once_key, payload: safeJson(ef.payload) },
+    });
+  }
+  chain.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+  return { ticket: t, chain: scrubDeep(engine, chain) as TraceChainNode[] };
+}
+
+/** /panel/events?scope= 的聚合行(按 subject 聚合;ticket=跳票锚点,单条可跳票)。 */
+export interface EventGroupRow {
+  category: string;
+  subject: string;
+  ticket: string | null;
+  count: number;
+  last_id: number;
+  last_ts: string;
+  last_type: string;
+}
+
+/** /panel/events?scope= 的线格式:聚合行 + 截断事实(truncated=扫描到 limit 上限,更旧的行未保证)。 */
+export interface EventsAggregate {
+  scope: string;
+  truncated: boolean;
+  groups: EventGroupRow[];
+}
+
+/** subject 前缀 → category(与 auditBundle 的 subject 收口同词表)。 */
+function eventCategory(subject: string): string {
+  if (subject.startsWith("ticket:")) return "ticket";
+  if (subject.startsWith("assignment:")) return "assign";
+  if (subject.startsWith("trigger:")) return "trigger";
+  if (subject.startsWith("actionRef:")) return "actions";
+  return "other";
+}
+
+/**
+ * issue#236 事件聚合面(只读):/panel/events?scope= 按 category 聚合 domain_events,每行带跳票锚点(单条可跳票)。
+ * 扫描 ≤limit 条(≤500,面板 5 秒轮询,每请求全表扫的读面必须带份数上限,与 /panel/audit 的 500 条口径同口径);
+ * 非 full 主体与游标页同口径(§33.6):只留本人票的事件,其余(含无 subject/trigger:/actionRef:)一律不外漏。
+ */
+export function eventsAggregate(engine: Engine, cat: string, limit: number, scope?: { user: string; full: boolean }): EventsAggregate {
+  const full = scope?.full ?? true;
+  const prefixes = cat === "ticket" ? ["ticket:"] : cat === "assign" ? ["assignment:"] : cat === "trigger" ? ["trigger:"] : cat === "actions" ? ["actionRef:"] : [];
+  const rows = engine.db
+    .select({ id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject })
+    .from(schema.domainEvents)
+    .where(prefixes.length ? or(...prefixes.map((p) => like(schema.domainEvents.subject, `${p}%`))) : undefined)
+    .orderBy(desc(schema.domainEvents.id))
+    .limit(limit)
+    .all() as unknown as { id: number; ts: string; type: string; subject: string | null }[];
+  const own = full ? null : new Set(engine.listTickets(undefined, scope?.user ?? "local").map((t) => t.id));
+  const visible = rows.filter((r) => r.subject !== null && (full || (r.subject.startsWith("ticket:") && own !== null && own.has(r.subject.slice(7)))));
+  // 按 subject 聚合:rows 已 id 降序,每 subject 首行=最新一条(count=条数,last_*=最新时刻)。
+  const groups = new Map<string, EventGroupRow>();
+  for (const r of visible) {
+    if (r.subject === null) continue;
+    const g = groups.get(r.subject);
+    if (g) g.count += 1;
+    else groups.set(r.subject, { category: eventCategory(r.subject), subject: r.subject, ticket: null, count: 1, last_id: r.id, last_ts: r.ts, last_type: r.type });
+  }
+  // 跳票锚点:subject → 归属票反查(assignment=派遣行 ticket_id;trigger/actionRef=派生源反查,查不到=null,不猜;反查各 ≤500 条)。
+  const asgSubjects = [...groups.keys()].filter((s) => s.startsWith("assignment:"));
+  if (asgSubjects.length) {
+    const asgs = engine.db.select({ id: schema.assignment.id, ticket_id: schema.assignment.ticket_id })
+      .from(schema.assignment).where(inArray(schema.assignment.id, asgSubjects.map((s) => s.slice("assignment:".length)))).limit(500).all() as { id: string; ticket_id: string }[];
+    const m = new Map(asgs.map((a) => [a.id, a.ticket_id]));
+    for (const s of asgSubjects) {
+      const g = groups.get(s);
+      if (g) g.ticket = m.get(s.slice("assignment:".length)) ?? null;
+    }
+  }
+  const trgSubjects = [...groups.keys()].filter((s) => s.startsWith("trigger:"));
+  if (trgSubjects.length) {
+    const ts = engine.db.select({ id: schema.ticket.id, origin_trigger: schema.ticket.origin_trigger })
+      .from(schema.ticket).where(inArray(schema.ticket.origin_trigger, trgSubjects.map((s) => s.slice("trigger:".length)))).limit(500).all() as { id: string; origin_trigger: string | null }[];
+    const m = new Map<string, string>();
+    for (const r of ts) if (r.origin_trigger !== null && !m.has(r.origin_trigger)) m.set(r.origin_trigger, r.id);
+    for (const s of trgSubjects) {
+      const g = groups.get(s);
+      if (g) g.ticket = m.get(s.slice("trigger:".length)) ?? null;
+    }
+  }
+  const refSubjects = [...groups.keys()].filter((s) => s.startsWith("actionRef:"));
+  if (refSubjects.length) {
+    const refs = engine.db.select({ action_ref: schema.execActionRef.action_ref, issue_id: schema.execActionRef.issue_id })
+      .from(schema.execActionRef).where(inArray(schema.execActionRef.action_ref, refSubjects.map((s) => s.slice("actionRef:".length)))).limit(500).all() as { action_ref: string; issue_id: string }[];
+    const m = new Map<string, string>();
+    for (const r of refs) if (!m.has(r.action_ref)) m.set(r.action_ref, r.issue_id);
+    for (const s of refSubjects) {
+      const g = groups.get(s);
+      if (g) g.ticket = m.get(s.slice("actionRef:".length)) ?? null;
+    }
+  }
+  return { scope: cat, truncated: rows.length >= limit, groups: [...groups.values()] };
+}
+
+// ---------- issue#241 票树(父子链)只读面:面板画派生树用(父子链真源=ticket.parent_id,不另建表) ----------
+
+/** 树级只读投影的份数上限(面板 5 秒轮询 + 网关 429 退让 ⇒ 每请求全表扫的读面必须带份数上限,与 /panel/audit 的 events 500 条同一口径;超限只截断不抛)。 */
+const TREE_MEMBER_CAP = 200;
+const TREE_STEP_CAP = 2000;
+
+/** 票树里的一张票(父子链的一行):层深 + 当前 stage + 本票两本账 + 逐 stage 耗时。 */
+export interface TreeMemberView {
+  id: string;
+  /** 父票 id(根票=null;面板按它画父→子层级)。 */
+  parent_id: string | null;
+  /** 距根票的层深(根=0;与 Engine.treeDepth 同一口径)。 */
+  depth: number;
+  stage: Stage;
+  title: string;
+  user: string;
+  /** 该票 settled 本账成本(元;外报单列在 cost_external,两本账不并账,与票卡/详情同一口径)。 */
+  cost: number;
+  /** 该票 reported_external 本账成本(外部执行体自报,未经对账)。 */
+  cost_external: number;
+  /** 该票台账行数(两本账合计;只作对照,不是执法口径)。 */
+  calls: number;
+  /** 该票逐 stage 耗时(ms;null=该段耗时未知,不伪 0)。 */
+  steps: StageStep[];
+  /** 该票各段耗时之和(null=一段都算不出来=没有阶段历史,不是 0)。 */
+  total_ms: number | null;
+}
+
+/** /panel/tree 的线格式:锚点票所在的整棵父子链(含根与锚点自身),按层深 + 建票时刻排(父恒在子前)。 */
+export interface TreeView {
+  generated_ts: string;
+  /** 查询锚点(面板点开的票;可以是树里任意一层)。 */
+  ticket: string;
+  /** 锚点所在树的根票 id(锚点即根时=锚点自身)。 */
+  root: string;
+  /** 锚点距根的层深(根=0)。 */
+  depth: number;
+  /** 全树成员(含根与锚点自身);truncated 时只到上限份数。 */
+  members: TreeMemberView[];
+  /** 成员数超上限 = 树被截断展示(不是"没有子票")。 */
+  truncated: boolean;
+}
+
+/**
+ * issue#241 票树只读投影(面板画派生树用):沿 parent_id 走到根,再 BFS 展开全部成员。
+ * 父子链真源是 `ticket.parent_id`——Engine.treeRoot/treeMembers 是它的既有反查口,面板只读复用(零新表、零新写);
+ * 每成员带 stage + 两本账成本 + 逐 stage 耗时(耗时口径与 Engine.stageDurations 一致:段耗时=与上一段时刻的差值,首段未知)。
+ * 非 full 主体(§33.6 最小可见面)只见本人票:跨 user 的成员不进回包。
+ */
+export function treeView(engine: Engine, ticketId: string, scope?: { user: string; full: boolean }): TreeView | null {
+  const rootId = engine.treeRoot(ticketId);
+  if (!engine.getTicket(rootId)) return null; // 查无此树(treeRoot 认不出锚点时回落锚点自身)→ 404,不给半棵树
+  const ids = engine.treeMembers(rootId);
+  const truncated = ids.length > TREE_MEMBER_CAP;
+  const listed = ids.slice(0, TREE_MEMBER_CAP);
+  // 逐 stage 耗时只扫树内成员(inArray 收窄,不是全表扫),行上限 2000=同一把份数闸。
+  const steps = new Map<string, StageStep[]>();
+  const stepRows = engine.db
+    .select({ ticket_id: schema.stageHistory.ticket_id, stage: schema.stageHistory.stage, ts: schema.stageHistory.ts })
+    .from(schema.stageHistory)
+    .where(inArray(schema.stageHistory.ticket_id, listed))
+    .orderBy(schema.stageHistory.ticket_id, schema.stageHistory.ts, schema.stageHistory.id)
+    .limit(TREE_STEP_CAP)
+    .all() as { ticket_id: string; stage: Stage; ts: string }[];
+  const lastTs = new Map<string, string>();
+  for (const r of stepRows) {
+    const prev = lastTs.get(r.ticket_id);
+    const step = { stage: r.stage, ms: prev === undefined ? null : Date.parse(r.ts) - Date.parse(prev) };
+    const list = steps.get(r.ticket_id);
+    if (list) list.push(step);
+    else steps.set(r.ticket_id, [step]);
+    lastTs.set(r.ticket_id, r.ts);
+  }
+  // 两本账分列(#31 口径):settled 与 reported_external 不并账;行数只作对照,不当执法口径。
+  const costBy = new Map<string, { cost: number; external: number; calls: number }>();
+  const ledger = engine.db
+    .select({
+      ticket: schema.usageLedger.ticket,
+      basis: sql<string>`COALESCE(${schema.usageLedger.basis},'settled')`,
+      calls: sql<number>`COUNT(*)`,
+      cost: sql<number>`COALESCE(SUM(${schema.usageLedger.cost}),0)`,
+    })
+    .from(schema.usageLedger)
+    .where(inArray(schema.usageLedger.ticket, listed))
+    .groupBy(schema.usageLedger.ticket, sql`2`)
+    .all() as unknown as { ticket: string | null; basis: string; calls: number; cost: number }[];
+  for (const r of ledger) {
+    if (r.ticket === null) continue;
+    const cell = costBy.get(r.ticket) ?? { cost: 0, external: 0, calls: 0 };
+    if (r.basis === "reported_external") cell.external += r.cost;
+    else cell.cost += r.cost;
+    cell.calls += r.calls;
+    costBy.set(r.ticket, cell);
+  }
+  const rows: { created_ts: string; m: TreeMemberView }[] = [];
+  for (const id of listed) {
+    const t = engine.getTicket(id);
+    if (!t) continue;
+    if (scope && !scope.full && t.user !== scope.user && t.person !== scope.user) continue; // 降权主体只见本人票(§33.6)
+    const list = steps.get(id) ?? [];
+    const cost = costBy.get(id) ?? { cost: 0, external: 0, calls: 0 };
+    rows.push({
+      created_ts: t.created_ts,
+      m: {
+        id,
+        parent_id: t.parent_id,
+        depth: engine.treeDepth(id),
+        stage: t.stage,
+        title: t.title,
+        user: t.user,
+        cost: cost.cost,
+        cost_external: cost.external,
+        calls: cost.calls,
+        steps: list,
+        total_ms: list.some((s) => s.ms !== null) ? list.reduce((n, s) => n + (s.ms ?? 0), 0) : null,
+      },
+    });
+  }
+  // 层深升序 + 同层按建票时刻:父恒排在子前面,面板按 depth 缩进就能画出层级。
+  rows.sort((a, b) => a.m.depth - b.m.depth || a.created_ts.localeCompare(b.created_ts));
+  return {
+    generated_ts: new Date().toISOString(),
+    ticket: ticketId,
+    root: rootId,
+    depth: engine.treeDepth(ticketId),
+    members: rows.map((r) => r.m),
+    truncated,
+  };
+}
 
 export interface HistoryEntry {
   id: string;

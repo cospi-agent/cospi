@@ -6,14 +6,19 @@ import {
   fetchUsageCompare,
   fetchUsageRecon,
   fmtCost,
+  fmtDuration,
   fmtTime,
   fmtTokens,
   saveOtlpConfig,
+  STAGE_LABEL,
+  type BudgetTrendRow,
   type OtlpConfigView,
   type OtlpStatusView,
   type OtlpStreamStatus,
   type ReconView,
   type SearchView,
+  type Stage,
+  type StageDurationRow,
   type UsageCompareView,
   type UsageFig,
 } from "@/api";
@@ -451,6 +456,116 @@ export function ReconPanel({ onOpenViewer }: { onOpenViewer: (v: ViewerRequest) 
         </>
       ) : null}
     </div>
+  );
+}
+
+// ---------- issue#241 成本走势 + 逐 stage 耗时(数据源 = /panel/state 快照的两列,不另开每 5 秒轮询的读面) ----------
+
+/**
+ * 近 7 日成本走势(PanelState.budgetTrend:人 × 本地日,含今日 7 格):条形=该人该日成本占窗口峰值的比例。
+ * 与上面的逐日对账表不重复——那张看两本账对不对得上,这张看钱花在谁身上。
+ */
+export function CostTrendCard({ rows }: { rows: BudgetTrendRow[] }): React.ReactElement {
+  const days = [...new Set(rows.map((r) => r.day))].sort();
+  const peak = Math.max(0.0001, ...rows.map((r) => r.cost));
+  return (
+    <Card>
+      <CardHeader className="p-4 pb-2">
+        <CardTitle className="text-sm">近 7 日成本走势(人 × 本地日)</CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-2 p-4 pt-0">
+        {days.length === 0 ? <div className="text-xs text-muted-foreground">窗口内没有台账行:近 7 日没有花费,或账都记在窗口之外。</div> : null}
+        {days.map((day) => {
+          const cells = rows.filter((r) => r.day === day).sort((a, b) => b.cost - a.cost);
+          return (
+            <div key={day} className="grid grid-cols-[7rem_1fr] items-start gap-2 text-xs">
+              <span className="tabular-nums text-muted-foreground">{day}</span>
+              <div className="grid gap-1">
+                {cells.slice(0, 4).map((c) => (
+                  <div key={`${day} ${c.user}`} className="flex items-center gap-2">
+                    <span className="w-24 shrink-0 truncate text-muted-foreground" title={c.user}>
+                      {c.user}
+                    </span>
+                    <div className="h-3 rounded bg-primary/20" style={{ width: `${Math.max(2, (c.cost / peak) * 100)}%` }} />
+                    <span className="shrink-0 tabular-nums">
+                      {fmtCost(c.cost)} · {c.calls} 调用
+                    </span>
+                  </div>
+                ))}
+                {cells.length > 4 ? (
+                  <div className="text-xs text-muted-foreground">
+                    本日内还有 {cells.length - 4} 人低于前列(合计 {fmtCost(cells.slice(4).reduce((n, c) => n + c.cost, 0))})。
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * 逐 stage 耗时(PanelState.stageDurations:每票每段一条 {ticket_id, stage, ms}):按 stage 聚合出「哪一步最吃时间」,
+ * 并给出该 stage 最慢的一段(带票锚点,点开那张票看全链)。ms=与上一段时刻的差值,首段没有可减的上一段 ⇒ 不进统计。
+ */
+export function StageTimeCard({ rows, onOpen }: { rows: StageDurationRow[]; onOpen: (id: string) => void }): React.ReactElement {
+  const byStage = new Map<Stage, { n: number; total: number; slowest: { ticket: string; ms: number } }>();
+  for (const r of rows) {
+    if (r.ms === null) continue;
+    const cur = byStage.get(r.stage) ?? { n: 0, total: 0, slowest: { ticket: r.ticket_id, ms: r.ms } };
+    cur.n += 1;
+    cur.total += r.ms;
+    if (cur.slowest.ms < r.ms) cur.slowest = { ticket: r.ticket_id, ms: r.ms };
+    byStage.set(r.stage, cur);
+  }
+  const list = [...byStage.entries()].sort((a, b) => b[1].total - a[1].total);
+  return (
+    <Card>
+      <CardHeader className="p-4 pb-2">
+        <CardTitle className="text-sm">
+          逐 <Term id="stage" /> 耗时(跨票聚合)
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="p-4 pt-0">
+        {list.length === 0 ? (
+          <div className="text-xs text-muted-foreground">还没有阶段耗时记录:没有票跳过阶段,或阶段历史已被回收。</div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>阶段</TableHead>
+                <TableHead className="text-right">段数</TableHead>
+                <TableHead className="text-right">合计</TableHead>
+                <TableHead className="text-right">平均</TableHead>
+                <TableHead>最慢一段(点开那张票)</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {list.map(([stage, s]) => (
+                <TableRow key={stage}>
+                  <TableCell>{STAGE_LABEL[stage] ?? stage}</TableCell>
+                  <TableCell className="text-right tabular-nums">{s.n}</TableCell>
+                  <TableCell className="text-right tabular-nums">{fmtDuration(s.total)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{fmtDuration(Math.round(s.total / s.n))}</TableCell>
+                  <TableCell>
+                    <button
+                      type="button"
+                      className="max-w-72 cursor-pointer truncate text-left font-mono text-xs text-muted-foreground hover:underline"
+                      title="点开这张票看全链"
+                      onClick={() => onOpen(s.slowest.ticket)}
+                    >
+                      {s.slowest.ticket} · {fmtDuration(s.slowest.ms)}
+                    </button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

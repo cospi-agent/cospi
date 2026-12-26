@@ -188,8 +188,18 @@ The panel's **Skills** tab uses the same data surface: `GET /panel/skills` (inst
 The full record of one ticket (**audit bundle**) comes from the panel ticket-row "audit bundle / jsonl" export links (also inside the ticket detail), or straight from the endpoint:
 
 - `GET /panel/audit?ticket=<id>&format=json|jsonl` (Bearer ticket; panel port 3470 by default)
-- `json` = whole bundle (`{exported_ts, ticket, assignments, timeline, ledger, events}`); `jsonl` = one record per line, six `kind` values: `export / ticket / assignment / stage / ledger / event` (M10 contract)
+- `json` = whole bundle (`{exported_ts, ticket, assignments, timeline, ledger, events, tool_history, artifact_links, im_notify, effects}`); `jsonl` = one record per line, six `kind` values first (`export / ticket / assignment / stage / ledger / event`, M10 contract), then four added by issue#236 (`tool_history / artifact_link / im_notify / effect`, each capped — aggregated by `Engine.auditBundle`)
 - Access: owner / admin / panel may pull; a `chat` ticket pulling a **foreign** bundle gets 403 (the whole execution history — there is no "just a peek")
+
+### Read-only aggregate surfaces (issue#236)
+
+Panel read-only surfaces mirror the admin surfaces and share their data sources (`Engine.toolTrace` cross-assignment aggregation / `Engine.decisionReplay` DB ∪ archive replay; read-only, zero new tables or writes):
+
+- `GET /panel/trace?ticket=<id>&limit=<N>` — `{ticket, chain}` same shape as `/v1/admin/trace`; assignment nodes carry a `trace` array (N per assignment, ≤1024 clamp; panel default 1024, admin default = no trace array)
+- `GET /panel/tree?ticket=<id>` — ticket tree (parent–child chain): `{ticket, root, depth, members[], truncated}`, walking `ticket.parent_id` to take the whole tree the anchor ticket sits in; each member carries `depth` (levels below the root, root = 0) / `stage` / both ledgers (`cost` = settled, `cost_external` = reported_external listed separately, never merged) / per-stage durations `steps` and `total_ms`. Members ≤200 tickets, duration rows ≤2000, `truncated=true` when capped (truncated, never thrown); non-full principals see only their own tickets
+- `GET /panel/decisions?point=&subject=&since=&limit=50` — decision replay: DB `decision_log` window ∪ archive JSONL (ts descending, limit ≤200); non-full principals replay only their own tickets' decisions
+- `GET /panel/events?scope=ticket|assign|trigger|actions|all` — domain_events aggregated by category (`{scope, truncated, groups}`, each row carries a ticket-jump anchor `ticket` field); `&format=csv|jsonl` exports; without `scope` = SSE / `?since=` cursor behavior unchanged
+- `GET /v1/admin/ticket?id=<id>&track=<N>` — with `track` the response gains `data.tool_trace` (N per assignment, ≤1024)
 
 ## Typical inspection flow
 
