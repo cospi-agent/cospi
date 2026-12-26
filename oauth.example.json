@@ -1,7 +1,9 @@
 {
-  "_说明": "OAuth2 资源服务器(§33.1):只验签不发 token。HS256 用 secret;RS256 改用 public_key_pem(公钥 PEM 字符串)。auto_project_person=false 时未认领 sub 只降权不建人。",
-  "secret": "REPLACE-WITH-IDP-SHARED-SECRET",
+  "_说明": "OAuth2/OIDC 配置:资源服务器验签(HS256 secret 或 RS256 public_key_pem) + 可选浏览器 OIDC 登录(填 issuer + client_id 即开启面板一键登录,基于 openid-client v6 走自动 discovery/JWKS/PKCE/nonce;client_secret 用 env: 引用,不落明文)。自托管轻量 IdP 可选 Pocket ID / Keycloak / 企业 IAM。",
   "issuer": "https://idp.example.com",
-  "audience": "cospi",
+  "client_id": "cospi",
+  "client_secret": "env:OIDC_CLIENT_SECRET",
+  "display_name": "企业账号 (OIDC)",
+  "username_claim": "preferred_username",
   "auto_project_person": false
 }

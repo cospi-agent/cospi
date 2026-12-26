@@ -2491,6 +2491,15 @@ export class Engine implements ActionRefLedger {
     return { ok: true };
   }
 
+  /** 更新 person 角色(user/admin;管理面调)。 */
+  setPersonRole(id: string, role: "user" | "admin"): { ok: boolean; error?: string } {
+    if (role !== "user" && role !== "admin") return { ok: false, error: `role 只认 user|admin:${role}` };
+    const r = this.db.update(schema.person).set({ role }).where(eq(schema.person.id, id)).run();
+    if (Number(r.changes) === 0) return { ok: false, error: `person 不存在:${id}` };
+    this.emit("identity.role_updated", `person:${id}`, { role });
+    return { ok: true };
+  }
+
   /** 认领码:一次性、10 分钟;重发即废旧码——同一身份同时至多一个有效码。8 hex=32bit:10 分钟窗+单码在效,暴力余地有限;放宽有效期需同步加宽位数(issue#9 P3)。 */
   claimIssue(provider: string, externalId: string): { code: string; expiresTs: string } {
     this.db.delete(schema.claimCode)
@@ -2696,6 +2705,49 @@ export class Engine implements ActionRefLedger {
       .run();
     this.emit("identity.auto", "identity:oauth:" + sub, { person: pid });
     return { user: pid, scope: "chat" };
+  }
+
+  /** OIDC 浏览器登录收口(原子事务):
+   *  - 已吊销的 oauth:sub 一律 fail-closed 拒登(绝不自动复活);
+   *  - 已绑定的 oauth:sub 直返对应 person 与 role;
+   *  - 未绑定按域账号(domainId)对齐/建人:若目标 person 已被另一条活跃 oauth:sub 占用则自动落独立 oid-<hash> 防止撞车接管。 */
+  oidcResolveOrBind(sub: string, domainId: string, display?: string): { ok: true; user: string; scope: "chat" | "admin" } | { ok: false; error: string } {
+    return this.tx(() => {
+      const existingIdent = this.db.select({ person_id: schema.identity.person_id, revoked_ts: schema.identity.revoked_ts })
+        .from(schema.identity)
+        .where(and(eq(schema.identity.provider, "oauth"), eq(schema.identity.external_id, sub)))
+        .get();
+      if (existingIdent?.revoked_ts) {
+        this.emit("identity.oidc_revoked_rejected", `identity:oauth:${sub}`, { person: existingIdent.person_id });
+        return { ok: false as const, error: "该 OIDC 身份已被吊销，请联系管理员重新授权" };
+      }
+      if (existingIdent?.person_id) {
+        const p = this.db.select({ role: schema.person.role }).from(schema.person).where(eq(schema.person.id, existingIdent.person_id)).get();
+        return { ok: true as const, user: existingIdent.person_id, scope: p?.role === "admin" ? ("admin" as const) : ("chat" as const) };
+      }
+      const clean = domainId.trim().toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 32);
+      const fallbackPid = `oid-${createHash("sha1").update(sub).digest("hex").slice(0, 12)}`;
+      let pid = Engine.PERSON_ID_RE.test(clean) ? clean : fallbackPid;
+      // 防止新 sub 撞车已有其他活跃 OIDC 绑定的 person(避免域账号冲突接管)
+      const conflict = this.db.select({ external_id: schema.identity.external_id })
+        .from(schema.identity)
+        .where(and(eq(schema.identity.provider, "oauth"), eq(schema.identity.person_id, pid), isNull(schema.identity.revoked_ts)))
+        .get();
+      if (conflict && conflict.external_id !== sub) {
+        pid = fallbackPid;
+      }
+      this.db.insert(schema.person).values({ id: pid, display: display || domainId || pid, role: "user", created_ts: now() }).onConflictDoNothing().run();
+      this.db.insert(schema.identity)
+        .values({ provider: "oauth", external_id: sub, person_id: pid, claimed_ts: now(), note: "oidc login" })
+        .onConflictDoUpdate({
+          target: [schema.identity.provider, schema.identity.external_id],
+          set: { person_id: pid, claimed_ts: now() },
+        })
+        .run();
+      const p = this.db.select({ role: schema.person.role }).from(schema.person).where(eq(schema.person.id, pid)).get();
+      this.emit("identity.oidc_login", `identity:oauth:${sub}`, { person: pid });
+      return { ok: true as const, user: pid, scope: p?.role === "admin" ? ("admin" as const) : ("chat" as const) };
+    });
   }
 
   // ------- read views -------

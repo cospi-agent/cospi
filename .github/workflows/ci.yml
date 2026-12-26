@@ -65,6 +65,8 @@ jobs:
         run: node tools/auth-test.mjs
       - name: "passkey 本地登录（#161:/v1/auth/passkey/* + CSRF Origin 防线；challenge 一次性/counter 回退/吊销）"
         run: node tools/passkey-test.mjs
+      - name: "OIDC 浏览器登录与用户管理（openid-client v6:Discovery/JWKS/PKCE/nonce/域账号映射/state 一次性/篡改 401/角色升级）"
+        run: node tools/oidc-test.mjs
       - name: ext v2 permissions/DI/exec (in-process + stub CF runner)
         run: node tools/plugin-v2-test.mjs
       - name: "plugin page area（#153:api.page + 权限闸 + /panel/plugins/pages + HTML 页服务）"

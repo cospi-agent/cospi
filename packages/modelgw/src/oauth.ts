@@ -12,6 +12,17 @@ export interface OAuthConfig {
   audience?: string;
   /** 未映射 sub 是否自动建 person(默认 false:先认证后认人,认人走认领)。 */
   auto_project_person?: boolean;
+  /** OIDC 浏览器登录(可选):填 issuer + client_id 即开启面板一键登录(openid-client v6)。 */
+  client_id?: string;
+  client_secret?: string;
+  /** 回调地址(缺省由请求 Origin + /v1/auth/oidc/callback 推导)。 */
+  redirect_uri?: string;
+  /** 面板按钮显示名(缺省 "企业账号 (OIDC)")。 */
+  display_name?: string;
+  /** 域账号 claim 名(缺省依次取 preferred_username → email 前缀 → sub)。 */
+  username_claim?: string;
+  /** OIDC scope(缺省 "openid profile email")。 */
+  scopes?: string;
 }
 
 export interface JwtClaims {

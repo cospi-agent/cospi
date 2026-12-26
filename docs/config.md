@@ -50,17 +50,22 @@
 - 生效：**每次请求现读，改文件即生效**（不重启）。轮换/作废走 `cospi token rotate|revoke`（发新→作废旧、旧票即刻拒 fail-closed；daemon 在跑时同语义走 `/v1/admin/tokens`，admin 专属）；动作入 `domain_events`。
 - 与 legacy 共存：`daemon.secret` / `COSPI_TOKEN` / 兼容 token（CLI token scope=admin）照旧全量读。模板 `docs/principals.example.json`。
 
-## oauth.json —— OAuth 资源服务器（可选）
+## oauth.json —— OAuth2 资源服务器与 OIDC 浏览器登录（可选）
 
 ```jsonc
 {
-  "jwt": { "alg": "HS256", "secret": "…" },         // 或 RS256: { alg:"RS256", "publicKeyPem":"…" }
-  "issuer": "https://你的 IdP", "audience": "cospi",
-  "auto_project_person": false                      // true=未认领身份自动建 person（默认 false：先认证后认人）
+  "issuer": "https://你的 IdP",
+  "client_id": "cospi",                             // 填 issuer + client_id 即开启面板 OIDC 一键登录（openid-client v6: Discovery + JWKS + PKCE + nonce）
+  "client_secret": "env:OIDC_CLIENT_SECRET",        // 机密客户端按需填（走 env: 引用，不落明文）
+  "display_name": "企业账号 (OIDC)",                 // 可选：面板登录按钮展示名
+  "username_claim": "preferred_username",           // 可选：域账号字段（缺省 preferred_username → email 前缀 → sub）
+  "audience": "cospi",                              // 可选：Bearer JWT 校验 aud
+  "secret": "env:OAUTH_HS256_SECRET",               // 可选：静态 HS256 验签密钥（或改为 public_key_pem 静态 RS256 公钥）
+  "auto_project_person": false                      // Bearer JWT 未认领身份是否自动建 person（默认 false）
 }
 ```
 
-- 生效：启动时读。验签失败不回落票面；未认人=`oauth:<sub>` 降权。模板 `docs/oauth.example.json`。
+- 生效：每次请求现读，改文件即生效。浏览器 OIDC 登录基于 OpenID Certified 的 `openid-client`（v6）走 `/v1/auth/oidc/login` → `/v1/auth/oidc/callback`，按域账号自动对齐/建 `person` 并签发设备票与 `cospi_token` HttpOnly cookie；管理员可在面板「身份」Tab 切换角色与按人分配技能。可对接公司 IAM、Keycloak 或轻量自托管 IdP（如 [Pocket ID](https://pocket-id.org/)）。模板 `oauth.example.json`。
 
 ## plugins.json —— 插件装载清单
 
