@@ -3,7 +3,7 @@
   "issuer": "https://your-idp.example.com/",
   "client_id": "cospi",
   "client_secret": "env:COSPI_OIDC_SECRET",
-  "redirect_uri": "http://127.0.0.1:8790/v1/oidc/callback",
+  "redirect_uri": "http://127.0.0.1:3470/v1/oidc/callback",
   "scopes": ["openid", "profile", "email"],
   "identity_claims": ["sub", "email"],
   "claim_map": { "alice@corp.com": "alice" },

@@ -70,7 +70,7 @@
   "issuer": "https://你的 IdP",                      // 读取处归一：去首尾空白 + 去尾斜杠
   "client_id": "cospi",
   "client_secret": "env:COSPI_OIDC_SECRET",          // 纯 PKCE 公共客户端可整段省略
-  "redirect_uri": "http://127.0.0.1:8790/v1/oidc/callback",
+  "redirect_uri": "http://127.0.0.1:3470/v1/oidc/callback",
   "scopes": ["openid", "profile", "email"],
   "identity_claims": ["sub", "email"],               // 去哪些 claim 里找白名单（缺省 sub + email）
   "claim_map": { "alice@corp.com": "alice" },        // 显式白名单：claim 值 → person id

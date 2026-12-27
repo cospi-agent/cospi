@@ -54,7 +54,7 @@ All configuration lives in the **state directory**. Resolution order (source of 
   "issuer": "https://your-idp",                      // normalized on read: whitespace and trailing slashes stripped
   "client_id": "cospi",
   "client_secret": "env:COSPI_OIDC_SECRET",          // omit entirely for a public PKCE client
-  "redirect_uri": "http://127.0.0.1:8790/v1/oidc/callback",
+  "redirect_uri": "http://127.0.0.1:3470/v1/oidc/callback",
   "scopes": ["openid", "profile", "email"],
   "identity_claims": ["sub", "email"],               // claims scanned for the whitelist (default: sub + email)
   "claim_map": { "alice@corp.com": "alice" },        // explicit whitelist: claim value -> person id
