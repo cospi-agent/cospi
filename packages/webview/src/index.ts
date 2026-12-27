@@ -68,13 +68,19 @@ export interface PanelPluginPage {
 
 /**
  * issue#260 登录面清单:面板登录页该渲染哪些登录入口,由后端答,UI 只渲染结果。
- * 形状镜像 `packages/webview/ui/src/api.ts` 的同名接口,改一侧两处同步。
+ * 形状镜像 `packages/webview/ui/src/api.ts` 的同名接口(那边 `local` 可缺,缺=没有 ⇒ 消费侧不猜),改一侧两处同步。
  */
 export interface PanelLoginView {
   /** true=`<stateDir>/oidc.json` 配到了能用的程度 ⇒ OIDC 主 CTA 上板;false=这条门不存在。 */
   oidc: boolean;
   /** OIDC 授权入口前缀(CTA 的 href 由它拼);`oidc:false` 时不给——没有门就不给按钮。 */
   oidc_url?: string;
+  /**
+   * issue#277 本机免登录面此刻存不存在(环回绑定 ∧ 名单里有那把会话票 ∧ 名单 0600)。
+   * 恒有值:这条门不存在时答 `false`,不给 `undefined`——探针回包是「这台部署开了哪些入口」的完整陈述,少答一个入口也算说谎。
+   * 判定式不在本包(见 `mountPanel` 的 `keylessOpen`):本包只转述注入的结论,不自己判。
+   */
+  local: boolean;
 }
 
 /** Vite 构建产物(pnpm --filter @cospi/webview build);未构建时给 503 提示而不是空页。 */
@@ -196,7 +202,9 @@ function serveAsset(req: IncomingMessage, res: ServerResponse, file: string): bo
  * server can keep handling its own routes.
  */
 export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[]; piExtensions?: () => PiExtensionView[]; publicUrl?: string; skills?: PanelSkillsProvider; pluginPages?: () => PanelPluginPage[];
-    approvals?: () => { pending: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[]; stuck: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[] } } = {}): PanelRouter {
+    approvals?: () => { pending: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[]; stuck: { id: string; kind: string; person_id: string; path: string; status: string; created_ts: string }[] };
+    /** issue#277 免登录门此刻开没开 = 注入的判定式(缺省=没有这条门,不猜)。 */
+    keylessOpen?: () => boolean } = {}): PanelRouter {
   return (req, res, url) => {
     const path = url.pathname;
     const isPanel = path === "/panel" || path === "/panel/" || path.startsWith("/panel/");
@@ -228,7 +236,10 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         return true;
       }
       const oidc = oidcFaceOpen(engine);
-      const view: PanelLoginView = oidc ? { oidc: true, oidc_url: OIDC_LOGIN_PATH } : { oidc: false };
+      // 免登录门同理:本包不判「这台部署有没有免登录门」(判定式要读 stateDir 的名单与绑定,都在 cli 那侧),
+      // 只转述注入的 `keylessOpen`。没注入 ⇒ 答 false:宁可少给一个入口,也不给一个点不动的按钮。
+      const local = opts.keylessOpen?.() === true;
+      const view: PanelLoginView = { oidc, ...(oidc ? { oidc_url: OIDC_LOGIN_PATH } : {}), local };
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       res.end(req.method === "HEAD" ? undefined : JSON.stringify(view));
       return true;

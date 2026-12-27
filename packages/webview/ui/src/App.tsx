@@ -61,6 +61,7 @@ passkeyRegisterVerify,
 passkeyLoginOptions,
 passkeyLoginVerify,
 fetchLoginView,
+localLogin,
 fetchDevices,
 fetchRoster,
 createPerson,
@@ -2833,6 +2834,28 @@ export function App() {
             <CardTitle>面板登录</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
+            {/* 登录页列出的每条门都由探针回包里的布尔驱动:UI 不判「这台部署有没有这条门」(那要读部署形状),只渲染后端答的内容。 */}
+            {loginView?.local ? (
+              <div className="grid gap-2 border-b pb-3">
+                <p className="text-xs text-muted-foreground">本机免登录:这台部署有可用的免登录门,点一下就用本机那把会话票换 cookie(不必再抄 daemon.secret)。</p>
+                <Button
+                  className="w-full"
+                  onClick={() =>
+                    void (async () => {
+                      try {
+                        const r = await localLogin();
+                        if (r.ok) refresh();
+                        else setAuthMsg(r.error ?? "免登录失败");
+                      } catch (e) {
+                        setAuthMsg(String((e as Error)?.message ?? e));
+                      }
+                    })()
+                  }
+                >
+                  用本机身份登录
+                </Button>
+              </div>
+            ) : null}
             {loginView !== null && loginView.oidc && loginView.oidc_url ? (
               <div className="grid gap-2 border-b pb-3">
                 <p className="text-xs text-muted-foreground">企业身份(OIDC):跳 IdP 认证,回来自动换成 cospi 自己的会话票。</p>

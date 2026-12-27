@@ -36,7 +36,7 @@ import { skillResourceId, skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
-import { checkPrincipal, createPrincipalTouch, ensureMasterKey, issueLocalSession, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeScopeForUser, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源;#261:last_used_ts 节流回写口
+import { checkPrincipal, createPrincipalTouch, ensureMasterKey, issueLocalSession, issueToken, localSessionTicket, masterKeys, maskToken, readPrincipals, requestMode, revokeScopeForUser, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源;#261:last_used_ts 节流回写口
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
@@ -280,6 +280,11 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     pluginPages: () => pluginHttp.listPages(),
     // issue#81:对外宣告地址上板(分享/展示用)。
     ...(config.public_url ? { publicUrl: config.public_url } : {}),
+    // issue#277 免登录面探针:登录页那枚「本机免登录」CTA 该不该上板,答的是「这条门此刻存不存在」,
+    // 判定式与 `/v1/auth/local` 的存在性判定同一条(环回绑定 ∧ 名单里有那把会话票)⇒ 探针不会答出点不动的按钮。
+    // 每请求现读:绑定不会变,但「武装/撤销」会(`cospi panel local` / `token revoke --user local`)⇒ 不缓存。`bindHost` 在下方声明,这里只写 thunk:
+    // 它只在请求打到 /panel/login 时被调用(那时 daemon 已在监听),不可能在 bindHost 初始化前跑到。
+    keylessOpen: () => isLoopback(bindHost) && localSessionTicket(stateDir).ok === true,
     // issue#77 审批面上板(curate→review + 破坏性四档):admin/panel 视角给数据,普通 principal 缺席=UI 不渲染。
     approvals: () => {
       const { store, close } = workspaceStore();

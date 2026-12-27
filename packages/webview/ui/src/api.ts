@@ -823,20 +823,35 @@ export async function passkeyLoginVerify(response: unknown): Promise<LoginResult
 
 /**
  * issue#260 登录面清单:登录页该渲染哪些登录入口,由后端答(GET /panel/login),UI 只渲染结果。
- * 形状镜像 @cospi/webview/src/index.ts 的同名接口,改一侧两处同步。
+ * 形状镜像 @cospi/webview/src/index.ts 的同名接口(那边恒答 `local`,这里可缺:问不到 = 当作没有),改一侧两处同步。
  */
 export interface PanelLoginView {
   /** true=这台部署配了 oidc.json ⇒ OIDC 主 CTA 上板;false/问不到=这条门不存在。 */
   oidc: boolean;
   /** OIDC 授权入口前缀;`oidc:false` 时后端不给,按钮也就不渲染。 */
   oidc_url?: string;
+  /**
+   * issue#277 本机免登录门此刻存不存在(环回绑定 ∧ 名单里有那把会话票 ∧ 名单 0600)。
+   * 缺省/`false` 同档 = 这条门不存在 ⇒ 登录页不渲染免登录 CTA,也不自己从主机名猜「这台部署大概有免登录」。
+   */
+  local?: boolean;
 }
 
 /** 每请求现读,HTTP 响应也不落缓存:热改 oidc.json 刷新即见,不留「改了但缓存里还写着开过」的口子。 */
 export async function fetchLoginView(): Promise<PanelLoginView> {
   const r = await fetch("/panel/login", { cache: "no-store" });
-  if (!r.ok) return { oidc: false };
+  if (!r.ok) return { oidc: false, local: false };
   return (await r.json()) as PanelLoginView;
+}
+
+/**
+ * issue#277 本机免登录:POST /v1/auth/local 把「本机那把会话票」换成 cospi_token cookie(免的是每次抄凭据)。
+ * 这条面只在环回监听上存在(非环回 404),所以能不能点由 `fetchLoginView` 的 `local` 决定,不由 UI 猜。
+ */
+export async function localLogin(): Promise<{ ok: boolean; error?: string }> {
+  const r = await fetch("/v1/auth/local", { method: "POST", cache: "no-store" });
+  const j = (await r.json().catch(() => ({}))) as { error?: string };
+  return r.ok ? { ok: true } : { ok: false, error: j.error ?? `local login ${r.status}` };
 }
 
 /** issue#112 已信任设备面(admin):票面=设备(cookie 本体);吊销即 401。 */

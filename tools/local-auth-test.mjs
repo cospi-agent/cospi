@@ -4,6 +4,8 @@
 //   ③ 绑 0.0.0.0/网卡 IP ⇒ 这条面根本不存在 ⇒ **404 而不是 401/403**(不给探测者「这里有个免登录口」的信号)。
 //   ④ principals.json 权限宽于 0600 ⇒ 拒用;名单里没有那把票 ⇒ 也 404(撤销即关,不自动补铸)。
 //   ⑤ 跨源写(Origin 不同源)照旧 403 —— 这条口在闸的豁免名单里,Origin 门由路由层自己扛。
+//   ⑥ 登录页整条链(#277):`GET /panel/login` 答 local:true ⇒ 免登录 CTA 才有料可渲染 ⇒ 点它匿名 POST 换 cookie ⇒
+//      带着 cookie 再打闸内数据面。绑非环回时探针不答这条门、这条面本身 404(不是 403/401)。
 // 自含、确定性:fixture 直插 Engine + 内存 req/res,不起真 daemon、不出口。
 import { mkdtempSync, chmodSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +13,9 @@ import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { makeAuthGate, createGwServer } from "../packages/modelgw/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
+import { isLoopback } from "../packages/cli/src/listen.ts";
 import { LOCAL_SESSION_LABEL, issueLocalSession, localSessionTicket, readPrincipals } from "../packages/cli/src/tokens.ts";
+import { mountPanel } from "../packages/webview/src/index.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -26,19 +30,20 @@ const BOB = "tk_" + "b".repeat(48);
 const FUTURE = new Date(Date.now() + 3_600_000).toISOString();
 const PAST = new Date(Date.now() - 3_600_000).toISOString();
 
-/** 起一台内存 daemon:loopback 决定免登录面挂不挂(= main.ts 传的 isLoopback(bindHost))。 */
-async function serve({ home, principals, loopback = true, adminOnly = false }) {
+/** 起一台内存 daemon:loopback 决定免登录面挂不挂(= main.ts 传的 isLoopback(bindHost));`panel` = 面板面(/panel/*),串在 adminRouter 之前。 */
+async function serve({ home, principals, loopback = true, adminOnly = false, panel }) {
   const engine = new Engine(home);
   const table = {};
   for (const [token, def] of Object.entries(principals ?? {})) table[token] = def;
   writeFileSync(join(home, "principals.json"), JSON.stringify(table, null, 2) + "\n", { mode: 0o600 });
   chmodSync(join(home, "principals.json"), 0o600);
+  const panelRouter = panel?.(engine); // 与真 daemon 同形:面板面在 adminRouter 之前接管 /panel/*
   const server = createGwServer({
     config: { port: 0, aliases: {}, default_alias: "a" },
     reload: () => ({ port: 0, aliases: {}, default_alias: "a" }),
     recordLedger: () => {},
     auth: makeAuthGate(() => (adminOnly ? ["master-key-under-test"] : []), () => readPrincipals(home)),
-    admin: (req, res, url) => adminRouter(engine, undefined, req, res, url, undefined, undefined, undefined, loopback),
+    admin: (req, res, url) => (panelRouter?.(req, res, url) ?? false) || adminRouter(engine, undefined, req, res, url, undefined, undefined, undefined, loopback),
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   return { base: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
@@ -131,6 +136,31 @@ const SESSION = { user: "local", scope: "chat", label: LOCAL_SESSION_LABEL, expi
   ok(same.status === 200, `⑤ 同源 POST 应放行,实得 ${same.status}`);
   await s.close();
   rmSync(home, { recursive: true, force: true });
+}
+
+// ---- ⑥ 登录页整条链:探针答 local:true ⇒ CTA 上板 ⇒ 匿名 POST 换 cookie ⇒ cookie 让面板重新登录态 ----
+{
+  // 探针注入式 = main.ts 在 mountPanel 调用点注入的那一条(环回 ∧ 取票口 ok)⇒ 探针答的与这条面存不存在恒同调。
+  const loginPage = (loopback) => (engine) => mountPanel(engine, { keylessOpen: () => isLoopback(loopback ? "127.0.0.1" : "0.0.0.0") && localSessionTicket(engine.stateDir).ok === true });
+  const home = mkdtempSync(join(tmpdir(), "local-auth-"));
+  const s = await serve({ home, principals: { [KEY]: SESSION }, panel: loginPage(true) });
+  const view = await (await fetch(`${s.base}/panel/login`)).json();
+  ok(view.local === true, `⑥ 登录页探针应把免登录门答成存在(否则 CTA 恒不渲染),实得 ${JSON.stringify(view)}`);
+  const r = await fetch(`${s.base}/v1/auth/local`, { method: "POST", body: "{}", headers: { origin: s.base } });
+  const cookie = r.headers.get("set-cookie") ?? "";
+  ok(r.status === 200 && /cospi_token=/.test(cookie), `⑥ 同源匿名 POST 应 200 且落 cookie,实得 ${r.status} / ${JSON.stringify(cookie)}`);
+  const checked = await (await fetch(`${s.base}/v1/auth/check`, { headers: { cookie: `cospi_token=${KEY}` } })).json();
+  ok(checked.ok === true, `⑥ 换到的 cookie 应让面板重新拿到登录态,实得 ${JSON.stringify(checked)}`);
+  await s.close();
+  rmSync(home, { recursive: true, force: true });
+  const home2 = mkdtempSync(join(tmpdir(), "local-auth-"));
+  const s2 = await serve({ home: home2, principals: { [KEY]: SESSION }, loopback: false, panel: loginPage(false) });
+  const view2 = await (await fetch(`${s2.base}/panel/login`)).json();
+  ok(view2.local !== true, `⑥ 非环回 ⇒ 探针不宣布这条门,实得 ${JSON.stringify(view2)}`);
+  const gone = await fetch(`${s2.base}/v1/auth/local`, { method: "POST", body: "{}", headers: { origin: s2.base } });
+  ok(gone.status === 404, `⑥ 非环回 ⇒ 点 CTA 会撞 404(这条面不存在),实得 ${gone.status}`);
+  await s2.close();
+  rmSync(home2, { recursive: true, force: true });
 }
 
 console.log(fails === 0 ? "local-auth-test: all ok" : `local-auth-test: ${fails} 项失败`);
