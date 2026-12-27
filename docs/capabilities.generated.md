@@ -337,6 +337,7 @@
 - `tools/plugin-upgrade-test.mjs`
 - `tools/plugin-v2-test.mjs`
 - `tools/portable-core-test.mjs`
+- `tools/principal-test.mjs`
 - `tools/processor-lifecycle-test.mjs`
 - `tools/processor-test.mjs`
 - `tools/qqbot-mock-test.mjs`

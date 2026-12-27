@@ -36,7 +36,7 @@ import { skillResourceId, skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
-import { createPrincipalTouch, ensureMasterKey, issueLocalSession, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeScopeForUser, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源;#261:last_used_ts 节流回写口
+import { checkPrincipal, createPrincipalTouch, ensureMasterKey, issueLocalSession, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeScopeForUser, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源;#261:last_used_ts 节流回写口
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
@@ -1807,6 +1807,21 @@ async function cmdToken(args: string[], flags: Record<string, string>): Promise<
     console.log(via.ok ? tokenActionLine(out.event ?? sub, out.user ?? target, out.tokens ?? [], out.revoked ?? [], out.remaining ?? -1) : `token ${sub}: 被 daemon 拒(${out.error ?? "未知"})`);
     if (!via.ok) process.exitCode = 1;
     return;
+  }
+  // issue#263 签发即校验:票面 user 必须对得上成员档案(person 表为空 = 单人实例,不受影响)。
+  // 按把定位(--key <票面>)时 target 不是人名,不参与这条判定。
+  if (sub === "issue" || match === "user") {
+    const eng = openEngine(stateDir);
+    try {
+      const bad = checkPrincipal(eng.persons(), target, scope);
+      if (!bad.ok) {
+        console.error(`token ${sub}: ${bad.error}`);
+        process.exitCode = 1;
+        return;
+      }
+    } finally {
+      eng.db.$client.close();
+    }
   }
   const action = withWriteLock(join(stateDir, "write.lock"), () => {
     const out =

@@ -108,6 +108,30 @@ export function localSessionTicket(stateDir: string): LocalSessionTicket {
   return { ok: false, error: "absent" };
 }
 
+/** issue#263 本地单用户别名:主钥匙与免登录面都落在这个名字上,它不指向 person 表 ⇒ 签发校验必须放过它。 */
+export const LOCAL_ALIAS = "local";
+
+export type PrincipalCheck = { ok: true } | { ok: false; error: string };
+
+/**
+ * 签发时校验(issue#263):票面 `user` 必须对得上一个成员档案,或是本地单用户别名。
+ *
+ * `principals.json` 的 `user` 与 `person.id` 过去是两套命名空间、互不校验:归因/台账收窄/审计回查
+ * 全都按 `user` 这个名字对齐 ⇒ 名字写错时「只看本人」这条收窄**静默失效**(收敛到一个不存在的名字上 =
+ * 什么都看不到,而管理档的账还会记到不存在的身份上)。现在签发时就把这条挡住。
+ *
+ * 只在**签发时**查(热路径每请求回查 person 表 = 白送一次查表),且两条例外保住单人实例:
+ * `person` 表为空(个人/plain 模板默认形态)或名字是 `local` 别名 ⇒ 照发,不打断个人模式的默认登录。
+ */
+export function checkPrincipal(persons: { id: string; role: string }[], user: string, scope: TokenScope): PrincipalCheck {
+  if (persons.length === 0) return { ok: true };
+  if (user === LOCAL_ALIAS) return { ok: true };
+  const hit = persons.find((p) => p.id === user);
+  if (!hit) return { ok: false, error: `person 表里没有 "${user}" —— 票面 user 必须对得上成员档案(名字对不上时「只看本人」会静默收窄到一个不存在的名字上);要发机器票就用 --user ${LOCAL_ALIAS}` };
+  if (scope === "admin" && hit.role !== "admin") return { ok: false, error: `"${user}" 的档案角色是 "${hit.role}",拿不到 admin 档票面(角色是档位真源:先改角色,再发票)` };
+  return { ok: true };
+}
+
 /** 票面脱敏(展示用):只露前缀与末 4 位,日志/面板绝不落全票。 */
 export function maskToken(token: string): string {
   return token.length <= 8 ? "****" : `${token.slice(0, 6)}****${token.slice(-4)}`;

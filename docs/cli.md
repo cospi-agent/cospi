@@ -159,7 +159,7 @@ SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- nam
 | 命令 | 说明 |
 | --- | --- |
 | `cospi token list [--user <名>]` | 票面一览（展示恒脱敏 `tk_...****后4位`）；`--user` 只列那一个人名下的全部 key，按人聚合，逐把给出「上次用过（`last_used_ts`）/ 签发于 / 谁签发的（`created_by`）」 |
-| `cospi token issue --user <名> [--scope admin\|panel\|chat\|worker] [--hard N --soft N]` | 发具名票：票面 `tk_` + 48hex（24B 随机）；`--hard`/`--soft` 记日预算（元）。新票记 `created_by`＝签发者（走 daemon 时＝调用方 person，离线直写＝`local`） |
+| `cospi token issue --user <名> [--scope admin\|panel\|chat\|worker] [--hard N --soft N]` | 发具名票：票面 `tk_` + 48hex（24B 随机）；`--hard`/`--soft` 记日预算（元）。新票记 `created_by`＝签发者（走 daemon 时＝调用方 person，离线直写＝`local`）。`<名>` 必须对得上成员档案（issue#263：`person` 表为空或写 `local` 除外），且档案角色不是 `admin` 时发不出 `admin` 档 |
 | `cospi token rotate --key <票面> \| --user <名>` | 轮换：发新→作废旧（时点切换、零停机）；旧票即刻拒（天然 fail-closed，无宽限窗）。`--key` 只换那一把（**缺省口径**，同人其余各把照旧可用）；`--user` 换该人**全部**（1:1 换发，档位/预算/时效逐把沿用） |
 | `cospi token revoke --key <票面> \| --user <名>` | 作废（留痕）。`--key` 只吊那一把，该人其余各把仍可登录（输出会说出「还剩几把」）；`--user` 把该人**全部**吊光，不留静默漏掉的那把 |
 | `cospi identity list` | 身份↔person 映射一览 |
@@ -186,6 +186,7 @@ SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- nam
 - 双路径同语义：daemon 在跑 → `GET /v1/admin/tokens`（脱敏列表，含 `last_used_ts`/`created_by`）/ `POST` issue|rotate|revoke（admin 专属，fail-closed；`rotate`/`revoke` 要带 `match:"key"|"user"`，缺省 `key`）；真离线 → 写锁直写 principals.json + `engine.emit` 入账。两条写面的 `--key`/`--user`（`match`）口径同口径。
 - legacy 全量读不变：`daemon.secret` / `COSPI_TOKEN` / 兼容 token（CLI token scope=admin）。
 - **本机免登录面（issue#262）**：`POST /v1/auth/local` 把上面那把会话票换成 cookie，三个条件缺一不可——**绑环回** ∧ 名单里有那把票 ∧ `principals.json` 是 0600。绑 `0.0.0.0`/网卡 IP 时这条面**根本不存在**（回 404，不是 403/401：不给探测者「这里有个免登录口」的信号）；权限宽于 0600 拒用（403 + hint）。换到的票是 chat 档 + 绑 person ⇒ **免登录 ≠ 全量读**，跨人读面仍要 `READ_ALL_RESOURCE` 或委托项。关掉它：`cospi token revoke --user local`（撤销即关，**不自动补铸**）。
+- **签发即校验成员档案（issue#263）**：`principals.json` 的 `user` 与 `person.id` 过去是两套命名空间、互不校验，而归因/台账收窄/审计回查全按 `user` 这个名字对齐 ⇒ 名字写错时「只看本人」这条收窄**静默失效**（收窄到一个不存在的名字上 = 什么都看不到，管理档的账还记到不存在的身份上）。现在签发时挡：`user` 必须对得上成员档案，或是本地别名 `local`；`person` 表为空（personal/plain 模板的默认形态）⇒ 照发，单人实例的默认登录不受影响。角色是档位真源：档案角色不是 `admin` ⇒ 拿不到 `admin` 档（与「降级当场吊销」那条对接）。校验只在**签发时**做，热路径不每请求回查 `person` 表。
 - 面板同一 SPA 按 principal 出数据：admin/panel 视角=全量+审批 Tab；chat 视角=仅本人、无审批面（UI 不渲染）。
 - 预算与幂等：`hard_cny` 日硬顶（达顶下一笔 429）、`soft_cny` 日软线（越过发一条 `budget.soft` 域事件）；Effects `once_key` 幂等（同 once 只落一行，重复=dedup）。
 

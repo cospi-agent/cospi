@@ -7,7 +7,7 @@ import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, 
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, OP_PERSON_PREFIX, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
-import { issueToken, localSessionTicket, maskToken, readPrincipals, revokeScopeForUser, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
+import { checkPrincipal, issueToken, localSessionTicket, maskToken, readPrincipals, revokeScopeForUser, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
 import { dirHash } from "./skillstore.ts";
@@ -1546,6 +1546,13 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       sendJson(res, 403, { error: `越权申请:scope "${callerScope}" 不得申请 "${want}"(单调降权,fail-closed)` });
       return true;
     }
+    // issue#263:自助申请也要过成员档案校验 —— 名字对不上时新票照样收窄不到东西,只是白多一份可被偷的凭据。
+    const named = checkPrincipal(engine.persons(), caller, want);
+    if (!named.ok) {
+      engine.emit("token.requested", `user:${caller}`, { scope: want, mode: "denied" });
+      sendJson(res, 403, { error: named.error });
+      return true;
+    }
     const ttl = typeof raw.ttl_hours === "number" && raw.ttl_hours > 0 ? Math.min(raw.ttl_hours, 720) : 72; // 默认 72h,上限 30d(#101 §6 时效哲学)
     const note = typeof raw.note === "string" ? raw.note.slice(0, 200) : undefined;
     const mode = requestMode(engine.stateDir, caller, callerScope);
@@ -2065,13 +2072,23 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       // 不会出现「以为全吊了、实际还剩两把」;要整人断开就显式 match:"user"。
       const match = raw.match === "user" ? ("user" as const) : ("key" as const);
       const by = verifiedUser(req) ?? "local";
+      // issue#263 签发即校验:daemon 命令面与 CLI 离线直写同一条口径 —— user 对不上成员档案就拒发。
+      // 作废(revoke)不查:清掉一个错名字恰恰是撤销这条动作,不能因为名字不存在就办不了。
+      const tier = (raw.scope as "admin" | "panel" | "chat" | "worker" | undefined) ?? "chat";
+      if (action === "issue" || (action === "rotate" && match === "user")) {
+        const named = checkPrincipal(engine.persons(), who, tier);
+        if (!named.ok) {
+          sendJson(res, 400, { error: named.error });
+          return true;
+        }
+      }
       const out =
         action === "rotate"
           ? tk.rotate(engine.stateDir, who, { match, by })
           : action === "revoke"
             ? tk.revoke(engine.stateDir, who, { match })
             : // --ttl 两把尺收口:CLI 在线走 daemon 命令面时也要带时效(ttl_hours→ttlHours),与 /v1/tokens/request 同一把尺(上限 720h)。
-              tk.issue(engine.stateDir, { user: who, scope: (raw.scope as "admin" | "panel" | "chat" | "worker" | undefined) ?? "chat", ...(typeof raw.hard_cny === "number" ? { hard_cny: raw.hard_cny } : {}), ...(typeof raw.soft_cny === "number" ? { soft_cny: raw.soft_cny } : {}), ...(typeof raw.label === "string" ? { label: raw.label } : {}), ...(typeof raw.ttl_hours === "number" ? { ttlHours: Math.min(Math.max(raw.ttl_hours, 0), 720) } : {}), created_by: by });
+              tk.issue(engine.stateDir, { user: who, scope: tier, ...(typeof raw.hard_cny === "number" ? { hard_cny: raw.hard_cny } : {}), ...(typeof raw.soft_cny === "number" ? { soft_cny: raw.soft_cny } : {}), ...(typeof raw.label === "string" ? { label: raw.label } : {}), ...(typeof raw.ttl_hours === "number" ? { ttlHours: Math.min(Math.max(raw.ttl_hours, 0), 720) } : {}), created_by: by });
       if (!out) {
         sendJson(res, 404, { error: match === "user" ? `无匹配凭据:user "${who}" 名下没有票` : "无匹配凭据(match=key 时 who 需为 principals.json 里的完整票面;按人吊销请带 match:\"user\")" });
         return true;
