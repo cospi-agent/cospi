@@ -234,7 +234,8 @@
 | `resources` | 资源 | 常驻 |
 | `runs` | 运行文件 | 常驻 |
 | `approvals` | 审批 | 条件渲染(full 视图且有审批数据时) |
-| `identity` | 身份 | 条件渲染(仅 admin scope) |
+| `identity` | 身份 | 常驻 |
+| `members` | 成员 | 条件渲染(仅 admin scope) |
 
 <a id="spec-tests"></a>
 ## 可执行规格台架清单
@@ -319,6 +320,7 @@
 - `tools/panel-auth-test.mjs`
 - `tools/panel-bugs-test.mjs`
 - `tools/panel-category-test.mjs`
+- `tools/panel-login-test.mjs`
 - `tools/panel-perf-test.mjs`
 - `tools/panel-skills-test.mjs`
 - `tools/panel-ux-test.mjs`

@@ -63,7 +63,7 @@ npx @cospi/cli token revoke --key tk_xxx                      # revoke one: that
 
 ### Panel overview
 
-Open `http://localhost:3470/panel` for the full audited view (one SPA, data scoped by ticket/principal). Navigation = **one flat TabsList** (never hardcode the tab count — check the `<TabsList>` in `packages/webview/ui/src/App.tsx`: `approvals` renders only when the backend returns approvals data, which happens in the full view only — admin / panel / a legacy shared ticket with no ticket face; `identity` requires an admin ticket face); the table below lists the everyday views, **not the complete list** (`kind:'chat'` tickets stay out of the board and the usage totals by default — `/panel/state?includeChat=1` includes them, one rule for both faces):
+Open `http://localhost:3470/panel` for the full audited view (one SPA, data scoped by ticket/principal). Navigation = **one flat TabsList** (never hardcode the tab count — check the `<TabsList>` in `packages/webview/ui/src/App.tsx`: `approvals` renders only when the backend returns approvals data, which happens in the full view only — admin / panel / a legacy shared ticket with no ticket face; `members` requires an admin ticket face (the roster is an admin-only face — every op there is a 403 for anyone else); `identity` renders for every ticket face, because its "who may manage me" card is a self-service face that reduced-scope tickets must also reach); the table below lists the everyday views, **not the complete list** (`kind:'chat'` tickets stay out of the board and the usage totals by default — `/panel/state?includeChat=1` includes them, one rule for both faces):
 
 | Tab | One line |
 | --- | --- |

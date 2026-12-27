@@ -90,7 +90,9 @@ export function createGwFetch(deps: GwAppDeps): (req: Request) => Promise<Respon
       // (state 一次性 + 5 分钟时效 + PKCE S256 + id_token 必须验签且 nonce 绑本次请求)。
       (req.method === "GET" && (url.pathname === "/v1/oidc/login" || url.pathname === "/v1/oidc/callback")) ||
       // /openapi.json:零数据静态契约文档(#84 §2),与入口页零数据静态面同类豁免。
-      (req.method === "GET" && (isPanelShell(url.pathname) || url.pathname === "/favicon.ico" || url.pathname === "/openapi.json"));
+      // issue#260 /panel/login:登录面清单探针,与登录框同侧 ⇒ 同豁免。登录框只在闸内数据面回 401 之后才渲染,
+      // 探针若也压在闸内就永远问不到「这台部署开没开 OIDC」(自锁,与 /panel/assets/* 同一条理由)。
+      (req.method === "GET" && (isPanelShell(url.pathname) || url.pathname === "/panel/login" || url.pathname === "/favicon.ico" || url.pathname === "/openapi.json"));
     if (!exempt && deps.auth) {
       const challenge = await deps.auth.check(req, url);
       if (challenge) return challenge;

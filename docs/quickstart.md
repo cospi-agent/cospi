@@ -67,7 +67,7 @@ npx @cospi/cli token revoke --key tk_xxx                      # 单把作废：�
 
 ## 面板一览
 
-打开 `http://localhost:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）。导航 = **一整条平铺 TabsList**（条数写死必腐 ⇒ 现查 `packages/webview/ui/src/App.tsx` 的 `<TabsList>`：`approvals` 只在 full 视图（admin / panel / 未配票面的 legacy 共享票）下取到数据才渲染，`identity` 要 admin 票面才渲染）；下表只列常用视图，**不是完整清单**（`kind:'chat'` 回合票默认不进看板与统计，`/panel/state?includeChat=1` 才含 ⇒ 看板与用量同口径）：
+打开 `http://localhost:3470/panel` 即得全量审计视图（同一 SPA 按票面出数据）。导航 = **一整条平铺 TabsList**（条数写死必腐 ⇒ 现查 `packages/webview/ui/src/App.tsx` 的 `<TabsList>`：`approvals` 只在 full 视图（admin / panel / 未配票面的 legacy 共享票）下取到数据才渲染，`members` 要 admin 票面才渲染（成员名册 / 改角色 / 绑身份是管理档专属面，非管理档整面 403），`identity` 任何票面都渲染——其中的「谁可管我」是每个人自己的自管面，降权档也要可达）；下表只列常用视图，**不是完整清单**（`kind:'chat'` 回合票默认不进看板与统计，`/panel/state?includeChat=1` 才含 ⇒ 看板与用量同口径）：
 
 | Tab | 一行 |
 | --- | --- |

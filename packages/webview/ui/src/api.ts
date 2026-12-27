@@ -821,6 +821,24 @@ export async function passkeyLoginVerify(response: unknown): Promise<LoginResult
   return r.ok && j.ok ? { ok: true, user: j.user, scope: j.scope } : { ok: false, error: j.error ?? `passkey login ${r.status}` };
 }
 
+/**
+ * issue#260 登录面清单:登录页该渲染哪些登录入口,由后端答(GET /panel/login),UI 只渲染结果。
+ * 形状镜像 @cospi/webview/src/index.ts 的同名接口,改一侧两处同步。
+ */
+export interface PanelLoginView {
+  /** true=这台部署配了 oidc.json ⇒ OIDC 主 CTA 上板;false/问不到=这条门不存在。 */
+  oidc: boolean;
+  /** OIDC 授权入口前缀;`oidc:false` 时后端不给,按钮也就不渲染。 */
+  oidc_url?: string;
+}
+
+/** 每请求现读,HTTP 响应也不落缓存:热改 oidc.json 刷新即见,不留「改了但缓存里还写着开过」的口子。 */
+export async function fetchLoginView(): Promise<PanelLoginView> {
+  const r = await fetch("/panel/login", { cache: "no-store" });
+  if (!r.ok) return { oidc: false };
+  return (await r.json()) as PanelLoginView;
+}
+
 /** issue#112 已信任设备面(admin):票面=设备(cookie 本体);吊销即 401。 */
 export interface DeviceRow {
   token: string;
@@ -858,6 +876,95 @@ export async function issueInvite(externalId: string): Promise<InviteRow & { lin
   const r = await fetch("/v1/admin/invites", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ external_id: externalId }) });
   if (!r.ok) throw new Error(`invite ${r.status}`);
   return (await r.json()) as InviteRow & { link: string };
+}
+
+/**
+ * issue#260 成员管理面(POST /v1/admin/identity 的五个 op)。
+ * 成员档案真源=`person` 表,`identity` 表只做绑定 ⇒ 这里只搬运后端给的结果,不在面板里判权限。
+ */
+
+/** 成员角色词表(镜像 `packages/core/src/engine.ts` 的 `Engine.PERSON_ROLES`,改一侧两处同步):非 admin 一律按 chat 档。 */
+export const PERSON_ROLES = ["admin", "user"] as const;
+
+export type PersonRole = (typeof PERSON_ROLES)[number];
+
+export interface PersonRow {
+  id: string;
+  display: string | null;
+  /** 角色词表只有 admin|user 两档,与票面档位同源。 */
+  role: string;
+}
+
+export interface IdentityBinding {
+  provider: string;
+  external_id: string;
+  /** null=还没认领(挂在待认领清单上)。 */
+  person_id: string | null;
+  claimed_ts: string | null;
+  revoked_ts: string | null;
+}
+
+export interface PendingIdentity {
+  provider: string;
+  external_id: string;
+  note: string | null;
+}
+
+/** 成员名册 = op:"list" 的一次回包(成员 ∪ 已绑定身份 ∪ 待认领)。 */
+export interface IdentityRoster {
+  persons: PersonRow[];
+  identities: IdentityBinding[];
+  pending: PendingIdentity[];
+}
+
+/** 五个 op 同一条口;非 2xx 一律把后端 `error` 原样抛给调用方(不静默当成功)。 */
+async function identityOp(body: Record<string, string>): Promise<Record<string, unknown>> {
+  const r = await fetch("/v1/admin/identity", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const text = await r.text();
+  let j: Record<string, unknown> = {};
+  try {
+    j = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    /* 非 JSON 错误体按状态码处理 */
+  }
+  if (!r.ok) throw new Error(typeof j.error === "string" ? j.error : `identity ${r.status}`);
+  return j;
+}
+
+export async function fetchRoster(): Promise<IdentityRoster> {
+  const j = await identityOp({ op: "list" });
+  return {
+    persons: (j.persons ?? []) as PersonRow[],
+    identities: (j.identities ?? []) as IdentityBinding[],
+    pending: (j.pending ?? []) as PendingIdentity[],
+  };
+}
+
+/** 建成员:重名幂等但不静默,`existed:true` 要原样报给操作者。 */
+export async function createPerson(person: string, role: string, display?: string): Promise<{ existed: boolean }> {
+  const j = await identityOp({ op: "person", person, role, ...(display ? { display } : {}) });
+  return { existed: j.existed === true };
+}
+
+/** 改角色:从 admin 降下来时后端当场吊销该成员名下 admin 档票面,回包带 `revoked` 清单。 */
+export async function setPersonRole(person: string, role: string): Promise<{ revoked: string[] }> {
+  const j = await identityOp({ op: "role", person, role });
+  return { revoked: (j.revoked ?? []) as string[] };
+}
+
+/** 发认领码:一次性 + 10 分钟,重发即废旧码(与 `cospi identity issue` 同一条口)。 */
+export async function issueClaim(provider: string, externalId: string): Promise<{ code: string; expiresTs: string }> {
+  const j = await identityOp({ op: "issue", provider, external_id: externalId });
+  return { code: String(j.code ?? ""), expiresTs: String(j.expiresTs ?? "") };
+}
+
+/** 绑身份:认领码一次性 + 10 分钟;非管理档只许绑本人。 */
+export async function bindIdentity(code: string, person: string): Promise<void> {
+  await identityOp({ op: "bind", code, person });
+}
+
+export async function unbindIdentity(provider: string, externalId: string): Promise<void> {
+  await identityOp({ op: "revoke", provider, external_id: externalId });
 }
 
 /**

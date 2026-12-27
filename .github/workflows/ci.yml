@@ -222,6 +222,8 @@ jobs:
         run: node tools/skill-store-test.mjs
       - name: panel skills tab (issue#150:面板技能数据面/零明文断言/403/scope 过滤/市场与安全闸)
         run: node tools/panel-skills-test.mjs
+      - name: "panel login face (issue#260:未配 oidc.json 登录页零变化 / 残缺配置同档 / 每请求现读不缓存 / 探针零票可达)"
+        run: node tools/panel-login-test.mjs
       - name: workspace (归属分层/curate 链/双源检索/导出)
         run: node tools/workspace-test.mjs
       - name: hooks (订阅权限/cron/超时封锁/并发/悬空体检)

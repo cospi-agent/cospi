@@ -60,7 +60,18 @@ passkeyRegisterOptions,
 passkeyRegisterVerify,
 passkeyLoginOptions,
 passkeyLoginVerify,
+fetchLoginView,
 fetchDevices,
+fetchRoster,
+createPerson,
+setPersonRole,
+issueClaim,
+bindIdentity,
+unbindIdentity,
+PERSON_ROLES,
+type IdentityRoster,
+type PersonRole,
+type PanelLoginView,
 fetchPluginPages,
 type PanelPluginPage,
 revokeDevice,
@@ -1841,8 +1852,12 @@ async function passkeyGetCredential(options: Record<string, unknown>): Promise<u
 function IdentityPanel(): React.ReactElement {
   const [devices, setDevices] = React.useState<DeviceRow[]>([]);
   const [invites, setInvites] = React.useState<InviteRow[]>([]);
+  // 两条权限面都「查不到 ≠ 没有」:非管理档查 /v1/admin/permissions 得 403,查 /v1/delegations 只回自己名下的。
+  // 把 403 画成「(没人持有)」= 把「你查不到」冒充成「确实没有」,所以各留一个「这条面查不到」的标记,不静默当空集。
   const [holders, setHolders] = React.useState<ReadAllHolder[]>([]);
   const [delegations, setDelegations] = React.useState<DelegationRow[]>([]);
+  const [readAllHidden, setReadAllHidden] = React.useState(false);
+  const [delegHidden, setDelegHidden] = React.useState(false);
   const [grantTo, setGrantTo] = React.useState("");
   const [grantDays, setGrantDays] = React.useState("");
   const [delegateTo, setDelegateTo] = React.useState("");
@@ -1856,8 +1871,8 @@ function IdentityPanel(): React.ReactElement {
   const reload = React.useCallback(() => {
     fetchDevices().then(setDevices).catch((e: unknown) => setMsg(String(e)));
     fetchInvites().then(setInvites).catch(() => undefined);
-    fetchReadAll().then(setHolders).catch(() => undefined);
-    fetchDelegations().then(setDelegations).catch(() => undefined);
+    fetchReadAll().then(setHolders).catch(() => setReadAllHidden(true));
+    fetchDelegations().then(setDelegations).catch(() => setDelegHidden(true));
   }, []);
   React.useEffect(() => {
     reload();
@@ -2076,7 +2091,7 @@ function IdentityPanel(): React.ReactElement {
               ))}
               {!holders.length && (
                 <TableRow>
-                  <TableCell colSpan={6} className="text-center text-xs text-muted-foreground">(没人持有 — 跨身份读默认关闭)</TableCell>
+                  <TableCell colSpan={6} className="text-center text-xs text-muted-foreground">{readAllHidden ? "这条面只归管理档查(403)——要放开某个人,用下面「谁可管我」" : "(没人持有 — 跨身份读默认关闭)"}</TableCell>
                 </TableRow>
               )}
             </TableBody>
@@ -2182,11 +2197,257 @@ function IdentityPanel(): React.ReactElement {
               ))}
               {!delegations.length && (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center text-xs text-muted-foreground">(没放开过 — 别人读不到我的票)</TableCell>
+                  <TableCell colSpan={7} className="text-center text-xs text-muted-foreground">{delegHidden ? "这条面查不到(403):没有可收窄的数据,或这条面不归你查" : "(没放开过 — 别人读不到我的票)"}</TableCell>
                 </TableRow>
               )}
             </TableBody>
           </Table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+/**
+ * issue#260 成员管理面:成员名册 / 已绑定身份 / 待认领清单,三条都只走 `POST /v1/admin/identity` 已有的 op。
+ * 面板不判权限也不筛数据:`op:"list"` 给什么就画什么(非管理档整面 403,把后端 `error` 原样回显,不静默当空集)。
+ * 成员档案真源=`person` 表,`identity` 表只做绑定 ⇒ 这里只搬运后端给的结果。
+ */
+function MembersPanel(): React.ReactElement {
+  const [roster, setRoster] = React.useState<IdentityRoster | null>(null);
+  const [err, setErr] = React.useState("");
+  const [hint, setHint] = React.useState("");
+  const [person, setPerson] = React.useState("");
+  const [display, setDisplay] = React.useState("");
+  const [newRole, setNewRole] = React.useState<PersonRole>("user");
+  const [bindCode, setBindCode] = React.useState("");
+  const [bindTo, setBindTo] = React.useState("");
+  const fail = (e: unknown) => setErr(String((e as Error)?.message ?? e));
+  const reload = React.useCallback(() => {
+    fetchRoster().then(
+      (r) => {
+        setRoster(r);
+        setErr("");
+      },
+      (e: unknown) => setErr(String((e as Error)?.message ?? e)),
+    );
+  }, []);
+  React.useEffect(() => {
+    reload();
+  }, [reload]);
+  const persons = roster?.persons ?? [];
+  const bound = (roster?.identities ?? []).filter((i) => i.person_id !== null);
+  const pending = roster?.pending ?? [];
+  const note = (err || hint) !== "" ? (
+    <p className={err ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{err || hint}</p>
+  ) : null;
+  return (
+    <div className="grid gap-4">
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">成员名册(角色只有 admin|user 两档)</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 p-4 pt-0">
+          <p className="text-xs text-muted-foreground">
+            成员档案的单一真源就是这张名册,不是票面。改角色同时改这个人的票面档位:从 admin 降下来时后端当场吊销他名下 admin 档票面,掉了哪几把写在这行下面。
+            「建人」只建档、不发身份;身份要绑到人才读得到数据。
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input value={person} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPerson(e.target.value)} placeholder="新建成员 id(如 alice)" className="h-9 w-44 rounded-md border bg-background px-3 text-sm" aria-label="新建成员 id" />
+            <input value={display} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDisplay(e.target.value)} placeholder="显示名(留空=同 id)" className="h-9 w-40 rounded-md border bg-background px-3 text-sm" aria-label="显示名" />
+            <select value={newRole} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setNewRole(e.target.value as PersonRole)} className="h-9 w-24 rounded-md border bg-background px-3 text-sm" aria-label="新成员角色">
+              {PERSON_ROLES.map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </select>
+            <Button
+              size="sm"
+              disabled={!person.trim()}
+              onClick={() =>
+                void (async () => {
+                  const id = person.trim();
+                  try {
+                    const r = await createPerson(id, newRole, display.trim() || undefined);
+                    setHint(r.existed ? `${id} 的档案本来就在(这次没新建)` : `已建 ${id}(${newRole})`);
+                    setPerson("");
+                    setDisplay("");
+                    reload();
+                  } catch (e) {
+                    fail(e);
+                  }
+                })()
+              }
+            >
+              建人
+            </Button>
+            <Button size="sm" variant="outline" onClick={reload}>刷新</Button>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>成员</TableHead>
+                <TableHead>显示名</TableHead>
+                <TableHead>角色</TableHead>
+                <TableHead className="text-right">改角色</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {persons.map((p) => (
+                <TableRow key={p.id}>
+                  <TableCell className="font-mono text-xs">{p.id}</TableCell>
+                  <TableCell className="text-xs">{p.display ?? "—"}</TableCell>
+                  <TableCell className="text-xs">{p.role}</TableCell>
+                  <TableCell className="text-right">
+                    <select
+                      value={p.role}
+                      onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+                        const role = e.target.value;
+                        void (async () => {
+                          try {
+                            const r = await setPersonRole(p.id, role);
+                            setHint(r.revoked.length ? `${p.id}:${role},同时吊销 ${r.revoked.length} 把 admin 档票面` : `${p.id}:${role}`);
+                            reload();
+                          } catch (e2) {
+                            fail(e2);
+                          }
+                        })();
+                      }}
+                      className="h-7 rounded-md border bg-background px-2 text-xs"
+                      aria-label={`${p.id} 的角色`}
+                    >
+                      {PERSON_ROLES.map((r) => (
+                        <option key={r} value={r}>{r}</option>
+                      ))}
+                    </select>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!persons.length && (
+                <TableRow>
+                  <TableCell colSpan={4} className="text-center text-xs text-muted-foreground">{roster === null ? "(查不到名册)" : "(名册为空)"}</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">已绑定身份(身份 → 成员;解绑置 revoked_ts,不删行)</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 p-4 pt-0">
+          <p className="text-xs text-muted-foreground">
+            一条身份 = 一个外部账号指纹(provider + external_id)。解绑后这条身份再进来认不出人,按 fail-closed 拒,不自动复活。
+          </p>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>provider</TableHead>
+                <TableHead>外部身份</TableHead>
+                <TableHead>绑给谁</TableHead>
+                <TableHead>认领时间</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {bound.map((i) => (
+                <TableRow key={`${i.provider}@${i.external_id}`}>
+                  <TableCell className="font-mono text-xs">{i.provider}</TableCell>
+                  <TableCell className="font-mono text-xs">{i.external_id}</TableCell>
+                  <TableCell className="font-mono text-xs">{i.person_id}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{fmtTime(i.claimed_ts)}</TableCell>
+                  <TableCell className="text-right">
+                    <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void unbindIdentity(i.provider, i.external_id).then(reload).catch(fail)}>
+                      解绑
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!bound.length && (
+                <TableRow>
+                  <TableCell colSpan={5} className="text-center text-xs text-muted-foreground">(没有已绑定的身份)</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">待认领清单(认得出账号但不知道对应谁;发认领码 / 直接绑给某人)</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 p-4 pt-0">
+          <p className="text-xs text-muted-foreground">
+            挂在这里的身份谁都读不到数据。发一条认领码(一次性 + 10 分钟,重发即废旧码)让对方自己认领,或直接绑给已有成员;
+            绑给别人的身份要管理档,否则后端 403。
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input value={bindCode} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setBindCode(e.target.value)} placeholder="认领码(10 分钟一次性)" className="h-9 w-52 rounded-md border bg-background px-3 text-sm" aria-label="认领码" />
+            <input value={bindTo} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setBindTo(e.target.value)} placeholder="绑给谁(成员 id)" className="h-9 w-40 rounded-md border bg-background px-3 text-sm" aria-label="绑给谁" />
+            <Button
+              size="sm"
+              disabled={!bindCode.trim() || !bindTo.trim()}
+              onClick={() =>
+                void (async () => {
+                  try {
+                    await bindIdentity(bindCode.trim(), bindTo.trim());
+                    setHint(`已绑给 ${bindTo.trim()}`);
+                    setBindCode("");
+                    setBindTo("");
+                    reload();
+                  } catch (e) {
+                    fail(e);
+                  }
+                })()
+              }
+            >
+              绑身份
+            </Button>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>provider</TableHead>
+                <TableHead>外部身份</TableHead>
+                <TableHead>备注</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {pending.map((p) => (
+                <TableRow key={`${p.provider}@${p.external_id}`}>
+                  <TableCell className="font-mono text-xs">{p.provider}</TableCell>
+                  <TableCell className="font-mono text-xs">{p.external_id}</TableCell>
+                  <TableCell className="text-xs">{p.note ?? "—"}</TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        void (async () => {
+                          try {
+                            const r = await issueClaim(p.provider, p.external_id);
+                            setHint(`认领码 ${r.code}(到 ${fmtTime(r.expiresTs)} 过期,重发即废旧码)`);
+                            reload();
+                          } catch (e) {
+                            fail(e);
+                          }
+                        })()
+                      }
+                    >
+                      发认领码
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!pending.length && (
+                <TableRow>
+                  <TableCell colSpan={4} className="text-center text-xs text-muted-foreground">(没有在等认领的身份)</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+          {note}
         </CardContent>
       </Card>
     </div>
@@ -2460,6 +2721,8 @@ export function App() {
   const [state, setState] = React.useState<PanelState | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [needLogin, setNeedLogin] = React.useState(false);
+  // issue#260 登录面清单:登录页该列哪些登录入口由后端答(GET /panel/login),面板不自己判,也不猜 oidc.json 在不在。
+  const [loginView, setLoginView] = React.useState<PanelLoginView | null>(null);
   const [token, setToken] = React.useState("");
   const [selected, setSelected] = React.useState<string | null>(null);
   const [viewer, setViewer] = React.useState<ViewerRequest | null>(null);
@@ -2524,6 +2787,23 @@ export function App() {
     return subscribeRefresh(refresh);
   }, [refresh]);
 
+  // 登录面清单只在登录页打开时问一次:它答的是「这台部署开了哪些门」,不随 5 秒轮询重复问。
+  React.useEffect(() => {
+    if (!needLogin) return;
+    let mine = true;
+    fetchLoginView().then(
+      (v) => {
+        if (mine) setLoginView(v);
+      },
+      () => {
+        if (mine) setLoginView(null);
+      },
+    );
+    return () => {
+      mine = false;
+    };
+  }, [needLogin]);
+
   // issue#112 魔法链接/受邀认领:URL hash 一次性票 → 兑换即焚(hash 立即清洗,票不留痕在地址栏/历史)。
   const [claimCode, setClaimCode] = React.useState("");
   const [claimPerson, setClaimPerson] = React.useState("");
@@ -2545,6 +2825,7 @@ export function App() {
   }, [refresh]);
 
   if (needLogin) {
+    const next = `${window.location.pathname}${window.location.search}`;
     return (
       <div className="flex min-h-screen items-center justify-center bg-background">
         <Card className="w-96">
@@ -2552,6 +2833,14 @@ export function App() {
             <CardTitle>面板登录</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
+            {loginView !== null && loginView.oidc && loginView.oidc_url ? (
+              <div className="grid gap-2 border-b pb-3">
+                <p className="text-xs text-muted-foreground">企业身份(OIDC):跳 IdP 认证,回来自动换成 cospi 自己的会话票。</p>
+                <Button className="w-full" asChild>
+                  <a href={`${loginView.oidc_url}?next=${encodeURIComponent(next)}`}>用企业身份登录</a>
+                </Button>
+              </div>
+            ) : null}
             <p className="text-xs text-muted-foreground">粘贴 daemon.secret 内容换 httpOnly cookie(同机部署时在 stateDir 下,0600)。</p>
             <input
               type="password"
@@ -2784,7 +3073,7 @@ export function App() {
         <TabsTrigger value="pluginpages">插件页</TabsTrigger>
         <TabsTrigger value="plugins">插件</TabsTrigger>
         <TabsTrigger value="resources">资源</TabsTrigger>
-        <TabsTrigger value="runs">运行文件</TabsTrigger>{state?.approvals ? <TabsTrigger value="approvals">审批</TabsTrigger> : null}{state?.me?.scope === "admin" ? <TabsTrigger value="identity">身份</TabsTrigger> : null}</TabsList>
+        <TabsTrigger value="runs">运行文件</TabsTrigger>{state?.approvals ? <TabsTrigger value="approvals">审批</TabsTrigger> : null}<TabsTrigger value="identity">身份</TabsTrigger>{state?.me?.scope === "admin" ? <TabsTrigger value="members">成员</TabsTrigger> : null}</TabsList>
 
         <TabsContent value="board" className="mt-4">
           <TabIntro>
@@ -2837,9 +3126,18 @@ export function App() {
 
         <TabsContent value="identity" className="mt-4">
           <TabIntro>
-            身份与设备(issue#112):已信任设备=票面(cookie 本体),吊销即 401;owner 生成邀请码,受邀者认领后按人收窄。什么时候看:管设备、发邀请。
+            身份与设备(issue#112):已信任设备=票面(cookie 本体),吊销即 401;owner 生成邀请码,受邀者认领后按人收窄。
+            下面「谁可管我」是每个人自己的面:放开 / 收回别人对我数据的只读,任何票面都查得到自己名下的那几条。什么时候看:管设备、发邀请、决定谁能读我的票。
           </TabIntro>
           <IdentityPanel />
+        </TabsContent>
+
+        <TabsContent value="members" className="mt-4">
+          <TabIntro>
+            成员管理(issue#260):成员名册(建人 / 改角色)+ 已绑定身份 + 待认领清单,一条口 `POST /v1/admin/identity`。
+            什么时候看:新成员入册、改谁的档位、把外部账号绑到人上。
+          </TabIntro>
+          <MembersPanel />
         </TabsContent>
         <TabsContent value="history" className="mt-4">
           <TabIntro>

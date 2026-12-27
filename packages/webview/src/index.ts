@@ -66,8 +66,21 @@ export interface PanelPluginPage {
   path: string;
 }
 
+/**
+ * issue#260 登录面清单:面板登录页该渲染哪些登录入口,由后端答,UI 只渲染结果。
+ * 形状镜像 `packages/webview/ui/src/api.ts` 的同名接口,改一侧两处同步。
+ */
+export interface PanelLoginView {
+  /** true=`<stateDir>/oidc.json` 配到了能用的程度 ⇒ OIDC 主 CTA 上板;false=这条门不存在。 */
+  oidc: boolean;
+  /** OIDC 授权入口前缀(CTA 的 href 由它拼);`oidc:false` 时不给——没有门就不给按钮。 */
+  oidc_url?: string;
+}
+
 /** Vite 构建产物(pnpm --filter @cospi/webview build);未构建时给 503 提示而不是空页。 */
 const DIST_DIR = fileURLToPath(new URL("../web", import.meta.url));
+/** OIDC 授权入口的路径真源在 `packages/cli/src/oidc-login.ts`(`OIDC_LOGIN_PATH`);这里只镜像字面量,两侧同改。 */
+const OIDC_LOGIN_PATH = "/v1/oidc/login";
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -129,6 +142,28 @@ function gatewayBase(req: IncomingMessage): string {
   return `http://${host}:${port}`;
 }
 
+/**
+ * issue#260:`<stateDir>/oidc.json` 配到位了没有。
+ *
+ * 判定式与 `packages/cli/src/oidc-login.ts` 的 `handleOidc` 同一条(缺文件 / 读不进 / 缺 `issuer` / 缺 `client_id`
+ * 在那边回 503,在这里回 `oidc:false`)。面板不自己判这条门开没开,只把结论交给 UI 渲染。
+ * 每请求现读、不缓存:热改 `oidc.json` 刷新即见,与 `OidcFaceDeps.config` 同一纪律。
+ */
+function oidcFaceOpen(engine: Engine): boolean {
+  let raw: string;
+  try {
+    raw = readFileSync(join(engine.stateDir, "oidc.json"), "utf8");
+  } catch {
+    return false;
+  }
+  try {
+    const cfg = JSON.parse(raw) as { issuer?: unknown; client_id?: unknown };
+    return typeof cfg.issuer === "string" && cfg.issuer.trim() !== "" && typeof cfg.client_id === "string" && cfg.client_id.trim() !== "";
+  } catch {
+    return false; // 坏 JSON 与缺文件同档:这条门不开(与 handleOidc 的 503 同口径)
+  }
+}
+
 /** 发一个 dist/ 文件;不存在返回 false(调用方决定回退 index 还是 503)。 */
 function serveAsset(req: IncomingMessage, res: ServerResponse, file: string): boolean {
   const asset = loadAsset(file);
@@ -182,6 +217,22 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     const isTree = path === "/panel/tree";
     const isEventsPage = isEvents && url.searchParams.has("since");
     if (!isPanel && !isState && !isEvents && !isAudit && !isReport && !isDrift && !isHistory && !isRegistry) return false;
+
+    if (path === "/panel/login") {
+      // issue#260 登录面清单:登录页要渲染哪些登录入口,由这一处答(面板不自己判,也不猜配置)。
+      // 匿名可达 ⇒ 已列进 `packages/modelgw/src/app.ts` 的豁免名单:登录框本身就在闸内数据面 401 之后才渲染,
+      // 探针若在闸内就永远问不到「这台部署开没开 OIDC」——与 /panel/assets/* 同一条自锁理由。
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405, { "content-type": "application/json", allow: "GET" });
+        res.end(JSON.stringify({ error: "method not allowed" }));
+        return true;
+      }
+      const oidc = oidcFaceOpen(engine);
+      const view: PanelLoginView = oidc ? { oidc: true, oidc_url: OIDC_LOGIN_PATH } : { oidc: false };
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify(view));
+      return true;
+    }
 
     if (path === "/panel/env") {
       // issue#101 env 面板面:GET=清单/残影/作用域/必填/过期状态(secret 全打码,值零明文);

@@ -52,8 +52,8 @@ export const OPENAPI_SPEC = {
         capability: "零鉴权面(凭证自证/契约文档/面板壳)",
         external: true,
         public: true,
-        ops: ["GET /openapi.json", "POST /v1/auth", "POST /v1/auth/local", "POST /v1/auth/exchange", "POST /v1/auth/pair", "POST /v1/auth/claim", "POST /v1/auth/passkey/login/options", "POST /v1/auth/passkey/login/verify", "GET /v1/auth/check", "GET /panel", "GET /v1/oidc/login", "GET /v1/oidc/callback"],
-        note: "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定);/v1/auth/local 仅环回监听存在(非环回 404),换到的是 chat 档 + 绑 person 的会话票;OIDC 登录两口是「还没登录」时才走的两条,故零票可达,但 state 一次性 + PKCE + 认人 fail-closed,认不出人不发票",
+        ops: ["GET /openapi.json", "POST /v1/auth", "POST /v1/auth/local", "POST /v1/auth/exchange", "POST /v1/auth/pair", "POST /v1/auth/claim", "POST /v1/auth/passkey/login/options", "POST /v1/auth/passkey/login/verify", "GET /v1/auth/check", "GET /panel", "GET /panel/login", "GET /v1/oidc/login", "GET /v1/oidc/callback"],
+        note: "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;/panel/login 只答「这台部署开了哪些登录入口」(零数据,登录页据此渲染);passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定);/v1/auth/local 仅环回监听存在(非环回 404),换到的是 chat 档 + 绑 person 的会话票;OIDC 登录两口是「还没登录」时才走的两条,故零票可达,但 state 一次性 + PKCE + 认人 fail-closed,认不出人不发票",
       },
       {
         capability: "passkey 注册/凭据管理(/v1/auth/passkey/register/*、/v1/admin/passkeys)",
@@ -1838,6 +1838,34 @@ export const OPENAPI_SPEC = {
           "200": { description: "插件自定", content: { "application/json": { schema: { type: "object" } } } },
           "403": { $ref: "#/components/responses/Forbidden" },
           "404": { description: "no route / 未挂载的插件路径", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/v1/oidc/login": {
+      get: {
+        "x-scope": "public",
+        "x-scope-note": "「还没登录」时才走的两条之一 ⇒ 零票可达;但 state 一次性 + PKCE + 认人 fail-closed,认不出人不发票",
+        summary: "OIDC 授权跳转入口",
+        description: "读 `<stateDir>/oidc.json` 后 302 到 IdP 授权端点(缺文件 / 读不进 / 缺 issuer / 缺 client_id = 503,不给「以为开了其实没开」的口子)。query:`next`=回来后落点(只收站内绝对路径,`//host` 与 `/\\host` 回落 `/panel`),`login_hint`=已登录时预填的 IdP 账号。",
+        security: [],
+        parameters: [{ name: "next", in: "query", description: "认证完成后的站内落点路径", schema: { type: "string" } }, { name: "login_hint", in: "query", description: "预填的 IdP 账号(已登录本面板时自动带上)", schema: { type: "string" } }],
+        responses: {
+          "302": { description: "跳 IdP 授权端点(state 一次性 + PKCE S256 + nonce)" },
+          "400": { description: "next 不是站内绝对路径", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "503": { description: "oidc.json 未配置(缺文件 / 读不进 / 缺 issuer / 缺 client_id)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/panel/login": {
+      get: {
+        "x-scope": "public",
+        "x-scope-note": "登录面清单探针:登录框本身在闸内数据面 401 之后才渲染,探针若也压在闸内就永远问不到「这台部署开没开 OIDC」(自锁,与 /panel/assets/* 同一条理由)",
+        summary: "登录面清单(这台部署开了哪些登录入口)",
+        description: "面板登录页该渲染哪些登录入口由这一处答,UI 只渲染结果、不自己判这条门开没开。每请求现读 `oidc.json` 且响应 `no-store`:热改配置刷新即见,不留「改了但缓存里还写着开过」的口子。`oidc:false` = 这条门不存在(不给按钮);`oidc:true` 才附 `oidc_url`。",
+        security: [],
+        responses: {
+          "200": { description: "{oidc:false} 或 {oidc:true,oidc_url}(HEAD 回空体;非 GET|HEAD = 405)", content: { "application/json": { schema: { type: "object", properties: { oidc: { type: "boolean" }, oidc_url: { type: "string" } } } } } },
+          "405": { description: "非 GET|HEAD" },
         },
       },
     },
