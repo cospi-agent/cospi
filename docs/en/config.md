@@ -33,6 +33,8 @@ All configuration lives in the **state directory**. Resolution order (source of 
 - `scope`: `admin` (administrator: full read of others' tickets / audit bundles / ledger + approvals and management) / `panel` (full board view) / `chat` (self only; foreign audit bundles 403; default) / `worker` (executor).
 - `hard_cny` / `soft_cny`: daily hard cap (over cap the gateway 429s the next call) / soft line (crossing emits one `budget.soft` domain event).
 - Effective: **read on every request, edits take effect without restart**. Rotate/revoke via `cospi token rotate|revoke` (issue new, void old — the old ticket is rejected immediately, fail-closed; with a running daemon the same semantics go through `/v1/admin/tokens`, admin-only); every action lands in `domain_events`.
+- Addressing (issue#261, several keys per person): `rotate`/`revoke` with `--key <ticket>` touches that one ticket, `--user <name>` touches **all** of that person's tickets; exactly one must be given and the old positional form is gone. `POST /v1/admin/tokens` expresses the same thing via `match:"key"|"user"`, default `key`.
+- Metadata: `last_used_ts` (when the ticket last passed the auth gate; throttled write-back, at most one write per ticket per 60 s) and `created_by` (who minted it) sit alongside `label`/`created_ts`/`expires_ts`, echoed by both `cospi token list` and `GET /v1/admin/tokens` (always masked).
 - Coexists with legacy: `daemon.secret` / `COSPI_TOKEN` / compatibility tokens (CLI token scope=admin) keep full read. Template: `docs/principals.example.json`.
 
 ## oauth.json —— OAuth resource server (optional)

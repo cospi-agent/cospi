@@ -1,5 +1,5 @@
 {
-  "_说明": "放 <stateDir>/principals.json(默认 .cospi/principals.json)。条目一般由 `cospi token issue --user <名> [--scope admin|panel|chat|worker] [--hard N --soft N]` 写入:票面 tk_ + 48hex(24B 随机),key 即访问令牌(手工编辑也行,别用弱值)。文件 0600,展示恒脱敏 tk_...****后4位。改动即时生效(网关每请求现读),不用重启。轮换/作废:cospi token rotate|revoke(发新→作废旧,旧票即刻拒)。与 COSPI_TOKEN 共存:两者都是有效票。",
+  "_说明": "放 <stateDir>/principals.json(默认 .cospi/principals.json)。条目一般由 `cospi token issue --user <名> [--scope admin|panel|chat|worker] [--hard N --soft N]` 写入:票面 tk_ + 48hex(24B 随机),key 即访问令牌(手工编辑也行,别用弱值)。文件 0600,展示恒脱敏 tk_...****后4位。改动即时生效(网关每请求现读),不用重启。轮换/作废:cospi token rotate|revoke(发新→作废旧,旧票即刻拒)。一人可挂多把 key(#261):按人列表用 `cospi token list --user <名>`,按人轮换/作废给 `--user <名>`,只想动其中一把给 `--key <票面>`。与 COSPI_TOKEN 共存:两者都是有效票。",
   "<tk_bob 的票面>": { "user": "bob", "scope": "chat", "hard_cny": 0.5, "soft_cny": 0.3 },
   "<tk_只读访客票面>": { "user": "guest", "scope": "panel" },
   "<tk_执行体票面>": { "user": "nightly-worker", "scope": "worker" },
@@ -7,6 +7,8 @@
     "user": "记账/归因身份名。具名票调用一律以票面 user 入账——请求头自报 user 作废(已验证归因);COSPI_TOKEN 共享票维持自报(存量零变化)",
     "scope": "admin=管理员(全量读:他人票/审计包/台账 + 审批与管理);panel=看板全量视图(只读观察);chat=仅本人(foreign 审计包 403,默认);worker=执行体",
     "hard_cny": "日预算硬顶(元,本地零点重置)。预检式:达顶后拒下一笔 429(进行中的一笔不可撤销,最多越顶一笔)",
-    "soft_cny": "日软线(元):越过当天发一条 budget.soft 域事件(面板可见,每人每天至多一条)"
+    "soft_cny": "日软线(元):越过当天发一条 budget.soft 域事件(面板可见,每人每天至多一条)",
+    "last_used_ts": "最近一次被鉴权命中的时间(ISO)。鉴权闸节流回写:同一把票每 60 秒至多写盘一次,窗内命中只查内存,不在热路径上每请求写盘。cospi token list 读它答「这把还活着吗」",
+    "created_by": "谁签发的(签发者本人的 person 名;主钥匙/共享票签发 = local)。轮换出的新票记本次轮换的执行者"
   }
 }

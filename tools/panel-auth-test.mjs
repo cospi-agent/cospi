@@ -121,7 +121,7 @@ const gatePass = async (cookie) => {
   engine2.db.$client.close();
   assert.ok(await gatePass(cookie), "重启后仍有效(principals 持久,每次现读)");
   const token = cookie.slice("cospi_token=".length);
-  revokeToken(home, token);
+  revokeToken(home, token, { match: "key" });
   assert.equal(await gatePass(cookie), false, "吊销设备后 401(真故障:旧 cookie 即刻拒)");
   console.log("③ 长效 cookie/吊销 401: OK");
 }
@@ -164,7 +164,7 @@ const gatePass = async (cookie) => {
   const foreign = await panelCall(`/panel/report?ticket=${alice.ticketId}`, BOB);
   assert.equal(foreign.status, 403, "越权访问他人票 403");
   // 吊销即拒(票面+身份双撤)
-  revokeToken(home, cookie.slice("cospi_token=".length));
+  revokeToken(home, cookie.slice("cospi_token=".length), { match: "key" });
   assert.equal(await gatePass(cookie), false, "吊销票面即拒");
   engine.revokeIdentity("panel", "bob-handle");
   assert.ok(engine.db.$client.prepare("SELECT revoked_ts FROM identity WHERE provider='panel' AND external_id='bob-handle'").get().revoked_ts, "身份吊销留痕(revoked_ts)");

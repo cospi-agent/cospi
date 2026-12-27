@@ -49,6 +49,8 @@
 - `scope`：`admin`（管理员：全量读他人票/审计包/台账 + 审批与管理）/ `panel`（看板全量视图）/ `chat`（仅本人，foreign 审计包 403，默认）/ `worker`（执行体）。
 - `hard_cny`/`soft_cny`：日预算硬顶（达顶下一笔网关 429）/ 软线（越过发一条 `budget.soft` 域事件）。
 - 生效：**每次请求现读，改文件即生效**（不重启）。轮换/作废走 `cospi token rotate|revoke`（发新→作废旧、旧票即刻拒 fail-closed；daemon 在跑时同语义走 `/v1/admin/tokens`，admin 专属）；动作入 `domain_events`。
+- 寻址口径（issue#261 一人多 key）：`rotate`/`revoke` 的 `--key <票面>` 只动那一把，`--user <名>` 动该人**全部**；两档必须显式二选一，位置参数已废。`POST /v1/admin/tokens` 用 `match:"key"|"user"` 表达同一件事，缺省 `key`。
+- 元数据：`last_used_ts`（上次被鉴权命中的时间，节流回写，每票每 60 秒至多 1 次）与 `created_by`（谁签发的）与 `label`/`created_ts`/`expires_ts` 同层，`cospi token list` 与 `GET /v1/admin/tokens` 都回显（恒脱敏）。
 - 与 legacy 共存：`daemon.secret` / `COSPI_TOKEN` / 兼容 token（CLI token scope=admin）照旧全量读。模板 `docs/principals.example.json`。
 
 ## oauth.json —— OAuth 资源服务器（可选）

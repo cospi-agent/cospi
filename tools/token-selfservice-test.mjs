@@ -128,7 +128,8 @@ const events = (type) =>
   // 撤销即 401
   const r2 = await (await post("/v1/tokens/request", { scope: "chat", ttl_hours: 1 }, "caller-chat")).json();
   assert.equal((await get("/v1/models", r2.token)).status, 200, "撤销前正常");
-  revokeToken(state, r2.token);
+  assert.ok(revokeToken(state, r2.token, { match: "key" })?.revoked?.length === 1, "按把吊销只掉这一把(#261:口径必须显式给)");
+  assert.equal(revokeToken(state, r2.token, { match: "key" }), null, "已作废的票再吊一次=查无此票(不静默成功)");
   assert.equal((await get("/v1/models", r2.token)).status, 401, "owner 撤销即 401");
 }
 

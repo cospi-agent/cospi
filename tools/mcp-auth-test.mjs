@@ -76,18 +76,18 @@ writeFileSync(
 }
 
 // 同一张自助票(issueToken 造):chat 档 alice(主线)/ admin 档 root / worker 档 w1。
-const chatTok = issueToken(stateDir, { user: "alice", scope: "chat" }).token;
-const adminTok = issueToken(stateDir, { user: "root", scope: "admin" }).token;
-const workerTok = issueToken(stateDir, { user: "w1", scope: "worker" }).token;
+const chatTok = issueToken(stateDir, { user: "alice", scope: "chat" }).tokens[0];
+const adminTok = issueToken(stateDir, { user: "root", scope: "admin" }).tokens[0];
+const workerTok = issueToken(stateDir, { user: "w1", scope: "worker" }).tokens[0];
 // TTL 三态:过期票(手动回拨 expires_ts)/ 撤销票(revokeToken)/ 无票。
-const expiredTok = issueToken(stateDir, { user: "gone", scope: "chat" }).token;
+const expiredTok = issueToken(stateDir, { user: "gone", scope: "chat" }).tokens[0];
 {
   const table = readPrincipals(stateDir);
   table[expiredTok].expires_ts = new Date(Date.now() - 1000).toISOString();
   writePrincipals(stateDir, table);
 }
-const revokedTok = issueToken(stateDir, { user: "rev", scope: "chat" }).token;
-revokeToken(stateDir, revokedTok);
+const revokedTok = issueToken(stateDir, { user: "rev", scope: "chat" }).tokens[0];
+revokeToken(stateDir, revokedTok, { match: "key" });
 
 // 台账行(alice/bob 各一行:验证仅本人行过滤)。
 const bobTicket = engine.submit({ text: "bob 的任务", user: "bob", person: "bob", channel: "mcp", alias: "worker" });

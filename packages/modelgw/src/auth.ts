@@ -18,6 +18,11 @@ export interface PrincipalDef {
   created_ts?: string;
   /** issue#119 TTL:票面有效截止(ISO;缺省=不过期)——到点即 401(时效哲学 #101 §6;过期票不复活)。 */
   expires_ts?: string;
+  /** issue#261 一人多 key 管理面:该票最近一次被鉴权命中的时间(ISO)。
+   *  由 `makeAuthGate` 的第 4 个参数 `touch` 节流回写(不是每请求都写盘);`cospi token list` 读它答「这把还活着吗」。 */
+  last_used_ts?: string;
+  /** issue#261:谁签发的这张票(签发者的 person 名;主钥匙/共享票签发 = `local`)。 */
+  created_by?: string;
 }
 
 export interface AuthGate {
@@ -49,6 +54,14 @@ export function makeAuthGate(
     config: () => OAuthConfig | undefined;
     identityOf: (sub: string, autoProject: boolean) => { user: string; scope: "chat" | "admin" } | null;
   } = { config: () => undefined, identityOf: () => null },
+  /**
+   * 鉴权命中回写口(issue#261 的 `last_used_ts`)。**缺省 = 不回写** ⇒ 测试/嵌入方零副作用。
+   *
+   * 这里给的是**供给口**不是写盘动作:`check` 每请求都会 resolve 票面,把 `writeFileSync` 直接接进来
+   * 就等于「每请求同步重写 principals.json」。写盘频率上界由实现方决定——daemon 侧接的是
+   * `createPrincipalTouch`(每票每 60 秒至多 1 次写盘,窗口内只查内存 Map),闸本身零 I/O。
+   */
+  touch: (token: string, ts: string) => void = () => {},
 ): AuthGate {
   const cookieName = "cospi_token=";
   const present = (req: Request): string | undefined => {
@@ -65,8 +78,10 @@ export function makeAuthGate(
     if (masterKeys().some((k) => !!k && eqSafe(t, k))) return { user: "local", scope: "admin", legacy: true };
     const def = principals()[t];
     if (def) {
+      const now = new Date().toISOString();
       // issue#119 TTL 三态之一:过期票=401(fail-closed,不给旧票兜底)。
-      if (def.expires_ts && def.expires_ts <= new Date().toISOString()) return undefined;
+      if (def.expires_ts && def.expires_ts <= now) return undefined;
+      touch(t, now);
       return { user: def.user, scope: def.scope ?? "chat", hardCny: def.hard_cny, softCny: def.soft_cny, assignment: def.assignment };
     }
     const cfg = oauth.config();

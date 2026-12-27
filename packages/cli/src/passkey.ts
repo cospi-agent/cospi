@@ -321,7 +321,7 @@ export async function handlePasskey(req: IncomingMessage, res: ServerResponse, u
     const tk = issueToken(deps.engine.stateDir, { user: row.person, scope: "chat", label: "passkey 登录" });
     deps.engine.emit(tk.event, `user:${tk.user}`, { scope: tk.scope, by: "passkey" });
     deps.engine.emit("passkey.login", `person:${row.person}`, { credentialId: credId.slice(0, 8) });
-    res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(tk.token)}; Path=/; HttpOnly; SameSite=Strict`);
+    res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(tk.tokens[0]!)}; Path=/; HttpOnly; SameSite=Strict`);
     json(res, 200, { ok: true, user: row.person, scope: "chat" });
     return true;
   } catch (e) {

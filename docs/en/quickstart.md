@@ -50,13 +50,16 @@ For foreground logs use `npx @cospi/cli start`. Open the control panel at `http:
 ```bash
 npx @cospi/cli token issue --user bob --scope chat --hard 5   # issue: chat scope, 5 CNY hard daily budget
 npx @cospi/cli token list                                     # list tickets (masked tk_...****last4)
-npx @cospi/cli token rotate bob                               # rotate: new in, old out; old ticket rejected at once
-npx @cospi/cli token revoke bob                               # revoke
+npx @cospi/cli token list --user bob                          # every key bob holds (one person may hold several)
+npx @cospi/cli token rotate --user bob                        # rotate all: every ticket of bob, 1:1
+npx @cospi/cli token rotate --key tk_xxx                      # rotate one: that ticket only, siblings stay usable
+npx @cospi/cli token revoke --user bob                        # revoke all: every ticket of bob
+npx @cospi/cli token revoke --key tk_xxx                      # revoke one: that ticket only (says how many remain)
 ```
 
 - Four scopes: `admin` (full read + approvals/admin), `panel` (full board read-only), `chat` (self only), `worker` (executor). External HTTP calls send `Authorization: Bearer tk_…`.
 - Tickets live in `<stateDir>/principals.json` (0600); edits take effect immediately. `COSPI_TOKEN` (shared ticket) and `oauth.json` (OIDC) are alternatives.
-- **Never commit or publish tokens.** Rotation has no grace window — leak = `token rotate`.
+- **Never commit or publish tokens.** Rotation has no grace window — on a leak, `token rotate --user <name>` replaces every ticket that person holds.
 
 ### Panel overview
 

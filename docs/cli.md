@@ -152,16 +152,16 @@ SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- nam
 
 ## 身份与计量
 
-**凭据即身份，不建账号体系**：访问令牌（票面）直接定义身份与权限，登记在 `<stateDir>/principals.json`（0600，token→{user,scope,hard_cny,soft_cny}）。
+**凭据即身份，不建账号体系**：访问令牌（票面）直接定义身份与权限，登记在 `<stateDir>/principals.json`（0600，token→{user,scope,hard_cny,soft_cny,label,created_ts,created_by,last_used_ts,expires_ts}）。**一人多 key 是一等公民**（issue#261）：一个人名下可以同时挂多把票（每人每设备一把、外呼服务一把、执行体工作票面一把），管理面因此按「人」与「把」两级寻址。
 
 **本地 passkey（WebAuthn，issue#161）**：面板/本机登录可用 passkey，**仅 `http://localhost:<port>` 可用**（RP ID=localhost；`127.0.0.1` / LAN IP 在 Chrome 下不能用于 WebAuthn，面板会给出可行动提示）。admin 在面板「身份」页给 person 注册凭据（只存公钥），登录走 `POST /v1/auth/passkey/login/options|verify`，成功发与 `/v1/auth/*` 同形的 chat 票 + `cospi_token` HttpOnly cookie；challenge 一次性 + 短 TTL（登录 2 分钟 / 注册 5 分钟），伪 origin、challenge 重放、counter 回退、吊销后登录一律 401；带跨源 `Origin` 头的写请求一律 403（CSRF 防线）。
 
 | 命令 | 说明 |
 | --- | --- |
-| `cospi token list` | 票面一览（展示恒脱敏 `tk_...****后4位`） |
-| `cospi token issue --user <名> [--scope admin\|panel\|chat\|worker] [--hard N --soft N]` | 发具名票：票面 `tk_` + 48hex（24B 随机）；`--hard`/`--soft` 记日预算（元） |
-| `cospi token rotate <用户\|旧票>` | 轮换：发新→作废旧（时点切换、零停机）；旧票即刻拒（天然 fail-closed，无宽限窗） |
-| `cospi token revoke <用户\|旧票>` | 作废（留痕） |
+| `cospi token list [--user <名>]` | 票面一览（展示恒脱敏 `tk_...****后4位`）；`--user` 只列那一个人名下的全部 key，按人聚合，逐把给出「上次用过（`last_used_ts`）/ 签发于 / 谁签发的（`created_by`）」 |
+| `cospi token issue --user <名> [--scope admin\|panel\|chat\|worker] [--hard N --soft N]` | 发具名票：票面 `tk_` + 48hex（24B 随机）；`--hard`/`--soft` 记日预算（元）。新票记 `created_by`＝签发者（走 daemon 时＝调用方 person，离线直写＝`local`） |
+| `cospi token rotate --key <票面> \| --user <名>` | 轮换：发新→作废旧（时点切换、零停机）；旧票即刻拒（天然 fail-closed，无宽限窗）。`--key` 只换那一把（**缺省口径**，同人其余各把照旧可用）；`--user` 换该人**全部**（1:1 换发，档位/预算/时效逐把沿用） |
+| `cospi token revoke --key <票面> \| --user <名>` | 作废（留痕）。`--key` 只吊那一把，该人其余各把仍可登录（输出会说出「还剩几把」）；`--user` 把该人**全部**吊光，不留静默漏掉的那把 |
 | `cospi identity list` | 身份↔person 映射一览 |
 | `cospi identity issue <provider> <external_id>` | 发一次性认领码 |
 | `cospi identity bind <code>` | 认领绑定 |
@@ -180,7 +180,9 @@ SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- nam
 | `worker` | 执行体 |
 
 - 票登记 `<stateDir>/principals.json`（0600）：**每次请求现读，改文件即生效**（不重启）；token 动作一律入 `domain_events`（`token.issued|rotated|revoked`，含作废旧票与操作者）可审计。
-- 双路径同语义：daemon 在跑 → `GET /v1/admin/tokens`（脱敏列表）/ `POST` issue|rotate|revoke（admin 专属，fail-closed）；真离线 → 写锁直写 principals.json + `engine.emit` 入账。
+- **按人还是按把，必须显式给（issue#261 行为变更）**：`rotate`/`revoke` 不再收「用户名或旧票」这种两义位置参数。`--key` 只动那一把，`--user` 动该人全部；两个都不给或都给 ⇒ 拒做（exit 1），不猜。旧口径的 `revoke <用户名>` 只删命中的**第一把**却照样回成功，一人多 key 时就是「以为全吊了、实际还剩两把」。
+- **`last_used_ts` 是节流回写，不是每请求写盘（issue#261）**：鉴权闸每次请求都会查票面，直写就是每请求重写一次 `principals.json`。`createPrincipalTouch` 给的上界是**每票每 60 秒 1 次**——窗口内的命中只查内存 Map（零 I/O），出窗才读一次文件、改一个字段、写回去。所以「这把最近还用过吗」答得出（首次命中与 60 秒后的命中都写），但热路径不随请求量写盘。
+- 双路径同语义：daemon 在跑 → `GET /v1/admin/tokens`（脱敏列表，含 `last_used_ts`/`created_by`）/ `POST` issue|rotate|revoke（admin 专属，fail-closed；`rotate`/`revoke` 要带 `match:"key"|"user"`，缺省 `key`）；真离线 → 写锁直写 principals.json + `engine.emit` 入账。两条写面的 `--key`/`--user`（`match`）口径同口径。
 - legacy 全量读不变：`daemon.secret` / `COSPI_TOKEN` / 兼容 token（CLI token scope=admin）。
 - 面板同一 SPA 按 principal 出数据：admin/panel 视角=全量+审批 Tab；chat 视角=仅本人、无审批面（UI 不渲染）。
 - 预算与幂等：`hard_cny` 日硬顶（达顶下一笔 429）、`soft_cny` 日软线（越过发一条 `budget.soft` 域事件）；Effects `once_key` 幂等（同 once 只落一行，重复=dedup）。

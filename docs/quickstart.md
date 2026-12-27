@@ -50,13 +50,16 @@ npx @cospi/cli doctor
 ```bash
 npx @cospi/cli token issue --user bob --scope chat --hard 5   # 发票：chat 面、日硬顶 5 元
 npx @cospi/cli token list                                     # 票面一览（脱敏 tk_...****后4位）
-npx @cospi/cli token rotate bob                               # 轮换：发新作旧，旧票即刻拒
-npx @cospi/cli token revoke bob                               # 作废
+npx @cospi/cli token list --user bob                          # 只看 bob 名下的全部 key（一人可多把）
+npx @cospi/cli token rotate --user bob                        # 全量轮换：bob 名下全部票 1:1 换发
+npx @cospi/cli token rotate --key tk_xxx                      # 单把轮换：只换这一把，其余照旧可用
+npx @cospi/cli token revoke --user bob                        # 按人作废：bob 全部票吊光
+npx @cospi/cli token revoke --key tk_xxx                      # 单把作废：只掉这一把（会说还剩几把）
 ```
 
 - scope 四档：`admin`（全量读+审批与管理）/ `panel`（看板全量）/ `chat`（仅本人）/ `worker`（执行体）；对外 HTTP 调用带 `Authorization: Bearer tk_…`。
 - 票登记 `<stateDir>/principals.json`（0600），改文件即生效；也可用 `COSPI_TOKEN`（共享票）或 `oauth.json`（OIDC）。
-- **不要公开令牌或提交到仓库**；轮换无宽限窗，泄漏就 `token rotate`。
+- **不要公开令牌或提交到仓库**；轮换无宽限窗，泄漏就 `token rotate --user <名>`（把该人全部票一次换掉）。
 
 ### 局域网访问(issue#81,默认不暴露)
 

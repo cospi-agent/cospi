@@ -114,7 +114,7 @@ export async function handleOidc(res: ServerResponse, url: URL, deps: OidcFaceDe
   const tk = issueToken(deps.stateDir, { user: who.user, scope: who.scope, label: "oidc 登录", ttlHours: cfg.session_ttl_h ?? 72 });
   res.writeHead(302, {
     location: row.next,
-    "set-cookie": `cospi_token=${encodeURIComponent(tk.token)}; Path=/; HttpOnly; SameSite=Strict`,
+    "set-cookie": `cospi_token=${encodeURIComponent(tk.tokens[0]!)}; Path=/; HttpOnly; SameSite=Strict`,
   });
   res.end();
   return true;

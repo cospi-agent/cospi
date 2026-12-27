@@ -36,7 +36,7 @@ import { skillResourceId, skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
-import { ensureMasterKey, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeScopeForUser, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源
+import { createPrincipalTouch, ensureMasterKey, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeScopeForUser, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源;#261:last_used_ts 节流回写口
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
@@ -619,10 +619,12 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     // 但密钥本身不该顺着请求体出网——命中即拒发,错误串不含原文。
     vault: engine.vault,
     // issue#246:主钥匙收成 1 个供给口(过去 COSPI_TOKEN 与 daemon.secret 各问一次,命中后还是同一个身份)。
+    // #261:第 4 个参数 = last_used_ts 回写供给口。闸每请求 resolve 票面,直写就是每请求重写一次 principals.json;
+    // createPrincipalTouch 给的上界是「每票每 60 秒 1 次」,窗内只查内存 Map ⇒ 热路径零 I/O,但用过仍会推进。
     auth: makeAuthGate(() => masterKeys(stateDir), principals, {
       config: () => loadOauth(stateDir),
       identityOf: (sub, auto) => engine.oauthPerson(sub, auto),
-    }),
+    }, createPrincipalTouch(stateDir)),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       // issue#123:派发面共享同一份场景表(aliasClasses 每请求现算,热改 gw.json 的档位即时生效)。
@@ -1731,62 +1733,103 @@ async function cmdReview(args: string[], flags: Record<string, string>): Promise
   if (!ok) process.exitCode = 1;
 }
 
+/** 一次票面动作的摘要行(#261):新发/作废各几把(恒脱敏)+ 该人还剩几把。CLI 两条写面(在线 daemon 命令面 / 离线锁直写)共用。 */
+function tokenActionLine(event: string, user: string, tokens: string[], revoked: string[], remaining: number): string {
+  const bits: string[] = [`${event}: ${user}`];
+  if (tokens.length) bits.push(`新发 ${tokens.length} 把(${tokens.join(" ")})`);
+  if (revoked.length) bits.push(`作废 ${revoked.length} 把(${revoked.join(" ")})`);
+  bits.push(`该人还剩 ${remaining} 把`);
+  return bits.join("  ");
+}
+
 /** issue#77 凭据即身份:cospi token list|issue|rotate|revoke —— 票面发新/轮换/作废(principals.json)。
  *  轮换=发新→作废旧(时点切换零停机,旧票即刻拒=fail-closed);动作入 domain_events 可审计。
- *  写走 daemon 命令面(单写者);真离线先取独占锁再直写并入账(同 curate 纪律)。 */
+ *  写走 daemon 命令面(单写者);真离线先取独占锁再直写并入账(同 curate 纪律)。
+ *  issue#261 一人多 key:list 按人聚合(--user 过滤);rotate/revoke 的「按把」与「按人」显式分开 ——
+ *  --key 只动那一把,--user 动该人全部。位置参数 `<用户|旧票>` 已废:同一个串两义就是本次要修的洞。 */
 async function cmdToken(args: string[], flags: Record<string, string>): Promise<void> {
   const [sub, who] = args;
+  const usage = "usage: cospi token list [--user <名>] | issue --user <名> [--scope admin|panel|chat|worker] [--hard <N>] [--soft <N>] [--ttl <小时,<=720>] | rotate --key <票面>|--user <名> | revoke --key <票面>|--user <名>";
   if (sub === "list") {
-    const rows = Object.entries(readPrincipals(stateDir));
-    if (!rows.length) return void console.log("token: 空(principals.json 无票)");
-    for (const [t, d] of rows) console.log(`  ${maskToken(t)}  ${(d.scope ?? "chat").padEnd(7)} ${d.user}${d.hard_cny !== undefined ? `  hard=${d.hard_cny}` : ""}`);
+    const rows = Object.entries(readPrincipals(stateDir)).filter(([, d]) => flags.user === undefined || d.user === flags.user);
+    if (!rows.length) return void console.log(flags.user !== undefined ? `token: ${flags.user} 名下无票` : "token: 空(principals.json 无票)");
+    // 按人聚合(#261):一人多把时同一人的行连排,人级给「共几把 / 几把已过期」,行级给「上次用过 / 签发于 / 谁签的」。
+    const byUser = new Map<string, [string, PrincipalDef][]>();
+    for (const [t, d] of rows) {
+      const keys = byUser.get(d.user);
+      if (keys) keys.push([t, d]);
+      else byUser.set(d.user, [[t, d]]);
+    }
+    const now = new Date().toISOString();
+    for (const [user, keys] of byUser) {
+      const dead = keys.filter(([, d]) => d.expires_ts !== undefined && d.expires_ts <= now).length;
+      console.log(`${user}: ${keys.length} 把${dead > 0 ? `(${dead} 把已过期)` : ""}`);
+      for (const [t, d] of keys) {
+        console.log(`  ${maskToken(t)}  ${(d.scope ?? "chat").padEnd(7)}  用后 ${d.last_used_ts ?? "从未"}  签发 ${d.created_ts ?? "-"}${d.created_by ? `(by ${d.created_by})` : ""}${d.hard_cny !== undefined ? `  hard=${d.hard_cny}` : ""}${d.expires_ts ? `  exp ${d.expires_ts}` : ""}`);
+      }
+    }
+    return;
+  }
+  if (sub !== "issue" && sub !== "rotate" && sub !== "revoke") {
+    console.log(usage);
+    process.exitCode = 1;
+    return;
+  }
+  // 定位口径必须显式(#261):--key 只动那一把,--user 动该人全部。位置参数与「两个都不给/都给」一律拒,
+  // 因为旧口径正是「一个串两义 + 只删命中的第一把」⇒ 传人名时静默漏吊。
+  if (sub !== "issue" && (who !== undefined || (flags.key === undefined) === (flags.user === undefined))) {
+    console.log(`token ${sub}: 必须显式给定位口径 —— --key <票面> 只动那一把,--user <名> 动该人全部(位置参数已废:一个串两义就是本次要修的洞)`);
+    console.log(usage);
+    process.exitCode = 1;
     return;
   }
   const scope = (flags.scope ?? "chat") as "admin" | "panel" | "chat" | "worker";
-  if (sub === "issue" || sub === "rotate" || sub === "revoke") {
-    const target = who ?? flags.user ?? "";
-    if (!target) {
-      console.log("usage: cospi token list | issue --user <名> [--scope admin|panel|chat|worker] [--hard <N>] [--ttl <小时,<=720>] | rotate <用户|旧票> | revoke <用户|旧票>");
-      process.exitCode = 1;
-      return;
-    }
-    // --ttl <小时>:0.1667=10 分钟会话档,720=30 天持久档;不给=不过期(现状)。与 Set-Cookie 的 Max-Age 同源(cookieMaxAgeSeconds)。
-    const ttlHours = flags.ttl !== undefined ? Number(flags.ttl) : undefined;
-    if (ttlHours !== undefined && (!Number.isFinite(ttlHours) || ttlHours <= 0 || ttlHours > 720)) {
-      console.error(`token ${sub}: --ttl 只许 0 < 小时 <= 720(30 天),收到 ${flags.ttl}`);
-      process.exitCode = 1;
-      return;
-    }
-    const body = { action: sub, who: target, scope, ...(flags.hard !== undefined ? { hard_cny: Number(flags.hard) } : {}), ...(flags.soft !== undefined ? { soft_cny: Number(flags.soft) } : {}), ...(ttlHours !== undefined ? { ttl_hours: ttlHours } : {}) };
-    const via = await daemonWrite("/v1/admin/tokens", body);
-    if (via) {
-      const out = via.body as { token?: string; revoked?: string; user?: string; event?: string };
-      console.log(via.ok ? `${out.event ?? sub}: ${out.user ?? target} 新票 ${out.token ? maskToken(out.token) : "-"}${out.revoked ? `(作废 ${maskToken(out.revoked)})` : ""}` : "token 动作被拒");
-      if (!via.ok) process.exitCode = 1;
-      return;
-    }
-    const action = withWriteLock(join(stateDir, "write.lock"), () => {
-      const out =
-        sub === "issue"
-          ? issueToken(stateDir, { user: target, scope, ...(flags.hard !== undefined ? { hard_cny: Number(flags.hard) } : {}), ...(flags.soft !== undefined ? { soft_cny: Number(flags.soft) } : {}), ...(ttlHours !== undefined ? { ttlHours } : {}) })
-          : sub === "rotate"
-            ? rotateToken(stateDir, target)
-            : revokeToken(stateDir, target);
-      if (!out) return null;
-      const engine = openEngine(stateDir);
-      try {
-        engine.emit(out.event, `user:${out.user}`, { scope: out.scope, revoked: out.revoked ?? null, by: "cli" });
-      } finally {
-        engine.db.$client.close();
-      }
-      return out;
-    });
-    if (!action) return void (console.log(`token ${sub}: 无匹配凭据(${target})`), (process.exitCode = 1));
-    console.log(`${action.event}: ${action.user} 新票 ${action.token ? maskToken(action.token) : "-"}${action.revoked ? `(作废 ${maskToken(action.revoked)})` : ""}(offline)——旧票即刻拒(fail-closed)`);
+  const match: "key" | "user" = sub !== "issue" && flags.user !== undefined ? "user" : "key";
+  const target = sub === "issue" ? (who ?? flags.user ?? "") : (flags.key ?? flags.user ?? "");
+  if (!target) {
+    console.log(usage);
+    process.exitCode = 1;
     return;
   }
-  console.log("usage: cospi token list | issue --user <名> [--scope ...] | rotate <用户|旧票> | revoke <用户|旧票>");
-  process.exitCode = 1;
+  // --ttl <小时>:0.1667=10 分钟会话档,720=30 天持久档;不给=不过期(现状)。与 Set-Cookie 的 Max-Age 同源(cookieMaxAgeSeconds)。
+  const ttlHours = flags.ttl !== undefined ? Number(flags.ttl) : undefined;
+  if (ttlHours !== undefined && (!Number.isFinite(ttlHours) || ttlHours <= 0 || ttlHours > 720)) {
+    console.error(`token ${sub}: --ttl 只许 0 < 小时 <= 720(30 天),收到 ${flags.ttl}`);
+    process.exitCode = 1;
+    return;
+  }
+  const budget = { ...(flags.hard !== undefined ? { hard_cny: Number(flags.hard) } : {}), ...(flags.soft !== undefined ? { soft_cny: Number(flags.soft) } : {}) };
+  const body = { action: sub, who: target, scope, ...(sub === "issue" ? {} : { match }), ...budget, ...(ttlHours !== undefined ? { ttl_hours: ttlHours } : {}) };
+  const via = await daemonWrite("/v1/admin/tokens", body);
+  if (via) {
+    // daemon 回包里的 revoked 已是掩码(daemon 侧脱敏),这里不再二次掩码。
+    const out = via.body as { event?: string; user?: string; tokens?: string[]; revoked?: string[]; remaining?: number; error?: string };
+    console.log(via.ok ? tokenActionLine(out.event ?? sub, out.user ?? target, out.tokens ?? [], out.revoked ?? [], out.remaining ?? -1) : `token ${sub}: 被 daemon 拒(${out.error ?? "未知"})`);
+    if (!via.ok) process.exitCode = 1;
+    return;
+  }
+  const action = withWriteLock(join(stateDir, "write.lock"), () => {
+    const out =
+      sub === "issue"
+        ? issueToken(stateDir, { user: target, scope, created_by: "local", ...budget, ...(ttlHours !== undefined ? { ttlHours } : {}) })
+        : sub === "rotate"
+          ? rotateToken(stateDir, target, { match, by: "local" })
+          : revokeToken(stateDir, target, { match });
+    if (!out) return null;
+    const engine = openEngine(stateDir);
+    try {
+      // 域事件载荷恒脱敏(#261):作废票面只留掩码,加 remaining 让审计能分辨「这个人还剩几把」。
+      engine.emit(out.event, `user:${out.user}`, { scope: out.scope, revoked: out.revoked.map(maskToken), remaining: out.remaining, by: "cli" });
+    } finally {
+      engine.db.$client.close();
+    }
+    return out;
+  });
+  if (!action) {
+    console.log(`token ${sub}: 无匹配凭据(${target})——本次口径「${match === "key" ? "按把" : "按人"}」下查无此票;口径给错了就换另一个(--key 只动那一把,--user 动该人全部)`);
+    process.exitCode = 1;
+  }
+  else console.log(`${tokenActionLine(action.event, action.user, action.tokens.map(maskToken), action.revoked.map(maskToken), action.remaining)}(offline)——旧票即刻拒(fail-closed)`);
 }
 
 function cmdPending(): void { const { store, close } = workspaceStore();
@@ -2690,7 +2733,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdGrant(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|uninstall [dir] [--yes|--dry-run]|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|grant [list]|add <subject> <resource> [--level read|use]|remove <subject> <resource>|skill share <n> --to <subject>|unshare <n> --to <subject>|token list|issue --user <名> [--scope admin|panel|chat|worker]|rotate <用户|旧票>|revoke <用户|旧票>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|uninstall [dir] [--yes|--dry-run]|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|grant [list]|add <subject> <resource> [--level read|use]|remove <subject> <resource>|skill share <n> --to <subject>|unshare <n> --to <subject>|token list [--user <名>]|issue --user <名> [--scope admin|panel|chat|worker]|rotate --key <票面>|--user <名>|revoke --key <票面>|--user <名>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 
@@ -3388,12 +3431,12 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   importGrantsText(seedDb, readFileSync(join(target, "config", "grants.json"), "utf8"), "config/grants.json");
   seedDb.$client.close();
   // ④ 票面归属(issue#100):默认名即 principal 票面名(#77)——名=归属、token=凭据,二者不冲突。
-  const seeded = issueToken(target, { user: userName, scope: "admin" });
+  const seeded = issueToken(target, { user: userName, scope: "admin", created_by: "local" });
   console.log(`cospi create → ${target}(${pm} 工程,依赖 @cospi/core@${coreVersion} 精确锁版;模板:${src.label})`);
   console.log(`  运行根:${target}(cospi start/doctor 从含 cospi.json 的树解析,子目录内亦同根)`);
   console.log(`  标准树:${MANIFEST_NAME} + 顶层[${TOP_LEVEL_WHITELIST.join(", ")}] + runtime 三区(不进 git)`);
   console.log(`  端口:${port}(gw.json;--port 可改,创建时已过占用探测)`);
-  console.log(`  票面:归属 ${userName} ${maskToken(seeded.token)}(principals.json;名=归属、token=凭据(#77);轮换:cospi token rotate ${userName})`);
+  console.log(`  票面:归属 ${userName} ${maskToken(seeded.tokens[0]!)}(principals.json;名=归属、token=凭据(#77);轮换:cospi token rotate --user ${userName})`);
   if (kept.length) console.log(`  合并保留(绝不覆盖,${kept.length} 件):${kept.slice(0, 8).join(", ")}${kept.length > 8 ? " …" : ""}`);
   for (const n of next) console.log(`  · ${n}`);
   // issue#66:可选技能面可见(交互提示与非交互输出都列出来;--skills 按名勾选)。

@@ -148,16 +148,16 @@ The panel's **Skills** tab uses the same data surface: `GET /panel/skills` (inst
 
 ## Identity and metering
 
-**A credential is the identity — no account system.** Access tokens (tickets) define identity and permissions directly and are registered in `<stateDir>/principals.json` (0600, token→{user,scope,hard_cny,soft_cny}).
+**A credential is the identity — no account system.** Access tokens (tickets) define identity and permissions directly and are registered in `<stateDir>/principals.json` (0600, token→{user,scope,hard_cny,soft_cny,label,created_ts,created_by,last_used_ts,expires_ts}). **Several keys per person is a first-class case** (issue#261): one person may hold several tickets at once (one per device, one for an outbound service, one worker ticket per assignment), so the management surface addresses by person *and* by single ticket.
 
 **Local passkey (WebAuthn, issue#161)**: the panel/local login can use a passkey; **only `http://localhost:<port>` works** (RP ID=localhost; `127.0.0.1` / LAN IP cannot be used for WebAuthn in Chrome, and the panel shows an actionable hint). An admin registers a credential for a person in the panel's Identity page (public key only); login goes through `POST /v1/auth/passkey/login/options|verify` and issues the same chat ticket as `/v1/auth/*` plus an HttpOnly `cospi_token` cookie. Challenges are one-time with short TTL (2 min login / 5 min registration); forged origin, challenge replay, counter rollback, and revoked credentials all return 401; mutating requests with a cross-origin `Origin` header return 403 (CSRF guard).
 
 | Command | Notes |
 | --- | --- |
-| `cospi token list` | Ticket list (always masked: `tk_...****last4`) |
-| `cospi token issue --user <name> [--scope admin\|panel\|chat\|worker] [--hard N --soft N]` | Issue a named ticket: `tk_` + 48 hex (24 random bytes); `--hard`/`--soft` set daily budgets (CNY) |
-| `cospi token rotate <user\|old ticket>` | Rotate: issue new, void old (point-in-time switch, zero downtime); the old ticket is rejected immediately (fail-closed, no grace window) |
-| `cospi token revoke <user\|old ticket>` | Revoke (recorded) |
+| `cospi token list [--user <name>]` | Ticket list (always masked: `tk_...****last4`); `--user` lists every key that person holds, grouped per person, each row showing "last used (`last_used_ts`) / issued at / issued by (`created_by`)" |
+| `cospi token issue --user <name> [--scope admin\|panel\|chat\|worker] [--hard N --soft N]` | Issue a named ticket: `tk_` + 48 hex (24 random bytes); `--hard`/`--soft` set daily budgets (CNY). New tickets record `created_by` — who minted them (daemon path = the calling person, offline direct write = `local`) |
+| `cospi token rotate --key <ticket> \| --user <name>` | Rotate: issue new, void old (point-in-time switch, zero downtime); the old ticket is rejected immediately (fail-closed, no grace window). `--key` rotates that one ticket (**the default**, siblings stay usable); `--user` rotates **all** of that person's tickets (1:1, scope/budget/TTL carried over per ticket) |
+| `cospi token revoke --key <ticket> \| --user <name>` | Revoke (recorded). `--key` voids that one ticket — the person's other tickets still log in and the output states how many remain; `--user` voids **all** of that person's tickets, silently dropping none |
 | `cospi identity list` | Identity↔person mapping |
 | `cospi identity issue <provider> <external_id>` | Issue a one-time claim code |
 | `cospi identity bind <code>` | Bind a claim |
@@ -176,7 +176,9 @@ The panel's **Skills** tab uses the same data surface: `GET /panel/skills` (inst
 | `worker` | Executor |
 
 - Tickets live in `<stateDir>/principals.json` (0600): **read on every request, edits take effect without restart**; every token action lands in `domain_events` (`token.issued|rotated|revoked`, including the voided ticket and the operator).
-- Two paths, same semantics: daemon running → `GET /v1/admin/tokens` (masked list) / `POST` issue|rotate|revoke (admin-only, fail-closed); truly offline → direct write under the write lock + `engine.emit` for the same record.
+- **Per person or per ticket — say which (issue#261 behaviour change)**: `rotate`/`revoke` no longer take an ambiguous `<user|old ticket>` positional. `--key` touches that one ticket, `--user` touches the whole person; giving neither or both is refused (exit 1) rather than guessed. The old `revoke <user>` deleted only the **first** match yet still reported success — with several keys per person that meant "thought I revoked everyone, two keys are still live".
+- **`last_used_ts` is throttled write-back, not per-request (issue#261)**: the auth gate resolves the ticket on every request, so writing straight through would rewrite `principals.json` per request. `createPrincipalTouch` caps it at **one write per ticket per 60 s** — hits inside the window only consult an in-memory map (zero I/O); outside it, one read, one field change, one write. "Was this key used recently?" stays answerable (the first hit and any hit 60 s later both write) without the hot path scaling I/O with traffic.
+- Two paths, same semantics: daemon running → `GET /v1/admin/tokens` (masked list, now also `last_used_ts`/`created_by`) / `POST` issue|rotate|revoke (admin-only, fail-closed; `rotate`/`revoke` must carry `match:"key"|"user"`, default `key`); truly offline → direct write under the write lock + `engine.emit` for the same record. Both write paths take the same `--key`/`--user` (`match`) discriminator.
 - Legacy full read unchanged: `daemon.secret` / `COSPI_TOKEN` / compatibility tokens (CLI token scope=admin).
 - The panel serves one SPA scoped by principal: admin/panel = full + Approvals tab; chat = self only, no approval surface (not rendered by the UI).
 - Budgets: `hard_cny` daily hard cap (next call over cap is 429), `soft_cny` soft line (crossing emits one `budget.soft` domain event); effects are `once_key` idempotent (same once = one row; repeats dedupe).

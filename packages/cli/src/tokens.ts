@@ -66,20 +66,50 @@ export function maskToken(token: string): string {
   return token.length <= 8 ? "****" : `${token.slice(0, 6)}****${token.slice(-4)}`;
 }
 
-/** 一次凭据动作(issued/rotated/revoked)——落 domain_events 的域事件名与载荷同形,消费端审计零特判。 */
+/**
+ * 票面定位口径(issue#261 一人多 key):`key` = 精确票面(只这一把),`user` = 该人**全部**票。
+ *
+ * 过去 rotate/revoke 只收一个 `who`,匹配式写成 `t === who || d.user === who` ⇒ 同一个串既可能指「某一把票」
+ * 也可能指「某个人」,而 `revokeToken` 用 `.find()` 只删命中的第一把 ⇒ 传人名时「以为全吊了,实际还剩两把」。
+ * 一人多 key 之后这个歧义必须消:两口径改成显式参数,不再靠猜。
+ */
+export type TokenMatch = "key" | "user";
+
+/** 一次凭据动作(#261 起 = 一次动作可覆盖**多把**票)——落 domain_events 的域事件名与载荷同形,消费端审计零特判。 */
 export interface TokenAction {
   event: "token.issued" | "token.rotated" | "token.revoked";
-  token: string;
+  /** 本次动作新发的票面(revoke=空;issue=1 把;rotate=每把旧票 1:1 换 1 把新票)。 */
+  tokens: string[];
   user: string;
+  /** 首个受影响票面的档位(跨多把时取第一把;只作展示/审计提示,不参与判权)。 */
   scope: TokenScope;
-  /** 被作废的旧票(rotate/revoke;issued 无此字段)。 */
-  revoked?: string;
+  /** 本次动作作废的票面。 */
+  revoked: string[];
+  /** 动作后该人**还剩**几把活票(0 = 该人已无票可登)。非 0 就不等于「人已断开」,展示面必须把它说出来。 */
+  remaining: number;
   /** issue#119 TTL:有效截止(ISO;无=不过期)。 */
   expires_ts?: string;
 }
 
-/** 发新票(不带作废语义;换发走 rotateToken)。issue#112:label=设备名/发放场景,created_ts=发放时间(设备管理面用)。 */
-export function issueToken(stateDir: string, input: { user: string; scope: TokenScope; hard_cny?: number; soft_cny?: number; label?: string; ttlHours?: number }): TokenAction {
+/** 按人还是按把定位(#261)。 */
+function matchPrincipals(table: Record<string, PrincipalDef>, who: string, match: TokenMatch): [string, PrincipalDef][] {
+  const rows = Object.entries(table);
+  return match === "user" ? rows.filter(([, d]) => d.user === who) : rows.filter(([t]) => t === who);
+}
+
+/** 动作后该人还剩几把活票(在**改过**的表上数 ⇒ 调用方必须先删再数)。 */
+function remainingOf(table: Record<string, PrincipalDef>, user: string): number {
+  return Object.values(table).filter((d) => d.user === user).length;
+}
+
+/**
+ * 发新票(不带作废语义;换发走 rotateToken)。issue#112:label=设备名/发放场景,created_ts=发放时间(设备管理面用)。
+ * issue#261:`created_by` = 谁签发的(签发者本人的 person 名;主钥匙/共享票签发 = `local`)。
+ */
+export function issueToken(
+  stateDir: string,
+  input: { user: string; scope: TokenScope; hard_cny?: number; soft_cny?: number; label?: string; ttlHours?: number; created_by?: string },
+): TokenAction {
   const token = mint();
   const table = readPrincipals(stateDir);
   // issue#119 TTL:ttlHours 缺省=不过期(owner 敲 CLI 的老口径);自助申请面带默认时效。
@@ -93,33 +123,107 @@ export function issueToken(stateDir: string, input: { user: string; scope: Token
     ...(input.soft_cny !== undefined ? { soft_cny: input.soft_cny } : {}),
     ...(input.label !== undefined ? { label: input.label } : {}),
     ...(expires !== undefined ? { expires_ts: expires } : {}),
+    ...(input.created_by !== undefined ? { created_by: input.created_by } : {}),
     created_ts: new Date().toISOString(),
   };
   writePrincipals(stateDir, table);
-  return { event: "token.issued", token, user: input.user, scope: input.scope, ...(expires !== undefined ? { expires_ts: expires } : {}) };
+  return {
+    event: "token.issued",
+    tokens: [token],
+    user: input.user,
+    scope: input.scope,
+    revoked: [],
+    remaining: remainingOf(table, input.user),
+    ...(expires !== undefined ? { expires_ts: expires } : {}),
+  };
 }
 
-/** 轮换:发新→作废旧(who=用户名或旧票;同 user 多票=全作废再发一张)。旧票即刻拒,时点切换零停机。 */
-export function rotateToken(stateDir: string, who: string): (TokenAction & { revoked: string }) | null {
+/**
+ * 轮换:发新→作废旧,旧票即刻拒(时点切换零停机,fail-closed)。
+ *
+ * issue#261 契约变更:缺省口径是**单把轮换**——`{match:"key"}` 只换票面给定的那一把,同人其余各把**照旧可用**
+ * (旧口径会把该人全部票一起作废)。`{match:"user"}` 才是「全量轮换」:该人全部票 1:1 换发,档位/预算/时效逐把沿用。
+ * `by` = 本次动作的执行者,写进新票的 `created_by`。旧票的 `last_used_ts` 不随轮换继承:新票是新凭据,使用史从零起算。
+ */
+export function rotateToken(stateDir: string, who: string, target: { match: TokenMatch; by?: string }): TokenAction | null {
   const table = readPrincipals(stateDir);
-  const olds = Object.entries(table).filter(([t, d]) => t === who || d.user === who);
+  const olds = matchPrincipals(table, who, target.match);
   if (olds.length === 0) return null;
-  const [, def] = olds[0];
-  const token = mint();
-  table[token] = { ...def };
-  for (const [t] of olds) delete table[t];
+  const user = olds[0]![1].user;
+  const now = new Date().toISOString();
+  const fresh: string[] = [];
+  for (const [t, def] of olds) {
+    const next: PrincipalDef = { ...def };
+    delete next.last_used_ts;
+    if (target.by !== undefined) next.created_by = target.by;
+    next.created_ts = now;
+    const replacement = mint();
+    table[replacement] = next;
+    delete table[t];
+    fresh.push(replacement);
+  }
   writePrincipals(stateDir, table);
-  return { event: "token.rotated", token, user: def.user, scope: (def.scope as TokenScope | undefined) ?? "chat", revoked: olds[0][0] };
+  return {
+    event: "token.rotated",
+    tokens: fresh,
+    user,
+    scope: (olds[0]![1].scope as TokenScope | undefined) ?? "chat",
+    revoked: olds.map(([t]) => t),
+    remaining: remainingOf(table, user),
+  };
 }
 
-/** 作废(who=用户名或旧票;同 user 多票=取命中第一张;全部作废用逐张 revoke)。 */
-export function revokeToken(stateDir: string, who: string): (TokenAction & { revoked: string }) | null {
+/**
+ * 作废:删除登记并留痕。
+ *
+ * issue#261 契约变更:`{match:"key"}` 只作废那一把;`{match:"user"}` = 该人**全部**作废。
+ * 旧口径用 `.find()` 只删命中的第一把却照样回 `ok`,一人多 key 时就是「按用户吊销」静默漏吊 ⇒ 现在两口径
+ * 分开,且 `remaining` 如实回显剩余把数(按把作废后该人仍可登录,这条必须让调用方看见)。
+ */
+export function revokeToken(stateDir: string, who: string, target: { match: TokenMatch }): TokenAction | null {
   const table = readPrincipals(stateDir);
-  const hit = Object.entries(table).find(([t, d]) => t === who || d.user === who);
-  if (!hit) return null;
-  delete table[hit[0]];
+  const hits = matchPrincipals(table, who, target.match);
+  if (hits.length === 0) return null;
+  const user = hits[0]![1].user;
+  for (const [t] of hits) delete table[t];
   writePrincipals(stateDir, table);
-  return { event: "token.revoked", token: "", user: hit[1].user, scope: (hit[1].scope as TokenScope | undefined) ?? "chat", revoked: hit[0] };
+  return {
+    event: "token.revoked",
+    tokens: [],
+    user,
+    scope: (hits[0]![1].scope as TokenScope | undefined) ?? "chat",
+    revoked: hits.map(([t]) => t),
+    remaining: remainingOf(table, user),
+  };
+}
+
+/** `last_used_ts` 的写盘节流窗(毫秒):同一把票每窗至多 1 次写盘。 */
+export const LAST_USED_TOUCH_WINDOW_MS = 60_000;
+
+/**
+ * 鉴权热路径的 `last_used_ts` 回写供给口(issue#261)——交给 `makeAuthGate` 的第 4 个参数。
+ *
+ * 为什么不是「每请求写盘」:`check` 每请求都会 resolve 票面,照直写就是每请求一次 `writeFileSync` + 整表重写。
+ * 这里给的上界是**每票每 60 秒 1 次**:窗内的命中只查内存 Map(O(1),零 I/O),出窗才读一次文件、改一个字段、
+ * 写回去。于是「鉴权后会推进」成立(首次命中与 60 秒后的命中都写),而 1000 请求/分钟也只写 1 次。
+ * 不在 `principals.json` 里的票面(worker 工作票面 / OAuth 人票)一律不写:它们没有「票面元数据」这一层。
+ */
+export function createPrincipalTouch(stateDir: string, windowMs: number = LAST_USED_TOUCH_WINDOW_MS): (token: string, ts: string) => void {
+  const written = new Map<string, number>();
+  return (token, ts) => {
+    const now = Date.parse(ts);
+    if (!Number.isFinite(now)) return;
+    const prev = written.get(token);
+    if (prev !== undefined && now - prev < windowMs) return;
+    // 节流窗**先记下这次命中**再决定要不要动盘:不在 principals.json 里的票面(worker 工作票面 / OAuth 人票)
+    // 没有票面元数据这一层,但查表本身也受同一个窗约束,否则热路径仍会每请求读一次文件。
+    written.set(token, now);
+    const table = readPrincipals(stateDir);
+    const def = table[token];
+    if (!def) return;
+    def.last_used_ts = ts;
+    writePrincipals(stateDir, table);
+  };
 }
 
 /**

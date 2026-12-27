@@ -3828,7 +3828,7 @@
       "get": {
         "x-scope": "admin",
         "summary": "票面清单(掩码)",
-        "description": "issue#77 凭据即身份:admin 专属。token 永远掩码回显(maskToken),动作入 domain_events(token.issued|rotated|revoked)可审计。",
+        "description": "issue#77 凭据即身份:admin 专属。token 永远掩码回显(maskToken),动作入 domain_events(token.issued|rotated|revoked)可审计。#261 起一并回显 last_used_ts(最近一次鉴权命中)与 created_by(谁签发的)。",
         "security": [
           {
             "adminAuth": []
@@ -3836,7 +3836,7 @@
         ],
         "responses": {
           "200": {
-            "description": "[{token(掩码),user,scope}]",
+            "description": "[{token(掩码),user,scope,label,created_ts,created_by,last_used_ts,expires_ts}]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3866,7 +3866,7 @@
       "post": {
         "x-scope": "admin",
         "summary": "票面签发/轮换/作废",
-        "description": "admin 专属(fail-closed);单写者=daemon 命令面。#77:admin token=管理员(全量);普通票仅本人;foreign 403。",
+        "description": "admin 专属(fail-closed);单写者=daemon 命令面。#77:admin token=管理员(全量);普通票仅本人;foreign 403。#261:rotate/revoke 必须显式带 match —— key 只动 who 给的那一把,user 动该人全部(缺省 key = 最小口径,绝不静默只删一把)。",
         "security": [
           {
             "adminAuth": []
@@ -3890,7 +3890,16 @@
                   },
                   "who": {
                     "type": "string",
-                    "description": "用户名或旧票"
+                    "description": "action=issue/rotate/revoke 的定位对象:match=key 时是完整票面,match=user 时是用户名"
+                  },
+                  "match": {
+                    "type": "string",
+                    "enum": [
+                      "key",
+                      "user"
+                    ],
+                    "default": "key",
+                    "description": "#261 一人多 key:按把还是按人。缺省 key(最多只影响一把)"
                   },
                   "scope": {
                     "type": "string",

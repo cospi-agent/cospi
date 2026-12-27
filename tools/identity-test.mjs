@@ -126,7 +126,7 @@ app.close();
   const asReq = (bearer) => new Request("http://x/v1/whoami", { headers: { authorization: `Bearer ${bearer}` } });
   const issued = issueToken(state, { user: "dave", scope: "admin", label: "259 台架" });
   // check() 回 null = 放行(带不带身份看 principalOf),回 Response = 直接拒。
-  const before = asReq(issued.token);
+  const before = asReq(issued.tokens[0]);
   ok((await gate2.check(before, new URL("http://x/v1/whoami"))) === null && principalOf(before)?.scope === "admin", "对照:降档前这张票既通、又带 admin 档");
   const demoted = engine.setPersonRole("dave", "user", "root");
   const dropped = revokeScopeForUser(state, "dave", "admin");

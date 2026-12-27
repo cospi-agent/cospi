@@ -35,7 +35,7 @@ engine.execReport(lease1.leaseId, true, { result: "周报已整理", usage: { to
   const t = engine.getTicket(t1.ticketId);
   ok(t?.stage === "ready", `普通票交付(stage=${t?.stage}=报告就绪;外部收口 closeTicket 只收 open/queued,内部执行中不许外部改写)`);
   const panel = mountPanel(engine);
-  const req = new Request(`http://gw.local/panel/audit?ticket=${t1.ticketId}&format=jsonl`, { headers: { authorization: `Bearer ${admin.token}` } });
+  const req = new Request(`http://gw.local/panel/audit?ticket=${t1.ticketId}&format=jsonl`, { headers: { authorization: `Bearer ${admin.tokens[0]}` } });
   await makeAuthGate(() => [], () => readPrincipals(T)).check(req, new URL(req.url));
   const out = { body: "" };
   panel(req, { writeHead: () => {}, end: (b) => (out.body = String(b ?? "")) }, new URL(req.url));
@@ -73,7 +73,7 @@ const t2 = engine.submit({ text: "破坏性任务:清理缓存目录", user: "u1
   // 硬预算 429:chat 面的场景帽硬闸(issue#124 起预算按场景执法,走 modelgw fetch 面)
   const gwCfg = { default_alias: "m", aliases: { m: { base: "", key: "", model: "m", class: "m", transport: "local" } } };
   const fetch1 = createGwFetch({ config: gwCfg, reload: () => gwCfg, recordLedger: () => {}, sceneBudgetOf: () => ({ hard_cny: 0 }), sceneDayCost: () => 100, auth: makeAuthGate(() => [], () => readPrincipals(T)) });
-  const r = await fetch1(new Request("http://gw.local/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${u1.token}`, "content-type": "application/json", "x-mastrap-attribution": JSON.stringify({ user: "u1", purpose: "test", scene: "u1" }) }, body: JSON.stringify({ model: "m", messages: [{ role: "user", text: "hi" }] }) }));
+  const r = await fetch1(new Request("http://gw.local/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${u1.tokens[0]}`, "content-type": "application/json", "x-mastrap-attribution": JSON.stringify({ user: "u1", purpose: "test", scene: "u1" }) }, body: JSON.stringify({ model: "m", messages: [{ role: "user", text: "hi" }] }) }));
   ok(r?.status === 429, `有闸:场景硬预算 429(超场景 hard_cny 即拒,不静默放行;status=${r?.status})`);
 }
 

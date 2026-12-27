@@ -1551,9 +1551,9 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const mode = requestMode(engine.stateDir, caller, callerScope);
     engine.emit("token.requested", `user:${caller}`, { scope: want, ttl_hours: ttl, mode });
     if (mode === "self") {
-      const action = issueToken(engine.stateDir, { user: caller, scope: want, ttlHours: ttl, label: "self-service" });
+      const action = issueToken(engine.stateDir, { user: caller, scope: want, ttlHours: ttl, label: "self-service", created_by: caller });
       engine.emit("token.issued", `user:${caller}`, { scope: want, expires_ts: action.expires_ts ?? null, via: "self", by: caller });
-      sendJson(res, 200, { ok: true, token: action.token, user: caller, scope: want, expires_ts: action.expires_ts ?? null });
+      sendJson(res, 200, { ok: true, token: action.tokens[0], user: caller, scope: want, expires_ts: action.expires_ts ?? null });
       return true;
     }
     // 需批模式:进 Inbox 审批链(#106 渠道审批同链;role=approval 卡,票主=申请人本人可看)
@@ -1602,9 +1602,10 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       sendJson(res, 200, { status: "issued", token: maskToken(prior[0]), scope: rec.scope, masked: true });
       return true;
     }
-    const action = issueToken(engine.stateDir, { user: rec.user, scope: rec.scope, ttlHours: rec.ttl_hours, label });
-    engine.emit("token.issued", `user:${rec.user}`, { scope: rec.scope, expires_ts: action.expires_ts ?? null, via: "approval", ticket: ticketId, by: verifiedUser(req) ?? "approval" });
-    sendJson(res, 200, { status: "issued", token: action.token, scope: rec.scope, expires_ts: action.expires_ts ?? null });
+    const approver = verifiedUser(req) ?? "approval";
+    const action = issueToken(engine.stateDir, { user: rec.user, scope: rec.scope, ttlHours: rec.ttl_hours, label, created_by: approver });
+    engine.emit("token.issued", `user:${rec.user}`, { scope: rec.scope, expires_ts: action.expires_ts ?? null, via: "approval", ticket: ticketId, by: approver });
+    sendJson(res, 200, { status: "issued", token: action.tokens[0], scope: rec.scope, expires_ts: action.expires_ts ?? null });
     return true;
   }
   if (req.method === "POST" && url.pathname === "/v1/admin/wiki-acl") {
@@ -1935,9 +1936,9 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
         }
         // 时效两源同调(勾选=30 天档,不勾=10 分钟会话档):cookie Max-Age 与票面 expires_ts 必须同时给,
         // 否则「cookie 活着、票已死」→ 每次请求 401 空转到 cookie 自然过期。
-        const invitee = issueToken(engine.stateDir, { user: person, scope: "chat", label: `邀请认领:${person}`, ttlHours: persistent ? TOKEN_TTL_HOURS.long : TOKEN_TTL_HOURS.session });
+        const invitee = issueToken(engine.stateDir, { user: person, scope: "chat", label: `邀请认领:${person}`, ttlHours: persistent ? TOKEN_TTL_HOURS.long : TOKEN_TTL_HOURS.session, created_by: verifiedUser(req) ?? "local" });
         engine.emit(invitee.event, `user:${invitee.user}`, { scope: invitee.scope, by: "invite-claim" });
-        res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(invitee.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${persistent ? 2592000 : 600}`);
+        res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(invitee.tokens[0]!)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${persistent ? 2592000 : 600}`);
         sendJson(res, 200, { ok: true, user: person, scope: "chat" });
         return true;
       }
@@ -1954,7 +1955,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
         ttlHours: persistent ? TOKEN_TTL_HOURS.long : TOKEN_TTL_HOURS.session,
       });
       engine.emit(device.event, `user:${device.user}`, { scope: device.scope, by: hit.kind });
-      res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(device.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${persistent ? 2592000 : 600}`);
+      res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(device.tokens[0]!)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${persistent ? 2592000 : 600}`);
       sendJson(res, 200, { ok: true, user: hit.user, scope: hit.scope });
       return true;
     }
@@ -1999,8 +2000,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       }
       const tk = { read: readPrincipals, mask: maskToken, issue: issueToken, rotate: rotateToken, revoke: revokeToken };
       if (req.method === "GET") {
-        // 时效随清单一同回显:面板/CLI 要能分辨「这张票还有多久死」,否则 401 时只能猜。
-        sendJson(res, 200, Object.entries(tk.read(engine.stateDir)).map(([t, d]) => ({ token: tk.mask(t), user: d.user, scope: d.scope ?? "chat", label: d.label ?? null, created_ts: d.created_ts ?? null, expires_ts: d.expires_ts ?? null })));
+        // 时效与使用史随清单一同回显(#261):面板/CLI 要能分辨「这张票还有多久死」「上次什么时候被用过」「谁签发的」,否则 401 时只能猜。
+        sendJson(res, 200, Object.entries(tk.read(engine.stateDir)).map(([t, d]) => ({ token: tk.mask(t), user: d.user, scope: d.scope ?? "chat", label: d.label ?? null, created_ts: d.created_ts ?? null, created_by: d.created_by ?? null, last_used_ts: d.last_used_ts ?? null, expires_ts: d.expires_ts ?? null })));
         return true;
       }
       if (req.method !== "POST") {
@@ -2016,19 +2017,25 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       }
       const action = raw.action === "rotate" ? "rotate" : raw.action === "revoke" ? "revoke" : "issue";
       const who = typeof raw.who === "string" ? raw.who : "";
+      // #261:按把(key)还是按人(user)定位必须显式。缺省 key = 最小口径:一次动作最多只影响一把,
+      // 不会出现「以为全吊了、实际还剩两把」;要整人断开就显式 match:"user"。
+      const match = raw.match === "user" ? ("user" as const) : ("key" as const);
+      const by = verifiedUser(req) ?? "local";
       const out =
         action === "rotate"
-          ? tk.rotate(engine.stateDir, who)
+          ? tk.rotate(engine.stateDir, who, { match, by })
           : action === "revoke"
-            ? tk.revoke(engine.stateDir, who)
+            ? tk.revoke(engine.stateDir, who, { match })
             : // --ttl 两把尺收口:CLI 在线走 daemon 命令面时也要带时效(ttl_hours→ttlHours),与 /v1/tokens/request 同一把尺(上限 720h)。
-              tk.issue(engine.stateDir, { user: who, scope: (raw.scope as "admin" | "panel" | "chat" | "worker" | undefined) ?? "chat", ...(typeof raw.hard_cny === "number" ? { hard_cny: raw.hard_cny } : {}), ...(typeof raw.soft_cny === "number" ? { soft_cny: raw.soft_cny } : {}), ...(typeof raw.label === "string" ? { label: raw.label } : {}), ...(typeof raw.ttl_hours === "number" ? { ttlHours: Math.min(Math.max(raw.ttl_hours, 0), 720) } : {}) });
+              tk.issue(engine.stateDir, { user: who, scope: (raw.scope as "admin" | "panel" | "chat" | "worker" | undefined) ?? "chat", ...(typeof raw.hard_cny === "number" ? { hard_cny: raw.hard_cny } : {}), ...(typeof raw.soft_cny === "number" ? { soft_cny: raw.soft_cny } : {}), ...(typeof raw.label === "string" ? { label: raw.label } : {}), ...(typeof raw.ttl_hours === "number" ? { ttlHours: Math.min(Math.max(raw.ttl_hours, 0), 720) } : {}), created_by: by });
       if (!out) {
-        sendJson(res, 404, { error: "无匹配凭据(who=用户名或旧票)" });
+        sendJson(res, 404, { error: match === "user" ? `无匹配凭据:user "${who}" 名下没有票` : "无匹配凭据(match=key 时 who 需为 principals.json 里的完整票面;按人吊销请带 match:\"user\")" });
         return true;
       }
-      engine.emit(out.event, `user:${out.user}`, { scope: out.scope, revoked: out.revoked ?? null, by: verifiedUser(req) ?? "admin" });
-      sendJson(res, 201, out);
+      // 域事件载荷恒脱敏(#261):作废票面只留掩码,加 remaining 让审计能分辨「这个人还剩几把」。
+      engine.emit(out.event, `user:${out.user}`, { scope: out.scope, revoked: out.revoked.map(tk.mask), remaining: out.remaining, by });
+      // 响应体:新票原文要交给调用方(否则轮换=把设备上的票打死又不再给一把),作废侧的旧票已失效 ⇒ 掩码。
+      sendJson(res, 201, { ...out, revoked: out.revoked.map(tk.mask) });
       return true;
     }
     if (url.pathname === "/v1/admin/workspace/curate" || url.pathname === "/v1/admin/workspace/review") { // issue#26(a) 工作区写收口 daemon 命令面(单写者);归属:curate 只以本人 person 提审,review=本人自审或 admin/legacy。
