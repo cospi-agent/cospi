@@ -36,6 +36,8 @@ export interface OidcConfig {
   static_metadata?: OidcMetadata;
   /** Discovery 缓存秒数,缺省 3600。 */
   discovery_ttl_s?: number;
+  /** 登录换来的会话票时效(小时),缺省 72。会话票到期要重新走一次 IdP,不是永久凭据。 */
+  session_ttl_h?: number;
 }
 
 /** Discovery 文档里本层真正用到的字段;其余原样保留,便于排错时整份回显。 */

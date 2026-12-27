@@ -76,6 +76,7 @@
   "claim_map": { "alice@corp.com": "alice" },        // 显式白名单：claim 值 → person id
   "auto_create_person": false,
   "discovery_ttl_s": 3600,
+  "session_ttl_h": 72,                               // 登录换来的会话票时效；会话票不是永久凭据
   "static_metadata": { "issuer": "…", "token_endpoint": "…", "jwks_uri": "…" }   // 填了就不出网取 Discovery
 }
 ```
@@ -84,6 +85,8 @@
 - 生效：启动时读，`cospi doctor` 的 `oidc` 行回显归一后的 issuer。`env:` 引用的密钥缺失 = 加载即拒，不静默当成「没配 IdP」。
 - 缺 `static_metadata` 时 Discovery 是出网调用；**取不到就响亮报错**，不静默退回静态配置（配错 IdP 与没配 IdP 是两件事）。内网禁出网 ⇒ 必须手填 `static_metadata`。
 - `claim_map` 是**白名单**：没列出的 claim 值一律不映射，外部目录改人不会自动获得 cospi 侧身份。要放开自动建人另开 `auto_create_person`，新建成员角色缺省 `user`。
+- 认人顺序：`claim_map` → `identity` 精确绑定（`oidc:<issuer>` + `sub`）→ 开关开着才自动建人。同一个 `sub` 换 issuer 就是另一个身份，不退化成「只按 `sub` 查」。
+- 登录两面（`GET /v1/oidc/login`、`GET /v1/oidc/callback`）匿名可达，换到的 IdP token **不进 cookie**：出去的是 cospi 自签的会话票，`session_ttl_h` 到期要重新走一次 IdP。
 - 模板 `docs/oidc.example.json`。
 
 ## plugins.json —— 插件装载清单

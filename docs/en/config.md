@@ -60,6 +60,7 @@ All configuration lives in the **state directory**. Resolution order (source of 
   "claim_map": { "alice@corp.com": "alice" },        // explicit whitelist: claim value -> person id
   "auto_create_person": false,
   "discovery_ttl_s": 3600,
+  "session_ttl_h": 72,                               // lifetime of the session ticket the login mints; a session ticket is not a permanent credential
   "static_metadata": { "issuer": "…", "token_endpoint": "…", "jwks_uri": "…" }   // set it and nothing leaves the host
 }
 ```
@@ -68,6 +69,8 @@ All configuration lives in the **state directory**. Resolution order (source of 
 - Effective: read at startup; `cospi doctor` prints the normalized issuer under `oidc`. A missing `env:` secret fails the load instead of silently meaning "no IdP configured".
 - Without `static_metadata`, Discovery is an outbound call. **A failed Discovery is a loud error**, never a silent fallback to static config (a wrong IdP is not the same as no IdP). Air-gapped intranets must fill in `static_metadata`.
 - `claim_map` is a **whitelist**: unlisted claim values never map, so directory churn cannot mint cospi identities. Auto-creating people needs `auto_create_person`, and new people start as `user`.
+- Resolution order: `claim_map` -> exact `identity` binding (`oidc:<issuer>` + `sub`) -> auto-create, and only if that switch is on. The same `sub` under another issuer is a different identity; there is no bare `sub` lookup.
+- The two login routes (`GET /v1/oidc/login`, `GET /v1/oidc/callback`) are reachable anonymously. The IdP token obtained at callback **never enters the cookie**: what goes out is a cospi-issued session ticket, and `session_ttl_h` later forces a fresh trip through the IdP.
 - Template: `docs/oidc.example.json`.
 
 ## plugins.json —— plugin load list

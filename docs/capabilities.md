@@ -110,6 +110,7 @@
 | 认领流程 | 未知身份入 pending → admin 发一次性码（10 分钟、重发废旧）→ `identity bind <code> <person>` 绑定（person 自动建，id 白名单拦注入）→ `identity.claim` 留痕 | 同上（全周期 8 断言） |
 | OAuth2 资源服务器 | `oauth.json`（HS256 secret 或 RS256 公钥 PEM + issuer/aud）；只验签不发 token；alg=none 拒、**验不过不回落票面**；闸三源=共享票→具名票→JWT | `identity-test.mjs` L1 全分支 |
 | OIDC 依赖方 | `oidc.json` + `packages/cli/src/oidc.ts`：Discovery 按 issuer 分键缓存（失败响亮报错，不静默退静态配置）、PKCE 强制 S256、`state`/`nonce` 一次性 5 分钟、JWKS 按 `kid` 选钥且轮换后重取、userinfo 明文/签名/加密三形制、`claim_map` 白名单映射；`env:` 密钥缺失与 issuer 尾斜杠都在读取处一次定死 | `oidc-test.mjs`（零外网 mock IdP） |
+| OIDC 登录会话面 | `packages/cli/src/oidc-login.ts`：`/v1/oidc/login`·`/v1/oidc/callback` 匿名可达，但 fail-closed 由这层自己扛（`state` 不在台账 = 401、验签不过 = 401、`next` 只收站内绝对路径，`//host` 与 `/\host` 回落 `/panel`）；认人只认 `oidc:<issuer>` + `sub` 的精确绑定，查不到就 401，已吊销身份不自动复活，白名单指向不存在的成员也 401；换到的 IdP token 不进 cookie，出去的是 cospi 自签的带时效会话票（`session_ttl_h`，缺省 72h） | `oidc-test.mjs`（台架扮演 IdP 走完登录链） |
 | 未认人降权 | 已验签未认领 → `oauth:<sub>` chat 级：可对话、票无委托人、admin 面全关；`auto_project_person` 默认 false（先认证后认人） | 同上（真闸 http 断言） |
 | 渠道身份翻译 | `api.channel` 扩 `resolveSender/resolveTarget/capabilities`：插件只做无状态翻译，映射归中心；webapp=session、qqbot=`user_openid`（c2c/群同人）；命中映射才顶替 IM 自报 user（票面/OAuth 验证身份优先） | `qqbot-mock-test.mjs`、`webapp-channel-test.mjs` |
 | 票面委托人 | `ticket.person` 列；chat/submit 带 `identity` 即解析落票；`show` 呈现；`/v1/admin/identity` list/issue/bind/revoke=admin/legacy 专属 | `identity-test.mjs`、`trust-test.mjs` |

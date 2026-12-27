@@ -9,5 +9,6 @@
   "claim_map": { "alice@corp.com": "alice" },
   "auto_create_person": false,
   "discovery_ttl_s": 3600,
+  "session_ttl_h": 72,
   "_静态元数据旁路": "内网 IdP 禁出网时删掉上面 issuer 的 Discovery 依赖,改填 static_metadata:{ issuer, authorization_endpoint, token_endpoint, jwks_uri, userinfo_endpoint } —— 填了就不再出网取 Discovery,也不会静默回退。"
 }

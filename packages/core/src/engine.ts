@@ -2770,6 +2770,39 @@ export class Engine implements ActionRefLedger {
     return { user: pid, scope: "chat" };
   }
 
+  /** 成员角色真源:`person.role` 只有 admin/user 两值,非 admin 一律按 chat 档。 */
+  personRole(personId: string): string | null {
+    return this.db.select({ role: schema.person.role }).from(schema.person).where(eq(schema.person.id, personId)).get()?.role ?? null;
+  }
+
+  /**
+   * issue#258:OIDC 登录侧的 external_id → person。**按 issuer 分键**
+   * (provider = `oidc:<issuer>`):同一个 `sub` 在两个 IdP 下就是两个身份,
+   * 退化成只按 `sub` 查会让「换一个 IdP」等于「换一个人」。
+   *
+   * 三种结果:已绑定 → 该 person(角色定档);已吊销 → null(**不自动复活**,否则吊销等于暂停);
+   * 没绑过 → `autoCreate` 开着才建人(缺省关,认人走 `cospi identity bind`)。
+   */
+  oidcPerson(issuer: string, externalId: string, autoCreate: boolean): { user: string; scope: "chat" | "admin" } | null {
+    const provider = `oidc:${issuer}`;
+    const mapped = this.resolvePerson(provider, externalId);
+    if (mapped) return { user: mapped, scope: this.personRole(mapped) === "admin" ? "admin" : "chat" };
+    if (!autoCreate) return null;
+    const revoked = this.db.select({ id: schema.identity.person_id }).from(schema.identity)
+      .where(and(eq(schema.identity.provider, provider), eq(schema.identity.external_id, externalId), isNotNull(schema.identity.revoked_ts)))
+      .get();
+    if (revoked) return null;
+    const slug = externalId.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 16);
+    const pid = (`oidc-${slug}-${createHash("sha1").update(`${provider}:${externalId}`).digest("hex").slice(0, 8)}`).slice(0, 32);
+    this.db.insert(schema.person).values({ id: pid, display: externalId, role: "user", created_ts: now() }).onConflictDoNothing().run();
+    this.db.insert(schema.identity)
+      .values({ provider, external_id: externalId, person_id: pid, claimed_ts: now(), note: "oidc auto-create" })
+      .onConflictDoNothing()
+      .run();
+    this.emit("identity.auto", `identity:${provider}:${externalId}`, { person: pid });
+    return { user: pid, scope: "chat" };
+  }
+
   // ------- read views -------
   listTickets(stage?: string, forUser?: string | null): TicketRow[] {
     // 过滤下推(低危#10):WHERE user/person 进 SQL——否则非全量主体在别人票挤满 LIMIT 100 时看不到自己的。

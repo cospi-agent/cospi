@@ -52,8 +52,8 @@ export const OPENAPI_SPEC = {
         capability: "零鉴权面(凭证自证/契约文档/面板壳)",
         external: true,
         public: true,
-        ops: ["GET /openapi.json", "POST /v1/auth", "POST /v1/auth/exchange", "POST /v1/auth/pair", "POST /v1/auth/claim", "POST /v1/auth/passkey/login/options", "POST /v1/auth/passkey/login/verify", "GET /v1/auth/check", "GET /panel"],
-        note: "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定)",
+        ops: ["GET /openapi.json", "POST /v1/auth", "POST /v1/auth/exchange", "POST /v1/auth/pair", "POST /v1/auth/claim", "POST /v1/auth/passkey/login/options", "POST /v1/auth/passkey/login/verify", "GET /v1/auth/check", "GET /panel", "GET /v1/oidc/login", "GET /v1/oidc/callback"],
+        note: "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定);OIDC 登录两口是「还没登录」时才走的两条,故零票可达,但 state 一次性 + PKCE + 认人 fail-closed,认不出人不发票",
       },
       {
         capability: "passkey 注册/凭据管理(/v1/auth/passkey/register/*、/v1/admin/passkeys)",

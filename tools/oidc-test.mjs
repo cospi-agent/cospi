@@ -1,9 +1,13 @@
 // issue#257:OIDC 依赖方(RP)协议层验收。**零外网**——mock IdP 起在 loopback,
 // 密钥本地生成,出网面整体换成注入的 fetch,所以这条链在断网 CI 里也跑得动。
 // 覆盖:Discovery 失败/缓存/issuer 不符、PKCE 强制 S256、state+nonce 一次性、JWKS 按 kid 轮换、
-//       Token 端点交换与续期、userinfo 明文/签名/加密三形制、claim 白名单映射、issuer 归一。
+//       Token 端点交换与续期、userinfo 明文/签名/加密三形制、claim 白名单映射、issuer 归一、
+//       以及 #258 的登录会话面(匿名可达、state 一次性、认人落回真实成员、票面带 TTL)。
 import { createServer } from "node:http";
 import { createCipheriv, createPublicKey, createSign, generateKeyPairSync, publicEncrypt, constants as cryptoConstants } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import {
   normalizeIssuer,
   discoveryUrl,
@@ -21,6 +25,9 @@ import {
   mapPerson,
   decryptJwe,
 } from "../packages/cli/src/oidc.ts";
+import { handleOidc } from "../packages/cli/src/oidc-login.ts";
+import { openEngine } from "../packages/core/src/local.ts";
+import { readPrincipals } from "../packages/cli/src/tokens.ts";
 
 let fails = 0;
 const ok = (cond, msg) => {
@@ -317,6 +324,113 @@ ok(discoveryUrl("https://idp.example.com/realm").endsWith("/realm/.well-known/op
   ok(pending.consume(st) === null, "回跳用掉的 state 不能再用第二次");
 }
 
+// ---------------------------------------------------------------- ⑪ 登录会话面(#258)
+
+const dir = mkdtempSync(join(tmpdir(), "cospi-oidc-"));
+const engine = openEngine(dir);
+engine.ensurePerson("alice", "Alice", "admin");
+engine.ensurePerson("bob", "Bob", "user");
+
+/** 只喂 writeHead/end 的最小 ServerResponse 替身:登录面只用这两个方法。 */
+const fakeRes = () => ({ status: 0, headers: {}, body: "", headersSent: false, writeHead(s, h) { this.status = s; Object.assign(this.headers, h ?? {}); this.headersSent = true; }, end(b) { this.body = b ?? ""; } });
+
+const CFG = { issuer: REALM, client_id: "cospi", scopes: ["openid", "profile"], claim_map: { "alice@corp.com": "alice" } };
+const face = (over = {}) => ({ stateDir: dir, engine, config: () => CFG, pending: new PendingAuths(), discovery: new DiscoveryCache(), fetch: globalThis.fetch, ...over });
+
+{
+  const deps = face();
+  const res = fakeRes();
+  await handleOidc(res, new URL("http://127.0.0.1/v1/oidc/login?next=/panel"), deps);
+  const loc = res.headers.location ?? "";
+  ok(res.status === 302 && loc.includes("response_type=code") && loc.includes("code_challenge_method=S256"), "登录入口 302 去 IdP,带 code + S256");
+  const q = new URL(loc).searchParams;
+  const replay = fakeRes();
+  await handleOidc(replay, new URL(`http://127.0.0.1/v1/oidc/callback?code=x&state=${q.get("state")}`), deps);
+  ok(replay.status === 401, `换码时 verifier 对不上 ⇒ 拒(${replay.status})`);
+  const twice = fakeRes();
+  await handleOidc(twice, new URL(`http://127.0.0.1/v1/oidc/callback?code=x&state=${q.get("state")}`), deps);
+  ok(twice.status === 401, "同一个 state 用第二次 ⇒ 拒(一次性台账)");
+  const forged = fakeRes();
+  await handleOidc(forged, new URL("http://127.0.0.1/v1/oidc/callback?code=x&state=forged-state"), deps);
+  ok(forged.status === 401, "凭空造的 state ⇒ 拒");
+  const open = fakeRes();
+  await handleOidc(open, new URL("http://127.0.0.1/v1/oidc/login?next=//evil.example.com"), face());
+  ok(open.headers.location?.includes("response_type=code") === true && !open.headers.location.includes("evil.example.com"), "next 指外站 ⇒ 回落 /panel(不开开放重定向)");
+}
+
+{
+  // 整条登录链:预置授权请求 → 回跳带码 → 换码 → 验签 → 认人 → 发本地票。
+  // 台架在这里扮演 IdP:自己发码、自己签 id_token,所以 nonce 要按本次请求现造(与真 IdP 同形制)。
+  state.jwks = [jwkOf(kp.publicKey, "k1")];
+  state.discovery = META();
+  const nowS = Math.floor(Date.now() / 1000);
+  const mkId = (sub, nonce, over = {}) => sign(kp.privateKey, { __kid: "k1", iss: REALM, aud: "cospi", sub, nonce, exp: nowS + 60, ...over });
+  /** 走完整流程:先向台账领一个 state(带 nonce/verifier),再拿它拼回跳 URL。 */
+  const login = async (deps, sub, over = {}, label = "登录") => {
+    const nonce = `n-${label}-${Math.floor(Date.now() / 1000) % 100000}`;
+    const st = deps.pending.issue(nonce, createPkce().verifier, "/panel");
+    state.token = { access_token: "at", id_token: mkId(sub, nonce, over) };
+    const res = fakeRes();
+    await handleOidc(res, new URL(`http://127.0.0.1/v1/oidc/callback?code=c-${label}-${Math.random().toString(36).slice(2)}&state=${st}`), deps);
+    return res;
+  };
+
+  const deps = face();
+  const start = fakeRes();
+  await handleOidc(start, new URL("http://127.0.0.1/v1/oidc/login"), deps);
+  ok(start.status === 302 && start.headers.location.includes("nonce="), "登录入口把 nonce 一起带去 IdP");
+
+  const back = await login(deps, "alice-id", { email: "alice@corp.com" }, "happy");
+  const cookie = back.headers["set-cookie"] ?? "";
+  const ticket = (cookie.match(/cospi_token=([^;]*)/) ?? [])[1] ?? "";
+  ok(back.status === 302 && back.headers.location === "/panel", `回跳成功后 302 回 /panel(${back.status} ${back.body.slice(0, 90)})`);
+  ok(/HttpOnly/.test(cookie) && /SameSite=Strict/.test(cookie), "会话 cookie 是 HttpOnly + SameSite=Strict");
+  const issued = readPrincipals(dir)[decodeURIComponent(ticket)];
+  ok(issued?.user === "alice" && issued?.scope === "admin", `认人落回真实成员,档位跟 person.role 走(${issued?.user}/${issued?.scope})`);
+  ok(!!issued?.expires_ts, "登录票带时效,不是永久凭据");
+
+  // 没绑过 + 没开自动建人 ⇒ 拒,不给「认证过了但谁也不认识」的会话。
+  const back2 = await login(face(), "stranger", {}, "nobody");
+  ok(back2.status === 401 && back2.headers["set-cookie"] === undefined, `未认领的 sub ⇒ 拒且不发 cookie(${back2.status})`);
+
+  // 开自动建人:建出来的是 user 档,且同一个 sub 第二次登录复用同一个人。
+  const deps3 = face({ config: () => ({ ...CFG, auto_create_person: true }) });
+  const autoUsers = [];
+  for (const round of [1, 2]) {
+    const back3 = await login(deps3, "fresh", {}, `auto${round}`);
+    autoUsers.push(readPrincipals(dir)[decodeURIComponent(back3.headers["set-cookie"]?.match(/cospi_token=([^;]*)/)?.[1] ?? "")]?.user);
+  }
+  ok(autoUsers[0] !== undefined && autoUsers[0] === autoUsers[1], `同一个 sub 两次登录复用同一个成员,不每次造新的(${autoUsers.join(" / ")})`);
+  ok(engine.personRole(autoUsers[0] ?? "") === "user", "自动建出来的成员角色缺省 user(不由 claim 直接给 admin)");
+
+  // 已吊销的身份不自动复活:先绑上再吊销,然后拿同一个 sub 重新登录。
+  engine.ensurePerson("ghosty", "Ghosty", "admin");
+  const code5 = engine.claimIssue(`oidc:${REALM}`, "ghost");
+  engine.claimBind(code5.code, "ghosty");
+  engine.revokeIdentity(`oidc:${REALM}`, "ghost");
+  const back5 = await login(face({ config: () => ({ ...CFG, auto_create_person: true }) }), "ghost", {}, "revoked");
+  ok(back5.status === 401, `已吊销的身份不自动复活,吊销不等于暂停(${back5.status})`);
+
+  // 同一个 sub 换 issuer = 换身份:provider 里带 issuer,不退化成只按 sub 查。
+  const code6 = engine.claimIssue(`oidc:${REALM}`, "same-sub");
+  engine.claimBind(code6.code, "alice");
+  ok(engine.oidcPerson("https://other-idp.example.com", "same-sub", false) === null, "同一个 sub 在别的 issuer 下是另一个身份 ⇒ 不认 alice");
+  ok(engine.oidcPerson(REALM, "same-sub", false)?.user === "alice", "issuer 对得上才认既有绑定");
+
+  // claim_map 指向不存在的成员 = 配置坏了,不凭空造人。
+  const back4 = await login(face({ config: () => ({ ...CFG, claim_map: { "ghost@corp.com": "nobody-here" } }) }), "anyone", { email: "ghost@corp.com" }, "whitelist");
+  ok(back4.status === 401 && /不存在的成员/.test(back4.body), `白名单指向不存在的成员 ⇒ 拒(${back4.status} ${back4.body.slice(0, 70)})`);
+
+  // 没配 oidc.json / 拿不到元数据,都不该把登录面挂到「裸奔」。
+  const noCfg = fakeRes();
+  ok((await handleOidc(noCfg, new URL("http://127.0.0.1/v1/oidc/login"), face({ config: () => undefined }))) === true && noCfg.status === 503, "没配 oidc.json ⇒ 503,不是放行");
+  const badMeta = fakeRes();
+  state.discovery = null;
+  await handleOidc(badMeta, new URL("http://127.0.0.1/v1/oidc/login"), face());
+  ok(badMeta.status === 502, "Discovery 取不到 ⇒ 502,不静默当成没配 IdP");
+}
+
+rmSync(dir, { recursive: true, force: true });
 server.close();
 console.log(fails === 0 ? "oidc-test: 全部通过" : `oidc-test: ${fails} 条不过`);
 process.exit(fails === 0 ? 0 : 1);
