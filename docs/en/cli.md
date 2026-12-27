@@ -162,6 +162,8 @@ The panel's **Skills** tab uses the same data surface: `GET /panel/skills` (inst
 | `cospi identity issue <provider> <external_id>` | Issue a one-time claim code |
 | `cospi identity bind <code>` | Bind a claim |
 | `cospi identity revoke <provider> <external_id>` | Unbind (recorded) |
+| `cospi identity person <person-id> [admin\|user]` | Create a member profile (default `user`; a repeated id is idempotent and never mints a second profile) |
+| `cospi identity role <person-id> <admin\|user>` | Change a member's role; demoting revokes that member's admin-scope tickets on the spot, so no window is left where the role dropped but the ticket still says admin |
 | `cospi reconcile --settlement <file> --rate <credits/CNY> [--day YYYY-MM-DD] [--tol CNY]` | Daily reconciliation (EXCEED over threshold + exit 1) |
 
 **Authorization (scope, defined by the ticket):**

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { openEngine } from "../packages/core/src/local.ts";
 import { principalOf } from "../packages/core/src/principal.ts";
 import { verifyJwt, makeAuthGate } from "../packages/modelgw/src/index.ts";
+import { issueToken, readPrincipals, revokeScopeForUser } from "../packages/cli/src/tokens.ts";
 
 let fails = 0;
 const ok = (c, m) => { console.log(`${c ? "ok  " : "FAIL"} ${m}`); if (!c) fails++; };
@@ -110,6 +111,34 @@ ok(adm.body.user === "alice" && adm.body.scope === "admin", "person role=admin�
 ok((await call("a.b.c")).status === 401, "伪三段串验不过=401");
 
 app.close();
+
+// ---- L3:成员角色是单一真源(#259) ----
+{
+  // 建人:重名不静默(幂等,但要把「已有档案」说出去);角色词表外的值不进档案。
+  engine.ensurePerson("dave", "Dave", "admin");
+  ok(engine.ensurePerson("dave").existed === true, "重名建人=幂等,但会把「已有档案」说出去");
+  ok(engine.persons().filter((p) => p.id === "dave").length === 1, "重名建人不产生第二份档案");
+  ok(!engine.ensurePerson("erin", "Erin", "root").ok, "角色词表外(admin|user 之外)拒建");
+  ok(!engine.setPersonRole("dave", "root").ok && !engine.setPersonRole("nobody", "user").ok, "改角色:词表外 / 查无此人都不静默改");
+
+  // 降级不留窗口:改完角色当场把该人 admin 档票面清干净,闸立刻不认。
+  const gate2 = makeAuthGate(() => [], () => readPrincipals(state), { config: () => undefined, identityOf: () => null });
+  const asReq = (bearer) => new Request("http://x/v1/whoami", { headers: { authorization: `Bearer ${bearer}` } });
+  const issued = issueToken(state, { user: "dave", scope: "admin", label: "259 台架" });
+  // check() 回 null = 放行(带不带身份看 principalOf),回 Response = 直接拒。
+  const before = asReq(issued.token);
+  ok((await gate2.check(before, new URL("http://x/v1/whoami"))) === null && principalOf(before)?.scope === "admin", "对照:降档前这张票既通、又带 admin 档");
+  const demoted = engine.setPersonRole("dave", "user", "root");
+  const dropped = revokeScopeForUser(state, "dave", "admin");
+  ok(demoted.ok && demoted.from === "admin", "改角色答得出改前档位");
+  ok(dropped.revoked.length === 1 && Object.keys(readPrincipals(state)).length === 0, `按人按档吊销一次清干净,不留「角色降了、票还是 admin」的窗口(掉了 ${dropped.revoked.length} 把)`);
+  // 吊完不等于「等票面自然过期」:这张票当场不再带任何身份,管理面从此按「无身份」判(fail-closed)。
+  const after = asReq(issued.token);
+  ok((await gate2.check(after, new URL("http://x/v1/whoami"))) === null && principalOf(after) === undefined, "吊完当场这张票不再带身份(管理面从此 403)");
+  ok(dropped.revoked.every((m) => !m.includes(issued.token)), "审计与回执里只落脱敏票面");
+  ok(engine.db.$client.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='person.role_changed'").get().n === 1, "person.role_changed 留痕(查得到谁降的、什么时候)");
+}
+
 engine.db.$client.close();
 rmSync(state, { recursive: true, force: true });
 if (fails) { console.log(`\n${fails} FAILURES`); process.exit(1); }

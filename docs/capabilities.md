@@ -108,6 +108,7 @@
 | --- | --- | --- |
 | identity↔person | 多对一身份表（`feishu:ou_x`/`github:uid`/`oauth:sub`/`qq:openid`/`webapp:session` → 同一委托人）；解析 fail-closed（未映射/已解绑=null）；解绑置 `revoked_ts` 不删行 | `identity-test.mjs` L2 |
 | 认领流程 | 未知身份入 pending → admin 发一次性码（10 分钟、重发废旧）→ `identity bind <code> <person>` 绑定（person 自动建，id 白名单拦注入）→ `identity.claim` 留痕 | 同上（全周期 8 断言） |
+| 成员管理面 | `cospi identity person/role` + `POST /v1/admin/identity`（op=person/role）：建成员走 person id 白名单，重名幂等但不静默；角色词表只有 `admin|user` 两档，改角色留 `person.role_changed`（记发起方，答得出「谁降的、什么时候」）；降级当场吊销该人 admin 档票面——`revokeScopeForUser` 恒「全吊」，不给「只删命中的第一把却照样回 ok」留余地 | `identity-test.mjs` L3、`access-test.mjs` ⑤ |
 | OAuth2 资源服务器 | `oauth.json`（HS256 secret 或 RS256 公钥 PEM + issuer/aud）；只验签不发 token；alg=none 拒、**验不过不回落票面**；闸三源=共享票→具名票→JWT | `identity-test.mjs` L1 全分支 |
 | OIDC 依赖方 | `oidc.json` + `packages/cli/src/oidc.ts`：Discovery 按 issuer 分键缓存（失败响亮报错，不静默退静态配置）、PKCE 强制 S256、`state`/`nonce` 一次性 5 分钟、JWKS 按 `kid` 选钥且轮换后重取、userinfo 明文/签名/加密三形制、`claim_map` 白名单映射；`env:` 密钥缺失与 issuer 尾斜杠都在读取处一次定死 | `oidc-test.mjs`（零外网 mock IdP） |
 | 未认人降权 | 已验签未认领 → `oauth:<sub>` chat 级：可对话、票无委托人、admin 面全关；`auto_project_person` 默认 false（先认证后认人） | 同上（真闸 http 断言） |

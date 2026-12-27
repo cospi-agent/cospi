@@ -35,7 +35,7 @@ import { skillResourceId, skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
-import { ensureMasterKey, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源
+import { ensureMasterKey, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeScopeForUser, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
@@ -970,9 +970,13 @@ async function cmdIdentity(args: string[]): Promise<void> {
       ? { op: "bind", code: args[1], person: args[2] }
       : op === "revoke"
         ? { op: "revoke", provider: args[1], external_id: args[2] }
-        : null;
-  if (!opBody || (op === "issue" && (!args[1] || !args[2]))) {
-    console.error("usage: cospi identity <list|issue <provider> <ext>|bind <code> <person>|revoke <provider> <ext>>");
+        : op === "person"
+          ? { op: "person", person: args[1], ...(args[2] ? { role: args[2] } : {}) }
+          : op === "role"
+            ? { op: "role", person: args[1], role: args[2] }
+            : null;
+  if (!opBody || (op === "issue" && (!args[1] || !args[2])) || (op === "role" && (!args[1] || !args[2]))) {
+    console.error("usage: cospi identity <list|issue <provider> <ext>|bind <code> <person>|revoke <provider> <ext>|person <person-id> [role]|role <person-id> <admin|user>>");
     process.exitCode = 1;
     return;
   }
@@ -993,10 +997,24 @@ async function cmdIdentity(args: string[]): Promise<void> {
         const r = engine.claimBind(args[1] ?? "", args[2] ?? "");
         console.log(r.ok ? `已绑定 → person ${args[2]}(offline)` : `绑定失败:${r.error}`);
         if (!r.ok) process.exitCode = 1;
-      } else {
+      } else if (op === "revoke") {
         const r = engine.revokeIdentity(args[1] ?? "", args[2] ?? "");
         console.log(r.ok ? "已解绑(revoked_at 留痕;offline)" : `解绑失败:${r.error}`);
         if (!r.ok) process.exitCode = 1;
+      } else if (op === "person") {
+        const r = engine.ensurePerson(args[1] ?? "", undefined, args[2] ?? "user");
+        console.log(r.ok ? `${r.existed ? "已有档案" : "已建档案"}:${args[1]}(role=${args[2] ?? "user"};offline)` : `建人失败:${r.error}`);
+        if (!r.ok) process.exitCode = 1;
+      } else {
+        // 末支 = role:改角色与在线面同口径(降级当场吊掉 admin 档票面)。
+        const r = engine.setPersonRole(args[1] ?? "", args[2] ?? "");
+        if (!r.ok) {
+          console.log(`改角色失败:${r.error}`);
+          process.exitCode = 1;
+        } else {
+          const dropped = r.from === "admin" && (args[2] ?? "") !== "admin" ? revokeScopeForUser(stateDir, args[1] ?? "", "admin") : undefined;
+          console.log(`role:${args[1]} ${r.from} → ${args[2]}${dropped && dropped.revoked.length > 0 ? `(已吊销 ${dropped.revoked.length} 把 admin 档票面)` : ""}(offline)`);
+        }
       }
     } finally {
       engine.db.$client.close();

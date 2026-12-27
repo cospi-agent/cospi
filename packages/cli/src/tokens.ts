@@ -122,6 +122,21 @@ export function revokeToken(stateDir: string, who: string): (TokenAction & { rev
   return { event: "token.revoked", token: "", user: hit[1].user, scope: (hit[1].scope as TokenScope | undefined) ?? "chat", revoked: hit[0] };
 }
 
+/**
+ * 按人 + 按档吊销(#259):一次清掉这个人在这一档上的**全部**票面。
+ * 与 revokeToken 的分工 = 那条答「作废一把」,这条答「这个人在这一档上不再有任何票面」,
+ * 所以恒「全吊」:降级要的就是不留窗口,不给「只删命中的第一把、却照样回 ok」留静默漏吊的余地。
+ * 返回脱敏后的票面清单(审计要能回查「掉了哪几把」,但日志里永不落全串)。
+ */
+export function revokeScopeForUser(stateDir: string, user: string, scope: TokenScope): { user: string; scope: TokenScope; revoked: string[] } {
+  const table = readPrincipals(stateDir);
+  const hit = Object.entries(table).filter(([, d]) => d.user === user && d.scope === scope).map(([t]) => t);
+  if (hit.length === 0) return { user, scope, revoked: [] };
+  for (const t of hit) delete table[t];
+  writePrincipals(stateDir, table);
+  return { user, scope, revoked: hit.map(maskToken) };
+}
+
 // ---- issue#119 token 自助申请(面板自助+TTL+需批模式) ----
 
 /** 越权申请闸(单调降权):申请档不得高于自身——admin 档仅 admin 可申,其余只许降权或平权。

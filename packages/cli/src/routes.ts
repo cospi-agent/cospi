@@ -7,7 +7,7 @@ import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, 
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, OP_PERSON_PREFIX, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
-import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
+import { issueToken, maskToken, readPrincipals, revokeScopeForUser, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
 import { dirHash } from "./skillstore.ts";
@@ -1335,6 +1335,31 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     if (op === "revoke") {
       const r = engine.revokeIdentity(str(raw.provider), str(raw.external_id));
       sendJson(res, r.ok ? 200 : 400, r);
+      return true;
+    }
+    if (op === "person") {
+      // 建人:person id 白名单与角色词表都在 Engine 里判,这里只把「重名」说出去(幂等,但不静默)。
+      const id = str(raw.person);
+      if (!id) {
+        sendJson(res, 400, { error: "person required" });
+        return true;
+      }
+      const r = engine.ensurePerson(id, str(raw.display) || undefined, str(raw.role) || "user");
+      sendJson(res, r.ok ? 200 : 400, r);
+      return true;
+    }
+    if (op === "role") {
+      const id = str(raw.person);
+      const role = str(raw.role);
+      const r = engine.setPersonRole(id, role, verifiedUser(req) ?? "unknown");
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error });
+        return true;
+      }
+      // 降级当场吊销该成员名下 admin 档票面:不留「角色降了、票还是 admin」的窗口;掉了哪几把入 domain_events(脱敏)。
+      const dropped = r.from === "admin" && role !== "admin" ? revokeScopeForUser(engine.stateDir, id, "admin") : undefined;
+      if (dropped && dropped.revoked.length > 0) engine.emit("token.revoked", `person:${id}`, { ...dropped, reason: "role-demoted" });
+      sendJson(res, 200, { ...r, ...(dropped ? { revoked: dropped.revoked } : {}) });
       return true;
     }
     sendJson(res, 400, { error: `unknown op: ${op || "(empty)"}` });

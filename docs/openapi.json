@@ -482,7 +482,7 @@
         "ops": [
           "POST /v1/admin/identity"
         ],
-        "note": "admin/legacy 专属;bind 所有权=具名票只许绑本人"
+        "note": "admin/legacy 专属;bind 所有权=具名票只许绑本人;op=person 建成员 / op=role 改角色也走这一口(降级当场吊销该人 admin 档票面)"
       },
       {
         "capability": "邀请码(/v1/admin/invites)",
@@ -2234,8 +2234,8 @@
     "/v1/admin/identity": {
       "post": {
         "x-scope": "admin",
-        "summary": "身份管理(list/issue/bind/revoke)",
-        "description": "admin/legacy 专属(chat/降权票连认领码都发不了)。bind 所有权:具名票只许绑本人(不符 403 + identity.bind_forbidden 留痕)。",
+        "summary": "身份管理(list/issue/bind/revoke/person/role)",
+        "description": "admin/legacy 专属(chat/降权票连认领码都发不了)。bind 所有权:具名票只许绑本人(不符 403 + identity.bind_forbidden 留痕)。person/role 两 op 建成员与改角色:重名建人不产生第二份档案,降级当场吊销该人 admin 档票面并留 person.role_changed(答得出谁降的、什么时候)。",
         "security": [
           {
             "adminAuth": []

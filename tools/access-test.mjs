@@ -194,6 +194,12 @@ async function daemon(path, { method = "GET", body, principal } = {}) {
   ok(grants.status === 403, `⑤非管理档改 grants=403(got ${grants.status})`);
   const ident = await daemon("/v1/admin/identity", { method: "POST", body: JSON.stringify({ op: "list" }), principal: ALICE });
   ok(ident.status === 403, `⑤非管理档动 identity/person=403(got ${ident.status})`);
+  // #259 新增的两条写口同属身份管理面:建成员与改角色都不许从非管理档发起,且零副作用。
+  const mkPerson = await daemon("/v1/admin/identity", { method: "POST", body: JSON.stringify({ op: "person", person: "mallory", role: "admin" }), principal: ALICE });
+  ok(mkPerson.status === 403 && !engine.persons().some((p) => p.id === "mallory"), `⑤非管理档建成员=403 且没凭空多出档案(got ${mkPerson.status})`);
+  const beforeRole = engine.persons().find((p) => p.id === "alice")?.role;
+  const setRole = await daemon("/v1/admin/identity", { method: "POST", body: JSON.stringify({ op: "role", person: "alice", role: "user" }), principal: ALICE });
+  ok(setRole.status === 403 && engine.persons().find((p) => p.id === "alice")?.role === beforeRole, `⑤非管理档改角色=403 且档位没被改动(got ${setRole.status})`);
   const cancel = await daemon("/v1/chat/cancel", { method: "POST", body: JSON.stringify({ session: "webapp:x" }), principal: ANON });
   ok(cancel.status === 403, `⑤匿名掐他人回合=403(got ${cancel.status})`);
 

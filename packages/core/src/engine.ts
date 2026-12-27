@@ -2481,6 +2481,8 @@ export class Engine implements ActionRefLedger {
 
   /** person id 白名单:入库前必过(auto-project 的 sub 也要 sanitize)。 */
   static readonly PERSON_ID_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+  /** 成员角色词表(#259):只有这两档。admin 档 = 够得着管理面,其余一律非管理档。 */
+  static readonly PERSON_ROLES = ["admin", "user"] as const;
 
   /** 渠道入站登记:未知身份落账(可见性降权归检索/呈现侧),返回是否新身份。 */
   identityNote(provider: string, externalId: string, note?: string): boolean {
@@ -2526,10 +2528,31 @@ export class Engine implements ActionRefLedger {
       .all();
   }
 
-  ensurePerson(id: string, display?: string, role = "user"): { ok: boolean; error?: string } {
+  ensurePerson(id: string, display?: string, role = "user"): { ok: boolean; error?: string; existed?: boolean } {
     if (!Engine.PERSON_ID_RE.test(id)) return { ok: false, error: `person id 不合白名单(小写字母开头,[a-z0-9._-],≤32):${id}` };
+    if (!Engine.PERSON_ROLES.includes(role as (typeof Engine.PERSON_ROLES)[number])) return { ok: false, error: `角色不在词表内(${Engine.PERSON_ROLES.join("|")}):${role}` };
+    const existed = this.db.select({ id: schema.person.id }).from(schema.person).where(eq(schema.person.id, id)).get() !== undefined;
     this.db.insert(schema.person).values({ id, display: display ?? id, role, created_ts: now() }).onConflictDoNothing().run();
-    return { ok: true };
+    // 已存在也算成功(幂等),但要把「没新建」说出去:静默 ok 会让调用方以为档案是这次建的。
+    return { ok: true, ...(existed ? { existed: true } : {}) };
+  }
+
+  /**
+   * 改角色:`person.role` 的唯一写口。
+   * 只答「改没改成」+ 改前的档位;吊销该成员名下票面是调用方的事(core 不读 principals.json,
+   * 也不该知道票面长什么样)——但降级必须紧接着吊票,否则「角色降了、票还是 admin」的窗口就留在这儿。
+   */
+  setPersonRole(id: string, role: string, by = "local"): { ok: boolean; error?: string; from?: string } {
+    if (!Engine.PERSON_ROLES.includes(role as (typeof Engine.PERSON_ROLES)[number])) {
+      return { ok: false, error: `角色不在词表内(${Engine.PERSON_ROLES.join("|")}):${role}` };
+    }
+    const row = this.db.select({ role: schema.person.role }).from(schema.person).where(eq(schema.person.id, id)).get();
+    if (!row) return { ok: false, error: `没有这个成员:${id}` };
+    if (row.role === role) return { ok: true, from: row.role };
+    this.db.update(schema.person).set({ role }).where(eq(schema.person.id, id)).run();
+    // 审计要答得出「谁降的、什么时候」:by = 发起方身份,离线直写时才是 local。
+    this.emit("person.role_changed", `person:${id}`, { from: row.role, to: role, by });
+    return { ok: true, from: row.role };
   }
 
   /** 认领码:一次性、10 分钟;重发即废旧码——同一身份同时至多一个有效码。8 hex=32bit:10 分钟窗+单码在效,暴力余地有限;放宽有效期需同步加宽位数(issue#9 P3)。 */

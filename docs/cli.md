@@ -166,6 +166,8 @@ SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- nam
 | `cospi identity issue <provider> <external_id>` | 发一次性认领码 |
 | `cospi identity bind <code>` | 认领绑定 |
 | `cospi identity revoke <provider> <external_id>` | 解绑（留痕） |
+| `cospi identity person <person-id> [admin\|user]` | 建成员档案（缺省 user；重名幂等，不产生第二份档案） |
+| `cospi identity role <person-id> <admin\|user>` | 改成员角色；降级当场吊销该人名下 admin 档票面，不留「角色降了、票还是 admin」的窗口 |
 | `cospi reconcile --settlement <file> --rate <积分/CNY> [--day YYYY-MM-DD] [--tol CNY]` | 日对账（超阈值 EXCEED + exit 1） |
 
 **分权（scope，票面定权限）**：
