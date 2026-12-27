@@ -69,9 +69,13 @@ issueInvite,
 fetchReadAll,
 grantReadAll,
 revokeReadAll,
+fetchDelegations,
+grantDelegation,
+revokeDelegation,
 type DeviceRow,
 type InviteRow,
 type ReadAllHolder,
+type DelegationRow,
 rmEnv,
 setEnv,
 submit,
@@ -1837,8 +1841,12 @@ function IdentityPanel(): React.ReactElement {
   const [devices, setDevices] = React.useState<DeviceRow[]>([]);
   const [invites, setInvites] = React.useState<InviteRow[]>([]);
   const [holders, setHolders] = React.useState<ReadAllHolder[]>([]);
+  const [delegations, setDelegations] = React.useState<DelegationRow[]>([]);
   const [grantTo, setGrantTo] = React.useState("");
   const [grantDays, setGrantDays] = React.useState("");
+  const [delegateTo, setDelegateTo] = React.useState("");
+  const [delegateFor, setDelegateFor] = React.useState("");
+  const [delegateDays, setDelegateDays] = React.useState("");
   const [ext, setExt] = React.useState("");
   const [msg, setMsg] = React.useState("");
   const [issued, setIssued] = React.useState("");
@@ -1847,6 +1855,7 @@ function IdentityPanel(): React.ReactElement {
     fetchDevices().then(setDevices).catch((e: unknown) => setMsg(String(e)));
     fetchInvites().then(setInvites).catch(() => undefined);
     fetchReadAll().then(setHolders).catch(() => undefined);
+    fetchDelegations().then(setDelegations).catch(() => undefined);
   }, []);
   React.useEffect(() => {
     reload();
@@ -2066,6 +2075,103 @@ function IdentityPanel(): React.ReactElement {
               {!holders.length && (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center text-xs text-muted-foreground">(没人持有 — 跨身份读默认关闭)</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">谁可管我(按人委托只读;默认关闭)</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 p-4 pt-0">
+          <p className="text-xs text-muted-foreground">
+            把某个人的数据<strong>只读</strong>放开给某个具名身份(个人助理、托管执行体都算一个身份)。一条委托只管一个人,
+            到期或收回即时失效,不必谁来撤;「数据属于谁」留空 = 放开我自己的,填别人的名字要管理档。
+            要放开全部找管理档要 read.all —— 这里给不了写权限,也不能把自己委托给自己读。
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={delegateTo}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDelegateTo(e.target.value)}
+              placeholder="读者(person,如 assistant)"
+              className="h-9 w-48 rounded-md border bg-background px-3 text-sm"
+            />
+            <input
+              value={delegateFor}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDelegateFor(e.target.value)}
+              placeholder="数据属于谁(留空=我自己)"
+              className="h-9 w-44 rounded-md border bg-background px-3 text-sm"
+            />
+            <input
+              value={delegateDays}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDelegateDays(e.target.value)}
+              placeholder="有效天数(留空=不过期)"
+              className="h-9 w-40 rounded-md border bg-background px-3 text-sm"
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!delegateTo.trim()}
+              onClick={() =>
+                void (async () => {
+                  const who = delegateTo.trim();
+                  const owner = delegateFor.trim() || undefined;
+                  const days = Number.parseInt(delegateDays.trim(), 10);
+                  const expires = Number.isFinite(days) && days > 0 ? new Date(Date.now() + days * 86_400_000).toISOString() : undefined;
+                  try {
+                    await grantDelegation(who, owner, expires);
+                    setMsg(`已放开 ${owner ?? "我自己"} 的数据给 ${who}:${expires ? `到 ${fmtTime(expires)}` : "不过期"}`);
+                    setDelegateTo("");
+                    setDelegateFor("");
+                    setDelegateDays("");
+                    reload();
+                  } catch (e) {
+                    setMsg(String((e as Error)?.message ?? e));
+                  }
+                })()
+              }
+            >
+              放开
+            </Button>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>读者</TableHead>
+                <TableHead>数据属于谁</TableHead>
+                <TableHead>档位</TableHead>
+                <TableHead>谁给的</TableHead>
+                <TableHead>授予时间</TableHead>
+                <TableHead>过期</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {delegations.map((d) => (
+                <TableRow key={`${d.subject}@${d.person}`}>
+                  <TableCell className="font-mono text-xs">{d.subject}</TableCell>
+                  <TableCell className="font-mono text-xs">{d.person}</TableCell>
+                  <TableCell className="text-xs">{d.active ? d.level : `${d.level}(已过期)`}</TableCell>
+                  <TableCell className="text-xs">{d.granted_by ?? "—"}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{fmtTime(d.granted_ts)}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{d.expires_ts ? fmtTime(d.expires_ts) : "不过期"}</TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive"
+                      onClick={() => void revokeDelegation(d.subject, d.person).then(reload).catch((e: unknown) => setMsg(String(e)))}
+                    >
+                      收回
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!delegations.length && (
+                <TableRow>
+                  <TableCell colSpan={7} className="text-center text-xs text-muted-foreground">(没放开过 — 别人读不到我的票)</TableCell>
                 </TableRow>
               )}
             </TableBody>

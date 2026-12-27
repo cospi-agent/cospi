@@ -439,6 +439,8 @@ const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource
   "/v1/admin/grants": { scope: "admin", resource: "grants 授权面写(整表重导真源 + 重建派生索引)" },
   // 跨身份只读权限项:非管理档既看不到别人的持有情况,也不给自己发跨身份读(自授 = 没有审计)。
   "/v1/admin/permissions": { scope: "admin", resource: "跨身份只读权限项(全量 / 按人委托,授予/撤销)" },
+  // 本人自管面:非管理档只碰**自己名下**那几条(放开自己的数据给谁),碰别人名下 = 403。
+  "/v1/delegations": { scope: "owner", resource: "按人委托只读(仅自己名下的委托;碰他人名下=403)" },
   "/v1/exec/claim": { scope: "owner", resource: "executor 身份=token 票面(body 自报名与票面不符=伪造 403)" },
   "/v1/admin/ignored-files/clean": { scope: "admin", resource: "被忽略文件清理(仅 cache/、已终态 tmp/、过期日志、孤立无主)" },
   "/v1/admin/drift/scan": { scope: "admin", resource: "工程目录漂移处置(保底/清理/转 MR)" },
@@ -2233,6 +2235,105 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       return true;
     }
   }
+
+  // issue#255:委托只读的**本人自管面**。一条委托 = 一行 resource_grant(读者 → `perm:read.person:<被读者>`),
+  // 仍落那张授权清单 ⇒ 不新建第二份名单;与 /v1/admin/permissions 读写的也是同一张表。
+  // 档位口径:非管理档只碰**自己名下**那几条(= 决定「谁能读我的票」),碰别人名下 = 403(不是静默忽略);
+  // 管理档全量。自授一律拒(读者 = 被读者),且非管理档不能把自己写成读者 ⇒ 「给自己发跨身份读」仍无口子。
+  if (url.pathname === "/v1/delegations") {
+    const caller = verifiedUser(req) ?? principalOf(req)?.user;
+    if (caller === undefined) {
+      sendJson(res, 403, { error: `delegation requires a named principal: ${SENSITIVE_WRITE_PORTS["/v1/delegations"]?.resource}` });
+      return true;
+    }
+    const admin = isAdmin(req);
+    const truthPath = join(engine.stateDir, "config", "grants.json");
+    const grants = new Grants(engine.db, { truth: { path: truthPath } });
+    const nowIso = new Date().toISOString();
+    const active = (g: { expires_ts: string | null }) => g.expires_ts === null || g.expires_ts > nowIso;
+    // 「自己名下」= 被读者是本人。非管理档既查不到别人的委托,也写不进别人的名单。
+    const mine = (g: { resource_id: string }) =>
+      g.resource_id.startsWith(READ_PERSON_PREFIX) && (admin || g.resource_id.slice(READ_PERSON_PREFIX.length) === caller);
+    type GrantRow = { subject: string; resource_id: string; level: string; granted_by: string | null; created_ts: string; expires_ts: string | null };
+    const row = (g: GrantRow) => ({
+      subject: g.subject,
+      person: g.resource_id.slice(READ_PERSON_PREFIX.length),
+      level: g.level,
+      granted_by: g.granted_by,
+      granted_ts: g.created_ts,
+      expires_ts: g.expires_ts,
+      active: active(g),
+    });
+
+    if (req.method === "GET" || req.method === "HEAD") {
+      sendJson(res, 200, { ok: true, delegations: grants.grants().filter(mine).map(row) });
+      return true;
+    }
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "GET|POST required" });
+      return true;
+    }
+    let dbody: Record<string, unknown>;
+    try {
+      dbody = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const action = typeof dbody.action === "string" ? dbody.action : "";
+    if (action !== "grant" && action !== "revoke") {
+      sendJson(res, 400, { error: "action 只认 grant|revoke" });
+      return true;
+    }
+    const reader = typeof dbody.subject === "string" ? dbody.subject.trim() : "";
+    if (!reader || reader === "*") {
+      sendJson(res, 400, { error: "subject(读者)必填且必须是具名主体(person:<名> 或 group:@<组>)" });
+      return true;
+    }
+    // 被读者缺省 = 调用方自己(「放开我的数据给谁」);要写别人的名字得是管理档。
+    const owner = typeof dbody.person === "string" && dbody.person.trim() ? dbody.person.trim() : caller;
+    if (!admin && owner !== caller) {
+      sendJson(res, 403, { error: `delegation write denied: ${SENSITIVE_WRITE_PORTS["/v1/delegations"]?.resource}` });
+      return true;
+    }
+    if (reader === owner || reader === `person:${owner}`) {
+      sendJson(res, 400, { error: "不能把自己委托给自己读(自授没有审计意义:要放开自己的数据,读者填别人)" });
+      return true;
+    }
+    const resource = `${READ_PERSON_PREFIX}${owner}`;
+    try {
+      // 写前把派生索引对回真源(坏真源=拒这一笔,不猜),与 /v1/admin/permissions 同口径。
+      if (existsSync(truthPath)) importGrantsText(engine.db, readFileSync(truthPath, "utf8"), truthPath);
+      else grants.syncTruth();
+      if (action === "grant") {
+        const expires = typeof dbody.expires === "string" && dbody.expires.trim() ? dbody.expires.trim() : undefined;
+        if (expires !== undefined && !(Date.parse(expires) > Date.now())) {
+          sendJson(res, 400, { error: "expires 必须是未来的 ISO 时刻(要长期有效就不填)" });
+          return true;
+        }
+        grants.grant(reader, resource, "read", typeof dbody.note === "string" ? dbody.note : "本人自管委托", {
+          ...(expires ? { expires } : {}),
+          by: caller,
+        });
+        // 审计要答得出「谁给的、什么时候」:授予与撤销各落一条域事件,挂在**被放开的那个人**名下。
+        engine.emit("delegation.granted", `person:${owner}`, { by: caller, reader, level: "read", ...(expires ? { expires } : {}) });
+        sendJson(res, 200, { ok: true, delegation: { subject: reader, person: owner, level: "read", ...(expires ? { expires } : {}) } });
+        return true;
+      }
+      const gone = grants.revoke(reader, resource);
+      if (!gone) {
+        sendJson(res, 404, { error: `没有这条委托:${reader} → ${resource}` });
+        return true;
+      }
+      engine.emit("delegation.revoked", `person:${owner}`, { by: caller, reader, level: "read" });
+      sendJson(res, 200, { ok: true });
+      return true;
+    } catch (e) {
+      sendJson(res, 500, { error: String((e as Error)?.message ?? e) });
+      return true;
+    }
+  }
+
   if (req.method === "GET" && url.pathname === "/v1/admin/workspace/pending") {
     if (!workspace) {
       sendJson(res, 503, { error: "workspace store unavailable" });

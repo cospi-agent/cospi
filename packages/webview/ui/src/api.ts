@@ -894,6 +894,45 @@ export async function revokeReadAll(subject: string): Promise<void> {
   if (!r.ok) throw new Error(`revoke ${r.status}`);
 }
 
+/**
+ * issue#255 按人委托:一条 = 一行 resource_grant(subject=读者 → perm:read.person:<被读者>)。
+ * 与 perm:read.all 同一条子句,只是范围收到**一个人**;非管理档只看得见自己名下的(= 谁能读我的)。
+ * 线格式镜像 /v1/delegations 的回包(改一侧两处同步)。
+ */
+export interface DelegationRow {
+  subject: string;
+  /** 被读者 = 数据属于谁。 */
+  person: string;
+  level: "read" | "use";
+  granted_by: string | null;
+  granted_ts: string;
+  /** null = 不过期。 */
+  expires_ts: string | null;
+  /** 此刻是否还在效(过期行照列,但已不生效)。 */
+  active: boolean;
+}
+
+export async function fetchDelegations(): Promise<DelegationRow[]> {
+  const r = await fetch("/v1/delegations");
+  if (!r.ok) throw new Error(`delegations ${r.status}`);
+  const body = (await r.json()) as { delegations?: DelegationRow[] };
+  return body.delegations ?? [];
+}
+
+/** person 缺省 = 放开**我自己**的数据;写别人的名字要管理档,否则 403。 */
+export async function grantDelegation(subject: string, person?: string, expires?: string): Promise<void> {
+  const body: Record<string, string> = { action: "grant", subject };
+  if (person) body.person = person;
+  if (expires) body.expires = expires;
+  const r = await fetch("/v1/delegations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`grant ${r.status}`);
+}
+
+export async function revokeDelegation(subject: string, person: string): Promise<void> {
+  const r = await fetch("/v1/delegations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "revoke", subject, person }) });
+  if (!r.ok) throw new Error(`revoke ${r.status}`);
+}
+
 export async function login(token: string): Promise<boolean> { const r = await fetch("/v1/auth", {
   method: "POST",
   headers: { "content-type": "application/json" },

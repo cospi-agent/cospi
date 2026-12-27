@@ -7,6 +7,8 @@
 //   ⑤ 管理档不受影响:全量读照旧(admin 档 + 受信共享票都仍拿全量)。
 //   ⑥ 形状细节:`*` 通配基线不算持有;过期行不算持有;写面写穿真源文件时带上授予者与过期时刻。
 //   ⑦ 按人委托:委托集合 = 本人 ∪ 被委托的那几个人,逐人下推 SQL;发·撤走 /v1/admin/permissions 同一条口。
+//   ⑧ 同一条委托的**本人自管面** /v1/delegations:非管理档只查/只写自己名下的(碰他人名下=403),
+//     自授=400;发出去的委托要真的进读者视野,收回后立刻夹回。
 // 自含、确定性、零真模型出口:fixture 直插 Engine,面板面与 daemon 面都走内存 req/res。
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -284,6 +286,46 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
   const erin = viewScopeOf(mockReq("GET", undefined, ERIN), new Grants(engine.db));
   ok(erin.full === true && erin.delegates.length === 0, `⑦\`*\` 通配行答成 full,不答成委托:${JSON.stringify(erin)}`);
   ok(new Grants(engine.db).dangling().length === 0, "⑦perm: 权限项与 `*` 都不算悬空(都不在扫描面里)");
+}
+
+// ---- ⑧ 按人委托的**本人自管面** /v1/delegations ----
+// 与 ⑦ 分开的理由:⑦ 验的是「委托集合怎么被读」,这里验的是「非管理档自己动这条委托」——
+// 只回自己名下的、写他人名下=403、自授=400,且发出去的委托要真的进读者视野(不只落一行)。
+{
+  const ASSISTANT = { user: "assistant", scope: "chat" };
+  const grants = () => new Grants(engine.db, { truth: { path: join(home, "config", "grants.json") } });
+  // alice 名下一条(bob 可读 alice 的)+ bob 名下一条(alice 可读 bob 的,⑦ 发的)。
+  grants().grant("person:bob", "perm:read.person:alice", "read", "测试委托", { by: "root" });
+
+  const mine = await daemon("/v1/delegations", { principal: ALICE });
+  const rows = mine.status === 200 ? (mine.json().delegations ?? []) : [];
+  ok(mine.status === 200 && rows.length > 0 && rows.every((d) => d.person === "alice"), `⑧非管理档只回自己名下的委托:${mine.text.slice(0, 140)}`);
+  ok(rows.some((d) => d.subject === "person:bob" && d.active === true), `⑧自己放开的那条查得到:${mine.text.slice(0, 140)}`);
+
+  const all = await daemon("/v1/delegations", { principal: ROOT });
+  ok(all.status === 200 && all.json().delegations.some((d) => d.person !== "alice"), `⑧管理档看得到他人名下的:${all.text.slice(0, 140)}`);
+
+  const anon = await daemon("/v1/delegations");
+  ok(anon.status === 403, `⑧没有身份 = 403(没有可收窄的「自己」,也不给无主查询的口子)(got ${anon.status})`);
+
+  const others = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "grant", subject: "person:carol", person: "bob" }), principal: ALICE });
+  ok(others.status === 403, `⑧非管理档写他人名下 = 403(got ${others.status})`);
+  const self = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "grant", subject: "person:alice" }), principal: ALICE });
+  ok(self.status === 400, `⑧自授(读者=被读者)一律 400(got ${self.status})`);
+
+  const gave = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "grant", subject: "person:assistant", note: "我的助理可管我" }), principal: ALICE });
+  ok(gave.status === 200, `⑧放开自己的数据给具名读者(got ${gave.status}:${gave.text.slice(0, 90)})`);
+  ok(viewScopeOf(mockReq("GET", undefined, ASSISTANT), new Grants(engine.db)).delegates.includes("alice"), "⑧发出去的委托立刻进读者视野(不只落一行)");
+  const back = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "revoke", subject: "person:assistant" }), principal: ALICE });
+  ok(back.status === 200, `⑧收回走同一条口(got ${back.status})`);
+  ok(!viewScopeOf(mockReq("GET", undefined, ASSISTANT), new Grants(engine.db)).delegates.includes("alice"), "⑧收回后读者视野立刻夹回");
+  const ghost = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "revoke", subject: "person:nobody" }), principal: ALICE });
+  ok(ghost.status === 404, `⑧收回一条不存在的委托 = 404(got ${ghost.status})`);
+
+  // 审计要答得出「谁给的、什么时候」:发与撤各落一条域事件,挂在**被放开的那个人**名下。
+  const evs = engine.db.$client.prepare("SELECT type, subject, data FROM domain_events WHERE type LIKE 'delegation.%'").all();
+  ok(evs.length === 2 && evs.every((e) => e.subject === "person:alice"), `⑧授予/撤销各落一条域事件,挂在被放开的人名下:${JSON.stringify(evs.map((e) => `${e.type}/${e.subject}`))}`);
+  ok(JSON.parse(evs[0].data).by === "alice" && JSON.parse(evs[0].data).reader === "person:assistant", `⑧域事件带「谁给的 + 给谁」:${evs[0].data}`);
 }
 
 engine.db.$client.close();
