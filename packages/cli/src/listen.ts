@@ -1,6 +1,8 @@
 // issue#81 daemon HTTP 面监听与对外地址(默认零破坏:不配仍环回;acp 环回红线不动)。
 // 纯判定 + 配置解析(单测可测):flag > 配置 > env > 默认;非环回必配 token,fail-closed 拒启——绝不裸暴露。
 // PATH 收口哲学的网络版:报真相与安全闸,不自动改用户的暴露面。
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 /** 配置/旗标/env 的监听解析(优先级:flag > gw.json > COSPI_HOST > 127.0.0.1)。 */
 export function resolveListenHost(input: { flag?: string; config?: string; env?: string }): string {
@@ -32,4 +34,21 @@ export function apiHostOf(bind: string): string {
 export function apiUrlHost(bind: string): string {
   const h = apiHostOf(bind);
   return h.includes(":") ? `[${h}]` : h;
+}
+
+/** 读某实例的监听面(gw.json `host` > `COSPI_HOST` > 127.0.0.1):daemon 启动与 CLI helper/探针共用这一条解析,不再各写各的。 */
+export function readListenHostAt(home: string, env?: string): string {
+  let cfgHost: string | undefined;
+  try {
+    const raw = JSON.parse(readFileSync(join(home, "gw.json"), "utf8")) as { host?: unknown };
+    if (typeof raw.host === "string") cfgHost = raw.host;
+  } catch {
+    /* 无 gw.json / 坏文件 = 默认环回 */
+  }
+  return resolveListenHost({ ...(cfgHost !== undefined ? { config: cfgHost } : {}), ...(env !== undefined && env !== "" ? { env } : {}) });
+}
+
+/** 内部消费主机(裸形,给 net.connect/fetch 探针用):跟随监听面。绑 0.0.0.0/:: 落环回;绑具体网卡口则用该口——那时环回没有 listener,照 127.0.0.1 连必拒。 */
+export function apiHostAt(home: string, env?: string): string {
+  return apiHostOf(readListenHostAt(home, env));
 }

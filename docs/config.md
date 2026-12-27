@@ -6,6 +6,7 @@
 
 - `gw.json` `host`(默认 `127.0.0.1` 环回;CLI `--host` 同名覆盖;env `COSPI_HOST` 兜底——**优先级:flag > 配置 > env > 默认**)。
 - `gw.json` `public_url`:**对外宣告地址**(面板分享/展示用)——与 bind 分开:绑 `0.0.0.0` 不等于对外地址是什么。
+- **CLI 自调/探针同口径**:面板魔法链接、`cospi tui` 基址、restart 的端口释放探针都按同一份解析取址(`0.0.0.0`/`::` 落 `127.0.0.1`,绑具体网卡口则用该口)——绑非环回地址时环回侧没有监听者,写死 `127.0.0.1` 只会空转。
 - **安全红线(fail-closed)**:host 非环回(`0.0.0.0`/`::`/网卡 IP)= 对外暴露面,启动必须已配 token 票面(`principals.json` 非空或 `COSPI_TOKEN`),否则**拒绝启动**并给出可行动报错(`cospi token issue`);启动日志显式告警暴露面。
 - 推荐反代(nginx/caddy)做 TLS 终止后再暴露;acp 仍只走本机 stdio(DESIGN §4.2 红线不动)。
 

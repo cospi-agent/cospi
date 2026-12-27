@@ -22,6 +22,7 @@ import { createBackup } from "./backup.ts";
 import { withWriteLock } from "./lock.ts";
 import { chainGates, chainSourcesOf, compareStateFace, mainRepoRoot, readChainFile, resolveModuleRefs, stateFace } from "./marketresolve.ts";
 import { cliCospiDeps, detectPm, detectPmByLock, planManagedFiles, PM_LOCKFILES, MANAGED_RECORD, type ManagedPlanItem, type PackageManager } from "./scaffold.ts";
+import { apiHostAt } from "./listen.ts";
 
 const COSPI_PREFIX = "@cospi/";
 
@@ -482,12 +483,13 @@ export async function stopDaemon(home: string): Promise<number | null> {
   return pid;
 }
 
-/** 零模型验活:/admin/health 就绪 + 版本身份=目标(有回报版本才比;不静默放过不符)。 */
-export async function probeHealth(port: number, expectVersion: string | null, timeoutMs = 30_000): Promise<{ ok: boolean; detail: string; version: string | null }> {
+/** 零模型验活:/admin/health 就绪 + 版本身份=目标(有回报版本才比;不静默放过不符)。
+ *  `host`=实例监听面(`apiHostAt`:0.0.0.0/:: 落环回,绑具体网卡口则用该口)——写死 127.0.0.1 会让非环回绑定永远探不到,把可用装态判成失败并回滚。 */
+export async function probeHealth(host: string, port: number, expectVersion: string | null, timeoutMs = 30_000): Promise<{ ok: boolean; detail: string; version: string | null }> {
   const t0 = Date.now();
   for (;;) {
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/admin/health`, { signal: AbortSignal.timeout(2_000) });
+      const r = await fetch(`http://${host}:${port}/admin/health`, { signal: AbortSignal.timeout(2_000) });
       const body = (await r.json()) as { ok?: boolean; version?: string };
       if (r.ok && body.ok === true) {
         const version = typeof body.version === "string" ? body.version : null;
@@ -499,7 +501,7 @@ export async function probeHealth(port: number, expectVersion: string | null, ti
     } catch {
       /* 未就绪,继续等 */
     }
-    if (Date.now() - t0 > timeoutMs) return { ok: false, detail: `health 超时(${timeoutMs / 1000}s, port ${port})`, version: null };
+    if (Date.now() - t0 > timeoutMs) return { ok: false, detail: `health 超时(${timeoutMs / 1000}s, ${host}:${port})`, version: null };
     await sleep(500);
   }
 }
@@ -525,7 +527,7 @@ async function runProbes(home: string, to: string, expectDaemon: boolean): Promi
   const doctor = runCli(home, ["doctor"]);
   probes.push({ name: "doctor", ok: doctor.status === 0, detail: doctor.status === 0 ? "无 error" : (doctor.stdout + doctor.stderr).trim().split("\n").at(-1)?.slice(0, 200) ?? "doctor 失败" });
   if (expectDaemon) {
-    const h = await probeHealth(readGwPortAt(home), to);
+    const h = await probeHealth(apiHostAt(home, process.env.COSPI_HOST), readGwPortAt(home), to);
     probes.push({ name: "health", ok: h.ok, detail: h.detail });
     return { probes, version: h.version };
   }

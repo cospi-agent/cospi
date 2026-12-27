@@ -22,7 +22,7 @@ import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_L
 import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo, planCreateTarget, askLine, askUserName, askRemote, askPortPick, probePortFree, findFreePort, portOccupant, systemUserName } from "./scaffold.ts";
 import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, stopDaemon, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
 import { probeNode } from "./nodehealth.ts";
-import { apiHostOf, apiUrlHost, assertExposureAllowed, isLoopback, resolveListenHost } from "./listen.ts";
+import { apiHostAt, apiUrlHost, assertExposureAllowed, isLoopback, readListenHostAt, resolveListenHost } from "./listen.ts";
 import { cmdAcp } from "./acp.ts";
 import { cmdTui } from "./tui.ts";
 import { askComma, askGrouped, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
@@ -48,14 +48,7 @@ const pidPath = join(stateDir, "daemon.pid");
 
 /** issue#81:本机 daemon API 基址(CLI helper 同口径:监听解析 flag>配置>env>默认,0.0.0.0/:: 内部走环回)。 */
 function daemonBase(): string {
-  let cfgHost: string | undefined;
-  try {
-    const raw = JSON.parse(readFileSync(gwPath, "utf8")) as { host?: unknown };
-    if (typeof raw.host === "string") cfgHost = raw.host;
-  } catch {
-    /* 无 gw.json=默认环回 */
-  }
-  return `http://${apiUrlHost(resolveListenHost({ ...(cfgHost ? { config: cfgHost } : {}), ...(process.env.COSPI_HOST ? { env: process.env.COSPI_HOST } : {}) }))}:${readGwPort()}`;
+  return `http://${apiUrlHost(readListenHostAt(stateDir, process.env.COSPI_HOST))}:${readGwPort()}`;
 }
 
 function readGwPort(): number {
@@ -1468,8 +1461,10 @@ function cmdService(args: string[], flags: Record<string, string>): void {
   const waitGone = (): void => {
     for (let i = 0; i < 100 && daemonAlive(); i++) sleep150();
     const port = readGwPort();
+    // 探针主机跟随监听面:绑具体网卡口时环回没有 listener,照 127.0.0.1 连会误判"端口已释放"
+    const host = apiHostAt(stateDir, process.env.COSPI_HOST);
     for (let i = 0; i < 100; i++) {
-      const probe = spawnSync(process.execPath, ["-e", `require("node:net").connect(${port}, "127.0.0.1").on("connect", () => process.exit(0)).on("error", () => process.exit(1))`], { stdio: "ignore" });
+      const probe = spawnSync(process.execPath, ["-e", `require("node:net").connect(${port}, ${JSON.stringify(host)}).on("connect", () => process.exit(0)).on("error", () => process.exit(1))`], { stdio: "ignore" });
       if (probe.status !== 0) break; // 连不上=端口已释放
       sleep150();
     }
@@ -2448,12 +2443,12 @@ function printUpgradeReport(r: UpgradeReport): void {
 /** issue#112 owner 设备信任(零 token 体验):cospi panel [pair] —— 打印/直接开带一次性短命票的魔法链接;
  *  pair=6 位配对码(手机/无键盘)。票一次性+短命+不落日志明文;兑换成功=长效设备票(cookie 本体=票面,可吊销)。 */
 async function cmdPanel(args: string[], flags: Record<string, string>): Promise<void> {
-  let base = `http://127.0.0.1:${readGwPort()}`;
+  let base = daemonBase();
   try {
     const gw: unknown = JSON.parse(readFileSync(gwPath, "utf8"));
     const pub = gw && typeof gw === "object" && "public_url" in gw ? gw.public_url : undefined;
     if (typeof pub === "string" && pub) base = pub.replace(/\/$/, "");
-  } catch { /* 无 public_url:本机回环 */ }
+  } catch { /* 无 public_url=监听面地址 */ }
   const engine = openEngine(stateDir);
   try {
     const user = flags.user ?? "local";
@@ -2575,7 +2570,7 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
     await cmdAcp(flags, stateDir, gwFilePort() ?? readGwPort());
     break;
   case "tui":
-    await cmdTui({ base: process.env.COSPI_URL ?? `http://127.0.0.1:${gwFilePort() ?? readGwPort() ?? 3470}`, token: cliToken(), user: flags.user ?? "tui", channel: flags.channel ?? "tui", once: flags.once !== undefined, ...(flags.send !== undefined ? { send: flags.send } : {}), ...(flags.scene ? { scene: flags.scene } : {}), ...(flags["model-alias"] ? { modelAlias: flags["model-alias"] } : {}) });
+    await cmdTui({ base: process.env.COSPI_URL ?? daemonBase(), token: cliToken(), user: flags.user ?? "tui", channel: flags.channel ?? "tui", once: flags.once !== undefined, ...(flags.send !== undefined ? { send: flags.send } : {}), ...(flags.scene ? { scene: flags.scene } : {}), ...(flags["model-alias"] ? { modelAlias: flags["model-alias"] } : {}) });
     break;
   case "fn":
     await cmdFn(positional, flags);

@@ -128,6 +128,7 @@ All configuration lives in the **state directory**. Resolution order (source of 
 
 - `gw.json` `host` (default `127.0.0.1` loopback; the CLI `--host` flag overrides it, and the `COSPI_HOST` env is the last fallback — **priority: flag > config > env > default**).
 - `gw.json` `public_url`: the **advertised public URL** (for panel sharing and links) — kept separate from the bind address: binding `0.0.0.0` does not define what the public address is.
+- **The CLI resolves the same way**: the panel magic link, the `cospi tui` base URL and the restart port-release probe all take their address from this one resolver (`0.0.0.0` / `::` collapse to `127.0.0.1`; a NIC address is used as-is) — with a non-loopback bind there is no listener on loopback, so hardcoding `127.0.0.1` would just knock on a dead address.
 - **Security red line (fail-closed)**: a non-loopback host (`0.0.0.0` / `::` / a NIC address) is an exposure surface — booting requires a configured token ticket (a non-empty `principals.json` or `COSPI_TOKEN`), otherwise the daemon **refuses to start** with an actionable error (`cospi token issue`); the exposure is also logged at boot.
 - Put a reverse proxy (nginx/caddy) doing TLS termination in front before exposing anything; `cospi acp` stays on local stdio (DESIGN §4.2 red line unchanged).
 
