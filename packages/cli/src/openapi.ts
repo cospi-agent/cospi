@@ -333,7 +333,7 @@ export const OPENAPI_SPEC = {
         external: true,
         cells: { admin: "full", panel: "deny", chat: "deny", worker: "deny" },
         ops: ["GET /v1/admin/permissions", "POST /v1/admin/permissions"],
-        note: "read.all 的审计面与写面:持有清单(谁持有 / 谁给的 / 何时过期)与授予·撤销都只归管理档,非管理档 403 ⇒ 既看不到别人的持有情况,也不给自己发(自授=没有审计)。授予时给 expires 就到期自动失效,不必谁去撤",
+        note: "跨身份只读的审计面与写面(两种形状:read.all 全量 / read.person:<id> 按人委托):持有清单(谁持有 / 谁给的 / 何时过期)与授予·撤销都只归管理档,非管理档 403 ⇒ 既看不到别人的持有情况,也不给自己发(自授=没有审计)。授予时给 expires 就到期自动失效,不必谁去撤",
       },
       {
         capability: "全局搜索(/v1/admin/search)",
@@ -451,11 +451,11 @@ export const OPENAPI_SPEC = {
       get: {
         "x-scope": "admin",
         "x-scope-note": "持有清单只归管理档(非管理档 403:非管理档看不到别人的持有情况)",
-        summary: "跨身份只读权限项(read.all)持有清单",
-        description: "一条权限项 = 一行 resource_grant(subject → perm:read.all,level=read),真源与技能/MCP 授权同一张清单(config/grants.json),不另建第二份。本面答**此刻真的在效**的持有情况:每行给 subject / granted_by(谁给的)/ granted_ts / expires_ts(何时过期,null=不过期)/ active(过期即 false)。",
+        summary: "跨身份只读权限项持有清单(read.all 全量 + read.person:<id> 按人委托)",
+        description: "一条权限项 = 一行 resource_grant(subject → 权限项,level=read),真源与技能/MCP 授权同一张清单(config/grants.json),不另建第二份。两种形状都在这条面上查得到:holders[]=持有 perm:read.all 的(全量),delegations[]=持有 perm:read.person:<id> 的(按人委托,person=被委托只读的那个人)。本面答**此刻真的在效**的持有情况:每行给 subject / granted_by(谁给的)/ granted_ts / expires_ts(何时过期,null=不过期)/ active(过期即 false)。",
         security: [{ adminAuth: [] }],
         responses: {
-          "200": { description: "{ok,permission,holders[]}", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, permission: { type: "string" }, holders: { type: "array", items: { type: "object" } } } } } } },
+          "200": { description: "{ok,permission,holders[],delegations[]}", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, permission: { type: "string" }, holders: { type: "array", items: { type: "object" } }, delegations: { type: "array", items: { type: "object" } } } } } } },
           "403": { $ref: "#/components/responses/Forbidden" },
         },
       },
@@ -463,12 +463,12 @@ export const OPENAPI_SPEC = {
         "x-scope": "admin",
         "x-scope-note": "授予/撤销只归管理档(非管理档 403:不给「自己给自己发跨身份读」留口子)",
         summary: "授予 / 撤销跨身份只读权限项",
-        description: "action=grant 给某个具名主体发 read.all(可带 expires=ISO 过期时刻与 note);action=revoke 收回。subject 只认具名主体(person:<名> / group:@<组>),`*` 一律 400 —— 它等于「任意主体」,拿来当跨身份通行证就是把默认关闭翻成默认打开。写前先把派生索引对回真源(坏真源=拒这一笔,不猜)。",
+        description: "action=grant 给某个具名主体发一条跨身份只读权限项(可带 expires=ISO 过期时刻与 note);action=revoke 收回。resource 缺省=perm:read.all(全量),要按人开洞就写 perm:read.person:<personId>(只放开那个人的票,不给全量);其余值一律 400。subject 只认具名主体(person:<名> / group:@<组>),`*` 一律 400 —— 它等于「任意主体」,拿来当跨身份通行证就是把默认关闭翻成默认打开。写前先把派生索引对回真源(坏真源=拒这一笔,不猜)。",
         security: [{ adminAuth: [] }],
-        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["action", "subject"], properties: { action: { type: "string", enum: ["grant", "revoke"] }, subject: { type: "string" }, expires: { type: "string" }, note: { type: "string" } } } } } },
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["action", "subject"], properties: { action: { type: "string", enum: ["grant", "revoke"] }, subject: { type: "string" }, resource: { type: "string", enum: ["perm:read.all", "perm:read.person:<personId>"] }, expires: { type: "string" }, note: { type: "string" } } } } } },
         responses: {
           "200": { description: "{ok,grant}(grant)或 {ok}(revoke)", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" } } } } } },
-          "400": { description: "JSON 坏 / action 非 grant|revoke / subject 缺省或为 `*` / expires 不是未来的 ISO 时刻", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "400": { description: "JSON 坏 / action 非 grant|revoke / subject 缺省或为 `*` / resource 不是那两种形状之一 / expires 不是未来的 ISO 时刻", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "403": { description: "read.all denied: admin/legacy required", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "404": { description: "revoke 一条不存在的 grant", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "405": { description: "非 GET|POST" },
@@ -937,9 +937,9 @@ export const OPENAPI_SPEC = {
         "x-scope-note": "chat 仅本人账;admin/legacy 可 ?user= 指定;?person= 恒收窄",
         summary: "用量台账汇总",
         description:
-          "#77:chat 级票只见本人;admin/legacy 可看全量或指定 user;?person= 收窄到该人(admin/legacy 也照此收口)。汇总按 basis(settled / reported_external)分列,unreported 单独计数。",
+          "#77:chat 级票只见本人与被委托只读的那几个人;admin/legacy 可看全量或指定 user;?person= 收窄到该人(admin/legacy 也照此收口)。汇总按 basis(settled / reported_external)分列,unreported 单独计数。",
         parameters: [
-          { name: "user", in: "query", description: "仅 admin/legacy 可指定他人", schema: { type: "string" } },
+          { name: "user", in: "query", description: "非管理档只可指定自己,或显式持有 perm:read.person:<id> 的那个人;其余夹回本人", schema: { type: "string" } },
           { name: "person", in: "query", description: "查看视角收窄(门面每请求带人)", schema: { type: "string" } },
         ],
         responses: {

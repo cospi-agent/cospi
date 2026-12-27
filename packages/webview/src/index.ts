@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { isAdmin, principalOf, rankAtLeast, viewScopeOf, parseEnvKeyName, parseEnvExpiry, envExpired, Grants, type Engine, type EnvDeclSource } from "@cospi/core";
+import { isAdmin, principalOf, rankAtLeast, viewScopeOf, visibleTo, visibleSubjects, parseEnvKeyName, parseEnvExpiry, envExpired, Grants, type Engine, type EnvDeclSource } from "@cospi/core";
 import { openEventStream } from "./events.ts";
 import { askQuestion } from "./ask.ts";
 import { archivePreview, buildState, driftSnapshot, envView, eventsAggregate, eventsPage, historyIndex, registryView, traceChain, treeView, type ArchivePreview, type DriftSnapshotView, type EnvView, type EventsAggregate, type EventsPage, type HistoryResult, type PiExtensionView, type RegistryView, type TreeView } from "./state.ts";
@@ -409,8 +409,8 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
         return true;
       }
-      // §33.6:非 admin/legacy 只许导出本人票(别人的审计包=整条执行史,不存在"看一眼")。
-      if (!full && b.ticket.user !== scope.user && b.ticket.person !== scope.user) {
+      // §33.6:非 admin/legacy 只许导出本人票(别人的审计包=整条执行史,不存在"看一眼");被委托的人除外。
+      if (!visibleTo(scope, b.ticket.user) && !visibleTo(scope, b.ticket.person)) {
         res.writeHead(403, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "audit of foreign ticket" }));
         return true;
@@ -461,7 +461,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
         return true;
       }
-      if (!full && t.user !== scope.user && t.person !== scope.user) {
+      if (!visibleTo(scope, t.user) && !visibleTo(scope, t.person)) {
         res.writeHead(403, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "audit of foreign ticket" }));
         return true;
@@ -482,7 +482,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 50) || 50, 1), 200);
       if (!full && subject.startsWith("ticket:")) {
         const t = engine.getTicket(subject.slice(7));
-        if (t && t.user !== scope.user && t.person !== scope.user) {
+        if (t && !visibleTo(scope, t.user) && !visibleTo(scope, t.person)) {
           res.writeHead(403, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "audit of foreign ticket" }));
           return true;
@@ -494,8 +494,10 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         ...(subject !== "" ? { subject } : {}),
         ...(since !== null ? { since } : {}),
       });
-      const own = full ? null : new Set(engine.listTickets(undefined, scope.user).map((t) => t.id));
-      const visible = full || own === null ? rows : rows.filter((r) => r.subject !== null && r.subject.startsWith("ticket:") && own.has(r.subject.slice(7)));
+      // 逐人下推 SQL 过滤(listTickets 带 LIMIT 100,先取全量再筛会让别人的票挤掉自己的)。
+      const own = visibleSubjects(scope);
+      const listed = own === null ? null : new Set(own.flatMap((who) => engine.listTickets(undefined, who).map((t) => t.id)));
+      const visible = listed === null ? rows : rows.filter((r) => r.subject !== null && r.subject.startsWith("ticket:") && listed.has(r.subject.slice(7)));
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       res.end(req.method === "HEAD" ? undefined : JSON.stringify({ rows: visible }));
       return true;
@@ -562,7 +564,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
         return true;
       }
-      if (!full && owner.user !== scope.user && owner.person !== scope.user) {
+      if (!visibleTo(scope, owner.user) && !visibleTo(scope, owner.person)) {
         res.writeHead(403, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "report of foreign ticket" }));
         return true;
@@ -621,7 +623,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
         return true;
       }
-      if (!full && t.user !== scope.user && t.person !== scope.user) {
+      if (!visibleTo(scope, t.user) && !visibleTo(scope, t.person)) {
         res.writeHead(403, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "audit of foreign ticket" }));
         return true;

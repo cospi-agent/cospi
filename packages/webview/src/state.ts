@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, lte, eq, gte, or, and, gt, like, inArray, readArchive, resolveRuntime, isFlatName, type AssignmentRow, type Engine, type EnvEntryView, type EnvDeclSource, type PluginEnvDecl, type Stage, type TicketRow } from "@cospi/core";
+import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, lte, eq, gte, or, and, gt, like, inArray, readArchive, resolveRuntime, isFlatName, visibleTo, visibleSubjects, type AssignmentRow, type Engine, type EnvEntryView, type EnvDeclSource, type PluginEnvDecl, type Stage, type TicketRow, type ViewScope } from "@cospi/core";
 // issue#117 管理面消费 DB 态名册(直取 core 登记面;发布态=跨包深路径会挂,必须走 @cospi/core 包名出口)。
 import { processorRoster, type AgentCard } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
@@ -378,8 +378,8 @@ export function driftSnapshot(engine: Engine, ticket: string): DriftSnapshotView
 /** issue#84 事件表「加载更多」:/panel/events?since= 游标页。
  *  since = 已加载最早一条的 id(不含),自游标向更旧翻页(desc);缺省从最新起。
  *  非 full 主体与 buildState 同口径(§33.6):只留本人票的事件。 */
-export function eventsPage(engine: Engine, since: number, limit: number, scope?: { user: string; full: boolean }): EventsPage {
-  const full = scope?.full ?? true;
+export function eventsPage(engine: Engine, since: number, limit: number, scope?: ViewScope): EventsPage {
+  const subjects = visibleSubjects(scope);
   const rows = engine.db
     .select({ id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject, data: schema.domainEvents.data })
     .from(schema.domainEvents)
@@ -387,12 +387,11 @@ export function eventsPage(engine: Engine, since: number, limit: number, scope?:
     .orderBy(desc(schema.domainEvents.id))
     .limit(limit)
     .all() as unknown as RawEventRow[];
-  const visible = full
+  // 逐人下推 SQL 过滤(与 listTickets 的 LIMIT 100 同口径):先取全量再筛会让别人的票挤掉自己的。
+  const listed = subjects === null ? null : new Set(subjects.flatMap((who) => engine.listTickets(undefined, who).map((t) => t.id)));
+  const visible = listed === null
     ? rows
-    : rows.filter((r) => {
-        const listed = new Set(engine.listTickets(undefined, scope!.user).map((t) => t.id));
-        return r.subject !== null && r.subject.startsWith("ticket:") && listed.has(r.subject.slice(7));
-      });
+    : rows.filter((r) => r.subject !== null && r.subject.startsWith("ticket:") && listed.has(r.subject.slice(7)));
   const events = visible.map(toEvent);
   return { events, nextSince: events.length ? events[events.length - 1].id : since, eof: rows.length < limit };
 }
@@ -547,8 +546,8 @@ function eventCategory(subject: string): string {
  * 扫描 ≤limit 条(≤500,面板 5 秒轮询,每请求全表扫的读面必须带份数上限,与 /panel/audit 的 500 条口径同口径);
  * 非 full 主体与游标页同口径(§33.6):只留本人票的事件,其余(含无 subject/trigger:/actionRef:)一律不外漏。
  */
-export function eventsAggregate(engine: Engine, cat: string, limit: number, scope?: { user: string; full: boolean }): EventsAggregate {
-  const full = scope?.full ?? true;
+export function eventsAggregate(engine: Engine, cat: string, limit: number, scope?: ViewScope): EventsAggregate {
+  const subjects = visibleSubjects(scope);
   const prefixes = cat === "ticket" ? ["ticket:"] : cat === "assign" ? ["assignment:"] : cat === "trigger" ? ["trigger:"] : cat === "actions" ? ["actionRef:"] : [];
   const rows = engine.db
     .select({ id: schema.domainEvents.id, ts: schema.domainEvents.ts, type: schema.domainEvents.type, subject: schema.domainEvents.subject })
@@ -557,8 +556,8 @@ export function eventsAggregate(engine: Engine, cat: string, limit: number, scop
     .orderBy(desc(schema.domainEvents.id))
     .limit(limit)
     .all() as unknown as { id: number; ts: string; type: string; subject: string | null }[];
-  const own = full ? null : new Set(engine.listTickets(undefined, scope?.user ?? "local").map((t) => t.id));
-  const visible = rows.filter((r) => r.subject !== null && (full || (r.subject.startsWith("ticket:") && own !== null && own.has(r.subject.slice(7)))));
+  const own = subjects === null ? null : new Set(subjects.flatMap((who) => engine.listTickets(undefined, who).map((t) => t.id)));
+  const visible = rows.filter((r) => r.subject !== null && (subjects === null || (r.subject.startsWith("ticket:") && own !== null && own.has(r.subject.slice(7)))));
   // 按 subject 聚合:rows 已 id 降序,每 subject 首行=最新一条(count=条数,last_*=最新时刻)。
   const groups = new Map<string, EventGroupRow>();
   for (const r of visible) {
@@ -652,7 +651,7 @@ export interface TreeView {
  * 每成员带 stage + 两本账成本 + 逐 stage 耗时(耗时口径与 Engine.stageDurations 一致:段耗时=与上一段时刻的差值,首段未知)。
  * 非 full 主体(§33.6 最小可见面)只见本人票:跨 user 的成员不进回包。
  */
-export function treeView(engine: Engine, ticketId: string, scope?: { user: string; full: boolean }): TreeView | null {
+export function treeView(engine: Engine, ticketId: string, scope?: ViewScope): TreeView | null {
   const rootId = engine.treeRoot(ticketId);
   if (!engine.getTicket(rootId)) return null; // 查无此树(treeRoot 认不出锚点时回落锚点自身)→ 404,不给半棵树
   const ids = engine.treeMembers(rootId);
@@ -701,7 +700,7 @@ export function treeView(engine: Engine, ticketId: string, scope?: { user: strin
   for (const id of listed) {
     const t = engine.getTicket(id);
     if (!t) continue;
-    if (scope && !scope.full && t.user !== scope.user && t.person !== scope.user) continue; // 降权主体只见本人票(§33.6)
+    if (scope && !visibleTo(scope, t.user) && !visibleTo(scope, t.person)) continue; // 降权主体只见本人票(§33.6)+ 被委托那个人的票
     const list = steps.get(id) ?? [];
     const cost = costBy.get(id) ?? { cost: 0, external: 0, calls: 0 };
     rows.push({
@@ -769,8 +768,9 @@ export interface HistoryQuery {
 
 /** 终态回溯检索:库内票行(含活跃)∪ GC 归档(gc/<id>.archive),按票 id/时间/状态过滤。
  *  归档来自 finalizeTicket 的导出(读回校验格式);不改 GC 行为,只读可读面。 */
-export function historyIndex(engine: Engine, q: HistoryQuery = {}, scope?: { user: string; full: boolean }): HistoryResult {
+export function historyIndex(engine: Engine, q: HistoryQuery = {}, scope?: ViewScope): HistoryResult {
   const full = scope?.full ?? true;
+  const subjects = visibleSubjects(scope);
   const rows = engine.db
     .select({
       id: schema.ticket.id, title: schema.ticket.title, stage: schema.ticket.stage, user: schema.ticket.user, person: schema.ticket.person,
@@ -791,7 +791,9 @@ export function historyIndex(engine: Engine, q: HistoryQuery = {}, scope?: { use
     /* 归档面不可读:回退纯库内检索,不出错 */
   }
 
-  const ownerOk = new Map(rows.filter((t) => t.user === scope?.user || t.person === scope?.user).map((t) => [t.id, true]));
+  const ownerOk = new Map(subjects === null
+    ? []
+    : rows.filter((t) => visibleTo(scope!, t.user) || visibleTo(scope!, t.person)).map((t) => [t.id, true]));
   const entries: HistoryEntry[] = rows.map((t) => ({
     id: t.id,
     title: t.title,
@@ -1184,15 +1186,17 @@ export function agentsView(engine: Engine): AgentRow[] {
   });
 }
 
-export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = [], scope?: { user: string; full: boolean }, piExtensions: PiExtensionView[] = [], includeChat = false): PanelState {
+export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = [], scope?: ViewScope, piExtensions: PiExtensionView[] = [], includeChat = false): PanelState {
   const full = scope?.full ?? true;
+  const subjects = visibleSubjects(scope);
   // §33.6 泄漏面:chat/降权主体只见本人票;跨 user 聚合(用量/趋势/事件)对其关闭——panel/admin/legacy 全量。
   // 回合落票整改(决策 #6):kind='chat' 默认不进看板(回合票≠派工单元,默认满板=噪音);`?includeChat=1` 才含——列表与统计同口径,禁两把刀。
   const showChat = includeChat === true;
-  const tickets: TicketRow[] = (full
+  // 过滤下推 SQL(低危#10):逐人下推,不在 JS 侧先取全量再筛(否则别人的 100 条挤掉自己的)。
+  const narrowed = subjects === null
     ? engine.listTickets()
-    : engine.listTickets(undefined, scope!.user)) // 过滤下推 SQL(低危#10):不再被别人的 100 条挤掉
-    .filter((t) => showChat || t.kind !== "chat");
+    : [...new Map(subjects.flatMap((who) => engine.listTickets(undefined, who)).map((t) => [t.id, t] as const)).values()];
+  const tickets: TicketRow[] = narrowed.filter((t) => showChat || t.kind !== "chat");
   const listed = new Set(tickets.map((t) => t.id));
 
   const allDurations = engine.stageDurations();
@@ -1292,7 +1296,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   });
 
   const usageSummary0 = engine.usageSummary();
-  const usageSummary = full ? usageSummary0 : usageSummary0.filter((g) => g.user === scope!.user);
+  const usageSummary = subjects === null ? usageSummary0 : usageSummary0.filter((g) => subjects.includes(g.user));
   const today = startOfToday();
   const todayIso = new Date(today).toISOString();
   // issue#93:统计独立聚合(可见性条件与 listTickets 同下推),不随列表 100 行窗口缩水——
@@ -1308,7 +1312,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     .from(schema.ticket)
     // 总量与列表同源:非 includeChat 时 kind='chat' 不进行也不进位(全表口径=列表口径)。
     .where(and(
-      full ? undefined : or(eq(schema.ticket.user, scope!.user), eq(schema.ticket.person, scope!.user)),
+      subjects === null ? undefined : or(inArray(schema.ticket.user, subjects), inArray(schema.ticket.person, subjects)),
       showChat ? undefined : sql`${schema.ticket.kind} IS NOT 'chat'`,
     ))
     .get() as unknown as { tickets: number; active: number; doneToday: number; failedToday: number; failedTotal: number };
@@ -1335,7 +1339,8 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   let detail: TicketDetail | undefined;
   if (ticketId !== undefined && ticketId !== "") {
     const show = engine.ticketShow(ticketId);
-    const ownerOk = full || (show.ticket !== null && show.ticket !== undefined && (show.ticket.user === scope!.user || show.ticket.person === scope!.user));
+    const ownerOk = subjects === null
+      || (show.ticket !== null && show.ticket !== undefined && (subjects.includes(show.ticket.user) || (show.ticket.person !== null && subjects.includes(show.ticket.person))));
     // issue#87 B2 修:详情同口径——usage 用分账视图覆盖 ticketShow 的跨账合计,卡片/详情不再两副说法。
     if (show.ticket && ownerOk) detail = { ...show, ticket: show.ticket, usage: usageViewOf(ticketId), report_view: reportView(show.ticket) };
   }
@@ -1362,7 +1367,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     } else trendBy.set(key, { user, day, cost: r.cost, calls: 1 });
   }
   const trendAll = [...trendBy.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
-  const trend = full ? trendAll : trendAll.filter((r) => r.user === scope!.user);
+  const trend = subjects === null ? trendAll : trendAll.filter((r) => subjects.includes(r.user));
 
   // issue#15 资源面:懒登记(同 wiki 检索的惰性重扫)——扫描结果进 catalog,授权行不动;双向检测随取随算。
   const grants = new Grants(engine.db);
@@ -1404,7 +1409,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     stageDurations,
     usageSummary,
     recentEvents: recentRows.reverse().map(toEvent),
-    budgets: full ? budgets : budgets.filter((b) => b.user === scope!.user),
+    budgets: subjects === null ? budgets : budgets.filter((b) => subjects.includes(b.user)),
     budgetTrend: trend,
     // issue#51:piExtensions 与 dangling/triggers 同口径按 full 降权裁剪(§33.6 最小可见面)。
     resources: { total: catalogIds.length, assigned: catalogIds.length - unassigned.length, unassigned, resources, dangling: full ? grants.dangling() : [], piExtensions: full ? piExtensions : [] },

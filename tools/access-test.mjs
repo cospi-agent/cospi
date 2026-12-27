@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { setPrincipal, principalOf } from "../packages/core/src/principal.ts";
-import { isPrincipal, isSharedTicket, isAdmin, viewScopeOf, rankAtLeast, pathAllowed, rankOfPath } from "../packages/core/src/access.ts";
+import { isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, rankAtLeast, pathAllowed, rankOfPath } from "../packages/core/src/access.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 import { readPrincipals } from "../packages/cli/src/tokens.ts";
 import { mountPanel } from "../packages/webview/src/index.ts";
@@ -109,9 +109,13 @@ async function daemon(path, { method = "GET", body, principal } = {}) {
   ok(isPrincipal(alice) && !isAdmin(alice), "①有身份但非管理档:轴一真、轴二假(两轴互不推导)");
   ok(isPrincipal(root) && isAdmin(root), "①admin 档:两轴都真");
   ok(isPrincipal(shared) && isSharedTicket(shared) && isAdmin(shared), "①受信共享票:算管理档");
-  ok(JSON.stringify(viewScopeOf(anon)) === JSON.stringify({ user: "local", full: false }), `①无身份视角=只看 local:${JSON.stringify(viewScopeOf(anon))}`);
-  ok(JSON.stringify(viewScopeOf(alice)) === JSON.stringify({ user: "alice", full: false }), `①普通档视角=只看 alice:${JSON.stringify(viewScopeOf(alice))}`);
-  ok(JSON.stringify(viewScopeOf(root)) === JSON.stringify({ user: "root", full: true }), `①管理档视角=全量且归因仍记真名:${JSON.stringify(viewScopeOf(root))}`);
+  // 形状含 `delegates`(被委托只读的 person 集合);没有授权清单可查时恒空 = 默认只看得见自己。
+  ok(JSON.stringify(viewScopeOf(anon)) === JSON.stringify({ user: "local", full: false, delegates: [] }), `①无身份视角=只看 local:${JSON.stringify(viewScopeOf(anon))}`);
+  ok(JSON.stringify(viewScopeOf(alice)) === JSON.stringify({ user: "alice", full: false, delegates: [] }), `①普通档视角=只看 alice:${JSON.stringify(viewScopeOf(alice))}`);
+  ok(JSON.stringify(viewScopeOf(root)) === JSON.stringify({ user: "root", full: true, delegates: [] }), `①管理档视角=全量且归因仍记真名:${JSON.stringify(viewScopeOf(root))}`);
+  // 手搭视角不给 `delegates`(只给 {user, full})也必须判得出收窄,不能因为缺字段就抛或放行。
+  ok(!visibleTo({ user: "alice", full: false, delegates: [] }, "bob") && visibleTo({ user: "alice", full: false, delegates: [] }, "alice"), "①空 delegates 仍按「只看本人」收窄");
+  ok(!visibleTo({ user: "alice", full: false }, "bob") && !visibleTo({ user: "alice", full: false }, undefined), "①delegates 缺省也不抛(只读面不给 500 的口子)");
   ok(principalOf(anon) === undefined && principalOf(alice)?.user === "alice", "①挂载面:无身份不伪造身份");
 
   ok(rankAtLeast(alice, "chat") && !rankAtLeast(alice, "admin"), "①chat 档够得着 chat 面、够不着 admin 面");

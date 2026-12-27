@@ -4,16 +4,13 @@
 // - 越权诉求(问他人数据/跨用户聚合)= 结构化拒绝:结论=拒绝+可行动原因,不模糊裁剪、不静默丢。
 // - 组装产物是唯一取数口:进 prompt、进结论的数字都出自这里,裁剪发生在进 prompt 之前。
 // 双账口径(§31):settled 与 reported_external 分列,任何汇总禁止并账。
-import { and, eq, gte, lte, or, sql } from "drizzle-orm";
+import { and, gte, lte, or, sql, inArray } from "drizzle-orm";
 import type { Engine } from "./engine.ts";
 import * as schema from "./schema.ts";
+import { visibleTo, visibleSubjects, type ViewScope } from "./access.ts";
 
-export interface AnalysisScope {
-  /** 提问者(票面身份;取数与裁剪主体)。 */
-  user: string;
-  /** admin/legacy 全量=true;普通票=false(仅本人,跨 user 聚合关闭)。 */
-  full: boolean;
-}
+/** 提问者可见面 = 请求级视角本身(不另起一份形状,否则「能看多少」在两处各答一次)。 */
+export type AnalysisScope = ViewScope;
 
 export interface AnalysisAgg {
   calls: number;
@@ -91,7 +88,7 @@ function knownUsers(engine: Engine): Set<string> {
 /** 命中越权诉求=目标描述(具名他人/指代词);未命中=null(按本人可见面正常组装)。 */
 function overreachTarget(engine: Engine, question: string, scope: AnalysisScope): string | null {
   for (const u of knownUsers(engine)) {
-    if (u === scope.user || u.length < 2) continue;
+    if (visibleTo(scope, u) || u.length < 2) continue;
     if (mentionsUser(question, u)) return u;
   }
   return OTHER_REF.exec(question)?.[1] ?? null;
@@ -158,7 +155,9 @@ interface RowAgg extends AnalysisAgg {
  * 双账合计。降权面的 SQL 就带 user 过滤——他人行根本不出库,聚合数字无从泄漏。
  */
 export function assembleAnalysis(engine: Engine, question: string, scope: AnalysisScope, at: Date = new Date()): AnalysisResult {
-  if (!scope.full) {
+  // null = 管理档不收窄(看全量);否则 = 本人 ∪ 委托集,SQL 过滤直接下推。
+  const subjects = visibleSubjects(scope);
+  if (subjects !== null) {
     const target = overreachTarget(engine, question, scope);
     if (target) return refusalFor(target);
   }
@@ -178,7 +177,7 @@ export function assembleAnalysis(engine: Engine, question: string, scope: Analys
     .where(and(
       gte(schema.usageLedger.ts, fromIso),
       lte(schema.usageLedger.ts, toIso),
-      scope.full ? undefined : eq(schema.usageLedger.user, scope.user),
+      subjects === null ? undefined : inArray(schema.usageLedger.user, subjects),
     ))
     .groupBy(sql`1,2,3`)
     .all() as unknown as RowAgg[];
@@ -208,7 +207,7 @@ export function assembleAnalysis(engine: Engine, question: string, scope: Analys
   const tWhere = and(
     gte(schema.ticket.created_ts, fromIso),
     lte(schema.ticket.created_ts, toIso),
-    scope.full ? undefined : or(eq(schema.ticket.user, scope.user), eq(schema.ticket.person, scope.user)),
+    subjects === null ? undefined : or(inArray(schema.ticket.user, subjects), inArray(schema.ticket.person, subjects)),
   );
   const tRows = engine.db.select({ stage: schema.ticket.stage }).from(schema.ticket).where(tWhere).all();
   const tickets = { total: tRows.length, active: 0, ready: 0, failed: 0 };
@@ -224,7 +223,11 @@ export function assembleAnalysis(engine: Engine, question: string, scope: Analys
     scope: {
       user: scope.user,
       full: scope.full,
-      note: scope.full ? `全量(${scope.user},admin/legacy)` : `仅本人(${scope.user});跨用户聚合关闭`,
+      note: scope.full
+        ? `全量(${scope.user},admin/legacy)`
+        : scope.delegates.length > 0
+          ? `仅本人(${scope.user})与委托对象(${scope.delegates.join("、")});其余跨用户聚合关闭`
+          : `仅本人(${scope.user});跨用户聚合关闭`,
     },
     groups: sorted,
     totals,

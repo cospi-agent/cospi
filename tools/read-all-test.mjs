@@ -1,11 +1,12 @@
-// 跨身份只读权限项(read.all)验收。真源只有一份:resource_grant 行 + config/grants.json
-// (与技能/MCP 授权同一张清单),所以这里验的是「那条清单被改动时,读取面立刻跟着变」:
+// 跨身份只读权限项(read.all 全量 / read.person:<id> 按人委托)验收。真源只有一份:resource_grant 行
+// + config/grants.json(与技能/MCP 授权同一张清单),所以这里验的是「那条清单被改动时,读取面立刻跟着变」:
 //   ① 默认关闭 ⇒ 非管理档只看得到本人(档再高也一样,但档位本身不在这条链上被收窄)。
 //   ② 授予后 ⇒ 同一主体(非管理档)能跨身份读:面板快照 / 审计导出 / daemon 票面 / usage 一起放开。
 //   ③ 撤销后 ⇒ 立刻回到只看自己(每请求现算授权面,不留缓存里的旧授权)。
 //   ④ 非管理档调管理面(读面 + 写面)⇒ 403,且不给「给自己发权限」的口子。
 //   ⑤ 管理档不受影响:全量读照旧(admin 档 + 受信共享票都仍拿全量)。
 //   ⑥ 形状细节:`*` 通配基线不算持有;过期行不算持有;写面写穿真源文件时带上授予者与过期时刻。
+//   ⑦ 按人委托:委托集合 = 本人 ∪ 被委托的那几个人,逐人下推 SQL;发·撤走 /v1/admin/permissions 同一条口。
 // 自含、确定性、零真模型出口:fixture 直插 Engine,面板面与 daemon 面都走内存 req/res。
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -223,6 +224,66 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
   const resolver = new ResourceResolver(g);
   ok(!resolver.can("mallory", READ_ALL_RESOURCE, "use"), "⑥跨身份只读不给 use(只读就是只读)");
   ok(!resolver.can("carol", "skill:nope", "read"), "⑥未登记资源恒拒(fail-closed 不变)");
+}
+
+// ---- ⑦ 按人委托(perm:read.person:<id>):只放开「那一个人的票」,不是全量 ----
+{
+  const tD = engine.submit({ text: "丁的活(丁=dave)", user: "dave", channel: "webapp" });
+  engine.recordLedger(led("gd", "dave", tD.ticketId));
+  const grants = () => new Grants(engine.db, { truth: { path: join(home, "config", "grants.json") } });
+  const ERIN = { user: "erin", scope: "chat" };
+
+  ok(viewScopeOf(mockReq("GET", undefined, ALICE)).delegates.length === 0, "⑦不递授权快照 = 查不到委托(缺省语义与 read.all 同形)");
+  ok(viewScopeOf(mockReq("GET", undefined, ALICE), new Grants(engine.db)).delegates.length === 0, "⑦空清单 = 无委托");
+
+  grants().grant("person:alice", "perm:read.person:bob", "read", "测试委托", { by: "root" });
+  const scope = viewScopeOf(mockReq("GET", undefined, ALICE), new Grants(engine.db));
+  ok(JSON.stringify(scope.delegates) === JSON.stringify(["bob"]), `⑦委托只读进集合:${JSON.stringify(scope.delegates)}`);
+  ok(scope.full === false, "⑦按人委托不给全量档:delegates 只装被委托的那个人");
+
+  const st = await face("/panel/state", { principal: ALICE });
+  const ids = seenTickets(st.json());
+  ok(ids.includes(tB.ticketId) && !ids.includes(tD.ticketId), `⑦只放开乙的票,丁的票仍看不到:${JSON.stringify(ids)}`);
+  const aud = await face(`/panel/audit?ticket=${tB.ticketId}`, { principal: ALICE });
+  ok(aud.status === 200, `⑦被委托那个人的审计包=200(got ${aud.status})`);
+  const audD = await face(`/panel/audit?ticket=${tD.ticketId}`, { principal: ALICE });
+  ok(audD.status === 403 && !audD.text.includes("丁的活"), `⑦未委托那人的审计包仍 403 且体不外漏(got ${audD.status})`);
+  const one = await daemon(`/v1/admin/ticket?id=${tB.ticketId}`, { principal: ALICE });
+  ok(one.status === 200, `⑦daemon 单票详情看得起乙的票(got ${one.status})`);
+  const oneD = await daemon(`/v1/admin/ticket?id=${tD.ticketId}`, { principal: ALICE });
+  ok(oneD.status === 404, `⑦丁的单票详情仍 404(got ${oneD.status})`);
+  const list = await daemon("/v1/admin/tickets", { principal: ALICE });
+  ok(list.json().tickets.some((t) => t.id === tB.ticketId) && !list.json().tickets.some((t) => t.id === tD.ticketId), "⑦daemon 票面列得出乙的票、列不出丁的票");
+
+  const usage = await daemon("/v1/usage", { principal: ALICE });
+  ok(usage.json().rows.every((r) => r.user === "alice"), `⑦默认 usage 仍只回本人:${JSON.stringify(usage.json().rows.map((r) => r.user))}`);
+  const delegated = await daemon("/v1/usage?user=bob", { principal: ALICE });
+  ok(delegated.json().rows.every((r) => r.user === "bob"), `⑦?user= 指名被委托人放行:${JSON.stringify(delegated.json().rows.map((r) => r.user))}`);
+  const over = await daemon("/v1/usage?user=dave", { principal: ALICE });
+  ok(over.json().rows.every((r) => r.user === "alice"), `⑦?user= 指名未委托人夹回本人:${JSON.stringify(over.json().rows.map((r) => r.user))}`);
+  const narrowed = await daemon("/v1/usage?person=bob", { principal: ALICE });
+  ok(narrowed.json().rows.every((r) => r.user === "bob"), "⑦?person= 指名被委托人放行");
+
+  // 委托有生产入口:管理档经 /v1/admin/permissions 发·撤,不必手编 grants.json,也不另建第二份名单。
+  const issued = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "grant", subject: "person:alice", resource: "perm:read.person:dave" }), principal: ROOT });
+  ok(issued.status === 200 && issued.json().grant?.resource_id === "perm:read.person:dave", `⑦按人委托走同一条授权面(got ${issued.status}:${issued.text.slice(0, 70)})`);
+  const wildcard = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "grant", subject: "person:erin", resource: "*" }), principal: ROOT });
+  ok(wildcard.status === 400, `⑦资源通配 \`*\` 不走这条口(got ${wildcard.status})`);
+  const listed = await daemon("/v1/admin/permissions", { principal: ROOT });
+  ok(listed.json().delegations?.some((d) => d.subject === "person:alice" && d.person === "dave" && d.active === true), `⑦「谁能看谁的票」在持有清单上查得到:${listed.text.slice(0, 120)}`);
+  const revoked = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "revoke", subject: "person:alice", resource: "perm:read.person:dave" }), principal: ROOT });
+  ok(revoked.status === 200, `⑦撤销走同一条口(got ${revoked.status})`);
+  ok(JSON.stringify(viewScopeOf(mockReq("GET", undefined, ALICE), new Grants(engine.db)).delegates) === JSON.stringify(["bob"]), "⑦撤销委托后立刻夹回「只看本人 + 仍被委托的那个人」");
+
+  // 过期即收回(不必谁来撤),与 read.all 同口径:丁那条已经过期 ⇒ 委托集合里不该有 dave。
+  grants().grant("person:alice", "perm:read.person:dave", "read", undefined, { expires: "2020-01-01T00:00:00.000Z" });
+  ok(JSON.stringify(viewScopeOf(mockReq("GET", undefined, ALICE), new Grants(engine.db)).delegates) === JSON.stringify(["bob"]), "⑦过期的委托行不算委托");
+
+  // 资源通配行 `*` 解锁的是「全部权限项」,由 full 解释,不混进委托集合(否则持有清单查不到持有者)。
+  grants().grant("person:erin", "*", "use", "默认放行基线");
+  const erin = viewScopeOf(mockReq("GET", undefined, ERIN), new Grants(engine.db));
+  ok(erin.full === true && erin.delegates.length === 0, `⑦\`*\` 通配行答成 full,不答成委托:${JSON.stringify(erin)}`);
+  ok(new Grants(engine.db).dangling().length === 0, "⑦perm: 权限项与 `*` 都不算悬空(都不在扫描面里)");
 }
 
 engine.db.$client.close();

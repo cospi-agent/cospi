@@ -47,6 +47,12 @@ const RANK: Record<GrantLevel, number> = { read: 1, use: 2 };
  */
 const PERMISSION_PREFIX = "perm:";
 
+/**
+ * 按人委托只读的权限项前缀(`perm:read.person:<personId>`)。与 `perm:read.all` 同属 `perm:` 命名空间:
+ * 一条委托 = 一行 `resource_grant`,所以它可撤销、可过期、记授予者,且恒不算悬空(不在扫描面里)。
+ */
+export const READ_PERSON_PREFIX = "perm:read.person:";
+
 /** 是不是权限项(恒非悬空:`resource_catalog` 里没有它,也不该有)。 */
 function isPermissionResource(resourceId: string): boolean {
   return resourceId.startsWith(PERMISSION_PREFIX);
@@ -304,13 +310,18 @@ export class Grants {
   // ---------- 检查期解析(懒)与两个方向检测 ----------
 
   /** 检查期解析 subject:person 精确 + `*` + 所在组;identity 无关(grant 键在 person id,认领只是映射)。
-   *  资源侧命中 = 精确 resource_id 或 `*` 通配行;null person 只吃 `*` subject(匿名基线)。 */
-  private matching(personId: string | null, resourceId: string, at: string = now()): GrantRow[] {
+   *  `matching` 与 `delegatedPeople` 共用这一份解析——主体解析写两遍就会有一处漏掉组。 */
+  private subjectKeys(personId: string | null): string[] {
     const groups = personId === null
       ? []
       : this.db.select({ g: personGroup.group_name }).from(personGroup).where(eq(personGroup.person_id, personId)).all()
         .map((r) => normalizeSubject(`group:${r.g}`));
-    const subjects = ["*", ...(personId === null ? [] : [`person:${personId}`]), ...groups];
+    return ["*", ...(personId === null ? [] : [`person:${personId}`]), ...groups];
+  }
+
+  /** 资源侧命中 = 精确 resource_id 或 `*` 通配行;null person 只吃 `*` subject(匿名基线)。 */
+  private matching(personId: string | null, resourceId: string, at: string = now()): GrantRow[] {
+    const subjects = this.subjectKeys(personId);
     return this.db.select().from(resourceGrant)
       .where(and(inArray(resourceGrant.resource_id, [resourceId, "*"]), inArray(resourceGrant.subject, subjects)))
       .all()
@@ -360,6 +371,33 @@ export class Grants {
       if (best === null || RANK[g.level] > RANK[best]) best = g.level;
     }
     return best;
+  }
+
+  /**
+   * 按人委托只读:该主体**此刻在效**持有的委托对象(person id 集合)。
+   *
+   * 三条口径与 `holdsPermission` 同源:① 只认具名 subject(`*` 通配主体不算);② 不吃 `defaultPolicy: "public"`
+   * 的 read 基线;③ 过期行不算。**资源通配行 `*` 不在这里解释**——它解锁的是「全部权限项」,由 `access.ts`
+   * 的 `viewScopeOf` 经 `holdsPermission(…, READ_ALL_RESOURCE)` 答成 `full`;委托集合只答「按人」。
+   * 两处各答一次,才不会出「持有清单查出来是空、但实际全量可见」的审计空洞。
+   */
+  delegatedPeople(personId: string | null, at: string = now()): string[] {
+    const subjects = this.subjectKeys(personId).filter((s) => s !== "*");
+    if (subjects.length === 0) return [];
+    const rows = this.db
+      .select({ resource_id: resourceGrant.resource_id, expires_ts: resourceGrant.expires_ts })
+      .from(resourceGrant)
+      .where(inArray(resourceGrant.subject, subjects))
+      .all();
+    const people = new Set<string>();
+    for (const r of rows) {
+      if (!r.resource_id.startsWith(READ_PERSON_PREFIX)) continue;
+      if (r.expires_ts !== null && r.expires_ts <= at) continue; // 过期即收回,不必谁去撤
+      const person = r.resource_id.slice(READ_PERSON_PREFIX.length);
+      // 同一个人可以被「直接授 person」与「所在组」各给一条;去重后只留一个 id。
+      if (person) people.add(person);
+    }
+    return [...people];
   }
 
   /** 悬空 grant:resource_id 已不在 catalog(删资源后的引用完整性)。`*` 通配行与 `perm:` 权限项恒不悬空(都不在扫描面里)。 */
