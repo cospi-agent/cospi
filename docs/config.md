@@ -50,6 +50,8 @@
 - `hard_cny`/`soft_cny`：日预算硬顶（达顶下一笔网关 429）/ 软线（越过发一条 `budget.soft` 域事件）。
 - 生效：**每次请求现读，改文件即生效**（不重启）。轮换/作废走 `cospi token rotate|revoke`（发新→作废旧、旧票即刻拒 fail-closed；daemon 在跑时同语义走 `/v1/admin/tokens`，admin 专属）；动作入 `domain_events`。
 - 寻址口径（issue#261 一人多 key）：`rotate`/`revoke` 的 `--key <票面>` 只动那一把，`--user <名>` 动该人**全部**；两档必须显式二选一，位置参数已废。`POST /v1/admin/tokens` 用 `match:"key"|"user"` 表达同一件事，缺省 `key`。
+- 免登录面的挂载条件（issue#262）：`POST /v1/auth/local` 只在**绑环回**时存在（绑 `0.0.0.0`/网卡 IP ⇒ 404，不是 403：不给探测者「这里有个免登录口」的信号），且要求 `principals.json` 是 **0600** 并名单里有那把会话票；换到的是 chat 档 + 绑 person 的会话票 ⇒ 免登录 ≠ 全量读。武装与关闭口径见 `docs/cli.md` §命令一览（`cospi panel local` 武装 / `cospi token revoke --user local` 关掉，撤销即关、不自动补铸）。
+- 签发时校验（issue#263）：`user` 必须对得上 `person` 表里的成员档案（表为空 ⇒ 单人实例照发；`local` 别名除外）；档案角色不是 `admin` ⇒ 发不出 `admin` 档。校验只在签发时做，热路径不每请求回查 `person` 表。
 - 元数据：`last_used_ts`（上次被鉴权命中的时间，节流回写，每票每 60 秒至多 1 次）与 `created_by`（谁签发的）与 `label`/`created_ts`/`expires_ts` 同层，`cospi token list` 与 `GET /v1/admin/tokens` 都回显（恒脱敏）。
 - 与 legacy 共存：`daemon.secret` / `COSPI_TOKEN` / 兼容 token（CLI token scope=admin）照旧全量读。模板 `docs/principals.example.json`。
 

@@ -59,6 +59,7 @@ npx @cospi/cli token revoke --key tk_xxx                      # revoke one: that
 
 - Four scopes: `admin` (full read + approvals/admin), `panel` (full board read-only), `chat` (self only), `worker` (executor). External HTTP calls send `Authorization: Bearer tk_…`.
 - Tickets live in `<stateDir>/principals.json` (0600); edits take effect immediately. `COSPI_TOKEN` (shared ticket) and `oauth.json` (OIDC) are alternatives.
+- **Three personal-user paths** (none of them builds an account system — the credential *is* the identity): (1) **magic link** — `npx @cospi/cli panel` prints/opens a link carrying a one-time short-lived ticket; `npx @cospi/cli panel pair` mints a pairing code (another machine types the code once, then runs on the cookie). (2) **keyless local** — `npx @cospi/cli panel local` arms the keyless face, after which a loopback browser swaps its session ticket for a cookie via `POST /v1/auth/local` with no pasted token (bound to a non-loopback host the face **does not exist** — it answers 404; the minted ticket is chat-tier and person-bound ⇒ keyless ≠ full read). (3) **Bearer key** — `Authorization: Bearer tk_…` for scripts and the CLI; one person may hold several keys (`token list --user <name>` lists them, rotate with `--key` or `--user`).
 - **Never commit or publish tokens.** Rotation has no grace window — on a leak, `token rotate --user <name>` replaces every ticket that person holds.
 
 ### Panel overview

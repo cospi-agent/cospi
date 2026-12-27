@@ -59,6 +59,7 @@ npx @cospi/cli token revoke --key tk_xxx                      # 单把作废：�
 
 - scope 四档：`admin`（全量读+审批与管理）/ `panel`（看板全量）/ `chat`（仅本人）/ `worker`（执行体）；对外 HTTP 调用带 `Authorization: Bearer tk_…`。
 - 票登记 `<stateDir>/principals.json`（0600），改文件即生效；也可用 `COSPI_TOKEN`（共享票）或 `oauth.json`（OIDC）。
+- **个人用户三条路**（都不建账号体系，凭据即身份）：① **魔法链接** —— `npx @cospi/cli panel` 打印/直接打开带一次性短命票的链接，`npx @cospi/cli panel pair` 打配对码（另一台机器先输一次码，之后靠 cookie）；② **本机免登录** —— `npx @cospi/cli panel local` 武装免登录面后，环回浏览器用 `POST /v1/auth/local` 把会话票换成 cookie，不必粘贴令牌（绑非环回地址时这条面**不存在**，回 404；换到的是 chat 档 + 绑 person 的会话票 ⇒ 免登录 ≠ 全量读）；③ **Bearer key** —— `Authorization: Bearer tk_…` 给脚本与 CLI 直用，一人可挂多把（`token list --user <名>` 看全，轮换给 `--key` 或 `--user`）。
 - **不要公开令牌或提交到仓库**；轮换无宽限窗，泄漏就 `token rotate --user <名>`（把该人全部票一次换掉）。
 
 ### 局域网访问(issue#81,默认不暴露)
