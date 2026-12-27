@@ -302,6 +302,8 @@ jobs:
         run: node tools/routes-test.mjs
       - name: "面板身份三档(#112:魔法链接/配对码一次性短命票/设备吊销 401/受邀认领按人收窄/fail-closed)"
         run: node tools/panel-auth-test.mjs
+      - name: "本机免登录面(#262:环回限定/非环回 404/0600 拒用/chat 档降档/跨源 Origin 403)"
+        run: node tools/local-auth-test.mjs
       - name: "决策策略层(#107:级联漏斗计量/高频封顶零 agent/冲突人裁留痕/decision_log 回放归档/空槽位降级)"
         run: node tools/decision-test.mjs
       - name: "Trigger 双轨(#108:@实时必达/攒窗一次归纳计量/归并双向回溯/套娃限深/需人处理不吞单)"

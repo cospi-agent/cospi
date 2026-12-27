@@ -36,7 +36,7 @@ import { skillResourceId, skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
-import { createPrincipalTouch, ensureMasterKey, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeScopeForUser, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源;#261:last_used_ts 节流回写口
+import { createPrincipalTouch, ensureMasterKey, issueLocalSession, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeScopeForUser, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源;#261:last_used_ts 节流回写口
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
@@ -628,7 +628,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       // issue#123:派发面共享同一份场景表(aliasClasses 每请求现算,热改 gw.json 的档位即时生效)。
-      (await handleOidc(res, url, oidcDeps)) || (await handlePasskey(req, res, url, { engine, port: config.port })) || (await handleMcpProxy(req, res, url, { engine, resolver, stateDir })) || panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard, { ...(routes ? { routes } : {}), aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias }), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面
+      (await handleOidc(res, url, oidcDeps)) || (await handlePasskey(req, res, url, { engine, port: config.port })) || (await handleMcpProxy(req, res, url, { engine, resolver, stateDir })) || panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard, { ...(routes ? { routes } : {}), aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias }, isLoopback(bindHost)), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面 —— 末位 = 免登录面挂载判定(issue#262):绑 0.0.0.0/网卡 IP 一律不挂
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {
@@ -2556,6 +2556,15 @@ async function cmdPanel(args: string[], flags: Record<string, string>): Promise<
   try {
     const user = flags.user ?? "local";
     const scope = flags.scope ?? "admin";
+    // issue#262 本机免登录面:武装 30 天档的会话票(chat 档、绑本人),之后本机浏览器打开 /panel 自己换 cookie。
+    // 与魔法链接/配对码同一条口:先有票再换 cookie,不是「不给凭据也放行」——撤销这把 = 这条面当场关掉。
+    if (args[0] === "local") {
+      const r = issueLocalSession(stateDir);
+      console.log(`本机免登录面已武装:会话票 ${maskToken(r.tokens[0]!)}(chat 档 · 30 天 · 只看本人)`);
+      console.log("关掉:`cospi token revoke --user local`(撤销即关,不会自动补铸)");
+      console.log(`面板:${base}/panel`);
+      return;
+    }
     if (args[0] === "pair") {
       const t = engine.loginTicketIssue("pair", user, scope);
       const secs = Math.max(1, Math.round((Date.parse(t.expiresTs) - Date.now()) / 1000));

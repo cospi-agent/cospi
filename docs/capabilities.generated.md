@@ -293,6 +293,7 @@
 - `tools/isolation-test.mjs`
 - `tools/knowledge-test.mjs`
 - `tools/l3-employee-test.mjs`
+- `tools/local-auth-test.mjs`
 - `tools/lock-parse-test.mjs`
 - `tools/logs-tail-test.mjs`
 - `tools/logsink-test.mjs`

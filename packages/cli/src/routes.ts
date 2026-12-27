@@ -7,7 +7,7 @@ import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, 
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, OP_PERSON_PREFIX, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
-import { issueToken, maskToken, readPrincipals, revokeScopeForUser, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
+import { issueToken, localSessionTicket, maskToken, readPrincipals, revokeScopeForUser, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
 import { dirHash } from "./skillstore.ts";
@@ -1012,7 +1012,7 @@ export interface SceneDispatch {
   defaultAlias?: string;
 }
 
-export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }, drift?: DriftGuard, scene?: SceneDispatch): Promise<boolean> {
+export async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL, workspace?: () => { store: WorkspaceStore; close: () => void }, drift?: DriftGuard, scene?: SceneDispatch, /** issue#262 本机免登录面:绑的是不是环回地址(daemon 层算好传进来)。绑 0.0.0.0/网卡 IP = false ⇒ 这条面根本不存在。 */ loopback = false): Promise<boolean> {
   // 契约:OpenAPI 文档面(纯文档,零鉴权、零运行时数据)——内容=JSON.stringify(OPENAPI_SPEC),生成物见 docs/openapi.json。
   if (req.method === "GET" && url.pathname === "/openapi.json") {
     res.writeHead(200, { "content-type": "application/json" });
@@ -1957,6 +1957,50 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       engine.emit(device.event, `user:${device.user}`, { scope: device.scope, by: hit.kind });
       res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(device.tokens[0]!)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${persistent ? 2592000 : 600}`);
       sendJson(res, 200, { ok: true, user: hit.user, scope: hit.scope });
+      return true;
+    }
+    // issue#262 本机免登录面:把「本机那把会话票」换成 httpOnly cookie,个人单机不必每次抄票面/输配对码。
+    // 三个条件缺一不可:绑环回 ∧ 名单里有那把会话票 ∧ 名单文件 0600。任一不满足回 **404 而不是 403** ——
+    // 一台对外暴露的机器上这条面根本不存在,不给探测者「这里有个免登录口」的信号(闸层恒豁免这条口,
+    // 就是为了让「面不存在」在响应码上保持 404 而不是 401)。
+    // 跨源写照旧拦:豁免绕过了闸,所以这里自己核 Origin(诱导导航来的跨源 POST 拿不到会话票)。
+    if (url.pathname === "/v1/auth/local") {
+      if (!loopback) {
+        sendJson(res, 404, { error: "not found" });
+        return true;
+      }
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: "POST required" });
+        return true;
+      }
+      // 与鉴权闸同一条 Origin 口径(#161):比的是 **Host 头**,不是 url.pathname 拼出来的 host ——
+      // 这条口豁免在闸的豁免名单里,拿不到 `req.socket`,所以同源判定必须在路由层自己扛一次。
+      const origin = req.headers["origin"];
+      let sameOrigin = true;
+      if (origin !== undefined) {
+        try {
+          sameOrigin = new URL(origin).host === (req.headers["host"] ?? "");
+        } catch {
+          sameOrigin = false;
+        }
+      }
+      if (!sameOrigin) {
+        sendJson(res, 403, { error: "cross-origin write rejected (Origin mismatch)" });
+        return true;
+      }
+      const session = localSessionTicket(engine.stateDir);
+      if (!session.ok) {
+        // 权限宽于 0600 = 这份名单人人可读,不能顺手变成免登录入口;没有票 = 这条面没武装(或已被撤销)。
+        sendJson(res, session.error === "loose" ? 403 : 404, session.error === "loose"
+          ? { error: "principals.json 权限宽于 0600,免登录面拒用", hint: "chmod 600 <stateDir>/principals.json" }
+          : { error: "not found" });
+        return true;
+      }
+      // cookie 时效跟着票面走(同 #119 的两源同调):Max-Age 与 expires_ts 必须同时给,
+      // 否则「cookie 活着、票已死」→ 每次请求 401 空转到 cookie 自然过期。
+      const maxAge = Math.max(1, Math.round((Date.parse(session.expiresTs) - Date.now()) / 1000));
+      res.setHeader("set-cookie", `cospi_token=${encodeURIComponent(session.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`);
+      sendJson(res, 200, { ok: true, user: session.user, scope: session.scope });
       return true;
     }
 

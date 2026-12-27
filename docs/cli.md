@@ -165,6 +165,7 @@ SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- nam
 | `cospi identity list` | 身份↔person 映射一览 |
 | `cospi identity issue <provider> <external_id>` | 发一次性认领码 |
 | `cospi identity bind <code>` | 认领绑定 |
+| `cospi panel local` | 武装本机免登录面（issue#262）：铸一把 30 天档的 **chat 档会话票**（`label=local-session`、绑 `local`）；之后本机浏览器打开 `/panel` 自己换 cookie，不必每次抄票面或输配对码 |
 | `cospi identity revoke <provider> <external_id>` | 解绑（留痕） |
 | `cospi identity person <person-id> [admin\|user]` | 建成员档案（缺省 user；重名幂等，不产生第二份档案） |
 | `cospi identity role <person-id> <admin\|user>` | 改成员角色；降级当场吊销该人名下 admin 档票面，不留「角色降了、票还是 admin」的窗口 |
@@ -184,6 +185,7 @@ SKILL.md frontmatter 可用 `env:` 块清单声明需要的环境变量（`- nam
 - **`last_used_ts` 是节流回写，不是每请求写盘（issue#261）**：鉴权闸每次请求都会查票面，直写就是每请求重写一次 `principals.json`。`createPrincipalTouch` 给的上界是**每票每 60 秒 1 次**——窗口内的命中只查内存 Map（零 I/O），出窗才读一次文件、改一个字段、写回去。所以「这把最近还用过吗」答得出（首次命中与 60 秒后的命中都写），但热路径不随请求量写盘。
 - 双路径同语义：daemon 在跑 → `GET /v1/admin/tokens`（脱敏列表，含 `last_used_ts`/`created_by`）/ `POST` issue|rotate|revoke（admin 专属，fail-closed；`rotate`/`revoke` 要带 `match:"key"|"user"`，缺省 `key`）；真离线 → 写锁直写 principals.json + `engine.emit` 入账。两条写面的 `--key`/`--user`（`match`）口径同口径。
 - legacy 全量读不变：`daemon.secret` / `COSPI_TOKEN` / 兼容 token（CLI token scope=admin）。
+- **本机免登录面（issue#262）**：`POST /v1/auth/local` 把上面那把会话票换成 cookie，三个条件缺一不可——**绑环回** ∧ 名单里有那把票 ∧ `principals.json` 是 0600。绑 `0.0.0.0`/网卡 IP 时这条面**根本不存在**（回 404，不是 403/401：不给探测者「这里有个免登录口」的信号）；权限宽于 0600 拒用（403 + hint）。换到的票是 chat 档 + 绑 person ⇒ **免登录 ≠ 全量读**，跨人读面仍要 `READ_ALL_RESOURCE` 或委托项。关掉它：`cospi token revoke --user local`（撤销即关，**不自动补铸**）。
 - 面板同一 SPA 按 principal 出数据：admin/panel 视角=全量+审批 Tab；chat 视角=仅本人、无审批面（UI 不渲染）。
 - 预算与幂等：`hard_cny` 日硬顶（达顶下一笔 429）、`soft_cny` 日软线（越过发一条 `budget.soft` 域事件）；Effects `once_key` 幂等（同 once 只落一行，重复=dedup）。
 

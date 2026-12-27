@@ -161,6 +161,7 @@ The panel's **Skills** tab uses the same data surface: `GET /panel/skills` (inst
 | `cospi identity list` | Identity↔person mapping |
 | `cospi identity issue <provider> <external_id>` | Issue a one-time claim code |
 | `cospi identity bind <code>` | Bind a claim |
+| `cospi panel local` | Arm the keyless local face (issue#262): mints one 30-day **chat-tier session ticket** (`label=local-session`, bound to `local`); browsers on this machine then swap it for a cookie when opening `/panel` — no more copying ticket strings or typing pair codes |
 | `cospi identity revoke <provider> <external_id>` | Unbind (recorded) |
 | `cospi identity person <person-id> [admin\|user]` | Create a member profile (default `user`; a repeated id is idempotent and never mints a second profile) |
 | `cospi identity role <person-id> <admin\|user>` | Change a member's role; demoting revokes that member's admin-scope tickets on the spot, so no window is left where the role dropped but the ticket still says admin |
@@ -180,6 +181,7 @@ The panel's **Skills** tab uses the same data surface: `GET /panel/skills` (inst
 - **`last_used_ts` is throttled write-back, not per-request (issue#261)**: the auth gate resolves the ticket on every request, so writing straight through would rewrite `principals.json` per request. `createPrincipalTouch` caps it at **one write per ticket per 60 s** — hits inside the window only consult an in-memory map (zero I/O); outside it, one read, one field change, one write. "Was this key used recently?" stays answerable (the first hit and any hit 60 s later both write) without the hot path scaling I/O with traffic.
 - Two paths, same semantics: daemon running → `GET /v1/admin/tokens` (masked list, now also `last_used_ts`/`created_by`) / `POST` issue|rotate|revoke (admin-only, fail-closed; `rotate`/`revoke` must carry `match:"key"|"user"`, default `key`); truly offline → direct write under the write lock + `engine.emit` for the same record. Both write paths take the same `--key`/`--user` (`match`) discriminator.
 - Legacy full read unchanged: `daemon.secret` / `COSPI_TOKEN` / compatibility tokens (CLI token scope=admin).
+- **Keyless local face (issue#262)**: `POST /v1/auth/local` swaps that session ticket for a cookie. All three conditions must hold — **loopback bind** ∧ the ticket exists in the roster ∧ `principals.json` is 0600. Bound to `0.0.0.0`/a NIC address the face **does not exist** (404, not 403/401 — a prober gets no signal that a keyless door is here); a file mode looser than 0600 is refused (403 + hint). The minted ticket is chat-tier and person-bound ⇒ **keyless ≠ full read**: cross-person faces still require `READ_ALL_RESOURCE` or a delegation. Close it with `cospi token revoke --user local` (revoking closes the face — **no auto re-mint**).
 - The panel serves one SPA scoped by principal: admin/panel = full + Approvals tab; chat = self only, no approval surface (not rendered by the UI).
 - Budgets: `hard_cny` daily hard cap (next call over cap is 429), `soft_cny` soft line (crossing emits one `budget.soft` domain event); effects are `once_key` idempotent (same once = one row; repeats dedupe).
 

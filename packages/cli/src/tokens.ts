@@ -3,7 +3,7 @@
 // 轮换=发新→作废旧(时点切换、无停机;旧票即刻拒=天然 fail-closed),动作入 domain_events 可审计。
 // 与 daemon.secret 同哲学:凭据即身份,不建账号/OAuth 体系。
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SCOPE_RANK } from "@cospi/core";
 import type { PrincipalDef } from "@cospi/modelgw";
@@ -58,7 +58,54 @@ export function readPrincipals(stateDir: string): Record<string, PrincipalDef> {
 }
 
 export function writePrincipals(stateDir: string, table: Record<string, PrincipalDef>): void {
-  writeFileSync(join(stateDir, "principals.json"), JSON.stringify(table, null, 2) + "\n", { mode: 0o600 });
+  const path = join(stateDir, "principals.json");
+  writeFileSync(path, JSON.stringify(table, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(path, 0o600); // 同 daemon.secret:mode 只在新建时生效,已存在的 0644 不会被压回去(#262 的 0600 判定要可信)
+}
+
+/** issue#262 本机免登录面:这台机器上那把「免登录会话票」的标签(按 label 定位,与 `tokenByLabel` 同口径)。 */
+export const LOCAL_SESSION_LABEL = "local-session";
+
+/** 本地凭据文件的权限态:宽于 0600 = 组内/其他用户可读 ⇒ 拒用(免登录不能顺手变成无凭据访问)。 */
+function fileMode(stateDir: string, name: string): "missing" | "loose" | "strict" {
+  try {
+    return (statSync(join(stateDir, name)).mode & 0o077) === 0 ? "strict" : "loose";
+  } catch {
+    return "missing";
+  }
+}
+
+/** 武装那把免登录会话票(个人单机:一次 `cospi panel local` 武装 30 天,不必每开一个浏览器抄一次票面)。 */
+export function issueLocalSession(stateDir: string): TokenAction {
+  return issueToken(stateDir, {
+    user: "local",
+    scope: "chat",
+    label: LOCAL_SESSION_LABEL,
+    ttlHours: TOKEN_TTL_HOURS.long,
+    created_by: "local",
+  });
+}
+
+export type LocalSessionTicket =
+  | { ok: true; token: string; user: string; scope: TokenScope; expiresTs: string }
+  | { ok: false; error: "loose" | "absent" };
+
+/**
+ * 取回那把会话票 = 免登录面唯一的取票口。
+ *
+ * 两条 fail-closed:① `principals.json` 权限宽于 0600 ⇒ 拒(`loose`);② 名单里没有这把或已过期 ⇒ 拒(`absent`),
+ * **都不自动补铸** —— `cospi token revoke` 删掉它就该等于「这条面当场关掉」,自动补铸会让撤销变成一次空操作。
+ * 档位给 `chat` 而不是 `admin`:免登录面只解决「不用每次抄凭据」,不解决「不用出示凭据」。
+ */
+export function localSessionTicket(stateDir: string): LocalSessionTicket {
+  if (fileMode(stateDir, "principals.json") === "loose") return { ok: false, error: "loose" };
+  const now = new Date().toISOString();
+  for (const [token, def] of Object.entries(readPrincipals(stateDir))) {
+    if (def.label !== LOCAL_SESSION_LABEL) continue;
+    if (!def.expires_ts || def.expires_ts <= now) continue; // 过期视同没有(同 resolve 的 TTL 判定,不给过期票兜底)
+    return { ok: true, token, user: def.user, scope: def.scope ?? "chat", expiresTs: def.expires_ts };
+  }
+  return { ok: false, error: "absent" };
 }
 
 /** 票面脱敏(展示用):只露前缀与末 4 位,日志/面板绝不落全票。 */

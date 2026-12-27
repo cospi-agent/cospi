@@ -52,8 +52,8 @@ export const OPENAPI_SPEC = {
         capability: "零鉴权面(凭证自证/契约文档/面板壳)",
         external: true,
         public: true,
-        ops: ["GET /openapi.json", "POST /v1/auth", "POST /v1/auth/exchange", "POST /v1/auth/pair", "POST /v1/auth/claim", "POST /v1/auth/passkey/login/options", "POST /v1/auth/passkey/login/verify", "GET /v1/auth/check", "GET /panel", "GET /v1/oidc/login", "GET /v1/oidc/callback"],
-        note: "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定);OIDC 登录两口是「还没登录」时才走的两条,故零票可达,但 state 一次性 + PKCE + 认人 fail-closed,认不出人不发票",
+        ops: ["GET /openapi.json", "POST /v1/auth", "POST /v1/auth/local", "POST /v1/auth/exchange", "POST /v1/auth/pair", "POST /v1/auth/claim", "POST /v1/auth/passkey/login/options", "POST /v1/auth/passkey/login/verify", "GET /v1/auth/check", "GET /panel", "GET /v1/oidc/login", "GET /v1/oidc/callback"],
+        note: "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定);/v1/auth/local 仅环回监听存在(非环回 404),换到的是 chat 档 + 绑 person 的会话票;OIDC 登录两口是「还没登录」时才走的两条,故零票可达,但 state 一次性 + PKCE + 认人 fail-closed,认不出人不发票",
       },
       {
         capability: "passkey 注册/凭据管理(/v1/auth/passkey/register/*、/v1/admin/passkeys)",
@@ -523,6 +523,27 @@ export const OPENAPI_SPEC = {
         summary: "吊销 passkey 凭据（admin/legacy）",
         description: "issue#161:?id=<credential_id> 置 revoked_ts；吊销后登录 options/verify 拒。",
         responses: { "200": { description: "{ok:true}" }, "404": { description: "no such active passkey" } },
+      },
+    },
+    "/v1/auth/local": {
+      post: {
+        "x-scope": "public",
+        summary: "本机免登录面换会话票(issue#262)",
+        description:
+          "POST 空体:仅在**环回监听**上存在,把 principals.json 里那把 label=local-session 的会话票换成 cospi_token httpOnly cookie(个人单机免抄票面)。" +
+          "三个条件缺一不可:绑环回 ∧ 名单里有那把票 ∧ 名单文件权限 0600。前两条不满足回 404(对外暴露的机器上这条面根本不存在,不给探测者「这里有个免登录口」的信号);" +
+          "权限宽于 0600 回 403 并给 hint。换到的会话票是 **chat 档 + 绑 person**:跨人读面仍要 READ_ALL_RESOURCE 或委托项,免登录 ≠ 全量读。" +
+          "撤销那把票(`cospi token revoke --user local`)= 这条面当场关掉,不自动补铸。",
+        security: [],
+        requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: {} } } } },
+        responses: {
+          "200": {
+            description: "换到会话票;Set-Cookie: cospi_token=<会话票>; HttpOnly; SameSite=Strict; Max-Age=<该票剩余时效>",
+            content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, user: { type: "string" }, scope: { type: "string" } } } } },
+          },
+          "403": { description: "principals.json 权限宽于 0600(拒用),或 Origin 与 Host 不同源", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "绑的是非环回地址,或名单里没有那把会话票(没武装/已撤销)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
       },
     },
     "/v1/auth/exchange": {

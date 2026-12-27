@@ -82,7 +82,10 @@ export function createGwFetch(deps: GwAppDeps): (req: Request) => Promise<Respon
       // issue#112 一次性登录票兑换(魔法链接/配对码/受邀认领):匿名可达——票本身是一次性+短命凭据,
       // 处理面 fail-closed(伪造/重用/过期全拒);只开 POST 精确三口,别的一律走闸。
       // issue#161:passkey 登录两口同理匿名可达(challenge 一次性+短 TTL+origin/RP 绑定,fail-closed);注册面不豁免(要 admin 门)。
-      (req.method === "POST" && (url.pathname === "/v1/auth/exchange" || url.pathname === "/v1/auth/pair" || url.pathname === "/v1/auth/claim" || url.pathname === "/v1/auth/passkey/login/options" || url.pathname === "/v1/auth/passkey/login/verify")) ||
+      // issue#262:/v1/auth/local 同理匿名可达,但**恒豁免**(不看监听地址):这条面存不存在由 daemon 路由层判定,
+      // 不存在时回 404 而不是 401 —— 把豁免做成条件项会让「面不存在」在响应码上泄漏成「这里有个免登录口」。
+      // 降档靠档位本身:换到的会话票是 chat 档 + 绑 person,跨人读仍要 READ_ALL_RESOURCE 或委托项。
+      (req.method === "POST" && (url.pathname === "/v1/auth/exchange" || url.pathname === "/v1/auth/pair" || url.pathname === "/v1/auth/claim" || url.pathname === "/v1/auth/passkey/login/options" || url.pathname === "/v1/auth/passkey/login/verify" || url.pathname === "/v1/auth/local")) ||
       // issue#258:OIDC 登录两面同理匿名可达——还没登录自然没有票。fail-closed 由 handleOidc 自己扛
       // (state 一次性 + 5 分钟时效 + PKCE S256 + id_token 必须验签且 nonce 绑本次请求)。
       (req.method === "GET" && (url.pathname === "/v1/oidc/login" || url.pathname === "/v1/oidc/callback")) ||

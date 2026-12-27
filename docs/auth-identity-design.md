@@ -125,6 +125,7 @@
 | 魔法链接 | `cospi panel` | `Engine.loginTicketIssue("magic", ...)`，一次性、默认 2 分钟 |
 | 配对码 | `cospi panel pair` | 6 位码，一次性、默认 5 分钟，手机无键盘场景 |
 | 本地 passkey | `POST /v1/auth/passkey/login/*` | WebAuthn，**RP ID=localhost，仅环回** |
+| 本机免登录会话票（#262 已实现） | `cospi panel local` 武装 → `POST /v1/auth/local` 兑换 | 30 天档、**chat 档 + 绑 person**、只在环回监听上存在；撤销即关，不自动补铸 |
 | 邀请认领 | `POST /v1/auth/claim` | 一次性认领码 → chat 级设备票 |
 
 `[事实]` 票据与登录的交换面（`packages/modelgw/src/auth.ts` + `packages/cli/src/openapi.ts`）：
