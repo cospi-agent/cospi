@@ -12,8 +12,8 @@
 
 | 问 | 答 | 落点 |
 | --- | --- | --- |
-| ① OIDC 现在是完备客户端吗 | **不是。** `packages/modelgw/src/oauth.ts` 是「只验签、不发 token」的 OAuth2 资源服务器；仓库里**没有** `oidc.ts` 文件、**没有** `openid-client` 依赖（`pnpm-lock.yaml` 零命中）。PR #245 曾实现完整浏览器登录，**关闭未合并**（closed / merged=false），关闭理由恰是本次要修的两条 | §1.2 |
-| ② 兼容虚拟员工（每个账号可配置「可管理的管理员」看其 panel/ticket 流转） | **部分兼容。** 现只有「管理档 = 全量」与「非管理档 = 只看本人」两档，外加一个**全有全无**的 `perm:read.all`；**缺按人收窄的委托读** | §1.4 |
+| ① OIDC 现在是完备客户端吗 | **取证时不是，现已补齐为 RP 客户端。** 取证时仓库里没有 `oidc.ts`、没有 `openid-client` 依赖；现在 `packages/cli/src/oidc.ts`（Discovery / PKCE / state+nonce / Token Endpoint / JWKS / userinfo / refresh，**自研协议层**，仍不引 `openid-client`）+ `packages/cli/src/oidc-login.ts` 已在主干，`packages/modelgw/src/oauth.ts` 仍只管「验别人发来的 token」。PR #245 的分支既没被复用也没 reopen | §1.2 |
+| ② 兼容虚拟员工（每个账号可配置「可管理的管理员」看其 panel/ticket 流转） | 取证时**部分兼容**（只有「管理档 = 全量」与「非管理档 = 只看本人」两档 + 一个**全有全无**的 `perm:read.all`）；**按人收窄的委托现已落地**：`perm:read.person:<id>` 只放开读、`perm:op.person:<id>` 才放开动手，两条互不蕴含、都只落到**具体的人**，真源仍是 `resource_grant` ⇄ `config/grants.json` | §1.4 |
 | ③ OIDC 与本系统成员管理冲不冲突 | **不冲突，是补充关系。** 但成员面缺三件：建人生产口、改角色口、成员↔身份绑定管理面。现状 `POST /v1/admin/identity` 只有 list/issue/bind/revoke 四个 op，`Engine.ensurePerson` 无生产调用方 | §1.3 |
 | ④ 不配 OIDC 的个人用户（免登录 / 复用 OpenAPI / key 鉴权 / 一人多 key） | **免登录可行且已有雏形**：`cospi panel` 魔法链接、`cospi panel pair` 配对码、本地 passkey 三条零 token 面都在；OpenAPI 的 `POST /v1/auth` 已实现「key 直换 cookie」。缺的是 **key 生命周期管理面** 与 **本机免登录面** | §1.5 |
 
@@ -71,7 +71,7 @@
 3. **重做时必须对齐两点**：① 身份管理的管理档判定走 `access.ts` 的 `isAdmin`，不许在 `routes.ts` 再抄 scope 字面量比较；② 技能/权限授予复用 `Grants` / `ResourceResolver` 落 `config/grants.json`，**不要自带第二份「谁能看全量」清单**；
 4. CI 从未在该 fork PR 上跑过（fork PR 的 workflow 需 maintainer approve）。
 
-`[推断]` 分支 `feat/oidc-openid-client` 仍可作为续做基线：rebase 到最新主干后，协议层（Discovery/PKCE/JWKS）大概率可复用，需要重写的是**落点**（身份映射与成员面必须走新模型）。
+`[事实·更新]` 该分支**最终没有被复用**：#270（OIDC 登录会话面）与 #271（成员管理面）是在主干上重写的，协议层自研（`oidc.ts` 里 `verifyRs256` 只认 `RS256`，`alg=none` 与未列出算法一律拒），落点走新模型。上面「必须对齐的两点」都已满足：`POST /v1/admin/identity` 的管理档判定调 `access.ts` 的 `isAdmin`（`routes.ts` 里没有第二处 scope 字面量比较），委托/技能授权复用 `Grants` / `ResourceResolver` 落 `config/grants.json`（`config/` 下只有 `grants.json` 与 `repos.json`，没有第二份名单）。
 
 ### 1.3 成员（person / identity）实况
 
@@ -332,7 +332,7 @@ export function visibleTo(scope: ViewScope, subject: string | null | undefined):
 | C3 | `feat(admin): 成员管理面（建人 / 改角色 / 列成员 / 绑身份），角色成为单一真源` | A1、B1 | `packages/core/src/engine.ts`（`ensurePerson` 接生产口 + 角色改口）、`packages/cli/src/routes.ts`（`POST /v1/admin/identity` 扩 op） | `tools/identity-test.mjs`、`tools/routes-test.mjs`、`tools/openapi-test.mjs` | `docs/openapi.json`、`docs/cli.md` |
 | C4 | `feat(panel): 登录页 OIDC 主 CTA + 成员管理 UI` | C2、C3、B3 | `packages/webview/ui/src/*` | `tools/panel-auth-test.mjs`、`tools/panel-ux-test.mjs`、`tools/panel-skills-test.mjs` | `docs/quickstart.md`、`docs/en/quickstart.md` |
 
-> **C1 实施建议**：以 PR #245 的分支 `feat/oidc-openid-client` 为基线 rebase 续做（维护者已明确「rebase 后随时可以 reopen，改动照原样重跑」），**但落点层必须重写**：成员面走 C3 的新模型，不复刻旧 PR 的 `create_person` / `set_role` 私有实现。
+> **C1 实施建议（已执行，口径更新）**：实际**没有**以 PR #245 的分支为基线 rebase——那条分支与 `openid-client` 依赖都已不存在，OIDC 客户端层与成员面是在主干上重写的（#270 / #271）。保留的约束只有一条并已被满足：不复刻旧 PR 的 `create_person` / `set_role` 私有实现，成员面走 C3 的新模型（`isAdmin` 单点判定 + `config/grants.json` 单真源）。
 
 ### 阶段 D —— 个人免登录与 key 生命周期（需求 ④）
 
