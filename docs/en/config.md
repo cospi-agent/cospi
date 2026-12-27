@@ -47,6 +47,29 @@ All configuration lives in the **state directory**. Resolution order (source of 
 
 - Effective: read at startup. Signature failure never falls back to tickets; an unclaimed identity degrades to `oauth:<sub>`. Template: `docs/oauth.example.json`.
 
+## oidc.json —— OIDC relying party (optional)
+
+```jsonc
+{
+  "issuer": "https://your-idp",                      // normalized on read: whitespace and trailing slashes stripped
+  "client_id": "cospi",
+  "client_secret": "env:COSPI_OIDC_SECRET",          // omit entirely for a public PKCE client
+  "redirect_uri": "http://127.0.0.1:8790/v1/oidc/callback",
+  "scopes": ["openid", "profile", "email"],
+  "identity_claims": ["sub", "email"],               // claims scanned for the whitelist (default: sub + email)
+  "claim_map": { "alice@corp.com": "alice" },        // explicit whitelist: claim value -> person id
+  "auto_create_person": false,
+  "discovery_ttl_s": 3600,
+  "static_metadata": { "issuer": "…", "token_endpoint": "…", "jwks_uri": "…" }   // set it and nothing leaves the host
+}
+```
+
+- Division of labour with `oauth.json`: that file **verifies tokens others issued** (resource server), this one **goes and gets tokens from an IdP** (relying party). Different field shapes, different failure modes — deliberately **not merged**, merging would make "which side owns which field" a second source of truth.
+- Effective: read at startup; `cospi doctor` prints the normalized issuer under `oidc`. A missing `env:` secret fails the load instead of silently meaning "no IdP configured".
+- Without `static_metadata`, Discovery is an outbound call. **A failed Discovery is a loud error**, never a silent fallback to static config (a wrong IdP is not the same as no IdP). Air-gapped intranets must fill in `static_metadata`.
+- `claim_map` is a **whitelist**: unlisted claim values never map, so directory churn cannot mint cospi identities. Auto-creating people needs `auto_create_person`, and new people start as `user`.
+- Template: `docs/oidc.example.json`.
+
 ## plugins.json —— plugin load list
 
 ```jsonc

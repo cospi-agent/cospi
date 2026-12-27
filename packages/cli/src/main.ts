@@ -13,6 +13,7 @@ import { mountPanel } from "@cospi/webview";
 import { makePanelSkills } from "./skillspanel.ts";
 import { handleMcpProxy, parseMcpServerConfig, proxyMcpEntry } from "./mcpproxy.ts";
 import { handlePasskey } from "./passkey.ts";
+import { parseOidc, type OidcConfig } from "./oidc.ts";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
@@ -111,6 +112,21 @@ function loadOauth(stateDir: string): OAuthConfig | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * oidc.json(issue#257 依赖方配置):与 oauth.json 各管一侧,不合并。
+ * 读不进时**抛**而不是回 undefined——`env:` 引用的密钥缺失属于配置坏了,静默当「没配」会让运维以为登录面在其实不在。
+ */
+function loadOidc(stateDir: string): OidcConfig | undefined {
+  const text = (() => {
+    try {
+      return readFileSync(join(stateDir, "oidc.json"), "utf8");
+    } catch {
+      return undefined;
+    }
+  })();
+  return text === undefined ? undefined : parseOidc(text);
 }
 
 function panelBudgets(engine: Engine, principals: () => Record<string, PrincipalDef>) {
@@ -1890,6 +1906,15 @@ async function cmdDoctor(flags: Record<string, string> = {}): Promise<void> {
         ? `要票面:主钥匙 ${keys.join("+") || "无"}${people.length ? ` · 具名票 ${people.join(", ")}` : ""}`
         : "开放模式:无任何凭据源 ⇒ 匿名放行(单人实例请留 daemon.secret 在位)");
       row("oauth", existsSync(join(stateDir, "oauth.json")) ? "oauth.json ✓" : "未配置");
+      // issuer 尾斜杠差异会让验签与 Discovery 双双失败,所以把归一后的值原样回显出来。
+      try {
+        const oidc = loadOidc(stateDir);
+        row("oidc", oidc
+          ? `oidc.json ✓ issuer=${oidc.issuer || "(空)"}${oidc.static_metadata ? " · 静态元数据(不出网)" : ""}`
+          : "未配置");
+      } catch (e) {
+        row("oidc", `⚠ oidc.json 读不进:${e instanceof Error ? e.message : String(e)}`);
+      }
     }
     // issue#243:清单一致性出口 —— 敏感名状文件躺在工作树且没被 .gitignore 覆盖(#242 的引导态/CI 漏面)。
     // 清单真源在 @cospi/core 的 SENSITIVE_GLOBS;这里只诊断,不改工作树。

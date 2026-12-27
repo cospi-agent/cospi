@@ -63,6 +63,29 @@
 
 - 生效：启动时读。验签失败不回落票面；未认人=`oauth:<sub>` 降权。模板 `docs/oauth.example.json`。
 
+## oidc.json —— OIDC 依赖方（可选）
+
+```jsonc
+{
+  "issuer": "https://你的 IdP",                      // 读取处归一：去首尾空白 + 去尾斜杠
+  "client_id": "cospi",
+  "client_secret": "env:COSPI_OIDC_SECRET",          // 纯 PKCE 公共客户端可整段省略
+  "redirect_uri": "http://127.0.0.1:8790/v1/oidc/callback",
+  "scopes": ["openid", "profile", "email"],
+  "identity_claims": ["sub", "email"],               // 去哪些 claim 里找白名单（缺省 sub + email）
+  "claim_map": { "alice@corp.com": "alice" },        // 显式白名单：claim 值 → person id
+  "auto_create_person": false,
+  "discovery_ttl_s": 3600,
+  "static_metadata": { "issuer": "…", "token_endpoint": "…", "jwks_uri": "…" }   // 填了就不出网取 Discovery
+}
+```
+
+- 与 `oauth.json` 的分工：那份是「**验别人发来的 token**」（资源服务器），这份是「**去 IdP 换 token**」（依赖方）。两件事的字段形状不同、失败模式不同，**不合并**——合并会让「哪些字段属于哪一侧」变成第二份真源。
+- 生效：启动时读，`cospi doctor` 的 `oidc` 行回显归一后的 issuer。`env:` 引用的密钥缺失 = 加载即拒，不静默当成「没配 IdP」。
+- 缺 `static_metadata` 时 Discovery 是出网调用；**取不到就响亮报错**，不静默退回静态配置（配错 IdP 与没配 IdP 是两件事）。内网禁出网 ⇒ 必须手填 `static_metadata`。
+- `claim_map` 是**白名单**：没列出的 claim 值一律不映射，外部目录改人不会自动获得 cospi 侧身份。要放开自动建人另开 `auto_create_person`，新建成员角色缺省 `user`。
+- 模板 `docs/oidc.example.json`。
+
 ## plugins.json —— 插件装载清单
 
 ```jsonc

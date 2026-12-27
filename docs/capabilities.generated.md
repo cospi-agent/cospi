@@ -305,6 +305,7 @@
 - `tools/node-resolution-test.mjs`
 - `tools/obs-features-test.mjs`
 - `tools/observability-test.mjs`
+- `tools/oidc-test.mjs`
 - `tools/openapi-test.mjs`
 - `tools/otlp-test.mjs`
 - `tools/outbox-test.mjs`

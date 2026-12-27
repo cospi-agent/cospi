@@ -190,6 +190,8 @@ jobs:
         run: node tools/acl-test.mjs
       - name: identity base (jwt/claim-code/oauth gate)
         run: node tools/identity-test.mjs
+      - name: "OIDC 依赖方(#257:Discovery 缓存/PKCE S256/state+nonce 一次性/JWKS 按 kid 轮换/userinfo 三形制;零外网 mock IdP)"
+        run: node tools/oidc-test.mjs
       - name: triage scene (decide_next/sanitize/ticket-budget/human rounds)
         run: node tools/triage-test.mjs
       - name: exec pull surface (external claim/heartbeat/lease reclaim/two ledgers)

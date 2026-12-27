@@ -109,6 +109,7 @@
 | identity↔person | 多对一身份表（`feishu:ou_x`/`github:uid`/`oauth:sub`/`qq:openid`/`webapp:session` → 同一委托人）；解析 fail-closed（未映射/已解绑=null）；解绑置 `revoked_ts` 不删行 | `identity-test.mjs` L2 |
 | 认领流程 | 未知身份入 pending → admin 发一次性码（10 分钟、重发废旧）→ `identity bind <code> <person>` 绑定（person 自动建，id 白名单拦注入）→ `identity.claim` 留痕 | 同上（全周期 8 断言） |
 | OAuth2 资源服务器 | `oauth.json`（HS256 secret 或 RS256 公钥 PEM + issuer/aud）；只验签不发 token；alg=none 拒、**验不过不回落票面**；闸三源=共享票→具名票→JWT | `identity-test.mjs` L1 全分支 |
+| OIDC 依赖方 | `oidc.json` + `packages/cli/src/oidc.ts`：Discovery 按 issuer 分键缓存（失败响亮报错，不静默退静态配置）、PKCE 强制 S256、`state`/`nonce` 一次性 5 分钟、JWKS 按 `kid` 选钥且轮换后重取、userinfo 明文/签名/加密三形制、`claim_map` 白名单映射；`env:` 密钥缺失与 issuer 尾斜杠都在读取处一次定死 | `oidc-test.mjs`（零外网 mock IdP） |
 | 未认人降权 | 已验签未认领 → `oauth:<sub>` chat 级：可对话、票无委托人、admin 面全关；`auto_project_person` 默认 false（先认证后认人） | 同上（真闸 http 断言） |
 | 渠道身份翻译 | `api.channel` 扩 `resolveSender/resolveTarget/capabilities`：插件只做无状态翻译，映射归中心；webapp=session、qqbot=`user_openid`（c2c/群同人）；命中映射才顶替 IM 自报 user（票面/OAuth 验证身份优先） | `qqbot-mock-test.mjs`、`webapp-channel-test.mjs` |
 | 票面委托人 | `ticket.person` 列；chat/submit 带 `identity` 即解析落票；`show` 呈现；`/v1/admin/identity` list/issue/bind/revoke=admin/legacy 专属 | `identity-test.mjs`、`trust-test.mjs` |

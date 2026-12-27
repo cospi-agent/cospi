@@ -1,0 +1,13 @@
+{
+  "_说明": "复制为 <stateDir>/oidc.json。OIDC 依赖方(RP):去 IdP 换 token,与 oauth.json(只验别人发来的 token)分文件,各管一侧。issuer 尾斜杠会在读取处归一;缺这个文件 = 整条 OIDC 登录面不开。claim_map 是显式白名单(claim 值 → person id),没列出的值一律不映射 ⇒ 外部目录改动不会自动换人。identity_claims 点名去哪些 claim 里找白名单(缺省 sub + email)。auto_create_person 缺省 false = 先认证后认人,认人走 cospi identity issue/bind。",
+  "issuer": "https://your-idp.example.com/",
+  "client_id": "cospi",
+  "client_secret": "env:COSPI_OIDC_SECRET",
+  "redirect_uri": "http://127.0.0.1:8790/v1/oidc/callback",
+  "scopes": ["openid", "profile", "email"],
+  "identity_claims": ["sub", "email"],
+  "claim_map": { "alice@corp.com": "alice" },
+  "auto_create_person": false,
+  "discovery_ttl_s": 3600,
+  "_静态元数据旁路": "内网 IdP 禁出网时删掉上面 issuer 的 Discovery 依赖,改填 static_metadata:{ issuer, authorization_endpoint, token_endpoint, jwks_uri, userinfo_endpoint } —— 填了就不再出网取 Discovery,也不会静默回退。"
+}
