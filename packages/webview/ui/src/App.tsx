@@ -72,6 +72,7 @@ revokeReadAll,
 fetchDelegations,
 grantDelegation,
 revokeDelegation,
+type DelegationTier,
 type DeviceRow,
 type InviteRow,
 type ReadAllHolder,
@@ -1847,6 +1848,7 @@ function IdentityPanel(): React.ReactElement {
   const [delegateTo, setDelegateTo] = React.useState("");
   const [delegateFor, setDelegateFor] = React.useState("");
   const [delegateDays, setDelegateDays] = React.useState("");
+  const [delegateTier, setDelegateTier] = React.useState<DelegationTier>("read");
   const [ext, setExt] = React.useState("");
   const [msg, setMsg] = React.useState("");
   const [issued, setIssued] = React.useState("");
@@ -2110,6 +2112,14 @@ function IdentityPanel(): React.ReactElement {
               placeholder="有效天数(留空=不过期)"
               className="h-9 w-40 rounded-md border bg-background px-3 text-sm"
             />
+            <select
+              value={delegateTier}
+              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setDelegateTier(e.target.value as DelegationTier)}
+              className="h-9 w-32 rounded-md border bg-background px-3 text-sm"
+            >
+              <option value="read">只读(看我的票)</option>
+              <option value="use">可动手(流转/回执)</option>
+            </select>
             <Button
               size="sm"
               variant="outline"
@@ -2121,11 +2131,12 @@ function IdentityPanel(): React.ReactElement {
                   const days = Number.parseInt(delegateDays.trim(), 10);
                   const expires = Number.isFinite(days) && days > 0 ? new Date(Date.now() + days * 86_400_000).toISOString() : undefined;
                   try {
-                    await grantDelegation(who, owner, expires);
-                    setMsg(`已放开 ${owner ?? "我自己"} 的数据给 ${who}:${expires ? `到 ${fmtTime(expires)}` : "不过期"}`);
+                    await grantDelegation(who, owner, expires, delegateTier);
+                    setMsg(`已放开 ${owner ?? "我自己"} 的数据给 ${who}(${delegateTier === "use" ? "可动手" : "只读"}):${expires ? `到 ${fmtTime(expires)}` : "不过期"}`);
                     setDelegateTo("");
                     setDelegateFor("");
                     setDelegateDays("");
+                    setDelegateTier("read");
                     reload();
                   } catch (e) {
                     setMsg(String((e as Error)?.message ?? e));

@@ -328,6 +328,28 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
   ok(JSON.parse(evs[0].data).by === "alice" && JSON.parse(evs[0].data).reader === "person:assistant", `⑧域事件带「谁给的 + 给谁」:${evs[0].data}`);
 }
 
+// ---- ⑨ 委托写档 perm:op.person:<id>:同一条自管面放开「动手」,与「只看」分档 ----
+// 只验形状会漏掉真正的洞:发出去的写委托必须真的让持有人动得了手,收回后立刻动不了。
+{
+  const OPS = { user: "ops", scope: "chat" };
+
+  const shut = await daemon("/v1/triage/reply", { method: "POST", body: JSON.stringify({ ticket_id: tA.ticketId, choice: "继续" }), principal: OPS });
+  ok(shut.status === 403, `⑨没有写委托时 ops 动不了 alice 的票(got ${shut.status})`);
+
+  const gave = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "grant", subject: "person:ops", level: "use" }), principal: ALICE });
+  ok(gave.status === 200 && gave.json().delegation?.level === "use", `⑨自管面发得出写档委托(got ${gave.status}:${gave.text.slice(0, 90)})`);
+  const listed = await daemon("/v1/delegations", { principal: ALICE });
+  ok(listed.json().delegations.some((d) => d.subject === "person:ops" && d.person === "alice" && d.level === "use"), `⑨写档委托在清单上查得到(got ${listed.text.slice(0, 140)})`);
+  const bad = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "grant", subject: "person:ops", level: "write" }), principal: ALICE });
+  ok(bad.status === 400, `⑨level 只认 read|use(got ${bad.status})`);
+
+  const opened = await daemon("/v1/triage/reply", { method: "POST", body: JSON.stringify({ ticket_id: tA.ticketId, choice: "继续" }), principal: OPS });
+  ok(opened.status !== 403, `⑨拿着写委托就能动 alice 的票(got ${opened.status})`);
+  const took = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "revoke", subject: "person:ops" }), principal: ALICE });
+  ok(took.status === 200, `⑨收回写委托走同一条口(got ${took.status})`);
+  ok((await daemon("/v1/triage/reply", { method: "POST", body: JSON.stringify({ ticket_id: tA.ticketId, choice: "继续" }), principal: OPS })).status === 403, "⑨收回后下一个请求就 403");
+}
+
 engine.db.$client.close();
 rmSync(home, { recursive: true, force: true });
 if (fails) {

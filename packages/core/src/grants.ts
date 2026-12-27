@@ -53,6 +53,13 @@ const PERMISSION_PREFIX = "perm:";
  */
 export const READ_PERSON_PREFIX = "perm:read.person:";
 
+/**
+ * 按人委托**写**的权限项前缀(`perm:op.person:<personId>`)。与 `READ_PERSON_PREFIX` 同属 `perm:` 命名空间,
+ * 但是**另一条权限项**:只持 read 只许读,必须另持 op 才能对那个人的票动手(流转 / 审批回复 / 派单)。
+ * 授予范围只落到具体的人——不给「对所有人的票都能动手」的通配态(见 `holdsOperation`)。
+ */
+export const OP_PERSON_PREFIX = "perm:op.person:";
+
 /** 是不是权限项(恒非悬空:`resource_catalog` 里没有它,也不该有)。 */
 function isPermissionResource(resourceId: string): boolean {
   return resourceId.startsWith(PERMISSION_PREFIX);
@@ -398,6 +405,23 @@ export class Grants {
       if (person) people.add(person);
     }
     return [...people];
+  }
+
+  /**
+   * 按人委托写:该主体**此刻在效**持有对某个人的写委托吗(写档判定,与 `delegatedPeople` 的读档分开)。
+   *
+   * 比 `holdsPermission` 更严:① 只认具名 subject(`*` 通配主体不算);② **不吃资源通配行 `*`**——
+   * `*` 解锁的是「全部权限项」,在这里等于给「对所有人的票都能动手」开一个可授予的通配态,
+   * 与「委托只落到具体的人」矛盾,所以整条排除;③ 过期行不算(同 `delegatedPeople`)。
+   */
+  holdsOperation(subject: string, personId: string, at: string = now()): GrantLevel | null {
+    const resourceId = `${OP_PERSON_PREFIX}${personId}`;
+    let best: GrantLevel | null = null;
+    for (const g of this.matching(subject, resourceId, at)) {
+      if (g.subject === "*" || g.resource_id !== resourceId) continue;
+      if (best === null || RANK[g.level] > RANK[best]) best = g.level;
+    }
+    return best;
   }
 
   /** 悬空 grant:resource_id 已不在 catalog(删资源后的引用完整性)。`*` 通配行与 `perm:` 权限项恒不悬空(都不在扫描面里)。 */

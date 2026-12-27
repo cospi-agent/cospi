@@ -82,7 +82,7 @@ export const READ_ALL_RESOURCE = "perm:read.all";
  * level=read),与 `READ_ALL_RESOURCE` 共用同一张授权清单 ⇒ 「谁能看谁的票」在一处可查、可撤销、可过期。
  * 词法真源在 `grants.ts`(它拥有 `perm:` 命名空间),这里只作再导出供消费方与台架引用。
  */
-export { READ_PERSON_PREFIX } from "./grants.ts";
+export { READ_PERSON_PREFIX, OP_PERSON_PREFIX } from "./grants.ts";
 
 /**
  * 非管理档的跨身份只读:必须**显式持有** `READ_ALL_RESOURCE`(档位再高也不经这里给;`*` 通配基线不算、
@@ -125,6 +125,22 @@ export function visibleTo(scope: ViewScope, subject: string | null | undefined):
   if (scope.full) return true;
   if (!subject) return false;
   return subject === scope.user || (scope.delegates ?? []).includes(subject);
+}
+
+/**
+ * 委托**写**判定:调用方有没有被委托对 `personId` 的数据**动手**(与委托读 `holdsReadAll` 各答一次)。
+ *
+ * 只持 `perm:read.person:<id>` 只许读;必须另持 `perm:op.person:<id>` 才放开写(流转 / 审批回复 / 派单)。
+ * 两条判定互不蕴含:有读没有写(只读观察员),有写没有读也成立(只管不动手看账)。
+ * 委托恒落到**具体的人**——资源通配行 `*` 与 `*` 通配主体都不算(见 `Grants.holdsOperation`),
+ * 所以「对所有人的票都能动手」这种通配态在这里拿不到。
+ *
+ * `personId` 缺省 = 这条记录没有归属主体 ⇒ false(与 `visibleTo` 同口径,fail-closed)。
+ */
+export function operableTo(req: object, personId: string | null | undefined, grants?: Grants): boolean {
+  const p = principalOf(req);
+  if (p === undefined || grants === undefined || !personId) return false;
+  return grants.holdsOperation(p.user, personId) !== null;
 }
 
 /**

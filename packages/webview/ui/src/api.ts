@@ -919,9 +919,15 @@ export async function fetchDelegations(): Promise<DelegationRow[]> {
   return body.delegations ?? [];
 }
 
+/**
+ * 一条委托的两档:read = 放开「看」(跨身份只读),use = 放开「动手」(流转 / 审批回复 / 派单)。
+ * 只持 read 只许读;要让人动手必须给 use。
+ */
+export type DelegationTier = "read" | "use";
+
 /** person 缺省 = 放开**我自己**的数据;写别人的名字要管理档,否则 403。 */
-export async function grantDelegation(subject: string, person?: string, expires?: string): Promise<void> {
-  const body: Record<string, string> = { action: "grant", subject };
+export async function grantDelegation(subject: string, person?: string, expires?: string, tier: DelegationTier = "read"): Promise<void> {
+  const body: Record<string, string> = { action: "grant", subject, level: tier };
   if (person) body.person = person;
   if (expires) body.expires = expires;
   const r = await fetch("/v1/delegations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
+import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, OP_PERSON_PREFIX, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
@@ -465,6 +465,22 @@ function ticketOwnerGate(engine: Engine, req: IncomingMessage, ticketId: string)
   const caller = verifiedUser(req);
   if (caller !== undefined && (t.user === caller || t.person === caller)) return { ok: true };
   return { ok: false, status: 403, error: `ticket write denied: ${SENSITIVE_WRITE_PORTS["/v1/triage/reply"]?.resource}` };
+}
+
+/**
+ * issue#256 人回合**写**闸:在票主闸之上加一层「按人委托写」(perm:op.person:<id>)。
+ * 只持 perm:read.person:<id>(委托只读)在这里仍是 403 —— 读与写两条判定各答一次,不给「有读就有写」的梯子;
+ * 委托恒落到**那一个人的票**(持 perm:op.person:alice 动不了 bob 的票),查无仍 404(不给枚举他人票的口子)。
+ */
+function ticketActorGate(engine: Engine, req: IncomingMessage, ticketId: string): { ok: true } | { ok: false; status: 403 | 404; error: string } {
+  const gate = ticketOwnerGate(engine, req, ticketId);
+  if (gate.ok || gate.status === 404) return gate;
+  const t = engine.getTicket(ticketId);
+  if (!t) return gate;
+  const grants = new Grants(engine.db, { truth: { path: join(engine.stateDir, "config", "grants.json") } });
+  // 一条票的归属主体是 user 或 person(与只读侧 visibleTo 同口径),两个都查:只查一个会漏 person 出身的票。
+  const owners = [...new Set([t.person, t.user].filter((x): x is string => Boolean(x)))];
+  return owners.some((owner) => operableTo(req, owner, grants)) ? { ok: true } : gate;
 }
 
 // issue#67/#155:会话级在途 chat 取消表(/v1/chat/cancel 命中即 abort 对应上游调用)。
@@ -1457,7 +1473,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     }
     // issue#18 敏感写口:admin/legacy 或票主才可动人回合;他票 403、查无 404——零副作用。
-    const gate = ticketOwnerGate(engine, req, String(raw.ticket_id ?? ""));
+    // issue#256:票主之外再认「被委托操作这个人」(perm:op.person:<id>);只持委托只读仍 403。
+    const gate = ticketActorGate(engine, req, String(raw.ticket_id ?? ""));
     if (!gate.ok) {
       sendJson(res, gate.status, { error: gate.error });
       return true;
@@ -2252,12 +2269,21 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     const nowIso = new Date().toISOString();
     const active = (g: { expires_ts: string | null }) => g.expires_ts === null || g.expires_ts > nowIso;
     // 「自己名下」= 被读者是本人。非管理档既查不到别人的委托,也写不进别人的名单。
-    const mine = (g: { resource_id: string }) =>
-      g.resource_id.startsWith(READ_PERSON_PREFIX) && (admin || g.resource_id.slice(READ_PERSON_PREFIX.length) === caller);
+    // 一条面管两种形状:perm:read.person:<id>(放开只读)与 perm:op.person:<id>(放开动手),都不给通配态。
+    const ownerOf = (resourceId: string): string | undefined =>
+      resourceId.startsWith(READ_PERSON_PREFIX)
+        ? resourceId.slice(READ_PERSON_PREFIX.length)
+        : resourceId.startsWith(OP_PERSON_PREFIX)
+          ? resourceId.slice(OP_PERSON_PREFIX.length)
+          : undefined;
+    const mine = (g: { resource_id: string }) => {
+      const owner = ownerOf(g.resource_id);
+      return owner !== undefined && (admin || owner === caller);
+    };
     type GrantRow = { subject: string; resource_id: string; level: string; granted_by: string | null; created_ts: string; expires_ts: string | null };
     const row = (g: GrantRow) => ({
       subject: g.subject,
-      person: g.resource_id.slice(READ_PERSON_PREFIX.length),
+      person: ownerOf(g.resource_id) ?? "",
       level: g.level,
       granted_by: g.granted_by,
       granted_ts: g.created_ts,
@@ -2300,7 +2326,13 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       sendJson(res, 400, { error: "不能把自己委托给自己读(自授没有审计意义:要放开自己的数据,读者填别人)" });
       return true;
     }
-    const resource = `${READ_PERSON_PREFIX}${owner}`;
+    const level = dbody.level === undefined ? "read" : dbody.level;
+    if (level !== "read" && level !== "use") {
+      sendJson(res, 400, { error: "level 只认 read(放开只读)或 use(放开动手:流转/审批回复/派单)" });
+      return true;
+    }
+    // 两种形状走同一条面:read = 看得动我的账,use = 动得了我的票;都只落到具体的人,不给通配态。
+    const resource = level === "use" ? `${OP_PERSON_PREFIX}${owner}` : `${READ_PERSON_PREFIX}${owner}`;
     try {
       // 写前把派生索引对回真源(坏真源=拒这一笔,不猜),与 /v1/admin/permissions 同口径。
       if (existsSync(truthPath)) importGrantsText(engine.db, readFileSync(truthPath, "utf8"), truthPath);
@@ -2311,22 +2343,24 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
           sendJson(res, 400, { error: "expires 必须是未来的 ISO 时刻(要长期有效就不填)" });
           return true;
         }
-        grants.grant(reader, resource, "read", typeof dbody.note === "string" ? dbody.note : "本人自管委托", {
+        grants.grant(reader, resource, level, typeof dbody.note === "string" ? dbody.note : "本人自管委托", {
           ...(expires ? { expires } : {}),
           by: caller,
         });
         // 审计要答得出「谁给的、什么时候」:授予与撤销各落一条域事件,挂在**被放开的那个人**名下。
-        engine.emit("delegation.granted", `person:${owner}`, { by: caller, reader, level: "read", ...(expires ? { expires } : {}) });
-        sendJson(res, 200, { ok: true, delegation: { subject: reader, person: owner, level: "read", ...(expires ? { expires } : {}) } });
+        engine.emit("delegation.granted", `person:${owner}`, { by: caller, reader, level, ...(expires ? { expires } : {}) });
+        sendJson(res, 200, { ok: true, delegation: { subject: reader, person: owner, level, ...(expires ? { expires } : {}) } });
         return true;
       }
-      const gone = grants.revoke(reader, resource);
-      if (!gone) {
-        sendJson(res, 404, { error: `没有这条委托:${reader} → ${resource}` });
+      // 收回按**人**收,不按形状收:一条委托的 read 与 use 两档一起收回。
+      // 少收一档 = 调用方以为收回了、实际还能继续动手 ⇒ 宁可多收,不给「以为关了其实还开着」留口子。
+      const gone = [READ_PERSON_PREFIX, OP_PERSON_PREFIX].map((p) => ({ level: p === OP_PERSON_PREFIX ? "use" : "read", resource: `${p}${owner}` })).filter((r) => grants.revoke(reader, r.resource));
+      if (gone.length === 0) {
+        sendJson(res, 404, { error: `没有这条委托:${reader} → ${owner}` });
         return true;
       }
-      engine.emit("delegation.revoked", `person:${owner}`, { by: caller, reader, level: "read" });
-      sendJson(res, 200, { ok: true });
+      for (const r of gone) engine.emit("delegation.revoked", `person:${owner}`, { by: caller, reader, level: r.level });
+      sendJson(res, 200, { ok: true, revoked: gone.map((r) => r.level) });
       return true;
     } catch (e) {
       sendJson(res, 500, { error: String((e as Error)?.message ?? e) });

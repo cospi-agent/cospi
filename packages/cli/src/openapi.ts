@@ -458,8 +458,8 @@ export const OPENAPI_SPEC = {
       get: {
         "x-scope": "admin|panel:self|chat:self",
         "x-scope-note": "非管理档只回自己名下的委托(被读者=自己);管理档全量",
-        summary: "按人委托只读清单(谁可以读谁的票/账)",
-        description: "一条委托 = 一行 resource_grant(subject=读者 → perm:read.person:<被读者>,level=read),真源仍是 config/grants.json 那一张授权清单,不另建第二份名单。非管理档只能看见**自己名下**的(即「谁能读我的东西」),看不见别人名下的;管理档全量。每行给 subject(读者)/ person(被读者)/ granted_by(谁给的)/ granted_ts / expires_ts(null=不过期)/ active(过期即 false)。",
+        summary: "按人委托清单(谁可以读 / 谁可以动我的票与账)",
+        description: "一条委托 = 一行 resource_grant(subject=读者 → 某个人的权限项),真源仍是 config/grants.json 那一张授权清单,不另建第二份名单。两种形状都在这条面上:**level=read** → perm:read.person:<被读者> = 放开「看」(跨身份只读),**level=use** → perm:op.person:<被读者> = 放开「动手」(流转 / 审批回复 / 派单);只持 read 只许读,要动手必须另持 use。非管理档只能看见**自己名下**的(即「谁能读 / 谁能动我的东西」),看不见别人名下的;管理档全量。每行给 subject(读者)/ person(被读者)/ level(档位)/ granted_by(谁给的)/ granted_ts / expires_ts(null=不过期)/ active(过期即 false)。",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "{ok,delegations[]}", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, delegations: { type: "array", items: { type: "object" } } } } } } },
@@ -469,12 +469,12 @@ export const OPENAPI_SPEC = {
       post: {
         "x-scope": "admin|panel:self|chat:self",
         "x-scope-note": "非管理档只可写自己名下(person 缺省即自己,写别人名字=403);读者=自己一律 400",
-        summary: "授予 / 撤销按人委托只读",
-        description: "action=grant 放开某个人的数据给某个具名读者;action=revoke 收回。body:subject=读者(必填,person:<名> / group:@<组>,`*` 拒),person=被读者(缺省=调用方自己;写别人的名字要管理档,否则 403),expires=ISO 过期时刻(缺省不过期),note=说明。subject 与 person 相同 ⇒ 400(自授没有审计意义)。写前先把派生索引对回真源(坏真源=拒这一笔,不猜);授予与撤销各落一条 domain_events。",
+        summary: "授予 / 撤销按人委托(只读档与写档)",
+        description: "action=grant 把某个人的数据放开给某个具名读者;action=revoke 收回。body:subject=读者(必填,person:<名> / group:@<组>,`*` 拒),person=被读者(缺省=调用方自己;写别人的名字要管理档,否则 403),level=read|use(缺省 read;read 放开只读,use 放开动手),expires=ISO 过期时刻(缺省不过期),note=说明。subject 与 person 相同 ⇒ 400(自授没有审计意义)。**revoke 按人收回,不按形状收回**:一次把这个人手上的 read 与 use 两档一起收回(少收一档 = 以为关了其实还开着)。写前先把派生索引对回真源(坏真源=拒这一笔,不猜);授予与撤销各落一条 domain_events。",
         security: [{ bearerAuth: [] }],
-        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["action", "subject"], properties: { action: { type: "string", enum: ["grant", "revoke"] }, subject: { type: "string" }, person: { type: "string" }, expires: { type: "string" }, note: { type: "string" } } } } } },
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["action", "subject"], properties: { action: { type: "string", enum: ["grant", "revoke"] }, subject: { type: "string" }, person: { type: "string" }, level: { type: "string", enum: ["read", "use"] }, expires: { type: "string" }, note: { type: "string" } } } } } },
         responses: {
-          "200": { description: "{ok,delegation}(grant)或 {ok}(revoke)", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" } } } } } },
+          "200": { description: "{ok,delegation}(grant)或 {ok,revoked[]}(revoke:收回了哪几档)", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" } } } } } },
           "400": { description: "JSON 坏 / action 非 grant|revoke / subject 缺省或为 `*` / subject=person(自授)/ expires 不是未来的 ISO 时刻", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "403": { description: "delegation write denied: 非管理档写他人名下", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "404": { description: "revoke 一条不存在的委托", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
@@ -988,9 +988,9 @@ export const OPENAPI_SPEC = {
     "/v1/triage/ask": {
       post: {
         "x-scope": "admin|chat:self",
-        "x-scope-note": "票主 user/person 或 admin/legacy;他票 403、查无 404——零副作用",
+        "x-scope-note": "票主 user/person、admin/legacy,或**持有该成员的 perm:op.person:<id> 委托**者;其余他票 403、查无 404——零副作用",
         summary: "人工反问(带候选选项)",
-        description: "issue#18 票据归属闸:admin/legacy 或票主(user/person 相符)才可动人回合;他票 403、查无 404——零副作用。反问必须给候选选项。",
+        description: "issue#18 票据归属闸 + #256 按人委托写:admin/legacy、票主(user/person 相符),或**被委托操作这个人**的持有 perm:op.person:<id> 者,才可动人回合;其余他票 403、查无 404——零副作用。只持 perm:read.person:<id>(委托只读)在这里仍 403:读与写两条判定各答一次。反问必须给候选选项。",
         requestBody: {
           required: true,
           content: {
@@ -1020,13 +1020,13 @@ export const OPENAPI_SPEC = {
     "/v1/triage/reply": {
       post: {
         "x-scope": "admin|chat:self",
-        "x-scope-note": "票主 user/person 或 admin/legacy;他票 403、查无 404——零副作用",
+        "x-scope-note": "票主 user/person、admin/legacy,或**持有该成员的 perm:op.person:<id> 委托**者;其余他票 403、查无 404——零副作用",
         "x-curl":
           "curl -X POST http://127.0.0.1:3470/v1/triage/reply \\\n" +
           "  -H 'authorization: Bearer <token>' -H 'content-type: application/json' \\\n" +
           "  -d '{\"ticket_id\":\"t-8f2c…\",\"choice\":\"按方案 A 继续\"}'",
         summary: "人工回执(必须属于候选)",
-        description: "与 /v1/triage/ask 同闸(票主或 admin/legacy;他票 403、查无 404)。超时按默认选项继续并标 assumed。",
+        description: "与 /v1/triage/ask 同闸(票主、admin/legacy,或持有该成员 perm:op.person:<id> 委托的人;其余他票 403、查无 404)。超时按默认选项继续并标 assumed。",
         requestBody: {
           required: true,
           content: {

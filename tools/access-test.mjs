@@ -5,6 +5,8 @@
 //   ③ 普通档 ⇒ 只看本人(票 / 事件 / 审计 / 投递账 / 趋势按 user 收敛)。
 //   ④ 管理档(admin 档 ∪ 受信共享票)⇒ 全量。
 //   ⑤ 非管理档调身份管理写面 ⇒ 403 且零副作用(对照:管理档同一口 200,证明门是档位不是恒拒)。
+//   ⑥ 按人委托**写**(perm:op.person:<id>)与委托只读分开:只持 read 只许读,写仍 403;
+//     加持才放开,且只放开那一个人的票(不越到第三人);`*` 通配行不算写委托;撤销后下一请求立即失效。
 // 自含、确定性、零真模型出口:fixture 直插 Engine,面板面与 daemon 面都走内存 req/res。
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -12,7 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { setPrincipal, principalOf } from "../packages/core/src/principal.ts";
-import { isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, rankAtLeast, pathAllowed, rankOfPath } from "../packages/core/src/access.ts";
+import { Grants } from "../packages/core/src/grants.ts";
+import { isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, rankAtLeast, pathAllowed, rankOfPath } from "../packages/core/src/access.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 import { readPrincipals } from "../packages/cli/src/tokens.ts";
 import { mountPanel } from "../packages/webview/src/index.ts";
@@ -196,6 +199,43 @@ async function daemon(path, { method = "GET", body, principal } = {}) {
 
   const admin = await daemon("/v1/admin/tokens", { method: "POST", body: JSON.stringify({ action: "issue", who: "mallory", scope: "chat" }), principal: ROOT });
   ok(admin.status === 201 && Object.keys(readPrincipals(home)).length === before + 1, `⑤对照:管理档同一口=201 且真落库(got ${admin.status})`);
+}
+
+// ---- ⑥ 按人委托写(perm:op.person:<id>):写判定与读判定各答一次 ----
+// 需求 ② 的「可管理的管理员」= 查看(读,#253)+ 管理(写,这里)。两者混成一个权限项就会让
+// 「只读观察员」和「可动手的人」不可分档,所以这里验的是:给了读不等于给了写,给了写也只给到那一个人。
+{
+  const grants = () => new Grants(engine.db, { truth: { path: join(home, "config", "grants.json") } });
+  const MALLORY = { user: "mallory", scope: "chat" };
+  const reply = (body, principal) => daemon("/v1/triage/reply", { method: "POST", body: JSON.stringify(body), principal });
+  const tC = engine.submit({ text: "丙的活(丙=carol)", user: "carol", channel: "webapp" });
+
+  ok(!operableTo(mockReq("GET", undefined, ALICE), "bob", grants()), "⑥空授权清单 = 没有写委托(默认关闭不靠档位兜底)");
+  ok(!operableTo(mockReq("GET", undefined, ALICE), "bob", undefined), "⑥不递授权快照 = 查不到写委托(与 viewScopeOf 同口径)");
+  ok(!operableTo(mockReq(), "bob", grants()), "⑥无身份 = 查不到写委托(权限项挂在具名主体上)");
+  ok((await reply({ ticket_id: tB.ticketId, choice: "继续" }, ALICE)).status === 403, "⑥没有委托 ⇒ 动不了他人的票");
+
+  // 只持委托**只读**:读面放开了,写面仍关着 —— 两条判定互不蕴含。
+  grants().grant("person:alice", "perm:read.person:bob", "read", "测试委托", { by: "root" });
+  ok(!operableTo(mockReq("GET", undefined, ALICE), "bob", grants()), "⑥只持 perm:read.person:<id> 只许读,不给写");
+  ok((await reply({ ticket_id: tB.ticketId, choice: "继续" }, ALICE)).status === 403, "⑥只持委托只读 ⇒ 写面仍 403(有读 ≠ 有写)");
+
+  // 加持委托**写**:写面放开,而且只放开 bob 的票。
+  grants().grant("person:alice", "perm:op.person:bob", "use", "测试委托", { by: "root" });
+  ok(operableTo(mockReq("GET", undefined, ALICE), "bob", grants()), "⑥加持 perm:op.person:bob ⇒ 写委托成立");
+  const opened = await reply({ ticket_id: tB.ticketId, choice: "继续" }, ALICE);
+  ok(opened.status !== 403, `⑥持有写委托后写面不再 403(got ${opened.status})`);
+  ok((await reply({ ticket_id: tC.ticketId, choice: "继续" }, ALICE)).status === 403, "⑥写委托不越到第三人的票(丙的票仍 403)");
+
+  // 撤销即时收回:每请求现算,不给缓存留口子。
+  grants().revoke("person:alice", "perm:op.person:bob");
+  ok(!operableTo(mockReq("GET", undefined, ALICE), "bob", grants()), "⑥撤销后立刻不再持有写委托");
+  ok((await reply({ ticket_id: tB.ticketId, choice: "继续" }, ALICE)).status === 403, "⑥撤销后下一个请求就 403");
+
+  // 通配态不给:`*` 资源行解锁的是「全部权限项」,在这里也不算写委托(否则「对所有人的票都能动手」可授予)。
+  grants().grant("person:mallory", "*", "use", "默认放行基线");
+  ok(!operableTo(mockReq("GET", undefined, MALLORY), "bob", grants()), `⑥\`*\` 通配行不算写委托:${JSON.stringify(operableTo(mockReq("GET", undefined, MALLORY), "bob", grants()))}`);
+  ok(new Grants(engine.db).dangling().length === 0, "⑥perm:op.person:<id> 与 `*` 都不算悬空(都不在扫描面里)");
 }
 
 engine.db.$client.close();
