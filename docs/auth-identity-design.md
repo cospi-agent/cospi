@@ -111,7 +111,7 @@
 
 `[事实]` 收窄谓词散写在多处消费方，形状都是「`scope.full || t.user === scope.user || t.person === scope.user`」：
 
-- `packages/cli/src/routes.ts`：`/v1/admin/tickets`、`/v1/admin/ticket`、`/v1/usage`（另有 `viewerPerson` 做 `?person=` 视角**收窄**，不放宽）；
+- `packages/cli/src/routes.ts`：`/v1/admin/tickets`、`/v1/admin/ticket`、`/v1/usage`（另有 `viewerPerson` 做 `?person=` 视角**收窄**，不放宽）、`/v1/sessions/:assignment`（issue#284 新补：按 assignment 归属收窄，**查无与他人名下同形 404** ⇒ 不给枚举他人 assignment 的口子；匿名在鉴权层就 401，压根到不了归属闸）；
 - `packages/webview/src/index.ts`：只读数据面（`/panel/*`）与审计包导出面（`auditBundle` 归属判定）。
 
 `[事实]` `perm:read.all` 是**全有全无**二元项：没有「只能看某个人」的中间态。因此需求 ② 现在**无落点**——要么给全量，要么什么都没有。

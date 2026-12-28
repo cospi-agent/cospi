@@ -20,7 +20,7 @@
 | # | 项 | owner | 判定 | issue | 依据（引用前先回代码反查）与处置 |
 | --- | --- | --- | --- | --- | --- |
 | A1 | `OutputDoc` 缺少 doc 级 artifact 引用位 | maintainer | `已修` | `#282` | #282 闭合：`core/src/output.ts` 加 doc 级 `refs`（不进 Block 判别联合），字段名与 `artifactlink.ts` 的 `ArtifactLink` 同形；生产者 `assets/capture.ts` 与读端 `artifactlink.ts` 之间自此有引用位可填 ⇒ 可见性判定仍只在 `auditArtifactLinks` 一处，`OutputDocToText` 只渲染不判 |
-| A2 | `SessionStore` 零生产调用方 | unassigned | `真缺口` | `#236` | 唯一调用面 = `core/index.ts` 再导出 + `tools/four-layer-test.mjs` ⇒ 接线落点与面板会话读取/p50-p95 一并收口（见 §3-3） |
+| A2 | `SessionStore` 零生产调用方 | maintainer | `已修` | `#284` | 前提要改写：工具调用记录**早有生产写读两端**（`engine.ts` 的 `logTool()` 写 `tool_history`、`toolHistory()` 读），缺的是**读面与 p50/p95** ⇒ #284 补 `Engine.sessionView()` + daemon `GET /v1/sessions/:assignment`，真源仍是 `tool_history` 一份。⛔ 别把 `session_event(kind:"tool")` 接成第二份工具台账（DESIGN §2 会话三名 ⇒ 同一事实两个真源）；`session_meta`/`session_event` 保持未接线，直到出现**不重复 `tool_history`** 的消费方 |
 | A2b | `VersionStore` 零生产调用方 | unassigned | `假引用` | - | `engine.ts` `host.asset.stamp()` → `paths.ts` `createLocalFace` 已 `new DirVersionStore(...)`，`evolve.ts` 亦调用 `checkAssetStamp` ⇒ `docs/capability-audit.md` Storage 表须与 `SessionStore` 分开写 |
 | A3 | `ProcessorRegistry.dispatch()` 零调用方 | unassigned | `已修` | - | §3-4 已拍板：`functions/`（固化函数）与 `processor.ts`（ACP/A2A 卡片侧）两条执行侧并存，不再强求合并单一调用方 |
 | A4 | `grant` 与 daemon 共用 `withGrants`（单写者） | maintainer | `已修` | `#146` | 已在 main 闭合（`grant-lock-test.mjs` 在 CI 常跑）：daemon 可达走 `POST /v1/admin/grants`，不可达取 `WriteLock` 拒并发写；`docs/DESIGN.md` §3 已同步 |

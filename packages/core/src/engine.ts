@@ -302,6 +302,19 @@ export interface EngineOpts {
   assets?: AssetStore;
 }
 
+/**
+ * 分位数口径(#284,唯一真源):最近秩(nearest-rank,向上取整)—— 升序数组的第 ⌈q·n⌉ 项(1-based)。
+ *
+ * 选它而不是线性插值:插值会吐出没被**任何一次真实调用**耗时超过的数(如 12 个样本插值出的 p95),
+ * 面板上看着像"最慢一次花了这么久",实际没有那一次 ⇒ 观测数不可回溯。
+ * 样本 < 2 个 ⇒ `null`:一个样本的 p50/p95 是同一个数,给出来等于把"没数据"伪装成"有数据"。
+ */
+export function nearestRankPercentile(sorted: readonly number[], q: number): number | null {
+  if (sorted.length < 2) return null;
+  const rank = Math.min(Math.max(Math.ceil(q * sorted.length), 1), sorted.length);
+  return sorted[rank - 1] ?? null;
+}
+
 export class Engine implements ActionRefLedger {
   db: Db;
   stateDir: string;
@@ -817,6 +830,38 @@ export class Engine implements ActionRefLedger {
       .limit(limit)
       .all() as { seq: number; tool: string; ok: number; duration_ms: number }[];
     return rows.reverse().map((r) => ({ seq: r.seq, tool: r.tool, ok: r.ok === 1, durationMs: r.duration_ms }));
+  }
+
+  /**
+   * 会话读面(#284):一条 assignment 的工具调用台账 + 工具耗时 p50/p95。
+   * 真源 = `tool_history`(与 `logTool` 同一份)⇒ **不另立第二份工具台账**:
+   * `session_event(kind:"tool")` 若再接一遍同样的事实,就是同一份数据的两个真源(DESIGN §2 会话三名)。
+   * 分位数口径见 `nearestRankPercentile`(最近秩,口径写死在这里,文档只引锚点不抄数字)。
+   */
+  sessionView(assignmentId: string, limit = 100): {
+    assignmentId: string;
+    ticketId: string | null;
+    status: string | null;
+    tools: { seq: number; tool: string; ok: boolean; durationMs: number | null }[];
+    p50Ms: number | null;
+    p95Ms: number | null;
+    latencySamples: number;
+  } {
+    const a = this.getAssignment(assignmentId);
+    const tools = this.toolHistory(assignmentId, limit);
+    const lat = tools
+      .map((t) => t.durationMs)
+      .filter((d): d is number => typeof d === "number")
+      .sort((x, y) => x - y);
+    return {
+      assignmentId,
+      ticketId: a?.ticket_id ?? null,
+      status: a?.status ?? null,
+      tools,
+      p50Ms: nearestRankPercentile(lat, 0.5),
+      p95Ms: nearestRankPercentile(lat, 0.95),
+      latencySamples: lat.length,
+    };
   }
 
   /**

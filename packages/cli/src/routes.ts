@@ -1489,6 +1489,22 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     sendJson(res, 200, { rows: engine.usageSummary(user ?? undefined) });
     return true;
   }
+  if (req.method === "GET" && url.pathname.startsWith("/v1/sessions/")) {
+    // issue#284 会话读面:执行会话(assignment 粒度)是**执行上下文**,不是可授权资源 ⇒ 按 assignment 归属收窄。
+    // 查无 与 他人名下 **同形 404**(同一条 error 文案),不给"枚举他人 assignment"的口子;
+    // 无身份请求也走 404 —— 在这里"没带票面"不等于"看全量"。管理员档看全量。
+    const assignmentId = decodeURIComponent(url.pathname.slice("/v1/sessions/".length));
+    const asg = engine.getAssignment(assignmentId);
+    const ticket = asg ? engine.getTicket(asg.ticket_id) : undefined;
+    const caller = verifiedUser(req);
+    const owns = !!asg && !!ticket && (isAdmin(req) === true || (caller !== undefined && (ticket.user === caller || ticket.person === caller)));
+    if (!asg || !ticket || !owns) {
+      sendJson(res, 404, { error: "no such assignment (for this principal)" });
+      return true;
+    }
+    sendJson(res, 200, engine.sessionView(assignmentId));
+    return true;
+  }
   if (req.method === "POST" && (url.pathname === "/v1/triage/ask" || url.pathname === "/v1/triage/reply")) {
     let raw: Record<string, unknown>;
     try {

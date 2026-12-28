@@ -6,7 +6,7 @@
 
 - 顶层白名单（`cospi.json` manifest 的 `topLevel`，真源 = `@cospi/cli` 的 `TOP_LEVEL_WHITELIST`）共 9 项：`hooks/`、`skills/`、`workflows/`、`config/`、`workspaces/`、`plugins/`、`functions/`、`tests/`、`bundles/`。**不要在顶层新建未声明目录**（`assets/`、`workers/` 不在名单内）；新资源先归位到既有目录。
 - `runtime/` 三区**不进 git**：常驻（`sessions/`、`logs/`、`cache/`、`wiki/`）、半持久 `worktrees/<ticket_id>/`、一次性 `tmp/<ticket_id>/`（0700，终态即删）。
-- 密钥不进 git：`daemon.secret`、`*.secret`、`.env*`（模板示例除外）都在 `.gitignore`；配置里密钥一律写 `"env:VAR"` 引用，缺失即 fail-closed。
+- 密钥不进 git：`.gitignore` 的密钥面**派生**自 `@cospi/core` 的敏感文件清单（`SENSITIVE_GLOBS`，唯一真源；本文件不抄清单）。配置里密钥一律写 `"env:VAR"` 引用，缺失即 fail-closed。
 - 写入走 `PathGuard`（逻辑相对路径；拒绝绝对路径、`..`、symlink 逃逸）；票只能写自己的 `worktrees/<ticket_id>/` 与 `tmp/<ticket_id>/`。
 - 依赖与锁文件：保留工程根目录的 lockfile（`package-lock.json` / `pnpm-lock.yaml`）入库；`@cospi/*` 与工程依赖按锁步精确版本维护，不要单独升级某一个 `@cospi/*` 包。
 
@@ -37,6 +37,7 @@
 ## 5. 安全红线（碰 = 硬拦）
 
 - **不可自改清单**：真源 = `@cospi/core` 的 `selfdev.ts` 里那份 `DENY_PATHS`（正则数组 + `checkPatchPaths` 的词法规范化 ⇒ `./`、`../` 绕不过）。**本文件不抄清单**——抄一份 = 第二份真源，改代码不会回流文档（此前这段抄的旧清单就漏了 cli `routes`/`audit`/`lock` 等条目）⇒ 判"能不能自改"一律读 `DENY_PATHS`，别信这里的副本。改动一律人工合并。
+- **敏感文件清单**同款纪律：真源 = `@cospi/core` 的 `secrets.ts` 里那份 `SENSITIVE_PATTERNS`（`re` 给运行时判定，`globs` 派生 `.gitignore` 与 pre-commit 的名字闸 ⇒ 一处加条目，三处自动跟上）。判"什么算密钥文件"一律读 `isSensitivePath` / `SENSITIVE_GLOBS`，别在这里抄副本（#242 的现场就是 `.gitignore` 手抄漏了 `principals.json`/`oauth.json`/`credentials.json`，引导态与 CI 的提交面因此零防线）。`cospi doctor` 会跑 `checkUnignoredSecrets` 把「清单漂了」报出来。
 - 不写明文密钥；不给执行体发宿主管理凭据（worker 用窄作用域 token）；`dryrun=plan` 阶段工具层物理只读。
 - `packages/core` 零具体来源名（禁词 CI 扫描：feishu/qqbot/telegram/deepwiki/openclaw/webapp/hooks）；平台对接写成插件，不进核心。
 

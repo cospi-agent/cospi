@@ -360,6 +360,7 @@
 - `tools/secret-redaction-test.mjs`
 - `tools/secrets-test.mjs`
 - `tools/selfdev-test.mjs`
+- `tools/session-read-test.mjs`
 - `tools/skill-category-test.mjs`
 - `tools/skill-store-test.mjs`
 - `tools/skill-wiring-test.mjs`

@@ -80,6 +80,8 @@ jobs:
         run: node tools/asset-feed-test.mjs
       - name: "distribution integrity (issue #287:多源回落必须留痕 · 无 sha256 首装放行 ≠ 升级硬拒 · 警告文案不越界)"
         run: node tools/distribution-integrity-test.mjs
+      - name: "session read face (issue #284:会话读面 p50/p95 最近秩口径 · 跨人 404 与查无同形 · 匿名 401)"
+        run: node tools/session-read-test.mjs
       - run: node tools/agui-envelope-test.mjs
       - name: repofs git-only loopback (worktree/stack/conflict)
         run: node tools/repofs-test.mjs
