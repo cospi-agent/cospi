@@ -251,6 +251,7 @@
 - `tools/artifactlink-test.mjs`
 - `tools/ask-panel-test.mjs`
 - `tools/asset-capture-test.mjs`
+- `tools/asset-face-test.mjs`
 - `tools/asset-feed-test.mjs`
 - `tools/assets-test.mjs`
 - `tools/audit-test.mjs`

@@ -47,6 +47,7 @@
 
 1. **grant 面 = 转发**：已实现 `main.ts` 三入口转发（daemon 在跑 ⇒ POST `/v1/admin/grants`，读侧答真源、写侧先重导真源再写；不可达/停机 ⇒ 回退离线直写 + 2s 超时）⇒ 单写者不破。
 2. **4 处白名单 = 同步**：`RESOLVER_KEYS` 不存在；新顶层目录必须同改的白名单只有 4 处：`TOP_LEVEL_WHITELIST` · `EXTRA_OVERLAY_DIRS` · `VERSIONED_DIRS` · `TEMPLATE_PROTECTED`（文件名单，与目录名单不同维度）。`resolverRefPath` / `resolverKeysFromConfig` 解析引用串，不是目录名白名单；工具面 `grant-audit.mjs` 靠 `resolverKeysFromConfig` 反查，改词表须同步。
+   另有**第 5 个名单**，维度不同别混：`ASSET_DIRS`（`packages/core/src/asset-dirs.ts`）= **授权面**（`ResourceResolver.idForPath` 认哪些目录前缀），不是"可生成面/版本层"。#285 的实缺口在这里：`resource_catalog.path` 一列混了三种形状（绝对路径 / 仓内相对 / 裸 family 名），而 `idForPath` 原先把目录名写成字面量 ⇒ `functions/` 与 `pi-extensions/` 里的资产**登记进 catalog 却在授权面归不了位**，`canPath()` 恒 false 且与「未授权」同形。⇒ 不变量 **登记面 ⊆ 授权面**，由 `tools/asset-face-test.mjs` 按行为断言（不是文本比对）守。
 3. **SessionStore = 接**：会话档不进 `resource_catalog`/`resource_grant` ⇒ 接线落点 = 会话读取口 + p50/p95；新开 HTTP 数据口前先拍鉴权形制。
 4. **PR-5 执行侧 = 两条并存**：`functions/` 管固化函数（平台中立 + marketplace 后端），`processor.ts` 管 ACP/A2A 卡片侧，不再要求强行合一。
 
