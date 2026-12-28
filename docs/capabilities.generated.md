@@ -369,6 +369,7 @@
 - `tools/ticket-tree-test.mjs`
 - `tools/token-selfservice-test.mjs`
 - `tools/token-test.mjs`
+- `tools/toplevel-guard-test.mjs`
 - `tools/triage-test.mjs`
 - `tools/trigger-test.mjs`
 - `tools/trigger-window-test.mjs`

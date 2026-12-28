@@ -24,6 +24,8 @@ jobs:
         run: node tools/concept-audit.mjs
       - name: cross-package layering (§13:包间依赖不成环、不反向、不未声明)
         run: node tools/cpal-test.mjs
+      - name: top-level whitelist guard (issue #286:create 白名单/叠加面/版本层目录/保护文件 四处集合一致)
+        run: node tools/toplevel-guard-test.mjs
       - name: spec ↔ code anchors(§ 锚点 0 命中 / en↔zh 镜像 / 字面量计数)
         run: node tools/spec-anchor-test.mjs
       - name: PR docs impact gate (改 packages/*/src/** 须同步 docs/** 或声明 docs:none 附理由)
