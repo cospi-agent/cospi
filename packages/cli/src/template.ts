@@ -27,6 +27,10 @@ import { builtinPluginNames, templateRoot } from "./scaffold.ts";
 
 export const BUILTIN_TEMPLATES = ["plain", "personal", "team"] as const;
 
+/** 模板索引缺省源:`COSPI_TEMPLATES_URL` 覆写 = 整段缺省换掉(与 `COSPI_REPO` 语义分离,另起键)。
+ *  原先它是 `resolveFromRegistry` 里的一行内联 `??` 字面量 ⇒ "当前生效源"既查不到也拦不住回落。 */
+export const DEFAULT_TEMPLATES_URL = (process.env.COSPI_TEMPLATES_URL ?? "").trim() || "https://raw.githubusercontent.com/cospi-agent/templates/main/templates.json";
+
 /** 模板可写的顶层文件面(目录面走 contract.overlay ∩ 标准树白名单)。
  *  templates#2:含 starter 底座镜像面(soul.md/AGENTS.md)——镜像纪律=差异仅限 `cospi:workers` 适配块(模板仓 check.mjs 逐字 diff 断言)。 */
 const ROOT_TEMPLATE_FILES = [".env.example", "oauth.json", "otlp.json", "principals.json", "soul.md", "AGENTS.md"] as const;
@@ -276,7 +280,7 @@ async function cloneGitTemplate(git: { repo: string; subdir?: string; ref?: stri
 
 /** 官方模板仓短名:cospi-agent/templates 根 templates.json 索引(可 COSPI_TEMPLATES_URL 覆写)。 */
 async function resolveFromRegistry(name: string): Promise<TemplateSource> {
-  const index = process.env.COSPI_TEMPLATES_URL ?? "https://raw.githubusercontent.com/cospi-agent/templates/main/templates.json";
+  const index = DEFAULT_TEMPLATES_URL;
   // issue#53:拉取带超时(缺省 10s,COSPI_TEMPLATES_TIMEOUT_MS 可调)——网络不通给清晰错误,不挂死。
   const timeoutMs = Number(process.env.COSPI_TEMPLATES_TIMEOUT_MS ?? 10_000);
   let res: Response;

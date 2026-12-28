@@ -86,8 +86,13 @@ export interface MarketplaceIndex {
   plugins: MarketplacePlugin[];
 }
 
-/** 内置官方插件市场;state/market.json 的 url 可切换(面板/CLI 均可改),url=null 回到内置。 */
-export const DEFAULT_MARKETPLACE_URL = "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json";
+/** 内置插件市场缺省地址;state/market.json 的 url 可切换(面板/CLI 均可改),url=null 回到内置。
+ *
+ * `COSPI_MARKETPLACE_URL` 覆写 = **整段缺省换掉**,不是"再多挂一个可选源"。这一字之差是内网部署的前提:
+ * 缺省值若钉死官方域名,`marketUrl()` 的 `?? DEFAULT_MARKETPLACE_URL` 缺省回落与 `readSources()` 缺省注入的
+ * `official` 源都会把请求送回 raw.githubusercontent.com —— 配了内网源却仍在打官方源,且无人报错。
+ * 与 `COSPI_REPO`/`COSPI_ROOT`(= 主仓 checkout 直读链的根)语义无关 ⇒ 另起键,不复用旧键。 */
+export const DEFAULT_MARKETPLACE_URL = (process.env.COSPI_MARKETPLACE_URL ?? "").trim() || "https://raw.githubusercontent.com/cospi-agent/marketplace/main/marketplace.json";
 
 /** 本地路径形 spec(不存在时报"路径不存在",而不是去市场里找):文件名/相对/绝对/家目录/Windows 路径。 */
 const PATH_SPEC_RE = /^(?:[./~]|[A-Za-z]:)|\.ts$|\\/;

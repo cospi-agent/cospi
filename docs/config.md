@@ -248,9 +248,13 @@ cospi env rm sls-shipper:SLS_AK
 | `COSPI_MEM_FLOOR_MB` | `2048` | L1 VM 内存底线，低于此排队 |
 | `COSPI_PLUGIN_START_TIMEOUT_MS` | `30000` | 插件装载超时 |
 | `COSPI_TEMPLATES_TIMEOUT_MS` | `10000` | Starter Kit / 技能索引拉取超时 |
-| `COSPI_SKILLS_URL` / `COSPI_MARKETPLACE_URL` | 官方源 | 技能 / 插件商店地址 |
-| `COSPI_REPO` / `COSPI_ROOT` | `../cospi` | 验收解析根之一，见 [开发流](/dev-workflow) |
+| `COSPI_SKILLS_URL` / `COSPI_MARKETPLACE_URL` / `COSPI_TEMPLATES_URL` | 官方 feed | 技能索引 / 插件市场 / 模板索引三面的**分发源**，逐面独立覆写 |
+| `COSPI_REPO` / `COSPI_ROOT` | `../cospi` | 主仓 checkout 直读链的根，见 [开发流](/dev-workflow) |
 | `COSPI_AUDIT_STRICT` | 未设 | `1` 时 `cospi audit` 缺席也算 pre-commit 失败 |
 | `COSPI_NO_NPM` | 未设 | `1` 时跳过 npm 解析链，只走本地 |
 | `COSPI_SANDBOX` / `COSPI_QS*` | — | L1 沙箱后端与镜像选择 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | 框架级 model 调用 span（AI SDK / Mastra 原生，与 `otlp.json` 无关） |
+
+三个 `*_URL` 与 `COSPI_REPO` / `COSPI_ROOT` **语义分离**：前者答「分发物从哪个 feed 拉」，后者答「主仓 checkout 在哪」。
+覆写 `*_URL` = 整段缺省换掉，不是「再多挂一个可选源」——缺省值若钉死官方域名，缺省回落仍会把请求送回
+`raw.githubusercontent.com`，且静默无报错。`cospi doctor` 的「分发源」行答得出三面当前生效源。

@@ -41,8 +41,10 @@ export interface SkillLockEntry {
 
 export type SkillLock = Record<string, SkillLockEntry>;
 
-export const DEFAULT_SKILLS_URL = "https://raw.githubusercontent.com/cospi-agent/skills/main/skills.json";
-const OFFICIAL_RAW = "https://raw.githubusercontent.com/";
+/** 技能索引缺省地址:`COSPI_SKILLS_URL` 覆写 = 整段缺省换掉(与 `COSPI_REPO` 语义分离,另起键)。
+ *  覆写前它只在 3 个调用点当 `process.env.COSPI_SKILLS_URL ?? DEFAULT_SKILLS_URL` 用 ⇒ 缺省回落仍指官方;
+ *  收进这里之后,"当前生效的技能源"只有一处真源。 */
+export const DEFAULT_SKILLS_URL = (process.env.COSPI_SKILLS_URL ?? "").trim() || "https://raw.githubusercontent.com/cospi-agent/skills/main/skills.json";
 
 /** 整目录确定性哈希:按相对路径排序,relPath + \0 + fileBytes + \0 依次 hash。 */
 export function dirHash(files: Map<string, Buffer>): string {

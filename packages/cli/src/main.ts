@@ -12,6 +12,7 @@ import { workerPrompt } from "./workerPrompt.ts"; // issue#134 G5:worker prompt 
 import { mountPanel } from "@cospi/webview";
 import { makePanelSkills } from "./skillspanel.ts";
 import { handleMcpProxy, parseMcpServerConfig, proxyMcpEntry } from "./mcpproxy.ts";
+import { activeFeeds, isOfficialFeed } from "./assetfeed.ts"; // issue#288:分发源三面的一处可查口
 import { handlePasskey } from "./passkey.ts";
 import { DiscoveryCache, parseOidc, PendingAuths, type OidcConfig } from "./oidc.ts";
 import { handleOidc, type OidcFaceDeps } from "./oidc-login.ts";
@@ -27,7 +28,7 @@ import { probeNode } from "./nodehealth.ts";
 import { apiHostAt, apiUrlHost, assertExposureAllowed, isLoopback, readListenHostAt, resolveListenHost } from "./listen.ts";
 import { cmdAcp } from "./acp.ts";
 import { cmdTui } from "./tui.ts";
-import { askComma, askGrouped, askTemplate, loadTemplate, planTemplate, resolveTemplate, type TemplatePlan, type TemplateSelection } from "./template.ts";
+import { askComma, askGrouped, askTemplate, loadTemplate, planTemplate, resolveTemplate, DEFAULT_TEMPLATES_URL, type TemplatePlan, type TemplateSelection } from "./template.ts";
 import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, parseSkillEnvDecls, skillEnvProblems, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
 import { createHash } from "node:crypto";
 import { setPluginReloader, adminRouter, recordOtlpFlush } from "./routes.ts";
@@ -2043,6 +2044,14 @@ async function cmdDoctor(flags: Record<string, string> = {}): Promise<void> {
     // 空面不等于「没有执行体」(派遣走 Supervisor 派遣 + 按派遣现铸的 worker 票面),在自检里就说清,别等踩雷时炸栈回溯。
     const runnerBackends = extEntries.filter((e) => e.enabled && (e.permissions ?? DEFAULT_PLUGIN_PERMISSIONS).includes("exec")).map((e) => e.name ?? e.module);
     row("  runner 后端", runnerBackends.length ? runnerBackends.join(", ") : "无 exec 权限插件 ⇒ Runner 后端面为空(runner health|list 与 fn 面不可用);执行体走 Supervisor 派遣,不受影响");
+    // issue#288:分发源三面(插件市场 / 技能 / 模板)的当前生效源。内网部署的验收口径是「一字节官方源都不访问」,
+    // 但缺省值散在三处 ⇒ 没有一处可查口就答不出「这台机器现在在从哪拉资产」。覆写键设了却仍解析到官方域名
+    // = 覆写没生效(键名写错 / 该面另有硬编码缺省),必须点名 —— 缺省回落是静默的,不点名就没人知道在打官方源。
+    {
+      const feeds = activeFeeds(marketUrl(stateDir), DEFAULT_SKILLS_URL, DEFAULT_TEMPLATES_URL);
+      row("分发源", feeds.map((f) => `${f.face}=${f.overridden ? "覆写" : "缺省"}:${f.url}`).join(" "));
+      for (const f of feeds) if (f.overridden && isOfficialFeed(f.url)) console.log(`      ⚠ ${f.face}面已设 ${f.envKey},但生效源仍指官方域名 ⇒ 覆写没生效(会静默回落官方源)`);
+    }
     // issue#121 过期插件行(对齐 skills 的 update 体验):对照市场元数据;市场不可达=跳过+告警不崩(magpie 语义)。
     try {
       const { rows: stale } = await outdatedPlugins({ stateDir, limits: { timeoutMs: 5000 } });
@@ -3339,7 +3348,7 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
     let map = new Map<string, string>();
     try {
       if (kind === "skills") {
-        const idx = await loadSkillIndex(process.env.COSPI_SKILLS_URL ?? DEFAULT_SKILLS_URL, 5000);
+        const idx = await loadSkillIndex(DEFAULT_SKILLS_URL, 5000);
         map = new Map(idx.skills.map((s) => [s.name, categoryOf(s.category)]));
       } else {
         const m = await listMarketplace({ stateDir, from: process.env.COSPI_MARKETPLACE_URL, limits: { timeoutMs: 5000 } });
@@ -3397,7 +3406,7 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
   // 先验后写(fail-closed 零写入),并入 overlay 一起进 git 初始提交(初始提交一致性)。
   const skillOverlay = new Map<string, Buffer>();
   if (plan.skills.length > 0) {
-    const skillsUrl = process.env.COSPI_SKILLS_URL ?? DEFAULT_SKILLS_URL;
+    const skillsUrl = DEFAULT_SKILLS_URL;
     const idx = await loadSkillIndex(skillsUrl);
     const lock: Record<string, unknown> = {};
     for (const n of plan.skills) {
