@@ -204,6 +204,21 @@ function refineDoc(doc: { blocks: readonly OutputBlock[] }, ctx: z.RefinementCtx
   }
 }
 
+/** 产物引用位(#282):内容寻址引用,不是下载 URL,也不内联内容 —— 字段名与 `artifactlink.ts` 的 `ArtifactLink` 同形。
+ *
+ * 放 **doc 级 `refs`** 而不是新增块类型:块类型扩张会波及所有 format 的 `superRefine` 校验与全部渠道渲染器。
+ * 可见性**不在这一层判** —— `scope` 只是携带值,判定走 `auditArtifactLinks` 单判定(缺省/`null` = 不公开)。
+ * 本文件没有读者上下文,所以 `OutputDocToText` 只负责"渲染出来",可见性收窄必须在投递前做。 */
+export const OutputRefSchema = z
+  .object({
+    artifactRef: z.string().min(1).describe("asset key(逻辑路径;禁目录穿越,与 AssetStore.safeKey 同形)"),
+    target: z.string().describe("投递目标 `channel:id` 之类;空串 = 不指向具体目标(与 report_artifact 主键的 target 同形)"),
+    sha256: z.string().length(64).nullish().describe("内容摘要;缺省/null = 未校验(不等于「内容不存在」)"),
+    scope: z.string().min(1).nullish().describe("私密 scope(`scope:<id>`);缺省/null = 不公开 ⇒ 缺省不公开,不是缺省公开"),
+  })
+  .describe("产物引用(OutputRef):一条交付产出的内容寻址引用");
+export type OutputRef = z.infer<typeof OutputRefSchema>;
+
 export const OutputDocSchema = z
   .object({
     version: versionField,
@@ -214,6 +229,7 @@ export const OutputDocSchema = z
     final: finalField,
     error: errorField,
     context: OutputContextSchema.optional().describe("输出上下文(#144 渠道 footer 原料;缺省=不展示)"),
+    refs: z.array(OutputRefSchema).optional().describe("产物引用位(#282):这次交付产出了哪些产物;缺省=无产物"),
   })
   .superRefine(refineDoc)
   .describe("OutputDoc:一条消息 = 一张可寻址文档(version + format 身份 + 块;所有块字段已带 .describe() 供 AI 读)");
@@ -235,6 +251,7 @@ export const ReportDocSchema = z
     final: finalField,
     error: errorField,
     context: OutputContextSchema.optional().describe("输出上下文(模型/票/上下文/花费;脱敏文档不带)"),
+    refs: z.array(OutputRefSchema).optional().describe("产物引用位(#282):这次交付产出了哪些产物;缺省=无产物"),
   })
   .superRefine(refineDoc)
   .describe("报表文档(report):汇报类输出(Text/Table/KeyValue/ToolTrace/FourLine/Divider)");
@@ -249,6 +266,7 @@ export const ApprovalDocSchema = z
     final: finalField,
     error: errorField,
     context: OutputContextSchema.optional().describe("输出上下文(模型/票/上下文/花费;脱敏文档不带)"),
+    refs: z.array(OutputRefSchema).optional().describe("产物引用位(#282):这次交付产出了哪些产物;缺省=无产物"),
   })
   .superRefine(refineDoc)
   .describe("审批文档(approval):待批输出(Text/KeyValue/Approval/Divider)");
@@ -263,6 +281,7 @@ export const BriefDocSchema = z
     final: finalField,
     error: errorField,
     context: OutputContextSchema.optional().describe("输出上下文(模型/票/上下文/花费;脱敏文档不带)"),
+    refs: z.array(OutputRefSchema).optional().describe("产物引用位(#282):这次交付产出了哪些产物;缺省=无产物"),
   })
   .superRefine(refineDoc)
   .describe("简报文档(brief):短摘要输出(FourLine/Text/KeyValue/Divider)");
@@ -801,6 +820,9 @@ export function OutputDocToText(doc: OutputDoc): string {
         break;
     }
   }
+  // #282:产物引用是**交付内容的一部分**,不是元数据 ⇒ 降级到纯文本时也要渲染出来,不静默丢弃。
+  // 这里只渲染、不判可见性(判定在投递前,走 auditArtifactLinks);在渲染器里再写一份 scope 比较 = 第二套真源。
+  if (doc.refs?.length) parts.push(`产物(${doc.refs.length}): ${doc.refs.map((r) => `${r.artifactRef}${r.sha256 ? `@${r.sha256.slice(0, 12)}` : "(未校验摘要)"}${r.scope ? `[${r.scope}]` : "[不公开]"}`).join(" · ")}`);
   if (doc.error) parts.push(`错误(${doc.error.kind}): ${doc.error.message}`);
   return parts.join("\n\n");
 }

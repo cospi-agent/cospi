@@ -311,6 +311,7 @@
 - `tools/otlp-test.mjs`
 - `tools/outbox-test.mjs`
 - `tools/output-action-test.mjs`
+- `tools/output-artifact-ref-test.mjs`
 - `tools/output-channel-test.mjs`
 - `tools/output-frame-test.mjs`
 - `tools/output-test.mjs`

@@ -331,6 +331,8 @@ jobs:
         run: node tools/event-runtime-test.mjs
       - name: "输出契约①(#127:OutputDoc/Zod 校验、toJSONSchema 描述、内置 report/approval/brief、format 注册表命名空间/重复/坏 schema 拒)"
         run: node tools/output-test.mjs
+      - name: "输出契约①b(#282:OutputDoc doc 级 artifact 引用位 · scope 缺省=不公开仍走 auditArtifactLinks 单判定 · delta 不清空 refs)"
+        run: node tools/output-artifact-ref-test.mjs
       - name: "输出契约③(#129:applyDelta reducer、seq 断号重同步、start→delta×3→update→delta→final 混合流、final 全量兜底)"
         run: node tools/output-frame-test.mjs
       - name: "输出契约④(#128/#130:渠道 send/stream 单形态、降级三因 output.degraded、coalescer 500ms 合并、空 capabilities 纯文本兜底、同 scope 两次 deliver 两行 effects)"
