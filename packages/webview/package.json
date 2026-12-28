@@ -1,6 +1,6 @@
 {
   "name": "@cospi/webview",
-  "version": "0.8.32",
+  "version": "0.8.33",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
