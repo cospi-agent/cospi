@@ -19,7 +19,7 @@
 
 | # | 项 | owner | 判定 | issue | 依据（引用前先回代码反查）与处置 |
 | --- | --- | --- | --- | --- | --- |
-| A1 | `OutputDoc` 缺少 doc 级 artifact 引用位 | unassigned | `真缺口` | `#180` | `core/src/output.ts` `OutputDocSchema` 块词表无 File/Artifact；生产者 `assets/capture.ts` 与读端 `artifactlink.ts` 已有 ⇒ 引用位放 **doc 级 `refs`**，不进 Block 判别联合 |
+| A1 | `OutputDoc` 缺少 doc 级 artifact 引用位 | maintainer | `已修` | `#282` | #282 闭合：`core/src/output.ts` 加 doc 级 `refs`（不进 Block 判别联合），字段名与 `artifactlink.ts` 的 `ArtifactLink` 同形；生产者 `assets/capture.ts` 与读端 `artifactlink.ts` 之间自此有引用位可填 ⇒ 可见性判定仍只在 `auditArtifactLinks` 一处，`OutputDocToText` 只渲染不判 |
 | A2 | `SessionStore` 零生产调用方 | unassigned | `真缺口` | `#236` | 唯一调用面 = `core/index.ts` 再导出 + `tools/four-layer-test.mjs` ⇒ 接线落点与面板会话读取/p50-p95 一并收口（见 §3-3） |
 | A2b | `VersionStore` 零生产调用方 | unassigned | `假引用` | - | `engine.ts` `host.asset.stamp()` → `paths.ts` `createLocalFace` 已 `new DirVersionStore(...)`，`evolve.ts` 亦调用 `checkAssetStamp` ⇒ `docs/capability-audit.md` Storage 表须与 `SessionStore` 分开写 |
 | A3 | `ProcessorRegistry.dispatch()` 零调用方 | unassigned | `已修` | - | §3-4 已拍板：`functions/`（固化函数）与 `processor.ts`（ACP/A2A 卡片侧）两条执行侧并存，不再强求合并单一调用方 |
