@@ -269,6 +269,7 @@
 - `tools/decision-test.mjs`
 - `tools/deliver-test.mjs`
 - `tools/devassist-test.mjs`
+- `tools/distribution-integrity-test.mjs`
 - `tools/docker-test.mjs`
 - `tools/docs-anchor-test.mjs`
 - `tools/docs-impact-test.mjs`

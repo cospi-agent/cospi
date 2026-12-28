@@ -82,9 +82,22 @@ drifts on its own — the auditing discipline lives in `docs/en/dev-workflow.md`
 
 Reconciliation entry point on the template side: `/Users/wuyiwei/Projects/templates/check.mjs` (⛔ the template repository is **not** a pnpm monorepo, so `pnpm install --frozen-lockfile` does not apply there).
 
-## 7. Safety gates and the injection face
+## 8. Safety gates and the injection face
 
 - Dependency injection has exactly two seams: `packageDeps` in `manifest.ts` (**reads** `optionalDependencies`/`devDependencies` of `package.json`; `*` never counts) and `resolverKeys` + `installDeps` (**installs**: `--dir <stateDir>` -> `--ignore-scripts` -> `--omit=dev`, plus `--cache`/`--prefer-offline`; ⛔ no `--offline` — an offline run is refused by name).
 - The declared faces of `template.json` are defined by `TemplateContract` in `packages/cli/src/template.ts` (`plugins` / `marketPlugins` / `channelChoices` / `overlay` / `envVars` / `target` / `piExtensions` / `skillChoices` / `configTemplates`); ⛔ do not invent a second key vocabulary in prose.
 
-## 8. Cross-repository shape reconciliation (market <-> template)
+## 9. The three boundaries of distribution integrity discipline
+
+The three disciplines coexisting **is deliberate**, not legacy debt waiting to be unified; what was missing is a written boundary for which face uses which rule (⛔ do not "unify" them just because they differ):
+
+| Face | Discipline | Why this one |
+| --- | --- | --- |
+| Skills (`skillSecurityGates` in `skillstore.ts`) | missing `sha256` = reject = **fail-closed** | A skill is an **instruction document**, it executes no script ⇒ there is no "must install it to run it" trade-off; if the origin cannot be verified, it need not be installed at all |
+| Plugin · fresh install (`installPlugin` in `manager.ts`) | missing `sha256` = **warn and pass** | Local files / self-signed plugins are the everyday entry point; a blanket reject just pushes users around the gate |
+| Plugin · re-install under an existing name, and automatic upgrade (the `prior` branch of `installPlugin`, the `sha256` mismatch branch of `upgradePlugin`) | **hard reject** | It swaps out a file that is **running** ⇒ if origin integrity cannot be verified, no automatic swap (the old version keeps running) |
+| Multi-source fallback (`marketUrl()` / `listMarketplaceAll()` / `findOnMarket()`) | **fallback allowed, but it must leave a trace** | One dead source must not drag the others down; a silent fallback means the user believes they are on their configured source while the bytes came from somewhere else |
+
+- ⛔ Warning text must not hint at "safe to upgrade": fresh-install pass and upgrade reject are **two separate disciplines** — blurring them into one quietly demotes the fail-closed half to a warning.
+- Where the fallback trace lands = `InstallResult.warnings` / `UpgradeResult.warnings` (the CLI prints them, the panel plugin face returns them) ⇒ when adding a "silent source", first ask whether this shows up in the output, then ask whether a separate ledger is needed.
+- Queryable face for the actually effective source = `listSources()` / `marketUrl()` (configuration) plus `sources[].ok` from `listMarketplaceAll()` (the outcome of one concrete fetch).

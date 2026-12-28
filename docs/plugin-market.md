@@ -68,7 +68,22 @@
 - 依赖注入只有两条缝:`manifest.ts` 的 `packageDeps`(**读** `package.json` 的 `optionalDependencies`/`devDependencies`;`*` 不算)与 `resolverKeys`+`installDeps`(**装**:`--dir <stateDir>` → `--ignore-scripts` → `--omit=dev`;`--cache`/`--prefer-offline`,⛔ `--offline`,离线 = 拒 + 点名)。
 - `template.json` 的声明面以 `packages/cli/src/template.ts` 的 `TemplateContract` 为准(`plugins`/`marketPlugins`/`channelChoices`/`overlay`/`envVars`/`target`/`piExtensions`/`skillChoices`/`configTemplates`),⛔ 文档不另立第二套键名清单。
 
-## 8. 跨仓形状对账(market ↔ template)
+## 8. 分发完整性纪律的三条边界
+
+三种纪律**并存是刻意的**,不是待统一的历史债;缺的是「哪一面用哪条」的成文边界(⛔ 别看到「三种不一样」就动手统一):
+
+| 面 | 纪律 | 为什么是这条 |
+| --- | --- | --- |
+| 技能(`skillstore.ts` 的 `skillSecurityGates`) | 缺 `sha256` 即拒 = **fail-closed** | 技能是**指示文档**、不执行脚本 ⇒ 没有「装了才能跑」的取舍,来源验不了就不必装 |
+| 插件 · 全新安装(`manager.ts` 的 `installPlugin`) | 缺 `sha256` **警告放行** | 本地文件 / 自签插件是常态入口;一刀切拒 = 逼用户绕过这道闸 |
+| 插件 · 同名再装与自动升级(`installPlugin` 的 `prior` 分支、`upgradePlugin` 的 `sha256` 不匹配分支) | **硬拒** | 换掉**正在跑**的文件 ⇒ 来源完整性不可验就不许自动换,留旧版继续跑 |
+| 多源回落(`marketUrl()` / `listMarketplaceAll()` / `findOnMarket()`) | **允许回落,但必须留痕** | 单源故障不该拖垮其余;静默回落 = 用户以为在用配置源,实际打到了别处 |
+
+- ⛔ 警告文案不许出现「可放心升级」这类暗示:首装放行与升级拒绝是**两条纪律**,糊成一条等于把 fail-closed 那半边悄悄降成警告。
+- 回落留痕的落点 = `InstallResult.warnings` / `UpgradeResult.warnings`(CLI 打印它,面板插件面回传它)⇒ 新增「静默源」时先问这条有没有出现在输出上,再问要不要另立台账。
+- 当前生效源的可查面 = `listSources()` / `marketUrl()`(配置面)+ `listMarketplaceAll()` 的 `sources[].ok`(一次拉取的实际结果)。
+
+## 9. 跨仓形状对账(market ↔ template)
 
 - 市场仓 `marketplace.json` 登记**发布形态**(装哪份包);模板仓 `templates.json` 的 `plugins` 面登记**预装形态**(装哪份包 + 什么运行期条件)。⇒ 两边都只记**主链条目**:市场仓条目的 `file` 写 `plugins/<name>.ts`(平铺式)或 `plugins/<name>/index.ts`(目录式)+ 另带 `sha256`/`version` 两键;模板仓 `plugins`/`marketPlugins`/`channelChoices` 的引用写 `{kind, ref, version?}`,`ref` 沿同一套形状词(⛔ 少认一种 = 静默装不上)。
 - ⛔ 模板仓**没有 `plugins/` 目录**(只有 `config/` + `soul.md` + `AGENTS.md` + `.env.example` + `template.json`);市场仓 `plugins/` 装的是**发布产物**,⛔ 不是主仓 `plugins/`(那里只剩 `console.ts` + `webapp.ts` ⇒ 引用主链 = `file:` 或 `<name>@<精确版本>`,⛔ 不是 `plugins/x` 相对段)。

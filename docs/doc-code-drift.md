@@ -24,8 +24,8 @@
 | A2b | `VersionStore` 零生产调用方 | unassigned | `假引用` | - | `engine.ts` `host.asset.stamp()` → `paths.ts` `createLocalFace` 已 `new DirVersionStore(...)`，`evolve.ts` 亦调用 `checkAssetStamp` ⇒ `docs/capability-audit.md` Storage 表须与 `SessionStore` 分开写 |
 | A3 | `ProcessorRegistry.dispatch()` 零调用方 | unassigned | `已修` | - | §3-4 已拍板：`functions/`（固化函数）与 `processor.ts`（ACP/A2A 卡片侧）两条执行侧并存，不再强求合并单一调用方 |
 | A4 | `grant` 与 daemon 共用 `withGrants`（单写者） | maintainer | `已修` | `#146` | 已在 main 闭合（`grant-lock-test.mjs` 在 CI 常跑）：daemon 可达走 `POST /v1/admin/grants`，不可达取 `WriteLock` 拒并发写；`docs/DESIGN.md` §3 已同步 |
-| A5 | `sources.json` 静默降级 vs `skillstore` fail-closed | unassigned | `真缺口` | - | `plugin/src/manager.ts` `marketUrl()` 多源回落首个 enabled ⇄ `cli/src/skillstore.ts` 缺 `sha256` 即拒 ⇒ 待拍板统一为 fail-closed 或明确双纪律边界 |
-| A6 | plugin 安装无 `sha256` 时的策略表述偏差 | unassigned | `假引用` | `#176` | `manager.ts` `installPlugin` 实为「全新安装警告放行、自动升级硬拒、主链不匹配一律 throw」⇒ 文档措辞须避免写成「允许静默降级」 |
+| A5 | `sources.json` 静默降级 vs `skillstore` fail-closed | maintainer | `已修` | `#287` | #287 拍板**不统一**（三种纪律并存是刻意的）：`docs/plugin-market.md` §8 落成文边界表，并把多源回落从静默改成**留痕**（`findOnMarket` 带回被跳过的源 ⇒ `InstallResult.warnings` / `UpgradeResult.warnings` 点名「实际取自哪个源」，CLI 与面板都渲染） |
+| A6 | plugin 安装无 `sha256` 时的策略表述偏差 | maintainer | `已修` | `#287` | 措辞已收：无 `sha256` 的两条警告分别标出「首装放行 ≠ 同名再装拒」与「手动升级放行 ≠ 自动升级一律拒」⇒ 不再暗示「可放心升级」（`tools/distribution-integrity-test.mjs` 断言文案不越界） |
 | A7 | `deliver` 单目标 vs `report_artifact.target` 多目标 | unassigned | `真缺口` | `#180` | `engine.ts` `on("deliver_report")` 与 `channel/src/index.ts` `im_notify` 主键 `(ticket_id, assignment_id)` 仍为单目标，`deliver:` 幂等串两长度混用（且 `resolveDeliverTarget` 不存在）⇒ 扩主键须一次动齐 PK + 幂等串 + 403/404 同形面 |
 | A8 | `Principal`/`identity` 无 `kind` | unassigned | `假引用` | - | `Principal.assignment` 已存在，员工票可走 worker 档 + 每 workspace 一票，无需扩枚举 ⇒ 同步 `employee-system` 文档注明可用 `assignment` 侧车绕开 |
 

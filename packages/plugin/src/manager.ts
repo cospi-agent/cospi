@@ -454,20 +454,25 @@ export async function listMarketplaceAll(opts: { stateDir: string; limits?: Fetc
   return { sources, plugins: [...seen.values()] };
 }
 
-/** 市场寻源:from=源名/URL 只查该处;否则默认源优先、其余在册源依次找,先命中先返回(多源并存,单源故障不拖垮)。 */
-async function findOnMarket(opts: { stateDir?: string; spec: string; from?: string; limits?: FetchLimits }): Promise<{ hit: MarketplacePlugin; market: string; source: string }> {
+/** 市场寻源:from=源名/URL 只查该处;否则默认源优先、其余在册源依次找,先命中先返回(多源并存,单源故障不拖垮)。
+ *
+ * `degraded` = 因拉取失败被跳过的源(issue#287)。回落**必须留痕**:静默回落 = 用户配了内网源却打到官方源,
+ * 而输出上看不出区别 ⇒ 调用方要把「实际取自哪个源 + 哪些源读失败」写进 warnings,不能只 `continue`。 */
+async function findOnMarket(opts: { stateDir?: string; spec: string; from?: string; limits?: FetchLimits }): Promise<{ hit: MarketplacePlugin; market: string; source: string; defaultSource: string; degraded: { name: string; error: string }[] }> {
   const cfg = readSources(opts.stateDir);
   const order = opts.from ? [{ name: opts.from, url: marketUrl(opts.stateDir ?? "", opts.from) }] : [...cfg.sources.filter((s) => s.name === cfg.default), ...cfg.sources.filter((s) => s.name !== cfg.default)];
+  const degraded: { name: string; error: string }[] = [];
   for (const s of order) {
     let index: MarketplaceIndex;
     try {
       index = JSON.parse((await fetchBytes(s.url, opts.limits)).toString("utf8")) as MarketplaceIndex;
     } catch (e) {
       if (opts.from) throw e; // 显式指定的源拉不到=明确报错
+      degraded.push({ name: s.name, error: String((e as Error)?.message ?? e).slice(0, 120) });
       continue;
     }
     const hit = index.plugins?.find((p) => p.name === opts.spec);
-    if (hit) return { hit, market: s.url, source: s.name };
+    if (hit) return { hit, market: s.url, source: s.name, defaultSource: cfg.default, degraded };
   }
   throw new Error(`在册市场(${order.map((s) => s.name).join(", ")})都没有插件: ${opts.spec}`);
 }
@@ -510,6 +515,10 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
   if (!from && PATH_SPEC_RE.test(spec)) throw new Error(`本地路径不存在:${spec}`);
   const found = await findOnMarket({ stateDir, spec, from, limits });
   const { hit, market } = found;
+  // issue#287:回落不是静默的 —— 被跳过的源与真正取到的源都要出现在输出上(CLI 与面板都渲染 warnings)。
+  if (found.degraded.length) {
+    warnings.push(`市场源降级:${found.degraded.map((d) => `${d.name} 拉取失败(${d.error})`).join("、")};本次实际取自 ${found.source}(配置默认源 = ${found.defaultSource},本次**没有**从它取到)`);
+  }
   const fileUrl = hit.entry ?? (hit.file ? new URL(hit.file, market).href : undefined);
   if (!fileUrl) throw new Error(`市场条目缺 entry/file: ${spec}`);
   const bytes = await fetchBytes(fileUrl, limits);
@@ -518,7 +527,7 @@ export async function installPlugin(opts: { stateDir: string; spec: string; from
     if (got !== hit.sha256) throw new Error(`sha256 不匹配:期望 ${hit.sha256.slice(0, 12)}…,实得 ${got.slice(0, 12)}…(拒绝安装)`);
     warnings.push("sha256 校验通过");
   } else {
-    warnings.push("市场条目无 sha256:未做完整性校验");
+    warnings.push("市场条目无 sha256:未做完整性校验(全新安装放行 = 由你自行判断来源可信;同名再装不接受无 sha256 条目,会直接拒绝)");
     // 无 sha256 只许全新安装:升级=换掉旧文件,来源完整性不可验就不许自动换(留旧版继续跑)。
     const prior = readEntries(stateDir).find((e) => e.name === hit.name);
     if (prior) throw new Error(`市场条目无 sha256:拒绝自动升级 ${hit.name}(已装 ${prior.source?.version ?? "未知版本"};请用带 sha256 的市场条目)`);
@@ -650,6 +659,10 @@ export async function upgradePlugin(opts: {
   const from = prior.source?.version ?? null;
   const found = await findOnMarket({ stateDir: opts.stateDir, spec: opts.name, from: opts.from, limits: opts.limits });
   const hit = found.hit;
+  // issue#287:升级路径同样要报出「实际取自哪个源」—— 升级换的是正在跑的文件,来源与配置不符比首装更该显眼。
+  if (found.degraded.length) {
+    warnings.push(`市场源降级:${found.degraded.map((d) => `${d.name} 拉取失败(${d.error})`).join("、")};本次实际取自 ${found.source}(配置默认源 = ${found.defaultSource},本次**没有**从它取到)`);
+  }
   const to = hit.version ?? null;
   const action = upgradeAction(from ?? undefined, to ?? undefined);
   if (action === "no-op") {
@@ -670,7 +683,7 @@ export async function upgradePlugin(opts: {
       const got = createHash("sha256").update(bytes).digest("hex");
       if (got !== hit.sha256) throw new Error(`sha256 不匹配:期望 ${hit.sha256.slice(0, 12)}…,实得 ${got.slice(0, 12)}…(拒绝升级)`);
     } else {
-      warnings.push("市场条目无 sha256:未做完整性校验");
+      warnings.push("市场条目无 sha256:未做完整性校验(手动 `cospi plugin upgrade` 放行;自动升级路径一律拒绝 ⇒ 本条**不表示**可放心升级)");
     }
     // ① 配置保留:permissions/enabled/env 取用户配置面(不被市场覆盖),声明面(requires_host/min_core_version/manifest_version)随市场更新。
     const entry = installFile(opts.stateDir, opts.name, fileUrl, bytes, prior.permissions ?? [], {
