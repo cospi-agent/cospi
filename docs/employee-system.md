@@ -134,6 +134,7 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 - **A3** 与**两条分发链**互锁解除：主仓直读链与主链**两码事**，4 条跨机同步链 403 全绿 ⇒ 互锁解除；新增链登记 `ci.yml`，引用链名反查 `ci.yml` + `ci-test-manifest.mjs`。
 - **A4** 预算 4 形态（① 共享池+引用 ② 私有池+引用 ③ 共享池+授权 ④ 私有池+不授权）各自配单测 ⇒ 前提修正：`usage_ledger` 主键是 `id` AUTOINCREMENT（不是 `(scene, ts, turn_ref)`），`turn_ref` 只是**列**；`scene.budget` 现形状只有 `{hard_cny, soft_cny?}`（`packages/core/src/routes.ts`）**没有 `scope` 字段** ⇒ "加 `scope` 两形态" = 新建语义层（要同改 `parseRoutes` 校验 + `sceneBudgetOf` 读取 + `chat.ts` 429 三处），不是扩枚举。**⚠ 2026-12-23 再修正（撤销写歪的前提）**：`usage_ledger` **不需要 `employee` 列**。预算本来就是单键桶：`dayCostByBasis(user)`（user 槽）+ `sceneDayCost(scene)`（scene 槽，429 与并发闸同键 `scene:<scene>`，soft 告警按 `(type, subject, ts>=日界)` 去重，单例同场景会互吃告警 = 设计语义非 bug）。数字人 = 虚拟用户 ⇒ 员工占 **user 槽**（worker 票面带 assignment 归因），给员工独立预算 = `principals.json` 一条 + 铸票（既有 `principalByUser` 回退），**不加列、不加 employeeDayCost、不加 scope 字段**（三样会把 429 三处 + soft 去重拖进双键改造 = 两种纪律并存）。②④ 私有形态落点也不在预算：`report_artifact.scope` 列（缺省不公开）+ `auditArtifactLinks` 的 `authorize` 注入 ⇒ 4 形态 = 读授权形态，与 429 无关。
 
+
 ## 12. 已定 / 仍空
 
 **已定 续（2026-12-23 下午，接上表 ①–⑧）**：**PR-3 分发面 = 可以开**，且 **Panel 同期处理**（"面板建员工" + "面板从其他 template 建员工"两条都要落 ⇒ `template apply` 重开 + `resolveTemplate` 加 `scope:"project"`）；⑧ **`employee/` + `bundles/` 进 `TOP_LEVEL_WHITELIST`**（**现 6 项 → 9 项**；真源 `packages/cli/src/manifest.ts` + `packages/cli/src/template.ts`；配套 `isTemplateConfigPath`（真名 `isTemplateConfigPath`，`packages/core/src/secrets.ts`）+ 只递归 `config/` 的形状门要一起重裁）；⑨ **Workflow = `functions/` 抽象**，marketplace 侧归**编排后端**类（market 5 类 = 算力 / 渠道 / **编排后端** / 交付前端 / 集成；"4 类注册形态"不是 DESIGN 原文，真名 = `loadResources` 扫的 4 类 `skills/workflows/mcp/fns`）；⑩ **会话档不进 `resource_catalog`/`resource_grant`** ⇒ `defaultResolvers()` 登记面不扩；⑪ **1 个 tab `Employees`**，`Registry Settings` 改名或并入。
@@ -145,3 +146,36 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 
 **仍空**：无。`tests/` 与 `bundles/` 跟 `employee/` 同批进 `TOP_LEVEL_WHITELIST`（**6 项 → 9 项**，真源 `packages/cli/src/manifest.ts`；配套 `isTemplateConfigPath` + 只递归 `config/` 的形状门一起重裁）；**不允许内嵌第三方依赖** ⇒ 依赖一律走 `cospi.json.packages:` 引用 + 每 package 自测放 `tests/<pkg>-test.mjs`（= 讨论稿 §4.1 原意）。
 
+---
+
+**仍空（2026-12-28 追加，§13）**：上面两条「仍空：无」到此为止 —— 派发侧另有 3 条未拍（词表命名与 `caps` 归属 / `waiting_human` 的收件人解析 / `need` 匹配与 `compat()` 先后），见 §13。#283 的派发链与 #290 的分叉 2 共用这三条，**拍完才能写规则**；在此之前往 `executors.json` → `RuleHit` 方向写的规则一律作废。
+
+
+## 13. 派发侧的能力声明（`need` / `Qualification`）—— 2026-12-28 取证 + 待拍点
+
+
+**先纠正一个措辞**：「`need` 是对 human / employee agent 的能力声明」这句在本仓指不到真物。
+`ProcessorRegistry.select(need, opts)` / `dispatch(need, input, opts)` 收的 `need: readonly string[]` 是
+**需求清单**；**声明侧**叫 `ProcessorDef.provides: string[]`，其注释已把匹配式定死了 ——
+「派发只选 `provides` ⊇ 所需能力的处理器（封闭能力词表同 `executors` 口径）」。
+⇒ 若把 `need` 也写成"声明"，`select` 的 `⊇` 判据就自反（自己声明自己满足 ⇒ 恒真）。
+需求侧与声明侧必须**两个名字**，这是 §12 ③ 那条「员工是不是 person」的下半段：
+不是抽象概念题，而是**这份声明存不存在、存在哪一层**的载体问题。
+
+**取证（回代码反查过）**：
+
+- `ProcessorRegistry.select()` / `dispatch()` 生产调用方 **0 处**（4 处命中全在 `tools/processor-test.mjs` 自测）⇒ 派发链缺的不是"再找一个调用方"，是**没有产生 `need` 的地方**。
+- `DecisionPoint` 是封闭词表，**`dispatch.route` 已在里面**（`packages/core/src/decision.ts`）。它的 `chain` = `rule → system_one → system_two → human`，`fallback.decision = "waiting_human"`；`trigger.filter` 的 `chain` **没有 `system_two`**（= 封顶，永不可达零调用）且 `fallback.decision = "accept"`（默认放行）。⇒ 派发点**默认就不静默**，"派发失败没人知道"不是缺口。
+- `runDecision()` 生产侧**唯一**调用方 = `packages/router/src/triage.ts`（`point:"trigger.filter"`，结论词表 `accept|ignore`）。⇒ 接派发链 = **加第二个调用方**，不是新建决策层；typesafe decider 插 `system_one`/`system_two` **槽位**，`RuleHit`/`DecisionStep` 的可回放留痕自动继承。
+- `waiting_human` 只给**结论**不给**收件人**。全仓唯一指认"人"的字段是 `ticket.person`（非空 = 人类委托人）；`Principal` 无 `kind`，`identity` 主键 `(provider, external_id)` + 可空 `person_id` 也**无 `kind` 列**。
+- `ticket.caps` 现仅用于**子票升权拦截**（父 ∩ 声明），不参与选执行体。
+
+**三个待拍点（#283 与 #290 共用，拍完才能写规则）**：
+
+1. **词表命名与 `caps` 归属**。`Capability` 一词已被 6 处占用（`HostCapability` / 插件 `provides()` / `requires_host` / `ticket.caps` / `RunnerCapability` / `ProcessorDef.provides`）⇒ 另起名，倾向 `Qualification`。要拍的**不是**名字，是 `ticket.caps` 能不能**同时**喂升权拦截与派发选形（一份声明两个消费者），还是各存一份。各存一份 = 同一事实两个真源，撞 §2 的合并纪律。
+2. **`waiting_human` 的收件人从哪解析**。查 `ticket.person`（零新表，且 `escalated` 标志 + `decisionReplay({point})` 读面已在 `engine.ts`）＝ 倾向此项；或新建 `qualification → principal` 候选表 = 新面，须先答"谁维护"。
+3. **`need` 匹配与 `compat()` 的先后**。`ProcessorDef.compat` 注释明写「不兼容 → 警告 + 照常尝试，不硬拦（用户拍板）」= 软警；`need` 空集 = 硬拦落人工。两条都发生在"选执行体"这一步 ⇒ 必须先定谁先判，否则会出现「选到了但探测不兼容仍照跑」与「派发链说选不到」互相打脸。倾向 `need` 先（能不能干）→ `compat` 后（干了要不要留痕）。
+
+**非目标**：不在这三条里定规则源。`executors.json`（`ExecRegistry` 热读，缺失 = 空名册 = 闸门关闭）→ `RuleHit` 的映射在 `need` 形状定**之前**写出来一定是废的。
+
+---
