@@ -985,6 +985,40 @@ export const OPENAPI_SPEC = {
         },
       },
     },
+    "/v1/sessions/{assignment}": {
+      get: {
+        "x-scope": "admin|chat:self",
+        "x-scope-note": "会话是执行上下文,不是可授权资源 ⇒ 按 assignment 归属收窄;他人名下与查无**同形 404**(不给枚举他人 assignment 的口子)",
+        summary: "执行会话读面(工具台账 + 工具耗时 p50/p95)",
+        description:
+          "#284:一条 assignment 的工具调用台账与耗时分位数。真源 = `tool_history` 一份(与 `logTool`/`toolHistory` 同一份),不另立第二份工具台账。" +
+          "p50/p95 用最近秩口径(口径真源 = `engine.ts` 的 `nearestRankPercentile`):样本 < 2 或 `durationMs` 未知 ⇒ `null`,不给「看起来有数」的假数。" +
+          "非管理档只可读到**票面绑定**在自己名下的 assignment;他人名下与不存在的 assignment 一律 404 同形。",
+        parameters: [{ name: "assignment", in: "path", required: true, description: "assignment id(非 ticket id)", schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "{assignmentId,ticketId,status,tools[],p50Ms,p95Ms,latencySamples}",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    assignmentId: { type: "string" },
+                    ticketId: { type: ["string", "null"] },
+                    status: { type: ["string", "null"] },
+                    tools: { type: "array", items: { type: "object" } },
+                    p50Ms: { type: ["number", "null"] },
+                    p95Ms: { type: ["number", "null"] },
+                    latencySamples: { type: "number" },
+                  },
+                },
+              },
+            },
+          },
+          "404": { $ref: "#/components/responses/NotFound" },
+        },
+      },
+    },
     "/v1/triage/ask": {
       post: {
         "x-scope": "admin|chat:self",
