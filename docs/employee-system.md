@@ -151,7 +151,7 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 **已拍（2026-12-28，§13）**：上面两条「仍空：无」曾漏掉派发侧 3 条，现已全部拍定（`caps` 一份声明两个消费者 / `waiting_human` 查 `ticket.person` / `need` 先判 `compat` 后判），结论与代价见 §13。⇒ 规则源可以写了。
 
 
-## 13. 派发侧的能力声明（`need` / `Qualification`）—— 2026-12-28 取证 + 三条已拍
+## 13. 派发侧的能力声明（`need` / `Qualification`）—— 取证 + 已拍（裁定真源 = `docs/design-decisions.md`）
 
 
 **先纠正一个措辞**：「`need` 是对 human / employee agent 的能力声明」这句在本仓指不到真物。
@@ -164,19 +164,20 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 
 **取证（回代码反查过）**：
 
-- `ProcessorRegistry.select()` / `dispatch()` 生产调用方 **0 处**（4 处命中全在 `tools/processor-test.mjs` 自测）⇒ 派发链缺的不是"再找一个调用方"，是**没有产生 `need` 的地方**。
+- `ProcessorRegistry.select()` / `dispatch()` 无生产调用方（`tools/processor-test.mjs` 里是自测；`dispatch()` 内部调 `select()`，`select()` 无别处调用方）⇒ 派发链缺的不是"再找一个调用方"，是**没有产生 `need` 的地方**。
 - `DecisionPoint` 是封闭词表，**`dispatch.route` 已在里面**（`packages/core/src/decision.ts`）。它的 `chain` = `rule → system_one → system_two → human`，`fallback.decision = "waiting_human"`；`trigger.filter` 的 `chain` **没有 `system_two`**（= 封顶，永不可达零调用）且 `fallback.decision = "accept"`（默认放行）。⇒ 派发点**默认就不静默**，"派发失败没人知道"不是缺口。
-- `runDecision()` 生产侧**唯一**调用方 = `packages/router/src/triage.ts`（`point:"trigger.filter"`，结论词表 `accept|ignore`）。⇒ 接派发链 = **加第二个调用方**，不是新建决策层；typesafe decider 插 `system_one`/`system_two` **槽位**，`RuleHit`/`DecisionStep` 的可回放留痕自动继承。
-- `waiting_human` 只给**结论**不给**收件人**。全仓唯一指认"人"的字段是 `ticket.person`（非空 = 人类委托人）；`Principal` 无 `kind`，`identity` 主键 `(provider, external_id)` + 可空 `person_id` 也**无 `kind` 列**。
-- `ticket.caps` 现仅用于**子票升权拦截**（父 ∩ 声明），不参与选执行体。
+- `runDecision()` 生产侧调用方只有 `packages/router/src/triage.ts`（`point:"trigger.filter"`，结论词表 `accept|ignore`）。⇒ 接派发链 = **加第二个调用方**，不是新建决策层；typesafe decider 插 `system_one`/`system_two` **槽位**，`RuleHit`/`DecisionStep` 的可回放留痕自动继承。
+- `waiting_human` 只给**结论**不给**收件人**。`Engine.rootPrincipal()` 取的是**票树根**（`on_behalf_of` 优先、`person` 兜底），它的注释与唯一生产消费点（`humanStack` 往审批条目塞 `onBehalfOf`）都表明这是「还原最初代表谁」的**审批/展示面** ⇒ 语义 ≠ 本票收件人，**别拿它当收件人解析器**。`Principal` 无 `kind`，`identity` 主键 `(provider, external_id)` + 可空 `person_id` 也**无 `kind` 列**。
+- `ticket.caps` **有两个消费者**：子票升权拦截（父 ∩ 声明）**与** exec 侧覆盖判定 —— `Engine.registry()` 热读 `executors.json`，提交路径按 `need.every(c => e.caps.includes(c))` 判「有没有执行体盖住声明能力」，名册存在却无人盖住 ⇒ `waiting_exec` + `exec.unavailable`。空 `caps` 两处都回落 `Engine.MIN_CAPS`（`select()` 侧空 `need` 则是 `every()` 恒真 ⇒ 匹配全部取首个）。
 
-**三个已拍（2026-12-28 拍定，#283 与 #290 共用）—— 规则源可以写了**：
+**已拍（2026-12-28 拍定；2026-12-29 由 `docs/design-decisions.md` **DEC-01 … DEC-05** 收口。本处只引编号，不重抄裁定 —— 重抄 = 第二个真源）**：
 
-1. **`ticket.caps` 一份声明两个消费者**（= 子票升权拦截 + 派发选形）。⇒ 代价随之成立：改 `caps` 语义要**同时**回归两类判定（拦权限 / 选执行体），不许只测一边。名字用 `Qualification`，避开已被 6 处占用的 `Capability`。
-2. **`waiting_human` 的收件人查 `ticket.person`**（非空 = 人类委托人）。⇒ **不新建** `qualification → principal` 候选表。配套：`escalated` 标志 + `decisionReplay({point})` 读面已在 `engine.ts`，派发落人工自动可回放。
-3. **`need` 匹配先判（硬拦：空集 ⇒ 落人工），`compat()` 后判（软警：警告 + 照常尝试）**。⇒ 两条不再互相打脸：`need` 答"能不能干"，`compat` 答"干了要不要留痕"。
+1. 票面能力声明**只存一份**，派发时**单向只读投影**到两个既有词表（exec 侧 `executors.json` 的 `caps`、processor 侧 `ProcessorDef.provides`）⇒ 见 **DEC-01**。名字用 `Qualification`，避开已被 6 个概念位占用的 `Capability`。改 `caps` 语义要**同时**回归两类判定（拦权限 / 选执行体），不许只测一边。
+2. `waiting_human` 的收件人 = **本票的 `consumer`**（解析序 = 委托凭据的委托方 → `ticket.consumer` → 都没有 ⇒ `waiting_human` + `decision_log` 标 `recipient=none`）⇒ 见 **DEC-02**。**不取票树根**、**不新建** `qualification → principal` 候选表。配套：`escalated` 标志 + `decisionReplay({point})` 读面已在 `engine.ts`，派发落人工自动可回放。
+3. **空 `need` = 落人工（硬拦）**：不回落 `MIN_CAPS`、不维持"匹配全部" ⇒ 见 **DEC-03**；`compat()` 后判（软警：警告 + 照常尝试）不变。⇒ `need` 答"能不能干"，`compat` 答"干了要不要留痕"。
+4. **#318 与 #283 是先后，不是互斥**：#318 = 派发链起点 + `dispatch.route` 的 `rule` 槽喂入，#283 = 执行体接线 ⇒ 见 **DEC-04**。`submitMeshHandoff` = **仅 API 面，不接生产** ⇒ 见 **DEC-05**。
 
-**#294 的前提已失效**（2026-12-28 反查）：`dayCostByBasis(user)` 与 `sceneDayCost(scene)` 都在 `engine.ts`，预算本来就是**单键桶**；`principalByUser` 在 `routes.ts` ⇒ 「每员工一张票」= `principals.json` 加一条 + 铸票，**不加 `employee` 列、不加 `employeeDayCost`、不加 `scope` 字段**（三样会把 429 三处 + soft 去重拖进双键改造 = 两种纪律并存）。照 #294 标题做会新建已有的东西。
+**#294 的前提已失效**（2026-12-28 反查，2026-12-29 由 **DEC-17 / DEC-19 / DEC-20** 收口）：`dayCostByBasis(user)` 与 `sceneDayCost(scene)` 都在 `engine.ts`，预算本来就是**单键桶**；`principalByUser` 在 `routes.ts` ⇒ 「每员工一张票」= `principals.json` 加一条 + 铸票，**不加 `employee` 列、不加 `employeeDayCost`、不扩 `Principal.scope` 值域**（三样会把 429 闸与 soft 去重拖进双键改造 = 两种纪律并存）。照 #294 旧标题做会新建已有的东西。
 
 
 **剩下的活**：三条已拍 ⇒ 规则源可以写了。落点 = `executors.json`（`ExecRegistry` 热读，缺失 = 空名册 = 闸门关闭）→ `RuleHit` 的映射，插 `dispatch.route` 的 `rule` 槽位；typesafe decider 将来插 `system_one`/`system_two` **槽位**，不是新层。
