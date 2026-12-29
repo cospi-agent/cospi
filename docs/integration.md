@@ -72,7 +72,7 @@ cospi doctor
 ```
 
 - 语义上是薄 channel：协议翻译后走本机 daemon `/v1/chat`（`channel=acp`），历史/权限/脱敏/计量全走既有治理面；
-- 仅本机回环 daemon（`COSPI_URL` 非回环即拒启）；`COSPI_ACP_USER`/`COSPI_ACP_PERSON`/`COSPI_ACP_CHANNEL` 或 `--user/--person/--channel` 指定主体，未配 `person` 降权只看公开面；
+- 仅本机回环 daemon（`COSPI_URL` 非回环即拒启）；`COSPI_ACP_USER`/`COSPI_ACP_CONSUMER`/`COSPI_ACP_CHANNEL` 或 `--user/--consumer/--channel` 指定主体，未配 `consumer` 降权只看公开面；
 - `session/cancel` 真实取消在途工作（中断上游调用 + 通知 daemon `/v1/chat/cancel`）；出口文本脱敏；`file://` 资源不读取；`hop_count` 超限回 `refusal`。
 
 **验**：IDE 发起一次对话 → 回复以 `session/update`（`agent_message_chunk`）流回；中途停止 → prompt 回 `stopReason: "cancelled"`，daemon 侧日志出现会话取消（不只断连）；再对已关闭会话发消息 → 标准 JSON-RPC 错误。
