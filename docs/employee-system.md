@@ -148,10 +148,10 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 
 ---
 
-**仍空（2026-12-28 追加，§13）**：上面两条「仍空：无」到此为止 —— 派发侧另有 3 条未拍（词表命名与 `caps` 归属 / `waiting_human` 的收件人解析 / `need` 匹配与 `compat()` 先后），见 §13。#283 的派发链与 #290 的分叉 2 共用这三条，**拍完才能写规则**；在此之前往 `executors.json` → `RuleHit` 方向写的规则一律作废。
+**已拍（2026-12-28，§13）**：上面两条「仍空：无」曾漏掉派发侧 3 条，现已全部拍定（`caps` 一份声明两个消费者 / `waiting_human` 查 `ticket.person` / `need` 先判 `compat` 后判），结论与代价见 §13。⇒ 规则源可以写了。
 
 
-## 13. 派发侧的能力声明（`need` / `Qualification`）—— 2026-12-28 取证 + 待拍点
+## 13. 派发侧的能力声明（`need` / `Qualification`）—— 2026-12-28 取证 + 三条已拍
 
 
 **先纠正一个措辞**：「`need` 是对 human / employee agent 的能力声明」这句在本仓指不到真物。
@@ -170,12 +170,15 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 - `waiting_human` 只给**结论**不给**收件人**。全仓唯一指认"人"的字段是 `ticket.person`（非空 = 人类委托人）；`Principal` 无 `kind`，`identity` 主键 `(provider, external_id)` + 可空 `person_id` 也**无 `kind` 列**。
 - `ticket.caps` 现仅用于**子票升权拦截**（父 ∩ 声明），不参与选执行体。
 
-**三个待拍点（#283 与 #290 共用，拍完才能写规则）**：
+**三个已拍（2026-12-28 拍定，#283 与 #290 共用）—— 规则源可以写了**：
 
-1. **词表命名与 `caps` 归属**。`Capability` 一词已被 6 处占用（`HostCapability` / 插件 `provides()` / `requires_host` / `ticket.caps` / `RunnerCapability` / `ProcessorDef.provides`）⇒ 另起名，倾向 `Qualification`。要拍的**不是**名字，是 `ticket.caps` 能不能**同时**喂升权拦截与派发选形（一份声明两个消费者），还是各存一份。各存一份 = 同一事实两个真源，撞 §2 的合并纪律。
-2. **`waiting_human` 的收件人从哪解析**。查 `ticket.person`（零新表，且 `escalated` 标志 + `decisionReplay({point})` 读面已在 `engine.ts`）＝ 倾向此项；或新建 `qualification → principal` 候选表 = 新面，须先答"谁维护"。
-3. **`need` 匹配与 `compat()` 的先后**。`ProcessorDef.compat` 注释明写「不兼容 → 警告 + 照常尝试，不硬拦（用户拍板）」= 软警；`need` 空集 = 硬拦落人工。两条都发生在"选执行体"这一步 ⇒ 必须先定谁先判，否则会出现「选到了但探测不兼容仍照跑」与「派发链说选不到」互相打脸。倾向 `need` 先（能不能干）→ `compat` 后（干了要不要留痕）。
+1. **`ticket.caps` 一份声明两个消费者**（= 子票升权拦截 + 派发选形）。⇒ 代价随之成立：改 `caps` 语义要**同时**回归两类判定（拦权限 / 选执行体），不许只测一边。名字用 `Qualification`，避开已被 6 处占用的 `Capability`。
+2. **`waiting_human` 的收件人查 `ticket.person`**（非空 = 人类委托人）。⇒ **不新建** `qualification → principal` 候选表。配套：`escalated` 标志 + `decisionReplay({point})` 读面已在 `engine.ts`，派发落人工自动可回放。
+3. **`need` 匹配先判（硬拦：空集 ⇒ 落人工），`compat()` 后判（软警：警告 + 照常尝试）**。⇒ 两条不再互相打脸：`need` 答"能不能干"，`compat` 答"干了要不要留痕"。
 
-**非目标**：不在这三条里定规则源。`executors.json`（`ExecRegistry` 热读，缺失 = 空名册 = 闸门关闭）→ `RuleHit` 的映射在 `need` 形状定**之前**写出来一定是废的。
+**#294 的前提已失效**（2026-12-28 反查）：`dayCostByBasis(user)` 与 `sceneDayCost(scene)` 都在 `engine.ts`，预算本来就是**单键桶**；`principalByUser` 在 `routes.ts` ⇒ 「每员工一张票」= `principals.json` 加一条 + 铸票，**不加 `employee` 列、不加 `employeeDayCost`、不加 `scope` 字段**（三样会把 429 三处 + soft 去重拖进双键改造 = 两种纪律并存）。照 #294 标题做会新建已有的东西。
+
+
+**剩下的活**：三条已拍 ⇒ 规则源可以写了。落点 = `executors.json`（`ExecRegistry` 热读，缺失 = 空名册 = 闸门关闭）→ `RuleHit` 的映射，插 `dispatch.route` 的 `rule` 槽位；typesafe decider 将来插 `system_one`/`system_two` **槽位**，不是新层。
 
 ---
