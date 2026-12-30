@@ -242,3 +242,16 @@ graph LR
 **连带**：`ticket.person` → `ticket.consumer` 之后，`channel/src/index.ts` 的 sender 槽（原 `ticket.person ?? ticket.user`）改取 `trigger_msg.sender`，与 `trigger` 第三段同源同值 ⇒ 授权判定只看 `consumer`（§6.2），sender 只审计。
 
 **DEC-34 的已知缺口（动手前必读，别当 A 无代价）**：`ticket.channel` 与 `ticket.user` 在 `schema.ts` 里是 **`text().notNull()`**，而反查目标 `trigger_msg.channel` / `trigger_msg.sender` 是**可空** `text()`。⇒ 反查路径**恒能解析到一行**（`origin_trigger` 恒非空），但**那一列的值可能为空**，而旧列在同一个位置**恒有值**。所以 A 不是无损换形：凡「提交方没给渠道」的票，改完之后拿不到回推地址，而改之前拿得到。落地必须显式处理这一档（fail-closed 不回推 + 留痕），不许让它在「查不到 ⇒ 静默不回」里消失。
+
+### 7.2 改列名之前必须一起改的消费方（回代码反查过，非穷举＝按符号名反查会漏）
+
+**不是「改名会编译不过」的问题，是下面 4 处会静默改变行为**：
+
+| 落点 | 现状 | 改完之后会怎样 |
+|---|---|---|
+| `packages/core/src/engine.ts` 的 `dayCostByBasis()` | 按 `usageLedger.user` **等值**过滤算日预算 | 折进 `trigger` 后只剩 `LIKE '%/'‖identity`，**前导通配用不上任何索引** ⇒ 每次模型调用前的预算闸走全表扫；且同一人跨两道 = 两个桶（撞 DEC-17 单键桶） |
+| `packages/core/src/otlp.ts` 的用量聚合 | `groupBy(usageLedger.user, usageLedger.channel, …)` | 两列并一列 ⇒ 分组维度从「人 × 道」变「整条串」，**报表口径静默换轨** |
+| `packages/channel/src/index.ts` 的 deliver 面 | 把 `ticket.channel` 按 `:` 拆成 `adapterName` + `target` 做**回推路由**，整串兼作 `sessionKey`（每条入站消息的热路径） | `trigger` 中段只装道（`feishu`），**装不下 `feishu:pm`** ⇒ 按 §7.1 走 `trigger_msg.channel` 反查；该列**可空**，旧列 NOT NULL ⇒ 「提交方没给渠道」那批票改完拿不到地址 |
+| `packages/cli/src/routes.ts` 的 `owns` 归属闸 | `ticket.user === caller ‖ ticket.person === caller` | 收窄成只看 `consumer` = **跨主体隔离回归**（「发送方是 A、为谁做是 B」的票在 A 的非管理面清单里消失），必须在 PR body 写成行为变更 |
+
+**另**：`packages/core/src/db.ts` 的 `migrate()` 里 `CREATE TABLE IF NOT EXISTS` 对**既有库不生效**，而 `user`/`channel`/`person`/`on_behalf_of` 是 `NOT NULL`/既有列 ⇒ 光改 DDL 文本对老库无效，会得到同一逻辑表两套列名且无人报错。DEC-33 的「旧库不认」需要一个**真的 fail-closed 闸**（`cospi doctor` 侧），不是改 DDL 字符串就算完。
