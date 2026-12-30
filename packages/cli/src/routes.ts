@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, OP_PERSON_PREFIX, normalizeGrantSubject, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
+import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, OP_PERSON_PREFIX, normalizeGrantSubject, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, formatTrigger, triggerChannel, triggerUser, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { checkPrincipal, issueToken, maskToken, readPrincipals, revokeScopeForUser, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
@@ -342,8 +342,8 @@ function fetchUsageWindow(engine: Engine, startIso: string, endIso: string): Usa
     .select({
       ts: schema.usageLedger.ts,
       basis: sql<string>`COALESCE(${schema.usageLedger.basis},'settled')`,
-      user: schema.usageLedger.user,
-      channel: schema.usageLedger.channel,
+      identity: schema.usageLedger.identity,
+      consumer: schema.usageLedger.consumer,
       purpose: schema.usageLedger.purpose,
       model_class: schema.usageLedger.model_class,
       alias: sql<string>`COALESCE(${schema.ticket.model_alias}, ${schema.usageLedger.model_id})`,
@@ -463,7 +463,7 @@ function ticketOwnerGate(engine: Engine, req: IncomingMessage, ticketId: string)
   const t = engine.getTicket(ticketId);
   if (!t) return { ok: false, status: 404, error: "no such ticket (for this principal)" };
   const caller = verifiedUser(req);
-  if (caller !== undefined && (t.user === caller || t.person === caller)) return { ok: true };
+  if (caller !== undefined && (t.consumer === caller || triggerUser(t.trigger) === caller)) return { ok: true };
   return { ok: false, status: 403, error: `ticket write denied: ${SENSITIVE_WRITE_PORTS["/v1/triage/reply"]?.resource}` };
 }
 
@@ -478,8 +478,8 @@ function ticketActorGate(engine: Engine, req: IncomingMessage, ticketId: string)
   const t = engine.getTicket(ticketId);
   if (!t) return gate;
   const grants = new Grants(engine.db, { truth: { path: join(engine.stateDir, "config", "grants.json") } });
-  // 一条票的归属主体是 user 或 person(与只读侧 visibleTo 同口径),两个都查:只查一个会漏 person 出身的票。
-  const owners = [...new Set([t.person, t.user].filter((x): x is string => Boolean(x)))];
+  // 一条票的归属主体是 consumer 或 trigger 第三段的身份(与只读侧 visibleTo 同口径),两个都查:只查一个会漏委托出身的票。
+  const owners = [...new Set([t.consumer, triggerUser(t.trigger)].filter((x): x is string => Boolean(x)))];
   return owners.some((owner) => operableTo(req, owner, grants)) ? { ok: true } : gate;
 }
 
@@ -577,7 +577,7 @@ function formatCatalogForChannel(engine: Engine, channel: string | undefined): F
 function formatCatalogForTicket(engine: Engine, ticket: TicketRow | undefined): FormatCatalog | undefined {
   if (!ticket) return undefined;
   try {
-    return formatCatalogForChannel(engine, ticket.channel);
+    return formatCatalogForChannel(engine, engine.replyAddress(ticket) ?? "");
   } catch {
     return undefined;
   }
@@ -791,7 +791,7 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
         const show = engine.ticketShow(id);
         const t = show.ticket;
         // 降权主体(buildState 降权裁剪同口径):仅本人票(user/person 命中);不可见与不存在同形(面板 404 语义)。
-        if (!t || (!admin && t.user !== subject && t.person !== subject)) {
+        if (!t || (!admin && t.consumer !== subject && triggerUser(t.trigger) !== subject)) {
           return webMcpErr(404, "no such ticket (for this principal)");
         }
         return { payload: show };
@@ -806,9 +806,9 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
       // 不给 alias 覆盖(不绕 scene 选模)、预算与熔断走既有 ledger/闸。
       const r = engine.submit({
         text,
-        user: subject,
-        person: subject,
-        channel: "mcp",
+        trigger: formatTrigger({ instance: engine.nodeId, lane: "mcp", identity: subject }),
+        consumer: subject,
+        replyTo: "mcp",
         ...(str("repo") ? { repo: str("repo") } : {}),
         ...(str("exec_hint") === "external" || str("exec_hint") === "human" ? { execHint: str("exec_hint") as "external" | "human" } : {}),
         ...(argInt("max_calls", 0, 0, 10_000) > 0 ? { maxCalls: argInt("max_calls", 0, 0, 10_000) } : {}),
@@ -831,7 +831,7 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
       const dims: AggRow[] = [];
       const seen = new Map<string, AggRow>();
       for (const r of rows) {
-        const key = (by === "model_class" ? r.model_class : by === "user" ? r.user : by === "channel" ? r.channel : by === "purpose" ? r.purpose : r.transport) ?? "(none)";
+        const key = (by === "model_class" ? r.model_class : by === "user" ? r.identity : by === "channel" ? r.consumer : by === "purpose" ? r.purpose : r.transport) ?? "(none)";
         const k = `${key}\u0000${r.basis}`;
         let cell = seen.get(k);
         if (!cell) {
@@ -854,7 +854,7 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
       if (!admin) {
         if (ticketId) {
           const t = engine.getTicket(ticketId);
-          if (!t || (t.user !== subject && t.person !== subject)) return webMcpErr(404, "no such ticket (for this principal)");
+          if (!t || (t.consumer !== subject && triggerUser(t.trigger) !== subject)) return webMcpErr(404, "no such ticket (for this principal)");
         }
         // 降权裁剪与面板 eventsPage 同口径:只留本人票的 ticket: 事件。
         ownSubjects = engine.listTickets(undefined, subject).map((t) => `ticket:${t.id}`);
@@ -961,7 +961,8 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
       } catch {
         return webMcpErr(404, "no such skill (for this principal)");
       }
-      const r = engine.submit({ text: brief, user: verifiedUser(req) ?? subject, person: g.person ?? undefined, channel: str("channel") ?? "mcp" });
+      const lane = str("channel") ?? "mcp";
+      const r = engine.submit({ text: brief, trigger: formatTrigger({ instance: engine.nodeId, lane, identity: verifiedUser(req) ?? subject }), consumer: g.person ?? undefined, replyTo: lane });
       return { payload: { ticket_id: r.ticketId, skill: hit.name } };
     }
     case "wiki_search": {
@@ -983,9 +984,10 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
       const tid = str("ticket_id");
       if (tid) {
         const t = engine.getTicket(tid);
-        if (!t || (!admin && t.user !== subject && t.person !== subject)) return webMcpErr(404, "no such ticket (for this principal)");
+        if (!t || (!admin && t.consumer !== subject && triggerUser(t.trigger) !== subject)) return webMcpErr(404, "no such ticket (for this principal)");
       }
-      const channel = str("channel") ?? (tid ? engine.getTicket(tid)?.channel : undefined);
+      const forChannel = tid ? engine.getTicket(tid) : undefined;
+      const channel = str("channel") ?? (forChannel ? engine.replyAddress(forChannel) ?? undefined : undefined);
       let config: OutputConfig;
       try {
         config = parseOutputConfig(readOutputText(engine)); // 每请求热读;非法=400(fail-closed:不发不可信的契约表)
@@ -1118,6 +1120,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
         sendJson(res, 400, { error: String(e instanceof Error ? e.message : e) });
         return true;
       }
+      // `chatChannel` = 会话/归因键(不是票面列),沿用 `channel` 键名;票面两主体在 /v1/admin/submit 那侧改。
       const chatChannel = str(raw.channel) ?? "chat";
       const chatCtx = { session: sessionKey, user, channel: chatChannel, person, ...(explicitScene ? { scene: explicitScene } : {}), ...(explicitAlias ? { modelAlias: explicitAlias } : {}) };
       if (chatCfg.ticket === false) {
@@ -1127,7 +1130,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
         const turnOut: { reply?: ChatReply; error?: { kind: string; message: string } } = {};
         const run = await engine.execInline(
           {
-            text: message, user, channel: chatChannel, alias: "router", kind: "chat", person,
+            text: message, trigger: formatTrigger({ instance: engine.nodeId, lane: chatChannel, identity: user }), consumer: person, replyTo: chatChannel, alias: "router", kind: "chat",
             // 票级帽默认不设(执法点在网关 429,中途打断=回合碎);chat.json 显式给 maxCalls/maxTokens 才设。
             ...(chatCfg.maxCalls ? { maxCalls: chatCfg.maxCalls } : {}),
             ...(chatCfg.maxTokens ? { maxTokens: chatCfg.maxTokens } : {}),
@@ -1208,7 +1211,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     }
     try {
-      const r = engine.submit({ text, user: bound.user, person: bound.person ?? undefined, channel: bound.channel, alias: "worker", kind: kindRaw, source: "channel", turnRef: key });
+      const r = engine.submit({ text, trigger: formatTrigger({ instance: engine.nodeId, lane: triggerChannel(bound.trigger) ?? "cli", identity: triggerUser(bound.trigger) ?? "anonymous" }), consumer: bound.consumer ?? undefined, replyTo: engine.replyAddress(bound) ?? undefined, alias: "worker", kind: kindRaw, source: "channel", turnRef: key });
       sendJson(res, 201, { ok: true, ticket_id: r.ticketId, assignment_id: r.assignmentId });
     } catch (e) {
       sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
@@ -1244,6 +1247,12 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       person = engine.resolvePerson(ident.provider, ident.external_id) ?? person;
     }
     const user = verifiedUser(req) ?? (selfReportTrusted(req) ? str(raw.user) : undefined);
+    // issue#321 票面「为谁做」不再叫 `person`(那既是 person 表外键又是归因名,两义)。旧键直接拒,不做双读。
+    if (raw.person !== undefined) {
+      sendJson(res, 400, { error: "字段 person 已移除:这张票为谁做走 `consumer`" });
+      return true;
+    }
+    const consumer = str(raw.consumer);
     let alias = str(raw.alias);
     // issue#123 派发选模:解析顺序 显式(--model-alias / --scene)＞ 个人场景(user 名)＞ purpose 场景("worker")＞ default_alias;
     // 显式 alias 绕组直选但仍归属解析场景(加帽执法归 #124);解析失败=400 可行动报错(fail-closed)。
@@ -1271,7 +1280,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     // Engine.actionReply);反查失败=不建票、不派工、不进模型(引用侧 action.error 已落账),409 可行动报错不冒充 500。
     const actionRef = str(raw.actionRef) ?? "";
     if (actionRef !== "") {
-      const rr = engine.actionReply({ ref: actionRef, text, channel: str(raw.channel), user, ...(typeof raw.cost === "number" && raw.cost >= 0 ? { cost: raw.cost } : {}) });
+      const rr = engine.actionReply({ ref: actionRef, text, consumer: consumer ?? user, replyTo: str(raw.replyTo), ...(typeof raw.cost === "number" && raw.cost >= 0 ? { cost: raw.cost } : {}) });
       if (!rr.ok) {
         sendJson(res, 409, { error: rr.note, refused: rr.kind });
         return true;
@@ -1280,14 +1289,13 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     }
     const r = engine.submit({
-      text, user, channel: str(raw.channel), alias,
+      text, trigger: formatTrigger({ instance: engine.nodeId, lane: str(raw.lane) ?? "cli", identity: user }), consumer: consumer, replyTo: str(raw.replyTo), alias,
       envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),
       execHint: raw.execHint === "external" || raw.execHint === "human" ? raw.execHint : undefined,
       caps: Array.isArray(raw.caps) ? raw.caps.map(String) : undefined,
       kind: raw.kind === "triage" ? "triage" : undefined,
       maxCalls: typeof raw.maxCalls === "number" && raw.maxCalls > 0 ? raw.maxCalls : undefined,
       maxTokens: typeof raw.maxTokens === "number" && raw.maxTokens > 0 ? raw.maxTokens : undefined,
-      person,
       public: raw.public === true,
       destructive: raw.destructive === "artifact" || raw.destructive === "reversible" || raw.destructive === "irreversible" ? raw.destructive : undefined,
       reviewOf: str(raw.reviewOf),
@@ -1497,7 +1505,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const asg = engine.getAssignment(assignmentId);
     const ticket = asg ? engine.getTicket(asg.ticket_id) : undefined;
     const caller = verifiedUser(req);
-    const owns = !!asg && !!ticket && (isAdmin(req) === true || (caller !== undefined && (ticket.user === caller || ticket.person === caller)));
+    const owns = !!asg && !!ticket && (isAdmin(req) === true || (caller !== undefined && (ticket.consumer === caller || triggerUser(ticket.trigger) === caller)));
     if (!asg || !ticket || !owns) {
       sendJson(res, 404, { error: "no such assignment (for this principal)" });
       return true;
@@ -1580,7 +1588,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     }
     // 需批模式:进 Inbox 审批链(#106 渠道审批同链;role=approval 卡,票主=申请人本人可看)
-    const r = engine.submit({ text: `token 自助申请:${want} 档(有效期 ${ttl}h)${note ? `;${note}` : ""}`, user: caller, person: caller, kind: "token-request", execHint: "external" });
+    const r = engine.submit({ text: `token 自助申请:${want} 档(有效期 ${ttl}h)${note ? `;${note}` : ""}`, trigger: formatTrigger({ instance: engine.nodeId, lane: "system", identity: caller }), consumer: caller, kind: "token-request", execHint: "external" });
     engine.askHuman(r.ticketId, {
       question: `token 自助申请:${caller} 申请 ${want} 档(有效期 ${ttl}h)${note ? `;${note}` : ""}`,
       options: ["批准", "拒绝"],
@@ -1799,8 +1807,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const scope = viewScopeOf(req, new Grants(engine.db));
     const person = viewerPerson(req, url, new Grants(engine.db));
     const rows: TicketRow[] = engine.listTickets(stage).filter((t) =>
-      (person === undefined || t.person === person || t.visibility === "public") &&
-      (visibleTo(scope, t.user) || visibleTo(scope, t.person)));
+      (person === undefined || t.consumer === person || t.visibility === "public") &&
+      (visibleTo(scope, triggerUser(t.trigger)) || visibleTo(scope, t.consumer)));
     sendJson(res, 200, { tickets: rows });
     return true;
   }
@@ -1810,8 +1818,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const show = engine.ticketShow(url.searchParams.get("id") ?? "");
     const t = show.ticket;
     const visible = !!t &&
-      (person === undefined || t.person === person || t.visibility === "public") &&
-      (visibleTo(scope, t.user) || visibleTo(scope, t.person));
+      (person === undefined || t.consumer === person || t.visibility === "public") &&
+      (visibleTo(scope, triggerUser(t.trigger)) || visibleTo(scope, t.consumer));
     if (!visible) {
       sendJson(res, 404, { error: "no such ticket (for this principal)" });
       return true;
@@ -2682,7 +2690,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     }
     chain.push({
       kind: "ticket", id: t.id, ts: t.created_ts, summary: t.title,
-      detail: { stage: t.stage, user: t.user, person: t.person, channel: t.channel, model_alias: t.model_alias, stages },
+      detail: { stage: t.stage, user: triggerUser(t.trigger), person: t.consumer, channel: engine.replyAddress(t) ?? "", model_alias: t.model_alias, stages },
     });
     for (const a of assignments) {
       chain.push({
@@ -2701,7 +2709,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
         summary: `${l.purpose ?? "-"} ${l.model_id ?? ""} cost=${l.cost}`,
         detail: {
           gw_request_id: l.gw_request_id, turn: l.assignment, ticket: l.ticket, purpose: l.purpose,
-          alias: t.model_alias, user: l.user, class: l.model_class, channel: l.channel, basis: l.basis, amount: l.cost,
+          alias: t.model_alias, user: l.identity, class: l.model_class, channel: l.consumer, basis: l.basis, amount: l.cost,
         },
       });
     }
@@ -2740,7 +2748,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     // 环节归因直答用途:purpose=router/过滤/摘要/执行……;alias=票面 model_alias(无票行回退 model_id)。
     const rows = engine.db.select({
       gw_request_id: schema.usageLedger.gw_request_id, ts: schema.usageLedger.ts,
-      user: schema.usageLedger.user, channel: schema.usageLedger.channel, purpose: schema.usageLedger.purpose,
+      identity: schema.usageLedger.identity, consumer: schema.usageLedger.consumer, purpose: schema.usageLedger.purpose,
       ticket: schema.usageLedger.ticket, assignment: schema.usageLedger.assignment,
       provider: schema.usageLedger.provider, model_id: schema.usageLedger.model_id, model_class: schema.usageLedger.model_class,
       tokens_in: schema.usageLedger.tokens_in, tokens_out: schema.usageLedger.tokens_out,
@@ -2761,9 +2769,9 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       ticket: r.ticket,
       purpose: r.purpose,
       alias: r.t_alias ?? r.model_id,
-      user: r.user,
+      user: r.identity,
       class: r.model_class,
-      channel: r.channel,
+      channel: r.consumer,
       basis: r.basis,
       amount: r.cost,
       ts: r.ts,
@@ -3112,7 +3120,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     const limit = intParam(url, "limit", 20, 1, 100);
     const n = q.toLowerCase();
     // 票:id/标题;精确 id 命中置顶(搜 id 直达票详情)。
-    const tickets = engine.db.select({ id: schema.ticket.id, title: schema.ticket.title, stage: schema.ticket.stage, user: schema.ticket.user, updated_ts: schema.ticket.updated_ts })
+    const tickets = engine.db.select({ id: schema.ticket.id, title: schema.ticket.title, stage: schema.ticket.stage, trigger: schema.ticket.trigger, updated_ts: schema.ticket.updated_ts })
       .from(schema.ticket)
       .where(or(
         sql`instr(lower(COALESCE(${schema.ticket.id}, '')), ${n}) > 0`,

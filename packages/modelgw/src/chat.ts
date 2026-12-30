@@ -11,6 +11,10 @@ import { mapFinishReason, toModelMessages, toOpenAiUsage, toToolChoice, toToolSe
 export interface Attribution {
   user?: string;
   channel?: string;
+  /** issue#321 票面主体①整条三段串(调用方给;给不出 = null,不从前两段反推)。 */
+  trigger?: string;
+  /** issue#321 票面主体②「为谁做」= person id。 */
+  consumer?: string;
   purpose?: string;
   ticket?: string;
   assignment?: string;
@@ -75,8 +79,9 @@ function baseLedger(alias: AliasConfig, attr: Attribution, gwId: string, started
   return {
     gw_request_id: gwId,
     ts: new Date().toISOString(),
-    user: attr.user ?? null,
-    channel: attr.channel ?? null,
+    trigger: attr.trigger ?? null,
+    identity: attr.user ?? null,
+    consumer: attr.consumer ?? null,
     purpose: attr.purpose ?? null,
     ticket: attr.ticket ?? null,
     assignment: attr.assignment ?? null,

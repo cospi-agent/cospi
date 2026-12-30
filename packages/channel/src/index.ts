@@ -277,12 +277,12 @@ export class ChannelManager implements ChannelBus {
           const ticketId = typeof data.ticketId === "string" ? data.ticketId : "";
           const trow = ticketId
             ? this.db
-                .select({ channel: schema.ticket.channel, visibility: schema.ticket.visibility, person: schema.ticket.person, user: schema.ticket.user })
+                .select({ origin_trigger: schema.ticket.origin_trigger, visibility: schema.ticket.visibility, consumer: schema.ticket.consumer })
                 .from(schema.ticket)
                 .where(eq(schema.ticket.id, ticketId))
                 .get()
             : undefined;
-          const channel = typeof trow?.channel === "string" ? trow.channel : "";
+          const channel = trow ? this.addressOf(trow) : "";
           const sep = channel.indexOf(":");
           if (sep <= 0) {
             muted.add(assignmentId); // 没有渠道归属=没有直播面可开(逐 delta 别再重查)
@@ -293,7 +293,7 @@ export class ChannelManager implements ChannelBus {
           const adapter = this.adapters.get(adapterName);
           const scope = adapter?.resolveTarget?.(target)?.kind ?? "dm";
           const visibility = trow?.visibility ?? "owner";
-          const sender = trow?.person ?? trow?.user ?? undefined; // #155 洞③:按发送方分槽(同会话跨人不互掐)
+          const sender = trow?.consumer ?? undefined; // #155 洞③:按发送方分槽(同会话跨人不互掐)
           // §33.5 群隔离(#139):非 public 群票的 assistant 全文**不许进直播面**。脱敏只在文档装配层做,管不到这条面——
           //   逐 delta 喂的是 raw text,流出去就收不回;所以这里直接不开流,留给 notify() 走摘要文档(那条路两形态同一份脱敏文档)。
           if (!adapter || (scope === "group" && visibility !== "public")) {
@@ -632,13 +632,23 @@ export class ChannelManager implements ChannelBus {
    * §33.5 输出侧隔离:群(kind=group)且非 public 票只发一句状态摘要,全文留在面板;send/stream 两形态同一份脱敏文档。
    * #128/#129/#130:输出统一为 OutputDoc;源侧有流式能力时摊成增量帧流;三因降级非静默(emit output.degraded)。
    */
+  /** issue#321 投递地址(`adapter:target`)不在 `ticket.trigger` 里 —— 中段只装「道」(`feishu`),装不下 `feishu:pm`。
+   *  它在 `trigger_msg.channel`,按 `ticket.origin_trigger` 主键反查。查不到 = 这条票没有回推目标,**不猜、不退回中段**。 */
+  private addressOf(t: { origin_trigger: string | null }): string {
+    if (!t.origin_trigger) return "";
+    const m = this.db.select({ channel: schema.triggerMsg.channel }).from(schema.triggerMsg)
+      .where(eq(schema.triggerMsg.id, t.origin_trigger)).get() as { channel: string | null } | undefined;
+    return m?.channel ?? "";
+  }
+
   async notify(ticket: TicketRow, assignmentId = "-"): Promise<void> {
-    const sep = ticket.channel.indexOf(":");
+    const addr = this.addressOf(ticket);
+    const sep = addr.indexOf(":");
     if (sep <= 0) return;
-    const adapterName = ticket.channel.slice(0, sep);
+    const adapterName = addr.slice(0, sep);
     const adapter = this.adapters.get(adapterName);
     if (!adapter) return;
-    const target = ticket.channel.slice(sep + 1);
+    const target = addr.slice(sep + 1);
     const kind = adapter.resolveTarget?.(target)?.kind ?? "dm";
     const redacted = kind === "group" && ticket.visibility !== "public";
     const turnErr = reportErrorOf(ticket.report_json);
@@ -662,8 +672,8 @@ export class ChannelManager implements ChannelBus {
       await this.deliver(adapter, target, this.streamSource(adapter, target, doc), {
         visibility: ticket.visibility ?? "owner",
         redacted,
-        sessionKey: ticket.channel,
-        ...(ticket.person ?? ticket.user ? { sender: String(ticket.person ?? ticket.user) } : {}),
+        sessionKey: addr,
+        ...(ticket.consumer ? { sender: ticket.consumer } : {}),
         subject: `ticket:${ticket.id}`,
         format: doc.format,
         // #136 终稿 durable 要素(与 deliver_report 的 once_key 同键 `deliver:<ticketId>:<assignmentId>`)。
@@ -688,7 +698,7 @@ export class ChannelManager implements ChannelBus {
         version: 1,
         format: "brief",
         docId,
-        sessionKey: t.channel,
+        sessionKey: this.addressOf(t),
         blocks: [{ type: "Text", id: "summary", text: `${headline} —已完成;完整报告见面板,群内公开需标 public` }],
         final: true,
       };
@@ -717,7 +727,7 @@ export class ChannelManager implements ChannelBus {
       version: 1,
       format: "report",
       docId,
-      sessionKey: t.channel,
+      sessionKey: this.addressOf(t),
       blocks,
       final: true,
       ...(turnErr ? { error: turnErr } : {}),

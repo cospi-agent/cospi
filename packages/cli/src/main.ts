@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { openEngine, ACCESS_FACES, WORKER_FACES, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, normalizeGrantSubject, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, triggerChannel, triggerUser, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
+import { openEngine, ACCESS_FACES, WORKER_FACES, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, normalizeGrantSubject, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, triggerChannel, triggerUser, formatTrigger, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine, NodeIdentity } from "@cospi/core";
@@ -772,7 +772,7 @@ async function cmdChat(text: string, flags: Record<string, string>): Promise<voi
 async function cmdSubmit(text: string, flags: Record<string, string>): Promise<void> {
   const port = gwFilePort() ?? readGwPort();
   // issue#321: trigger=来源三段串 `@<instance>/<lane>/<identity>`(统一三段形,无两段形)。instance 段=本机 node_id;无节点身份时=local 哨兵(daemon 侧把 local 当「无节点身份」而非跨节点,不会 400 泛滥)。
-  const trigger = `@${readManifest(stateDir)?.node_id ?? "local"}/${flags.channel ?? "cli"}/${flags.user ?? "anonymous"}`;
+  const trigger = formatTrigger({ instance: readManifest(stateDir)?.node_id, lane: flags.channel ?? "cli", identity: flags.user ?? "anonymous" });
   const res = await fetch(`${daemonBase()}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
@@ -1291,9 +1291,9 @@ function cmdShow(id: string): void {
 
 function cmdUsage(): void {
   const engine = openEngine(stateDir, { readOnly: true });
-  console.log("trigger × consumer × purpose × class × transport × basis");
+  console.log("identity × consumer × purpose × class × transport × basis");
   for (const r of engine.usageSummary()) {
-    console.log(`  ${(r.trigger ?? "-").padEnd(22)} ${(r.consumer ?? "-").padEnd(10)} ${r.purpose.padEnd(13)} ${String(r.model_class).padEnd(5)} ${r.transport.padEnd(8)} ${r.basis.padEnd(18)} calls=${String(r.calls).padStart(3)} in=${String(r.tokens_in).padStart(7)} out=${String(r.tokens_out).padStart(5)} cost=${r.cost.toFixed(4)}`);
+    console.log(`  ${(r.identity ?? "-").padEnd(22)} ${(r.consumer ?? "-").padEnd(10)} ${r.purpose.padEnd(13)} ${String(r.model_class).padEnd(5)} ${r.transport.padEnd(8)} ${r.basis.padEnd(18)} calls=${String(r.calls).padStart(3)} in=${String(r.tokens_in).padStart(7)} out=${String(r.tokens_out).padStart(5)} cost=${r.cost.toFixed(4)}`);
   }
   console.log("stage durations (last tickets)");
   for (const d of engine.stageDurations().slice(-14)) {

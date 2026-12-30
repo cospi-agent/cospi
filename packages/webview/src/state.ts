@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, lte, eq, gte, or, and, gt, like, inArray, readArchive, resolveRuntime, isFlatName, visibleTo, visibleSubjects, type AssignmentRow, type Engine, type EnvEntryView, type EnvDeclSource, type PluginEnvDecl, type Stage, type TicketRow, type ViewScope } from "@cospi/core";
+import { Grants, LocalAssetStore, loadResources, categoryOf, envEntries, schema, sql, desc, isNotNull, lt, lte, eq, gte, or, and, gt, like, inArray, readArchive, resolveRuntime, isFlatName, visibleTo, visibleSubjects, triggerChannel, triggerUser, type AssignmentRow, type Engine, type EnvEntryView, type EnvDeclSource, type PluginEnvDecl, type Stage, type TicketRow, type ViewScope } from "@cospi/core";
 // issue#117 管理面消费 DB 态名册(直取 core 登记面;发布态=跨包深路径会挂,必须走 @cospi/core 包名出口)。
 import { processorRoster, type AgentCard } from "@cospi/core";
 import { toEvent, type EventRow, type RawEventRow } from "./events.ts";
@@ -57,8 +57,8 @@ export interface StageDurationRow {
 }
 
 export interface UsageGroup {
-  user: string;
-  channel: string;
+  identity: string;
+  consumer: string;
   purpose: string;
   model_class: string | null;
   transport: string;
@@ -470,7 +470,7 @@ export function traceChain(engine: Engine, ticketId: string, opts: { trace?: num
   }
   chain.push({
     kind: "ticket", id: t.id, ts: t.created_ts, summary: snip(t.title),
-    detail: { stage: t.stage, user: t.user, person: t.person, channel: t.channel, model_alias: t.model_alias, stages },
+    detail: { stage: t.stage, user: triggerUser(t.trigger), person: t.consumer, channel: triggerChannel(t.trigger), model_alias: t.model_alias, stages },
   });
   for (const a of assignments) {
     chain.push({
@@ -489,7 +489,7 @@ export function traceChain(engine: Engine, ticketId: string, opts: { trace?: num
       summary: `${l.purpose ?? "-"} ${l.model_id ?? ""} cost=${l.cost}`,
       detail: {
         gw_request_id: l.gw_request_id, turn: l.assignment, ticket: l.ticket, purpose: l.purpose,
-        alias: t.model_alias, user: l.user, class: l.model_class, channel: l.channel, basis: l.basis, amount: l.cost,
+        alias: t.model_alias, user: l.identity, class: l.model_class, channel: triggerChannel(l.trigger), basis: l.basis, amount: l.cost,
       },
     });
   }
@@ -700,7 +700,7 @@ export function treeView(engine: Engine, ticketId: string, scope?: ViewScope): T
   for (const id of listed) {
     const t = engine.getTicket(id);
     if (!t) continue;
-    if (scope && !visibleTo(scope, t.user) && !visibleTo(scope, t.person)) continue; // 降权主体只见本人票(§33.6)+ 被委托那个人的票
+    if (scope && !visibleTo(scope, triggerUser(t.trigger)) && !visibleTo(scope, t.consumer)) continue; // 降权主体只见本人票(§33.6)+ 被委托那个人的票
     const list = steps.get(id) ?? [];
     const cost = costBy.get(id) ?? { cost: 0, external: 0, calls: 0 };
     rows.push({
@@ -711,7 +711,7 @@ export function treeView(engine: Engine, ticketId: string, scope?: ViewScope): T
         depth: engine.treeDepth(id),
         stage: t.stage,
         title: t.title,
-        user: t.user,
+        user: triggerUser(t.trigger) ?? "",
         cost: cost.cost,
         cost_external: cost.external,
         calls: cost.calls,
@@ -773,13 +773,13 @@ export function historyIndex(engine: Engine, q: HistoryQuery = {}, scope?: ViewS
   const subjects = visibleSubjects(scope);
   const rows = engine.db
     .select({
-      id: schema.ticket.id, title: schema.ticket.title, stage: schema.ticket.stage, user: schema.ticket.user, person: schema.ticket.person,
-      channel: schema.ticket.channel, created_ts: schema.ticket.created_ts, updated_ts: schema.ticket.updated_ts, report: schema.ticket.report,
+      id: schema.ticket.id, title: schema.ticket.title, stage: schema.ticket.stage, trigger: schema.ticket.trigger, consumer: schema.ticket.consumer,
+      created_ts: schema.ticket.created_ts, updated_ts: schema.ticket.updated_ts, report: schema.ticket.report,
     })
     .from(schema.ticket)
     .orderBy(desc(schema.ticket.created_ts))
     .limit(2000)
-    .all() as unknown as { id: string; title: string; stage: string; user: string; person: string | null; channel: string; created_ts: string; updated_ts: string; report: string | null }[];
+    .all() as unknown as { id: string; title: string; stage: string; trigger: string; consumer: string | null; created_ts: string; updated_ts: string; report: string | null }[];
 
   // GC 归档面:<stateDir>/assets 里 gc/<id>.archive(finalizeTicket 导出)。
   const archivedIds = new Map<string, string>(); // ticket id → 归档 created_ts
@@ -793,13 +793,13 @@ export function historyIndex(engine: Engine, q: HistoryQuery = {}, scope?: ViewS
 
   const ownerOk = new Map(subjects === null
     ? []
-    : rows.filter((t) => visibleTo(scope!, t.user) || visibleTo(scope!, t.person)).map((t) => [t.id, true]));
+    : rows.filter((t) => visibleTo(scope!, triggerUser(t.trigger)) || visibleTo(scope!, t.consumer)).map((t) => [t.id, true]));
   const entries: HistoryEntry[] = rows.map((t) => ({
     id: t.id,
     title: t.title,
     stage: t.stage,
-    user: t.user,
-    channel: t.channel,
+    user: triggerUser(t.trigger),
+    channel: triggerChannel(t.trigger),
     created_ts: t.created_ts,
     updated_ts: t.updated_ts,
     source: "db",
@@ -1279,8 +1279,8 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
       id: t.id,
       stage: t.stage,
       title: t.title,
-      user: t.user,
-      channel: t.channel,
+      user: triggerUser(t.trigger) ?? "",
+      channel: triggerChannel(t.trigger) ?? "",
       alias: t.model_alias,
       env_tier: t.env_tier,
       exec_hint: t.exec_hint,
@@ -1296,7 +1296,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   });
 
   const usageSummary0 = engine.usageSummary();
-  const usageSummary = subjects === null ? usageSummary0 : usageSummary0.filter((g) => subjects.includes(g.user));
+  const usageSummary = subjects === null ? usageSummary0 : usageSummary0.filter((g) => subjects.includes(g.identity));
   const today = startOfToday();
   const todayIso = new Date(today).toISOString();
   // issue#93:统计独立聚合(可见性条件与 listTickets 同下推),不随列表 100 行窗口缩水——
@@ -1312,7 +1312,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     .from(schema.ticket)
     // 总量与列表同源:非 includeChat 时 kind='chat' 不进行也不进位(全表口径=列表口径)。
     .where(and(
-      subjects === null ? undefined : or(inArray(schema.ticket.user, subjects), inArray(schema.ticket.person, subjects)),
+      subjects === null ? undefined : inArray(schema.ticket.consumer, subjects),
       showChat ? undefined : sql`${schema.ticket.kind} IS NOT 'chat'`,
     ))
     .get() as unknown as { tickets: number; active: number; doneToday: number; failedToday: number; failedTotal: number };
@@ -1340,7 +1340,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   if (ticketId !== undefined && ticketId !== "") {
     const show = engine.ticketShow(ticketId);
     const ownerOk = subjects === null
-      || (show.ticket !== null && show.ticket !== undefined && (subjects.includes(show.ticket.user) || (show.ticket.person !== null && subjects.includes(show.ticket.person))));
+      || (show.ticket !== null && show.ticket !== undefined && subjects.includes(show.ticket.consumer ?? ""));
     // issue#87 B2 修:详情同口径——usage 用分账视图覆盖 ticketShow 的跨账合计,卡片/详情不再两副说法。
     if (show.ticket && ownerOk) detail = { ...show, ticket: show.ticket, usage: usageViewOf(ticketId), report_view: reportView(show.ticket) };
   }
@@ -1351,14 +1351,14 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   const trendStart = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() - 6).toISOString();
   const trendBy = new Map<string, BudgetTrendRow>();
   const trendRows = engine.db
-    .select({ user: schema.usageLedger.user, ts: schema.usageLedger.ts, cost: schema.usageLedger.cost })
+    .select({ identity: schema.usageLedger.identity, ts: schema.usageLedger.ts, cost: schema.usageLedger.cost })
     .from(schema.usageLedger)
     .where(gte(schema.usageLedger.ts, trendStart))
-    .all() as unknown as { user: string | null; ts: string; cost: number }[];
+    .all() as unknown as { identity: string | null; ts: string; cost: number }[];
   for (const r of trendRows) {
     const day = localDayOf(r.ts);
     if (day === null) continue;
-    const user = r.user ?? "(none)";
+    const user = r.identity ?? "(none)";
     const key = `${user} ${day}`;
     const cell = trendBy.get(key);
     if (cell) {

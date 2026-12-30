@@ -47,16 +47,16 @@ export function migrate(db: Db): void {
     stage TEXT NOT NULL, blocked_reason TEXT,
     external_ref TEXT, source TEXT,
     title TEXT NOT NULL, brief TEXT NOT NULL,
-    user TEXT NOT NULL, channel TEXT NOT NULL, origin_trigger TEXT,
+    trigger TEXT NOT NULL, origin_trigger TEXT,
     model_alias TEXT NOT NULL DEFAULT 'worker', env_tier TEXT NOT NULL DEFAULT 'l0',
     repo TEXT, report TEXT, report_ts TEXT,
     exec_hint TEXT, caps TEXT, exec_attempts INTEGER NOT NULL DEFAULT 0,
     kind TEXT, budget_calls INTEGER, budget_tokens INTEGER, priority INTEGER NOT NULL DEFAULT 0, turn_ref TEXT, report_json TEXT, human TEXT,
-    person TEXT, visibility TEXT NOT NULL DEFAULT 'owner', origin TEXT,
+    consumer TEXT, visibility TEXT NOT NULL DEFAULT 'owner', origin TEXT,
     destructive TEXT NOT NULL DEFAULT 'readonly', review_of TEXT, dryrun TEXT,
     asset_sha TEXT, asset_dirty INTEGER NOT NULL DEFAULT 0, plan_hash TEXT,
     hop_count INTEGER NOT NULL DEFAULT 0, origin_node TEXT,
-    parent_id TEXT, sub_policy TEXT, on_behalf_of TEXT,
+    parent_id TEXT, sub_policy TEXT, delegation TEXT,
     -- issue#131 回执链:派生本票的那条动作回执引用(与 schema.ts 逐列对齐)。
     action_ref TEXT
   );
@@ -109,7 +109,7 @@ export function migrate(db: Db): void {
   );
   CREATE TABLE IF NOT EXISTS usage_ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT, gw_request_id TEXT NOT NULL, ts TEXT NOT NULL,
-    user TEXT, channel TEXT, purpose TEXT, ticket TEXT, assignment TEXT,
+    trigger TEXT, identity TEXT, consumer TEXT, purpose TEXT, ticket TEXT, assignment TEXT,
     provider TEXT, model_id TEXT, model_class TEXT,
     tokens_in INTEGER, tokens_out INTEGER, cache_read INTEGER, reasoning INTEGER,
     transport TEXT, status TEXT, latency_ms INTEGER, http_status INTEGER,
@@ -127,8 +127,8 @@ export function migrate(db: Db): void {
   CREATE INDEX IF NOT EXISTS idx_trigger_pending ON trigger_queue(status, next_ts);
   CREATE INDEX IF NOT EXISTS idx_assign_ticket ON assignment(ticket_id);
   CREATE INDEX IF NOT EXISTS idx_ledger_ticket ON usage_ledger(ticket);
-  -- issue#124 场景日预算:按 (scene, ts) 聚合当日 settled 花费;与 (user, ts) 人级索引并存(人只记录，不并口径)。
-  CREATE INDEX IF NOT EXISTS idx_ledger_user_day ON usage_ledger(user, ts);
+  -- issue#124 场景日预算:按 (scene, ts) 聚合当日 settled 花费;与 (identity, ts) 人级索引并存(人只记录，不并口径)。
+  CREATE INDEX IF NOT EXISTS idx_ledger_identity_day ON usage_ledger(identity, ts);
   CREATE INDEX IF NOT EXISTS idx_ledger_scene_day ON usage_ledger(scene, ts);
   CREATE INDEX IF NOT EXISTS idx_effects_due ON effects(status, next_ts);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_effects_once ON effects(once_key);
@@ -242,7 +242,6 @@ export function migrate(db: Db): void {
     "ALTER TABLE stage_history ADD COLUMN from_stage TEXT",
   "ALTER TABLE ticket ADD COLUMN parent_id TEXT",
   "ALTER TABLE ticket ADD COLUMN sub_policy TEXT",
-  "ALTER TABLE ticket ADD COLUMN on_behalf_of TEXT",
   "ALTER TABLE ticket ADD COLUMN action_ref TEXT",
   "ALTER TABLE ticket ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE ticket ADD COLUMN turn_ref TEXT",
