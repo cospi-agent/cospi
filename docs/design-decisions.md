@@ -240,3 +240,5 @@ graph LR
 3. `trigger` 的**中段只承载道**（`feishu`），**装不下** `feishu:pm` ⇒ 任何「从中段反推投递地址」的写法都是错的，包括把 `triggerChannel()` 的返回值直接当投递地址用。要地址走第 1 条。
 
 **连带**：`ticket.person` → `ticket.consumer` 之后，`channel/src/index.ts` 的 sender 槽（原 `ticket.person ?? ticket.user`）改取 `trigger_msg.sender`，与 `trigger` 第三段同源同值 ⇒ 授权判定只看 `consumer`（§6.2），sender 只审计。
+
+**DEC-34 的已知缺口（动手前必读，别当 A 无代价）**：`ticket.channel` 与 `ticket.user` 在 `schema.ts` 里是 **`text().notNull()`**，而反查目标 `trigger_msg.channel` / `trigger_msg.sender` 是**可空** `text()`。⇒ 反查路径**恒能解析到一行**（`origin_trigger` 恒非空），但**那一列的值可能为空**，而旧列在同一个位置**恒有值**。所以 A 不是无损换形：凡「提交方没给渠道」的票，改完之后拿不到回推地址，而改之前拿得到。落地必须显式处理这一档（fail-closed 不回推 + 留痕），不许让它在「查不到 ⇒ 静默不回」里消失。
