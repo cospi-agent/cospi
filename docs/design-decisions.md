@@ -203,9 +203,9 @@ graph LR
   I317[#317 会话状态删面] -.同批.-> I299[#299 多节点演练]
 ```
 
-## 7. 未决（阻塞 #321 开工，动手前先拍这两条）
+## 7. 未决与已拍（#321 开工前必读）
 
-**OPEN-1 · 投递地址这一事实放哪。**
+**OPEN-1 · 投递地址这一事实放哪。→ 已拍 = DEC-34（见 §7.1）。**
 
 `ticket.channel` 现状**一列两用**：`packages/channel/src/index.ts` 的 deliver 面把它按 `:` 拆成「适配器名 + 投递地址」用于回推路由，整串同时当 `sessionKey`（会话隔离键）。而 `trigger` 的中段**只承载道**（`feishu`），装不下 `feishu:pm`。⇒ 「`user`/`channel` 直接退场」会把回推路由与会话隔离一起拆掉，且**没有测试会红**（与 DEC-33 §6.1 第三段那条同源）。
 
@@ -222,3 +222,21 @@ graph LR
 **OPEN-2 · `listTickets` 的过滤面收窄。**
 
 现状同时匹配 `user`（发送方）与 `person`（委托方）。按 DEC-02/DEC-33 改成只看 `consumer` 之后，「发送方是 A、为谁做是 B」的票会在 A 的**非管理面清单里消失**。这是**刻意的收窄**，不是等价改写 ⇒ 必须在 PR body 里写成行为变更，否则复审会当 bug 打回。
+
+### 7.1 DEC-34 · 投递地址不落 `ticket`，走 `origin_trigger` 反查（拍定）
+
+**结论**：`ticket.user` / `ticket.channel` 按 DEC-33 直接退场，**不另留投递地址列**。回推路由与 `sessionKey` 需要的 `adapter:target` 复合串，从 `ticket.origin_trigger` → `trigger_msg.channel` 取；发送方身份从 `trigger_msg.sender` 取。
+
+**为什么是 A 而不是 B/C**：
+
+- `ticket.channel` 与 `trigger_msg.channel` 现状由**同一组局部变量**写入（`engine.ts` 建单时 `triggerMsg` 与 `ticket` 两行同源）⇒ 选 B 等于把同一个事实永久存两处，撞 §0 纪律 5；
+- `origin_trigger` **恒非空**（建单路径唯一写入点，无条件赋 `triggerId`）⇒ 反查每条票都解析得开，不存在「反查落空」那一类票；
+- C 会破坏「三段恒齐全」，且 `trigger.ts` 的解析口要为此多认一种段数 —— 派生数与形状一起腐。
+
+**落地要点（三条，缺一条就是静默失效）**：
+
+1. `packages/channel/src/index.ts` 的 deliver 面改为先按 `ticket.origin_trigger` 取 `trigger_msg` 行，再拆它的 `channel`。**`trigger_msg.channel` 可空**（提交方没给渠道时为空）⇒ 空值 = **无回推路由，fail-closed 不猜**，不许退化成「拿中段当地址」。
+2. `sessionKey` 同源于 `trigger_msg.channel`。这是每条入站消息的热路径 ⇒ 反查必须走 `trigger_msg.id` **主键查**（`origin_trigger` 存的就是那个 id），不是扫描；每票一次，结果随票缓存。
+3. `trigger` 的**中段只承载道**（`feishu`），**装不下** `feishu:pm` ⇒ 任何「从中段反推投递地址」的写法都是错的，包括把 `triggerChannel()` 的返回值直接当投递地址用。要地址走第 1 条。
+
+**连带**：`ticket.person` → `ticket.consumer` 之后，`channel/src/index.ts` 的 sender 槽（原 `ticket.person ?? ticket.user`）改取 `trigger_msg.sender`，与 `trigger` 第三段同源同值 ⇒ 授权判定只看 `consumer`（§6.2），sender 只审计。
