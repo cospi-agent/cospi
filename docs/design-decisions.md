@@ -100,8 +100,17 @@
 
 票面**只有两个主体**：
 
-- **`trigger`**（单列，结构化串 `@<instance>/<channel>/<user>`）= 这张票**从哪来**。`instance` = `cospi.json` 的 `node_id`，三段**恒齐全**；派生视图由解析得出，不另存列。
-- **`consumer`**（`ticket.consumer` = person id）= 这张票**为谁做** = `waiting_human` 的收件人（接 DEC-02）。
+- **`trigger`**（单列，结构化串 `@<instance>/<lane>/<identity>`）= 这张票**从哪来**。`instance` = `cospi.json` 的 `node_id`，三段**恒齐全**；派生视图由解析得出，不另存列。
+
+**`consumer`**（`ticket.consumer` = person id）= 这张票**为谁做** = `waiting_human` 的收件人（接 DEC-02）。
+
+**三段的值域（这条没定就写不下去，必须先读）**：
+
+- **第一段 `instance`** = 本机 `node_id`；**`local` 是保留哨兵**，表示「这台机器没有节点身份」。它**不是**一个节点身份，因此「第一段 ≠ 本机 `node_id` ⇒ 判跨节点」的写法必须把 `local` 排除在外，否则所有 `@local/…` 票会被判成跨节点。
+- **第二段 `lane`** = 传输道 / 来源系统（`feishu` / `email` / `exec` / `runner` / `mcp` / `cli` / `panel`…）。**runner 与 function 的源名进这一段**。
+- **第三段 `identity`** = **只放身份名**（person 或 principals 名册里的归因身份名）。函数 / runner 自触发**没有身份** ⇒ 落 `anonymous`。
+
+为什么第三段不许混进源名：`usage_ledger` 的 `user` 列**现状就混装了两种语义**（`packages/core/src/functions.ts` 写 `user: rec.source` = 源名，其余写身份名），而 `packages/core/src/analysis.ts` 的 `knownUsers()` 把 `usageLedger.user ∪ ticket.user ∪ ticket.person` 并集后喂给 `visibleTo()` 与 `mentionsUser()` —— 那是**跨身份泄露检测**，不是报表。三段串若把源名放进第三段，`knownUsers()` 会拿 `deepwiki` 这类源名去匹配身份 ⇒ 检测**静默失效且没有测试会红**。改法：`knownUsers()` 只解析第三段，并集的第二输入由 `ticket.user` 换成 `ticket.consumer`。
 
 随之退场：
 
@@ -124,7 +133,7 @@
 **无双读、无回填、无兼容 shim。**
 
 - 旧库不认：`cospi doctor` 报「库版本过旧，需重建」。
-- 旧 API 入参**直接拒**。
+- **HTTP 面没有「旧入参」可拒** —— `POST /v1/admin/submit` 的 handler 把 body 当 `Record<string, unknown>` 逐键读，**全仓 zod 只出现在 `chatconfig.ts` 与 `output.ts` 两个配置文件解析器里**，HTTP 面从来没有 body 级 schema。`user` / `channel` 是**可选**键，`onBehalfOf` **根本不是 HTTP body 键**（只存在于 core 的 TS 类型）。⇒ 本条的落地形状不是「旧入参直接拒」，而是**新增一道未知键 400 闸**；且自报 `user` 在**非 legacy 受信面原本是静默忽略**，改成 400 属**行为变更**，`docs/openapi.json` 与 `docs/en/` 的 400 描述要同步重写。
 - `CreateManifest.node_id` 由可选转**必填** ⇒ `readManifest()` 不再容忍缺失，`ensureNodeIdentity()` 现有的「缺即补生成」随之退场。**它是生成器不是兼容层**：保留它 = 保留「没有节点身份也能跑」这条缝，而 `trigger` 的第一段正是 `node_id`。
 
 ### 6.4 破坏面（六处，逐处点名）
