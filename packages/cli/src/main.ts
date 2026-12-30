@@ -771,10 +771,12 @@ async function cmdChat(text: string, flags: Record<string, string>): Promise<voi
 
 async function cmdSubmit(text: string, flags: Record<string, string>): Promise<void> {
   const port = gwFilePort() ?? readGwPort();
+  // issue#321: trigger=来源三段串 `@<instance>/<lane>/<identity>`(统一三段形,无两段形)。instance 段=本机 node_id;无节点身份时=local 哨兵(daemon 侧把 local 当「无节点身份」而非跨节点,不会 400 泛滥)。
+  const trigger = `@${readManifest(stateDir)?.node_id ?? "local"}/${flags.channel ?? "cli"}/${flags.user ?? "anonymous"}`;
   const res = await fetch(`${daemonBase()}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
-    body: JSON.stringify({ text, trigger: `${flags.channel ?? "cli"}/${flags.user ?? "anonymous"}`, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined, destructive: flags.destructive, reviewOf: flags["review-of"], ...(flags.scene ? { scene: flags.scene } : {}), ...(flags["model-alias"] ? { modelAlias: flags["model-alias"] } : {}) }),
+    body: JSON.stringify({ text, trigger, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined, destructive: flags.destructive, reviewOf: flags["review-of"], ...(flags.scene ? { scene: flags.scene } : {}), ...(flags["model-alias"] ? { modelAlias: flags["model-alias"] } : {}) }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
