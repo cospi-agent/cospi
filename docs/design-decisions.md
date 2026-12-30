@@ -202,3 +202,23 @@ graph LR
   I302[#302 Executor 契约] --> I298[#298 干净机部署]
   I317[#317 会话状态删面] -.同批.-> I299[#299 多节点演练]
 ```
+
+## 7. 未决（阻塞 #321 开工，动手前先拍这两条）
+
+**OPEN-1 · 投递地址这一事实放哪。**
+
+`ticket.channel` 现状**一列两用**：`packages/channel/src/index.ts` 的 deliver 面把它按 `:` 拆成「适配器名 + 投递地址」用于回推路由，整串同时当 `sessionKey`（会话隔离键）。而 `trigger` 的中段**只承载道**（`feishu`），装不下 `feishu:pm`。⇒ 「`user`/`channel` 直接退场」会把回推路由与会话隔离一起拆掉，且**没有测试会红**（与 DEC-33 §6.1 第三段那条同源）。
+
+三个选项与代价：
+
+| 选项 | 代价 |
+|---|---|
+| A `origin_trigger` → `trigger_msg.channel` 反查 | 反查面多一次 join；`trigger_msg.channel` 可空（提交方没给渠道时为空），但**join 恒能解析** |
+| B `ticket` 上另留一列存投递地址 | 与 `trigger` 不重叠（「从哪来」≠「回给谁」），但破坏面从 3 列变 4 列 |
+| C 塞进 `trigger` 第四段 | 破坏「三段恒齐全」不变量，`trigger.ts` 的解析口要重写 |
+
+**已验事实**：`origin_trigger` **恒非空**（`engine.ts` 建单路径唯一写入点，无条件赋 `triggerId`，`uid("trg")` 恒生成），且 `trigger_msg.channel` 与 `ticket.channel` 由**同一组局部变量**写入 ⇒ A 的反查路径每条票都走得通。倾向 **A**（同时满足 §0 纪律 5：同一事实只留一个真源）。
+
+**OPEN-2 · `listTickets` 的过滤面收窄。**
+
+现状同时匹配 `user`（发送方）与 `person`（委托方）。按 DEC-02/DEC-33 改成只看 `consumer` 之后，「发送方是 A、为谁做是 B」的票会在 A 的**非管理面清单里消失**。这是**刻意的收窄**，不是等价改写 ⇒ 必须在 PR body 里写成行为变更，否则复审会当 bug 打回。
