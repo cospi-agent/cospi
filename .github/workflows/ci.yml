@@ -212,6 +212,8 @@ jobs:
         run: node tools/grant-test.mjs
       - name: asset face ⊆ authorization face (issue #285:三种 path 形状在 canPath 下必须归位)
         run: node tools/asset-face-test.mjs
+      - name: executor contract (issue #302:契约引用路径实存 + sync 分账不串 + 无厂商后端模块)
+        run: node tools/executor-contract-test.mjs
       - name: grant CLI（cospi grant add/list/remove + cospi skill share/unshare，#146）
         run: node tools/grant-cli-test.mjs
       - name: grant single-writer（daemon 持 write.lock 时授权面拒并发写，§3 单写者）
