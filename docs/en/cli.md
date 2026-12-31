@@ -36,7 +36,7 @@ Global environment variables: `COSPI_HOME` (state directory: **unset = the neare
 | `cospi chat "<message>"` | Talk to the Router (may dispatch); `--user` / `--channel` |
 | `cospi ls [--stage s]` | Ticket list + stages |
 | `cospi show <ticket>` | Single ticket: timeline, ownership, ledger, report, human turns |
-| `cospi usage` | Five-dimension ledger (user×channel×purpose×class×transport) + recent stage durations |
+| `cospi usage` | Five-dimension ledger (trigger×consumer×purpose×class×transport) + recent stage durations |
 | `cospi trigger "<event>"` | External event into the proactive queue; `--kind`, `--source`, `--key` (dedupe) |
 
 ## Triage

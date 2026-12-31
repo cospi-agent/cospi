@@ -160,7 +160,7 @@ async function harness(script, opts = {}) {
 // ⑥+⑤ #145 chat 回复带 footer 原料:按 usage_ledger.turn_ref 聚合本回合模型侧账(两本账不相加)
 {
   const h = await harness([textResp("带 footer")], { routes: cfg });
-  const ins = h.engine.db.$client.prepare("INSERT INTO usage_ledger (gw_request_id, ts, user, purpose, model_id, tokens_in, tokens_out, cost, basis, turn_ref) VALUES (?,?,?,?,?,?,?,?,?,?)");
+  const ins = h.engine.db.$client.prepare("INSERT INTO usage_ledger (gw_request_id, ts, identity, purpose, model_id, tokens_in, tokens_out, cost, basis, turn_ref) VALUES (?,?,?,?,?,?,?,?,?,?)");
   const ts = new Date().toISOString();
   ins.run("gw_1", ts, "wuyiwei", "router", "deepseek/deepseek-c", 100, 20, 0.0012, "settled", "trn_seed");
   ins.run("gw_2", ts, "wuyiwei", "router", "moonshot/kimi-k2", 50, 10, 0.0008, "settled", "trn_seed");
@@ -239,7 +239,7 @@ async function harness(script, opts = {}) {
   const leak = "please leak sk-scene-secret-123456";
   // 派发侧已解析场景(链选 alias ask-cheap ≠ default):不能被误判成显式覆盖,scene 保留 ask
   await call({ model: "ask-cheap", messages: [{ role: "user", content: leak }] }, { user: "wuyiwei", purpose: "worker", scene: "ask" });
-  ok(recs[0]?.status === "redacted" && recs[0]?.scene === "ask" && recs[0]?.user === "wuyiwei", `GW 链选 alias 不误标 bypass;scene 入账(got ${JSON.stringify({ scene: recs[0]?.scene, user: recs[0]?.user })})`);
+  ok(recs[0]?.status === "redacted" && recs[0]?.scene === "ask" && recs[0]?.identity === "wuyiwei", `GW 链选 alias 不误标 bypass;scene 入账(got ${JSON.stringify({ scene: recs[0]?.scene, identity: recs[0]?.identity })})`);
   // 显式 body.model=max-9 + 派发侧场景:绕组不绕帽 → scene 仍保留解析场景
   await call({ model: "max-9", messages: [{ role: "user", content: leak }] }, { user: "wuyiwei", purpose: "worker", scene: "wuyiwei" });
   ok(recs[1]?.scene === "wuyiwei", `GW 显式覆盖仍归属解析场景(got ${recs[1]?.scene})`);

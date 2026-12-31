@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Agent } from "@mastra/core/agent";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ModelMessage } from "ai";
-import { resolveRoute, type ChatTurnContext, type Db, type Engine, type RoutesConfig, type RouteSelection } from "@cospi/core";
+import { formatTrigger, resolveRoute, type ChatTurnContext, type Db, type Engine, type RoutesConfig, type RouteSelection } from "@cospi/core";
 import { RouterStore, type RouterMessage } from "./store.ts";
 import { createRouterTools, type RouteToolOptions, type ToolAuditEntry } from "./tools.ts";
 
@@ -134,7 +134,8 @@ export class Router {
       apiKey: this.opts.apiKey ?? "cospi-router",
       headers: {
         // issue#123:场景归因随调用入账(简化记账仍走 ModelGW 出口;显式覆盖仍归属解析场景)。
-        "x-mastrap-attribution": JSON.stringify({ user: ctx.user, channel: ctx.channel, purpose: "router", ...(selection ? { scene: selection.scene, chain: selection.chain } : {}), ...(ids ? { ticket: ids.ticketId, assignment: ids.assignmentId } : {}) }),
+        // issue#321:账行票面主体=trigger(哪来:node_id+道+身份)与 consumer(为谁=person);与建票同口径拼,不从 user/channel 反推。
+        "x-mastrap-attribution": JSON.stringify({ user: ctx.user, channel: ctx.channel, purpose: "router", trigger: formatTrigger({ instance: this.opts.engine.nodeId, lane: ctx.channel, identity: ctx.user }), ...(ctx.person ? { consumer: ctx.person } : {}), ...(selection ? { scene: selection.scene, chain: selection.chain } : {}), ...(ids ? { ticket: ids.ticketId, assignment: ids.assignmentId } : {}) }),
       },
       fetch: linkFetch,
     });

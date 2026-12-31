@@ -4,14 +4,14 @@
 //   ② scope 准入矩阵(DESIGN §4.2 登记表):worker 档在 HTTP 面整面 403(§82 白名单不含 /v1/mcp);
 //      chat 可派单且归属=票面 user;chat 调 admin 专属工具 403(档位矩阵与 tools/list 收窄同源);
 //   ③ skill_list 可见性:admin 票见全部(含 admin-only),chat 票不见 admin-only skill(scope 档位闸 且 grants 闸 #146/#147);
-//   ④ skill_run 链:daily-brief → { ticket_id }(票面 person/user=token 用户,简报=SKILL.md 指示文档)→
+//   ④ skill_run 链:daily-brief → { ticket_id }(票面 trigger 身份段/consumer=token 用户,简报=SKILL.md 指示文档)→
 //      finishAssignment 模拟 worker → ticket_query/票面 report 含场景产物(调用→出结果);
 //   ⑤ 审计与 TTL:domain_events 落 mcp.tool_called / mcp.tool_denied(带 tool/scope/user);过期/撤销/无票两通道同 401。
 // 自含、确定性,CI 常跑。
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, Grants, schema, inArray } from "../packages/core/src/index.ts";
+import { Engine, Grants, schema, inArray, triggerUser } from "../packages/core/src/index.ts";
 import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 import { issueToken, readPrincipals, revokeToken, writePrincipals } from "../packages/cli/src/tokens.ts";
@@ -90,11 +90,11 @@ const revokedTok = issueToken(stateDir, { user: "rev", scope: "chat" }).tokens[0
 revokeToken(stateDir, revokedTok, { match: "key" });
 
 // 台账行(alice/bob 各一行:验证仅本人行过滤)。
-const bobTicket = engine.submit({ text: "bob 的任务", user: "bob", person: "bob", channel: "mcp", alias: "worker" });
-const publicTicket = engine.submit({ text: "公开公告任务", user: "alice", person: "alice", channel: "mcp", alias: "worker", public: true });
-const w1Ticket = engine.submit({ text: "w1 的任务", user: "w1", person: "w1", channel: "mcp", alias: "worker" });
+const bobTicket = engine.submit({ text: "bob 的任务", trigger: "@local/mcp/bob", consumer: "bob", alias: "worker" });
+const publicTicket = engine.submit({ text: "公开公告任务", trigger: "@local/mcp/alice", consumer: "alice", alias: "worker", public: true });
+const w1Ticket = engine.submit({ text: "w1 的任务", trigger: "@local/mcp/w1", consumer: "w1", alias: "worker" });
 const led = (id, user, t, cost) => ({
-  gw_request_id: id, ts: iso(), user, channel: "mcp", purpose: "worker",
+  gw_request_id: id, ts: iso(), trigger: `@local/mcp/${user}`, identity: user, consumer: user, purpose: "worker",
   ticket: t.ticketId, assignment: t.assignmentId, provider: "p", model_id: "m-small", model_class: "s",
   tokens_in: 1, tokens_out: 1, cache_read: 0, reasoning: 0, transport: "gateway",
   status: "ok", latency_ms: 5, http_status: 200, cost,
@@ -161,7 +161,7 @@ try {
   {
     const r = await rest("/v1/usage", chatTok);
     const rows = (await r.json()).rows ?? [];
-    ok(r.status === 200 && rows.length > 0 && rows.every((x) => x.user === "alice"), "①REST GET /v1/usage 同一张 chat 票生效(仅本人行)");
+    ok(r.status === 200 && rows.length > 0 && rows.every((x) => x.identity === "alice"), "①REST GET /v1/usage 同一张 chat 票生效(仅本人行)");
     const c = await rest("/v1/auth/check", chatTok);
     const chk = await c.json();
     ok(chk.ok === true && chk.user === "alice", "①REST /v1/auth/check 同一张票已验证(user=alice)");
@@ -169,11 +169,11 @@ try {
   {
     const u = await mcpCall(chatTok, "usage_query", {});
     const rows = JSON.parse(u.text).rows ?? [];
-    ok(!u.isError && rows.length > 0 && rows.every((x) => x.user === "alice"), "①MCP usage_query 同一张 chat 票生效(仅本人台账行): " + u.text.slice(0, 100));
+    ok(!u.isError && rows.length > 0 && rows.every((x) => x.identity === "alice"), "①MCP usage_query 同一张 chat 票生效(仅本人台账行): " + u.text.slice(0, 100));
     const st = await mcpCall(chatTok, "ticket_query", {});
     const tickets = JSON.parse(st.text).tickets ?? [];
     ok(
-      !st.isError && tickets.some((t) => t.id === publicTicket.ticketId) && tickets.every((t) => t.user === "alice" || t.visibility === "public"),
+      !st.isError && tickets.some((t) => t.id === publicTicket.ticketId) && tickets.every((t) => t.consumer === "alice" || t.visibility === "public"),
       "①MCP ticket_query 同一张 chat 票生效(本人票+public)",
     );
   }
@@ -224,7 +224,7 @@ try {
     const out = JSON.parse(s.text);
     ok(!s.isError && typeof out.ticket_id === "string", "②chat 调 submit_task 放行");
     const t = engine.getTicket(out.ticket_id);
-    ok(!!t && t.user === "alice" && t.person === "alice", "②MCP 侧具名票身份贯穿:票面 person/user=token 用户");
+    ok(!!t && triggerUser(t.trigger) === "alice" && t.consumer === "alice", "②MCP 侧具名票身份贯穿:票面 trigger 身份段/consumer=token 用户");
     // chat 档调 admin 专属工具 → 工具闸 403(与 tools/list 收窄同源)。
     const rq = await mcpCall(chatTok, "registry_query", {});
     ok(rq.isError && rq.text.startsWith("403"), "②chat 调 registry_query=403(档位矩阵同源): " + rq.text.slice(0, 80));
@@ -237,7 +237,7 @@ try {
     const ticketId = payload.ticket_id;
     ok(!run.isError && typeof ticketId === "string" && ticketId.startsWith("tkt_"), "④skill_run 回 { ticket_id }: " + run.text.slice(0, 100));
     const t = ticketId ? engine.getTicket(ticketId) : undefined;
-    ok(!!t && t.user === "alice" && t.person === "alice", "④skill_run 调用者身份贯穿:票面 person/user=token 用户");
+    ok(!!t && triggerUser(t.trigger) === "alice" && t.consumer === "alice", "④skill_run 调用者身份贯穿:票面 trigger 身份段/consumer=token 用户");
     ok(!!t && t.brief.includes("DAILY-BRIEF-MARKER"), "④任务简报=skill 场景指示文档全文");
     if (t && ticketId) {
       // 直接 finishAssignment 模拟 worker 收口(报告=场景产物)。

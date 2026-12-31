@@ -18,11 +18,12 @@ const ok = (c, m) => {
 
 const state = mkdtempSync(join(tmpdir(), "audit-"));
 const engine = new Engine(state);
-const { ticketId, assignmentId } = engine.submit({ text: "审计探针任务", user: "bob", channel: "webapp" });
+const { ticketId, assignmentId } = engine.submit({ text: "审计探针任务", trigger: "@local/webapp/bob", consumer: "bob" });
 engine.setStage(ticketId, "working", "执行中");
 const iso = (msAgo = 0) => new Date(Date.now() - msAgo).toISOString();
+// issue#321:账行票面主体=trigger(哪来)与 consumer/identity(为谁);budgetTrend 按 identity 聚合。
 const led = (id, over) => ({
-  gw_request_id: id, ts: iso(), user: "bob", channel: "webapp", purpose: "worker",
+  gw_request_id: id, ts: iso(), trigger: "@local/webapp/bob", identity: "bob", consumer: "bob", purpose: "worker",
   ticket: ticketId, assignment: assignmentId, provider: "p", model_id: "m", model_class: "s",
   tokens_in: 1000, tokens_out: 200, cache_read: 0, reasoning: 0, transport: "local",
   status: "ok", latency_ms: 10, http_status: 200, cost: 0, ...over,
@@ -30,7 +31,7 @@ const led = (id, over) => ({
 engine.recordLedger(led("g1", { cost: 0.02 }));
 engine.recordLedger(led("g2", { cost: 0.03 }));
 // 无关账与无关事件:必须不进包、也不混 alice 的窗口
-engine.recordLedger(led("g3", { ticket: "tkt-other", user: "alice", ts: iso(86_400_000), cost: 0.07 }));
+engine.recordLedger(led("g3", { ticket: "tkt-other", trigger: "@local/webapp/alice", identity: "alice", consumer: "alice", ts: iso(86_400_000), cost: 0.07 }));
 engine.emit("budget.soft", "user:bob", { note: "无关主体,不该进包" });
 engine.emit("worker.note", `assignment:${assignmentId}`, { note: "hi" });
 

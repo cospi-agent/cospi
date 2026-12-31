@@ -1,5 +1,8 @@
 packages:
   - "packages/*"
+# ws 8.23.4:清 4 条 high 公告(GHSA-8862/25qv/w7p6 等,均 <8.23.4 受影响);单版本覆盖,8.23.x 补丁级。
+overrides:
+  ws: 8.23.4
 allowBuilds:
   protobufjs: false
   esbuild: true

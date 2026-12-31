@@ -6,6 +6,9 @@ export { ACTION_REF_PREFIX, ACTION_REF_KEY, actionRefOf, isActionRef, resolveAct
 export type { ActionRefLedger, ActionRefLike, ActionRefOutcome, ActionRefService } from "./action.ts";
 export { Engine, BusyError, DEFAULT_STAGE_TRANSITIONS } from "./engine.ts";
 export type { EngineOpts } from "./engine.ts";
+// issue#321 票面主体①的拼装/解析口:三段串 `@<instance>/<lane>/<identity>` 的唯一真源。
+export { formatTrigger, parseTrigger, triggerChannel, triggerUser, TRIGGER_NO_INSTANCE, TRIGGER_NO_IDENTITY } from "./trigger.ts";
+export type { TriggerParts } from "./trigger.ts";
 export { runDecision, DECISION_POINTS, decisionSlotWarnings } from "./decision.ts";
 export { DOMAINS, ROLES, ROLE_DOMAINS, LEGACY_PERMISSION_MAP, effectiveDomains } from "./perms.ts";
 export type { Domain, Role } from "./perms.ts";
@@ -100,11 +103,10 @@ export type { Category } from "./categories.ts";
 export { Grants, ResourceResolver, importGrantsText, normalizeGrantSubject } from "./grants.ts";
 export type { GrantLevel, GrantRow, DanglingGrant, DefaultPolicy, ResourceInput, ResourceAction, GrantsTruth, GrantsFile, GrantsFileEntry } from "./grants.ts";
 export { resolveRuntime, DURABILITY } from "./runtime.ts";
-// issue#76 四层 Storage 缝接口族(DESIGN §13):版本/部署/会话存储 + 内容取用协议;CursorStore 在 otlp。
+// issue#76 四层 Storage 缝接口族(DESIGN §13):版本/部署存储 + 内容取用协议;CursorStore 在 otlp。会话状态单真源 = tool_history(DEC-28 / #317:SessionStore 退场)。
 export {
   MemVersionStore,
   SqliteDeployStore,
-  SqliteSessionStore,
   contentDigest,
   verifyContent,
   entriesFromArchive,
@@ -114,9 +116,6 @@ export {
   type VersionStore,
   type ActivationRecord,
   type DeployStore,
-  type SessionStore,
-  type SessionCheckpoint,
-  type SessionEvent,
 } from "./stores.ts";
 export { Deployer, type DeployStages, type DeployInput } from "./deploy.ts";
 export { DirVersionStore, GitObjectProvider, materialize } from "./localstores.ts";

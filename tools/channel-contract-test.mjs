@@ -60,7 +60,7 @@ const stopEvents = engine.onEvent((e) => {
   if (e.type === "worker-report") reports.push(e);
 });
 
-const sub = engine.submit({ text: "写个脚本", user: "alice", channel: "im:u1" });
+const sub = engine.submit({ text: "写个脚本", trigger: "@local/im/alice", replyTo: "im:u1" });
 const ticketId = sub.ticketId;
 engine.db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)").run("asg_c1", ticketId, new Date().toISOString(), "running");
 engine.logTool("asg_c1", 1, "write", true, 123);
@@ -77,7 +77,7 @@ ok(!!errHit, "失败 turn 也回流渠道(不再静默)");
 ok(errText.includes("执行出错(StreamProviderError): XML syntax error on line 101: unexpected EOF"), `错误态显式渲染 {kind,message}:${errText.slice(0, 120)}`);
 ok(errText.includes("XML syntax error") && errText.trim().length > 0, `错误正文显式非空(不再 0 字空卡):${errText.slice(0, 120)}`);
 const errDeg = degraded.find((d) => d.subject === `ticket:${ticketId}`);
-ok(errDeg?.sessionKey === "im:u1", `sessionKey 归属同源 ticket.channel:${errDeg?.sessionKey}`);
+ok(errDeg?.sessionKey === "im:u1", `sessionKey 归属同源 replyTo:${errDeg?.sessionKey}`);
 ok(errDeg?.reason === "stream-error" && typeof errDeg?.degradeTo === "string" && typeof errDeg?.at === "string", `降级事件 output.degraded {reason,degradeTo,sessionKey,at}(#130):${JSON.stringify(errDeg)}`);
 // 结构化 toolTrace:经 OutputDoc ToolTrace 块渲染 {tool,ok,durationMs};未知时长=null 不伪 0(issue#86 #4)
 ok(
@@ -90,7 +90,7 @@ const wr = reports.at(-1);
 ok(wr?.type === "worker-report" && wr.data.ticketId === ticketId && wr.data.sessionKey === "im:u1" && wr.data.ok === false && wr.data.error?.kind === "StreamProviderError", `worker-report 事件体带 ticketId/body/sessionKey 归属:${JSON.stringify(wr?.data)}`);
 
 // 纯文本适配器:显式错误文案(不空卡不静默)
-const sub2 = engine.submit({ text: "再来一个", user: "alice", channel: "imtext:u2" });
+const sub2 = engine.submit({ text: "再来一个", trigger: "@local/imtext/alice", replyTo: "imtext:u2" });
 engine.db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)").run("asg_c2", sub2.ticketId, new Date().toISOString(), "running");
 engine.finishAssignment("asg_c2", false, { error: "boom at line 2", errorKind: "StreamProviderError" });
 for (let i = 0; i < 20 && !delivered.some((d) => d.text?.includes("boom at line 2")); i++) {
@@ -253,10 +253,11 @@ const nextFrame = async (wantKind, timeoutMs = 5000) => {
 };
 await nextFrame("hello");
 
-const sub3 = engine.submit({ text: "web 票", user: "webuser", channel: "web:tab9" });
+const sub3 = engine.submit({ text: "web 票", trigger: "@local/web/webuser", replyTo: "web:tab9" });
 engine.db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)").run("asg_c3", sub3.ticketId, new Date().toISOString(), "running");
+engine.db.$client.prepare("UPDATE ticket SET report='整卡内容', stage='ready' WHERE id=?").run(sub3.ticketId);
 engine.logTool("asg_c3", 1, "read", true, 7);
-await webChannels.notify({ id: sub3.ticketId, channel: "web:tab9", stage: "ready", title: "web 票", report: "整卡内容", user: "webuser" }, "asg_c3");
+await webChannels.notify(engine.getTicket(sub3.ticketId), "asg_c3");
 const live1 = await nextFrame("doc.replace");
 const live1Text = live1.doc?.blocks?.find((b) => b.type === "Text")?.text ?? "";
 ok(live1.doc?.sessionKey === "web:tab9" && live1Text.includes("整卡内容"), `live 文档首帧(#128 doc.replace 整份替换):${live1Text}`);

@@ -40,7 +40,7 @@ const ok = (cond, msg) => {
 const state = mkdtempSync(join(tmpdir(), "session-read-"));
 {
   const engine = new Engine(state);
-  const t = engine.submit({ text: "会话读面夹具", user: "alice" });
+  const t = engine.submit({ text: "会话读面夹具", trigger: "@local/cli/alice", consumer: "alice" });
   for (const [i, d] of [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120].entries()) engine.logTool(t.assignmentId, i + 1, `tool${i + 1}`, true, d);
   const v = engine.sessionView(t.assignmentId);
   ok(v.tools.length === 12, `② logTool 写的 12 条工具调用要能从会话读面读回(实得 ${v.tools.length})`);
@@ -48,13 +48,13 @@ const state = mkdtempSync(join(tmpdir(), "session-read-"));
   ok(v.p50Ms === 60 && v.p95Ms === 120 && v.latencySamples === 12, `② p50/p95 与样本数对得上(实得 p50=${v.p50Ms} p95=${v.p95Ms} n=${v.latencySamples})`);
 
   // 空会话与单工具会话都不许给"看起来有数"的数。
-  const empty = engine.submit({ text: "无工具调用", user: "alice" });
+  const empty = engine.submit({ text: "无工具调用", trigger: "@local/cli/alice", consumer: "alice" });
   ok(engine.sessionView(empty.assignmentId).p50Ms === null, "② 没有工具调用 ⇒ p50 为 null,不是 0");
   engine.logTool(empty.assignmentId, 1, "read", true, 7);
   ok(engine.sessionView(empty.assignmentId).p50Ms === null, "② 只有一个耗时样本 ⇒ 仍为 null(单样本的 p50/p95 是同一个数)");
 
   // 未知耗时(= null)不进分位样本:它表示"耗时未知",不是"耗时 0"。
-  const mixed = engine.submit({ text: "混合耗时", user: "alice" });
+  const mixed = engine.submit({ text: "混合耗时", trigger: "@local/cli/alice", consumer: "alice" });
   for (const [i, d] of [null, null, 100, 200].entries()) engine.logTool(mixed.assignmentId, i + 1, `t${i}`, true, d);
   ok(engine.sessionView(mixed.assignmentId).latencySamples === 2, "② durationMs=null 的调用不计入分位样本(未知 ≠ 0,拉平 p50 就是假数)");
 
@@ -79,8 +79,8 @@ const state = mkdtempSync(join(tmpdir(), "session-read-"));
   writeFileSync(join(home, "principals.json"), JSON.stringify({ "alice-tok": { user: "alice", scope: "chat" }, "bob-tok": { user: "bob", scope: "chat" } }));
 
   const boot = new Engine(home);
-  const tAlice = boot.submit({ text: "alice 的活", user: "alice" });
-  const tBob = boot.submit({ text: "bob 的活", user: "bob" });
+  const tAlice = boot.submit({ text: "alice 的活", trigger: "@local/cli/alice", consumer: "alice" });
+  const tBob = boot.submit({ text: "bob 的活", trigger: "@local/cli/bob", consumer: "bob" });
   for (const [i, d] of [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120].entries()) boot.logTool(tAlice.assignmentId, i + 1, `tool${i + 1}`, true, d);
   boot.db.$client.close();
 

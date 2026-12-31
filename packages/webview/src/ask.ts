@@ -3,7 +3,7 @@
 // 谁问的/基于什么数据/花多少 token 全可回溯)→ 结论回贴(=票报告,#86 turn 错误态/报告语义不动)。
 // 分权结构性成立:数据面裁剪在组装器收口、发生在进 prompt 之前,模型可见面=提问者可见面。
 import type { Engine, Stage } from "@cospi/core";
-import { analysisPrompt, assembleAnalysis, renderAnalysisData, type AnalysisScope } from "@cospi/core";
+import { analysisPrompt, assembleAnalysis, formatTrigger, renderAnalysisData, type AnalysisScope } from "@cospi/core";
 
 /** 问一问回包线格式(镜像 packages/webview/ui/src/api.ts 的 AskResult,改一侧两处同步)。 */
 export interface AskResult {
@@ -27,7 +27,7 @@ export interface AskInput {
 }
 
 /** 模型调用:单轮非流式,记账走网关计量收口(attribution=purpose:analysis+票/派遣,全链可对)。 */
-async function callAnalysisModel(input: AskInput, ticketId: string, assignmentId: string, system: string, prompt: string):
+async function callAnalysisModel(engine: Engine, input: AskInput, ticketId: string, assignmentId: string, system: string, prompt: string):
   Promise<{ content: string; tokensIn: number; tokensOut: number }> {
   const res = await fetch(`${input.gateway}/v1/chat/completions`, {
     method: "POST",
@@ -35,7 +35,7 @@ async function callAnalysisModel(input: AskInput, ticketId: string, assignmentId
       "content-type": "application/json",
       ...(input.credentials.authorization ? { authorization: input.credentials.authorization } : {}),
       ...(input.credentials.cookie ? { cookie: input.credentials.cookie } : {}),
-      "x-mastrap-attribution": JSON.stringify({ user: input.scope.user, channel: "panel", purpose: "analysis", ticket: ticketId, assignment: assignmentId }),
+      "x-mastrap-attribution": JSON.stringify({ user: input.scope.user, channel: "panel", purpose: "analysis", trigger: formatTrigger({ instance: engine.nodeId, lane: "panel", identity: input.scope.user }), consumer: input.person ?? input.scope.user, ticket: ticketId, assignment: assignmentId }),
     },
     body: JSON.stringify({
       model: "analysis",
@@ -59,11 +59,11 @@ export async function askQuestion(engine: Engine, input: AskInput): Promise<AskR
   const run = await engine.execInline(
     {
       text: input.text,
-      user: input.scope.user,
-      channel: "panel",
+      // issue#321 面板问一问没有渠道回推目标 ⇒ 不给 replyTo(不虚构一个),身份进 trigger 第三段、为谁做进 consumer。
+      trigger: formatTrigger({ instance: engine.nodeId, lane: "panel", identity: input.scope.user }),
+      consumer: input.person ?? input.scope.user,
       alias: "analysis",
       kind: "analysis",
-      ...(input.person ? { person: input.person } : {}),
     },
     async ({ ticketId, assignmentId }) => {
       const a = assembleAnalysis(engine, input.text, input.scope);
@@ -72,7 +72,10 @@ export async function askQuestion(engine: Engine, input: AskInput): Promise<AskR
         // 结构化拒绝零模型调用;明确零自报账(三态可辨:不是未报,是明确零)。
         engine.recordLedger({
           gw_request_id: `inline-${assignmentId}`, ts: new Date().toISOString(),
-          user: input.scope.user, channel: "panel", purpose: "analysis",
+          trigger: formatTrigger({ instance: engine.nodeId, lane: "panel", identity: input.scope.user }),
+          identity: input.scope.user,
+          consumer: input.person ?? input.scope.user,
+          purpose: "analysis",
           ticket: ticketId, assignment: assignmentId,
           provider: "inline", model_id: null, model_class: null,
           tokens_in: 0, tokens_out: 0, cache_read: 0, reasoning: 0,
@@ -82,7 +85,7 @@ export async function askQuestion(engine: Engine, input: AskInput): Promise<AskR
         return { ok: true, result: a.conclusion, tokensIn: 0, tokensOut: 0, cost: 0 };
       }
       const { system, user: prompt } = analysisPrompt(input.text, a);
-      const m = await callAnalysisModel(input, ticketId, assignmentId, system, prompt);
+      const m = await callAnalysisModel(engine, input, ticketId, assignmentId, system, prompt);
       return {
         ok: true,
         result: `${m.content}\n\n—— 数据面引用(口径分列,零并账) ——\n${renderAnalysisData(a)}`,

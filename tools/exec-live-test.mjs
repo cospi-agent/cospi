@@ -32,7 +32,7 @@ async function freePort() {
 
 const home = mkdtempSync(join(tmpdir(), "exec-live-"));
 // issue#52/#53 语义:daemon 启动=已创建仓库的形态(cospi.json;缺 manifest 报错即预期 fail-closed)——活体夹具建最小 manifest。
-writeFileSync(join(home, "cospi.json"), JSON.stringify({ version: 1, createdAt: new Date().toISOString(), topLevel: [], runtime: "runtime" }, null, 2) + "\n");
+writeFileSync(join(home, "cospi.json"), JSON.stringify({ version: 1, createdAt: new Date().toISOString(), topLevel: [], runtime: "runtime", node_id: "exec-live" }, null, 2) + "\n");
 const port = await freePort();
 const BASE = `http://127.0.0.1:${port}`;
 const gw = JSON.parse(readFileSync(join(ROOT, "docs", "gw.example.json"), "utf8"));
@@ -167,7 +167,7 @@ try {
   ok(types.has("ticket.created") && types.has("exec.claimed") && types.has("exec.reported"), "审计包含 created/claimed/reported 事件");
   ok(types.has("exec.late_report"), "迟到回写留痕 exec.late_report");
   const led = audit.data.ledger.find((l) => l.basis === "reported_external");
-  ok(led?.ticket === tid && led.transport === "external" && led.user === "demo", "审计包账行归因照票面 user + transport=external");
+  ok(led?.ticket === tid && led.transport === "external" && led.identity === "demo", "审计包账行归因照票面身份段(identity=demo)+ transport=external");
 
   const usage = await get("/v1/usage");
   const row = usage.data.rows.find((r) => r.transport === "external" && r.purpose === "exec.external");

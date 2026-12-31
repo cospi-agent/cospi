@@ -156,7 +156,7 @@
 | 表名 | Schema 符号 | 字段 |
 | --- | --- | --- |
 | `trigger_msg` | `triggerMsg` | `id`, `ts`, `source`, `channel`, `sender`, `text` |
-| `ticket` | `ticket` | `id`, `created_ts`, `updated_ts`, `stage`, `blocked_reason`, `external_ref`, `source`, `title`, `brief`, `user`, `channel`, `origin_trigger`, `model_alias`, `env_tier`, `repo`, `report`, `report_ts`, `exec_hint`, `caps`, `exec_attempts`, `kind`, `budget_calls`, `budget_tokens`, `priority`, `turn_ref`, `report_json`, `human`, `person`, `visibility`, `origin`, `destructive`, `review_of`, `dryrun`, `asset_sha`, `asset_dirty`, `plan_hash`, `hop_count`, `origin_node`, `parent_id`, `sub_policy`, `on_behalf_of`, `action_ref` |
+| `ticket` | `ticket` | `id`, `created_ts`, `updated_ts`, `stage`, `blocked_reason`, `external_ref`, `source`, `title`, `brief`, `trigger`, `origin_trigger`, `model_alias`, `env_tier`, `repo`, `report`, `report_ts`, `exec_hint`, `caps`, `exec_attempts`, `kind`, `budget_calls`, `budget_tokens`, `priority`, `turn_ref`, `report_json`, `human`, `consumer`, `visibility`, `origin`, `destructive`, `review_of`, `dryrun`, `asset_sha`, `asset_dirty`, `plan_hash`, `hop_count`, `origin_node`, `parent_id`, `sub_policy`, `delegation`, `action_ref` |
 | `assignment` | `assignment` | `id`, `ticket_id`, `created_ts`, `started_ts`, `ended_ts`, `status`, `cwd`, `session_dir`, `pid`, `result`, `error`, `tokens_in`, `tokens_out`, `cost`, `action_ref` |
 | `stage_history` | `stageHistory` | `id`, `ticket_id`, `stage`, `from_stage`, `ts`, `note` |
 | `inbox_state` | `inboxState` | `key`, `read_ts`, `snooze_until`, `archived_ts` |
@@ -165,7 +165,7 @@
 | `effects` | `effects` | `id`, `kind`, `payload`, `status`, `attempts`, `next_ts`, `last_error`, `once_key`, `priority` |
 | `report_artifact` | `reportArtifact` | `assignment_id`, `artifact_ref`, `target`, `ticket_id`, `kind`, `sha256`, `scope`, `ts` |
 | `domain_events` | `domainEvents` | `id`, `ts`, `type`, `subject`, `data` |
-| `usage_ledger` | `usageLedger` | `id`, `gw_request_id`, `ts`, `user`, `channel`, `purpose`, `ticket`, `assignment`, `provider`, `model_id`, `model_class`, `tokens_in`, `tokens_out`, `cache_read`, `reasoning`, `transport`, `status`, `latency_ms`, `http_status`, `cost`, `basis`, `turn_ref`, `scene`, `format` |
+| `usage_ledger` | `usageLedger` | `id`, `gw_request_id`, `ts`, `trigger`, `identity`, `consumer`, `purpose`, `ticket`, `assignment`, `provider`, `model_id`, `model_class`, `tokens_in`, `tokens_out`, `cache_read`, `reasoning`, `transport`, `status`, `latency_ms`, `http_status`, `cost`, `basis`, `turn_ref`, `scene`, `format` |
 | `trigger_queue` | `triggerQueue` | `id`, `ts`, `source`, `kind`, `key`, `text`, `status`, `verdict`, `verdict_by`, `ticket_id`, `next_ts` |
 | `exec_leases` | `execLeases` | `id`, `ticket_id`, `executor`, `created_ts`, `expires_ts`, `assignment_id`, `status` |
 | `exec_action_ref` | `execActionRef` | `action_ref`, `issue_id`, `action_type`, `once_key`, `state`, `count`, `max_uses`, `used_by`, `cost`, `kind`, `error`, `session_key`, `ts`, `expires_ts` |
@@ -252,6 +252,7 @@
 - `tools/artifactlink-test.mjs`
 - `tools/ask-panel-test.mjs`
 - `tools/asset-capture-test.mjs`
+- `tools/asset-face-test.mjs`
 - `tools/asset-feed-test.mjs`
 - `tools/assets-test.mjs`
 - `tools/audit-test.mjs`
@@ -270,6 +271,7 @@
 - `tools/decision-test.mjs`
 - `tools/deliver-test.mjs`
 - `tools/devassist-test.mjs`
+- `tools/dispatch-route-test.mjs`
 - `tools/distribution-integrity-test.mjs`
 - `tools/docker-test.mjs`
 - `tools/docs-anchor-test.mjs`
@@ -281,6 +283,7 @@
 - `tools/evolve-test.mjs`
 - `tools/exec-live-test.mjs`
 - `tools/exec-test.mjs`
+- `tools/executor-contract-test.mjs`
 - `tools/external-integration-test.mjs`
 - `tools/external-sync-test.mjs`
 - `tools/four-layer-test.mjs`

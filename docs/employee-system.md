@@ -134,6 +134,7 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 - **A3** 与**两条分发链**互锁解除：主仓直读链与主链**两码事**，4 条跨机同步链 403 全绿 ⇒ 互锁解除；新增链登记 `ci.yml`，引用链名反查 `ci.yml` + `ci-test-manifest.mjs`。
 - **A4** 预算 4 形态（① 共享池+引用 ② 私有池+引用 ③ 共享池+授权 ④ 私有池+不授权）各自配单测 ⇒ 前提修正：`usage_ledger` 主键是 `id` AUTOINCREMENT（不是 `(scene, ts, turn_ref)`），`turn_ref` 只是**列**；`scene.budget` 现形状只有 `{hard_cny, soft_cny?}`（`packages/core/src/routes.ts`）**没有 `scope` 字段** ⇒ "加 `scope` 两形态" = 新建语义层（要同改 `parseRoutes` 校验 + `sceneBudgetOf` 读取 + `chat.ts` 429 三处），不是扩枚举。**⚠ 2026-12-23 再修正（撤销写歪的前提）**：`usage_ledger` **不需要 `employee` 列**。预算本来就是单键桶：`dayCostByBasis(user)`（user 槽）+ `sceneDayCost(scene)`（scene 槽，429 与并发闸同键 `scene:<scene>`，soft 告警按 `(type, subject, ts>=日界)` 去重，单例同场景会互吃告警 = 设计语义非 bug）。数字人 = 虚拟用户 ⇒ 员工占 **user 槽**（worker 票面带 assignment 归因），给员工独立预算 = `principals.json` 一条 + 铸票（既有 `principalByUser` 回退），**不加列、不加 employeeDayCost、不加 scope 字段**（三样会把 429 三处 + soft 去重拖进双键改造 = 两种纪律并存）。②④ 私有形态落点也不在预算：`report_artifact.scope` 列（缺省不公开）+ `auditArtifactLinks` 的 `authorize` 注入 ⇒ 4 形态 = 读授权形态，与 429 无关。
 
+
 ## 12. 已定 / 仍空
 
 **已定 续（2026-12-23 下午，接上表 ①–⑧）**：**PR-3 分发面 = 可以开**，且 **Panel 同期处理**（"面板建员工" + "面板从其他 template 建员工"两条都要落 ⇒ `template apply` 重开 + `resolveTemplate` 加 `scope:"project"`）；⑧ **`employee/` + `bundles/` 进 `TOP_LEVEL_WHITELIST`**（**现 6 项 → 9 项**；真源 `packages/cli/src/manifest.ts` + `packages/cli/src/template.ts`；配套 `isTemplateConfigPath`（真名 `isTemplateConfigPath`，`packages/core/src/secrets.ts`）+ 只递归 `config/` 的形状门要一起重裁）；⑨ **Workflow = `functions/` 抽象**，marketplace 侧归**编排后端**类（market 5 类 = 算力 / 渠道 / **编排后端** / 交付前端 / 集成；"4 类注册形态"不是 DESIGN 原文，真名 = `loadResources` 扫的 4 类 `skills/workflows/mcp/fns`）；⑩ **会话档不进 `resource_catalog`/`resource_grant`** ⇒ `defaultResolvers()` 登记面不扩；⑪ **1 个 tab `Employees`**，`Registry Settings` 改名或并入。
@@ -145,3 +146,131 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 
 **仍空**：无。`tests/` 与 `bundles/` 跟 `employee/` 同批进 `TOP_LEVEL_WHITELIST`（**6 项 → 9 项**，真源 `packages/cli/src/manifest.ts`；配套 `isTemplateConfigPath` + 只递归 `config/` 的形状门一起重裁）；**不允许内嵌第三方依赖** ⇒ 依赖一律走 `cospi.json.packages:` 引用 + 每 package 自测放 `tests/<pkg>-test.mjs`（= 讨论稿 §4.1 原意）。
 
+---
+
+**已拍（2026-12-28，§13）**：上面两条「仍空：无」曾漏掉派发侧 3 条，现已全部拍定（`caps` 一份声明两个消费者 / `waiting_human` 查 `ticket.person` / `need` 先判 `compat` 后判），结论与代价见 §13。⇒ 规则源可以写了。
+
+
+## 13. 派发侧的能力声明（`need` / `Qualification`）—— 取证 + 已拍（裁定真源 = `docs/design-decisions.md`）
+
+
+**先纠正一个措辞**：「`need` 是对 human / employee agent 的能力声明」这句在本仓指不到真物。
+`ProcessorRegistry.select(need, opts)` / `dispatch(need, input, opts)` 收的 `need: readonly string[]` 是
+**需求清单**；**声明侧**叫 `ProcessorDef.provides: string[]`，其注释已把匹配式定死了 ——
+「派发只选 `provides` ⊇ 所需能力的处理器（封闭能力词表同 `executors` 口径）」。
+⇒ 若把 `need` 也写成"声明"，`select` 的 `⊇` 判据就自反（自己声明自己满足 ⇒ 恒真）。
+需求侧与声明侧必须**两个名字**，这是 §12 ③ 那条「员工是不是 person」的下半段：
+不是抽象概念题，而是**这份声明存不存在、存在哪一层**的载体问题。
+
+**取证（回代码反查过）**：
+
+- `ProcessorRegistry.select()` / `dispatch()` 无生产调用方（`tools/processor-test.mjs` 里是自测；`dispatch()` 内部调 `select()`，`select()` 无别处调用方）⇒ 派发链缺的不是"再找一个调用方"，是**没有产生 `need` 的地方**。
+- `DecisionPoint` 是封闭词表，**`dispatch.route` 已在里面**（`packages/core/src/decision.ts`）。它的 `chain` = `rule → system_one → system_two → human`，`fallback.decision = "waiting_human"`；`trigger.filter` 的 `chain` **没有 `system_two`**（= 封顶，永不可达零调用）且 `fallback.decision = "accept"`（默认放行）。⇒ 派发点**默认就不静默**，"派发失败没人知道"不是缺口。
+- `runDecision()` 生产侧调用方只有 `packages/router/src/triage.ts`（`point:"trigger.filter"`，结论词表 `accept|ignore`）。⇒ 接派发链 = **加第二个调用方**，不是新建决策层；typesafe decider 插 `system_one`/`system_two` **槽位**，`RuleHit`/`DecisionStep` 的可回放留痕自动继承。
+- `waiting_human` 只给**结论**不给**收件人**。`Engine.rootPrincipal()` 取的是**票树根**（`on_behalf_of` 优先、`person` 兜底），它的注释与唯一生产消费点（`humanStack` 往审批条目塞 `onBehalfOf`）都表明这是「还原最初代表谁」的**审批/展示面** ⇒ 语义 ≠ 本票收件人，**别拿它当收件人解析器**。`Principal` 无 `kind`，`identity` 主键 `(provider, external_id)` + 可空 `person_id` 也**无 `kind` 列**。
+- `ticket.caps` **有两个消费者**：子票升权拦截（父 ∩ 声明）**与** exec 侧覆盖判定 —— `Engine.registry()` 热读 `executors.json`，提交路径按 `need.every(c => e.caps.includes(c))` 判「有没有执行体盖住声明能力」，名册存在却无人盖住 ⇒ `waiting_exec` + `exec.unavailable`。空 `caps` 两处都回落 `Engine.MIN_CAPS`（`select()` 侧空 `need` 则是 `every()` 恒真 ⇒ 匹配全部取首个）。
+
+**已拍（2026-12-28 拍定；2026-12-29 由 `docs/design-decisions.md` **DEC-01 … DEC-05** 收口。本处只引编号，不重抄裁定 —— 重抄 = 第二个真源）**：
+
+1. 票面能力声明**只存一份**，派发时**单向只读投影**到两个既有词表（exec 侧 `executors.json` 的 `caps`、processor 侧 `ProcessorDef.provides`）⇒ 见 **DEC-01**。名字用 `Qualification`，避开已被 6 个概念位占用的 `Capability`。改 `caps` 语义要**同时**回归两类判定（拦权限 / 选执行体），不许只测一边。
+2. `waiting_human` 的收件人 = **本票的 `consumer`**（解析序 = 委托凭据的委托方 → `ticket.consumer` → 都没有 ⇒ `waiting_human` + `decision_log` 标 `recipient=none`）⇒ 见 **DEC-02**。**不取票树根**、**不新建** `qualification → principal` 候选表。配套：`escalated` 标志 + `decisionReplay({point})` 读面已在 `engine.ts`，派发落人工自动可回放。
+3. **空 `need` = 落人工（硬拦）**：不回落 `MIN_CAPS`、不维持"匹配全部" ⇒ 见 **DEC-03**；`compat()` 后判（软警：警告 + 照常尝试）不变。⇒ `need` 答"能不能干"，`compat` 答"干了要不要留痕"。
+4. **#318 与 #283 是先后，不是互斥**：#318 = 派发链起点 + `dispatch.route` 的 `rule` 槽喂入，#283 = 执行体接线 ⇒ 见 **DEC-04**。`submitMeshHandoff` = **仅 API 面，不接生产** ⇒ 见 **DEC-05**。
+
+**#294 的前提已失效**（2026-12-28 反查，2026-12-29 由 **DEC-17 / DEC-19 / DEC-20** 收口）：`dayCostByBasis(user)` 与 `sceneDayCost(scene)` 都在 `engine.ts`，预算本来就是**单键桶**；`principalByUser` 在 `routes.ts` ⇒ 「每员工一张票」= `principals.json` 加一条 + 铸票，**不加 `employee` 列、不加 `employeeDayCost`、不扩 `Principal.scope` 值域**（三样会把 429 闸与 soft 去重拖进双键改造 = 两种纪律并存）。照 #294 旧标题做会新建已有的东西。
+
+
+**剩下的活**：三条已拍 ⇒ 规则源可以写了。落点 = `executors.json`（`ExecRegistry` 热读，缺失 = 空名册 = 闸门关闭）→ `RuleHit` 的映射，插 `dispatch.route` 的 `rule` 槽位；typesafe decider 将来插 `system_one`/`system_two` **槽位**，不是新层。
+
+---
+
+## 14. Employee Manifest 可执行规格（#290 收口 · 按 DEC-12/13/14/15 落定）
+
+> 本节是**可执行规格**（不写实现代码；实现在 #291/#292/#293/#294/#295）。三个分叉的终局裁定已在 `docs/design-decisions.md` **DEC-12/13/14** 写定，本节只写「按 DEC-xx 的落地」。字段表里每个真源指向都能反查：**代码符号 = 文件路径 + 符号名**；**运行时配置 = state 目录形态 + `docs/*.example.json` 示例**（仓根 `config/` 只有 `grants.json` 与 `repos.json`，两者分别写清、不混写）。
+
+### 14.1 归位：Employee 落在哪条缝（不是第 6 个核心概念）
+
+DESIGN §2 五概念链 `Event → Trigger → Ticket → Executor → Report(+ledger)`，四条缝 `EventSource / Executor / Tool / Storage`。**Employee 归 `Executor` 缝——它是「谁来执行」的修饰词，不新增核心概念。**
+
+- 概念预算 `+1` 必须并 `1`：Employee 不新增第 5/6 个概念，它是 `Executor` 缝上一种**可安装、可配置**的执行形态（与 L0 本机 worktree / L1 硬件隔离 VM / L2 平台中立 Runner / 外部拉取执行体并列）。
+- 依据：**DEC-13**（员工不是 person、不加 `kind` 列）+ **DEC-14**（Instance = `assignment` 两属性）。
+- 判据：写成「第 6 个核心概念」或指不到缝 = 判红。本节指 `Executor` 缝。
+
+### 14.2 Manifest 落点与文件形态（DEC-12）
+
+员工 Manifest = **既有模板契约面 `template.json`**（`packages/cli/src/template.ts` 的 `TemplateContract`，已被 `cospi create --template` 消费、带四道安全闸）。
+
+- **不动刻意空壳的 `cospi.json`**（`packages/cli/src/manifest.ts` 的 `CreateManifest`；`resolveStateDir()` 靠「哪个目录树里有 `cospi.json`」判 state 根）。
+- **不开新文件形态**（新文件形态要进授权面 + 版本层多处白名单）。
+- 员工 = 一份带员工语义段的 `template.json`；契约面以可选 `employee` 段扩展（本节字段表即其规格；实现在 #291–#295）。
+
+### 14.3 Manifest 字段表（字段名 | 语义 | 真源指向）
+
+每字段的真源是**唯一**既有真源；Manifest 只声明 / 引用，不复制出第二份。
+
+| 字段 | 语义 | 真源指向（唯一，不复制） |
+| --- | --- | --- |
+| `id` | 员工标识（可安装可配置主体） | `template.json` 的 `name`（`TemplateContract.name`，`packages/cli/src/template.ts`）；运行实例标识落 `assignment` 侧车（见 14.6 / 14.7） |
+| `persona` | 性格 / 口吻 / 禁区 | `packages/cli/templates/soul.md` 的 `cospi:persona` 段（二选一裁定见 14.5） |
+| `capabilities` | 能力集合（`CapabilitySet`，见 14.4） | `template.json` 声明；派发时**单向只读投影**到 `ticket.caps` + `ProcessorDef.provides`（DEC-01），**不存第三份** |
+| `model` | 缺省模型 / 别名 | 运行时配置 `config/gw.json` + `config/routes.json`（示例 `docs/gw.example.json` / `docs/routes.example.json`；读取面 = 模型解析链 `resolveSceneName()`，`packages/cli/src/routes.ts`） |
+| `budget` | 独立预算桶 | 运行时配置 `config/principals.json` 票面（示例 `docs/principals.example.json`；单键桶 `dayCostByBasis(user)`，`packages/core/src/engine.ts`；DEC-17 不加列、不扩 `scope`） |
+| `grants` | 授权面 | `config/grants.json`（仓根，实存）+ `resource_grant` 表（`packages/core/src/schema.ts` 的 `resourceGrant`）；判定式 `packages/core/src/grants.ts` |
+| `memory` | 记忆隔离 | `vfs_node` 表（`packages/core/src/schema.ts` 的 `vfsNode`，主键含 `person_id`） |
+| `executor` | 执行体 / 名册 | 运行时配置 `config/executors.json`（示例 `docs/executors.example.json`；`ExecRegistry` 热读，`packages/core/src/engine.ts` / `host.ts`） |
+| `min_core_version` / `requires_host` | 宿主能力与版本闸 | `template.json` 的 `TemplateHostDecl`（`requires_host` / `min_core_version`，`packages/cli/src/template.ts`；词表 `HOST_CAPABILITIES`，`packages/plugin/src/index.ts`） |
+
+> 台架（#291–#295 落地时）：在**临时 stateDir** 下创建 `config/gw.json` / `config/routes.json` / `config/principals.json` / `config/executors.json` 四文件后，上表指向可解析。这四个是**运行时 state 文件**；仓根 `config/` 只有 `grants.json` 与 `repos.json`。
+
+### 14.4 `CapabilitySet` 与 6 个 `Capability` 概念位
+
+`Capability`（既有 `Capability{id, description?, run}`，Tool 缝）及其近亲**已占 6 个概念位**。员工能力集合因此另起名 **`CapabilitySet`**（不复用 `Capability`），与 6 个概念位的关系逐个点名：
+
+| 概念位 | 真源 | 与 `Capability` 同名？ | 与 `CapabilitySet` 包含关系 |
+| --- | --- | --- | --- |
+| `HostCapability` | `HOST_CAPABILITIES` / `HostCapability`，`packages/plugin/src/index.ts` | 否（`HostCapability` 异名） | 不互相包含——宿主运行能力（long-connection / local-process / stdio），与员工能力集**正交**；员工侧只经 `requires_host` **引用**它 |
+| 插件 `provides()` | 插件 `provides()` 权限面，`packages/plugin/src/index.ts` | 否 | 不互相包含——插件渠道 / 权限声明，不属员工能力维 |
+| `requires_host` | `TemplateHostDecl.requires_host`，`packages/cli/src/template.ts` | 否 | 不互相包含——是**需求**声明（员工要哪些宿主能力），非能力集合本体 |
+| `ticket.caps` | `ticket.caps`（`packages/core/src/schema.ts`；两消费方 = 子票升权拦截 + exec 侧覆盖判定，`packages/core/src/engine.ts`） | 否（异名 `caps`） | **单向只读投影**：`CapabilitySet` → `ticket.caps`（DEC-01），不回灌、不另存 |
+| `RunnerCapability` | `RunnerCapability`（`ephemeral` / `deployed`），`packages/plugin/src/index.ts` | 否（异名） | 不互相包含——L2 Runner 形态词表，正交 |
+| `ProcessorDef.provides` | `ProcessorDef.provides`，`packages/core/src/processor.ts` | 否（异名） | **单向只读投影**：`CapabilitySet` → `provides`（DEC-01），派发选 `provides ⊇ need` |
+
+> 结论：`CapabilitySet` 是**声明侧聚合**（员工「要装哪些能力」），派发时**单向只读投影**到 `ticket.caps` 与 `ProcessorDef.provides` 两个既有词表（DEC-01），**不合名册**。6 个概念位各保留各名，不合并、不改名；`Capability` 仍只指 Tool 缝那一个。
+
+### 14.5 人设落点（二选一，写死）
+
+**裁定：复用 `cospi:persona` 标记，不新增 Manifest 人设字段。**
+
+- 理由：`packages/cli/templates/soul.md` 已有 `<!-- cospi:persona:start/end -->` 段，明写「个性段（你的；升级重放绝不覆盖本段）」，且受 `config/managed.json` hash 保护 ⇒ 它已是带升级保护的员工人设半成品。
+- Manifest 的 `persona` 字段只**指向**该段（真源 = `soul.md`），不承载人设本体 ⇒ 避免第二份人设真源。
+- 写「都要」「待定」或两可 = 未收口。本节写死为**复用**。
+
+### 14.6 与 `config/executors.json` 的关系（二选一，写死）
+
+**裁定：员工 = 可安装可配置的执行主体（一等对象），不等于名册条目。**
+
+- 员工有生命周期（#293 安装 / 升级 / 卸载）与 Manifest（#290 本节）⇒ 是一等对象，不是 `executors.json` 里的一行。
+- **是否进 `ExecRegistry` 读取面**：员工的**运行态存在**落 `executors.json`（安装时其能力集投影进名册 `caps`），`ExecRegistry` 读取面**保持不变**（只热读 `executors.json`，`packages/core/src/engine.ts`）⇒ **不新增第二读取面**。员工对象 ≠ 名册条目：对象是可安装包，名册是它的运行态投影。
+- 与 DEC-01（一名册、单向投影）、DEC-15（资产落既有白名单层；员工包进 `bundles/`，是 `TOP_LEVEL_WHITELIST` 既有项）一致。
+
+### 14.7 身份与授权（按 DEC-13 写定）
+
+- **`identity` 与 `person` 两表无新增 `kind` 列**（`packages/core/src/schema.ts`：`person(id, display, role, created_ts)`、`identity(provider, external_id, person_id, note, claimed_ts, revoked_ts)`——均无 `kind`）。
+- **`SCOPE_RANK` 无新增档位**（`packages/core/src/access.ts`：仍 `worker:0 / panel:1 / chat:2 / admin:3` 四档）。
+- 员工身份走 **`Principal.assignment` 侧车**（`packages/core/src/principal.ts` 的 `Principal.assignment?`）；员工不占 `person` 行、不扩 `Principal.scope` 值域。
+- Instance = `assignment` 两属性（员工标识 + 实例标识，DEC-14），**不建独立运行态表**。
+
+### 14.8 资产形态清单（与 #292 同批收口；DEC-15 不被推翻）
+
+员工资产全部复用**既有** `ASSET_DIRS`（`packages/core/src/asset-dirs.ts` = `skills / workflows / config / functions / pi-extensions`）与资源 id 派生（`packages/core/src/resolver.ts` 三类 id 形 `skill:<name>` / `mcp:<server>.<tool>` / `processor:<id>`）；员工对象与导出包落 `bundles/`（`packages/cli/src/manifest.ts` 的 `TOP_LEVEL_WHITELIST` 既有项，与 DEC-25 的 `bundles/templates/<name>` 同层）。
+
+| 资产形态 | 既有 `ASSET_DIRS` / 资源 id 派生里的同形物 |
+| --- | --- |
+| 员工技能 | `ASSET_DIRS.skills` + `skill:<name>` |
+| 员工工作流 | `ASSET_DIRS.workflows` + workflow id |
+| 员工 MCP 引用 | `mcp:<server>.<tool>`（resolver 三类 id 形） |
+| 员工固化函数 | `ASSET_DIRS.functions` + fn id |
+| 员工 pi 扩展 | `ASSET_DIRS.pi-extensions` + `pi_ext` 登记形 |
+| 员工对象 / 导出包 | `bundles/`（`TOP_LEVEL_WHITELIST` 既有项） |
+
+> 上表每个 id 形制都能在既有 `ASSET_DIRS` / 资源 id 派生里找到同形物 ⇒ **不新增顶层目录、不新增 `ASSET_DIRS` 项 ⇒ DEC-15 成立（未被推翻）**。若某资产形态找不到同形物 ⇒ 按 DEC-15 视为新增顶层目录 = DEC-15 被推翻，须回 `docs/design-decisions.md` 改 DEC-15（不在本单处理）。

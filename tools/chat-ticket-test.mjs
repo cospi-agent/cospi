@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Engine } from "../packages/core/src/engine.ts";
+import { triggerUser } from "../packages/core/src/trigger.ts";
 import { Router } from "../packages/router/src/router.ts";
 import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
@@ -167,7 +168,7 @@ console.log("⑥ POST /v1/tickets:worker 白名单/票面归属/幂等/限流/�
   // (adminRouter 用 getAssignment(principal.assignment) 查不到 = 403 fail-closed,不凭空造无主票)。
   let principals = {};
   const d = await daemon({ principals: () => principals });
-  const host = d.engine.submit({ text: "母票:巡检仓库", user: "w1", channel: "cli" });
+  const host = d.engine.submit({ text: "母票:巡检仓库", trigger: "@local/cli/w1", consumer: "w1" });
   principals = {
     "wk-tok": { user: "w1", scope: "worker", assignment: host.assignmentId },
     "wk-free": { user: "w2", scope: "worker" },
@@ -184,7 +185,7 @@ console.log("⑥ POST /v1/tickets:worker 白名单/票面归属/幂等/限流/�
   const c1 = await d.post("/v1/tickets", { text: "派生:收拾 CI 缓存", user: "mallory" }, "wk-tok");
   ok(c1.status === 201, `worker 落票 201(合法落票口)(got ${c1.status})`);
   const derived = d.engine.getTicket(c1.body.ticket_id);
-  ok(derived.user === "w1", `user 强制取票面=w1,body 自报「mallory」作废(got ${derived?.user})`);
+  ok(triggerUser(derived.trigger) === "w1", `trigger 身份段强制取票面=w1,body 自报「mallory」作废(got ${derived?.trigger})`);
   ok(derived.kind === "task" && derived.turn_ref === `${host.assignmentId}:${derived.turn_ref.slice(host.assignmentId.length + 1)}` && derived.turn_ref.length === host.assignmentId.length + 17, `幂等键=<assignment>:<sha256(text) 前16位>(got ${derived?.turn_ref})`);
   const dup = await d.post("/v1/tickets", { text: "派生:收拾 CI 缓存" }, "wk-tok");
   ok(dup.status === 200 && dup.body.deduped === true && dup.body.ticket_id === c1.body.ticket_id, `同文重放=200 {ok, ticketId, deduped:true} 命中原票(got ${dup.status})`);

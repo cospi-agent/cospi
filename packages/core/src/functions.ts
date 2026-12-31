@@ -234,8 +234,8 @@ export function recordFnRun(
   engine.db.insert(schema.usageLedger).values({
     gw_request_id: `fn:${rec.name}:${ts}:${rec.source}`,
     ts,
-    user: rec.source,
-    channel: "runner",
+    trigger: `@${engine.nodeId}/runner/anonymous`, // issue#321: fn/runner 调用无身份⇒identity 段恒 anonymous(源名不进身份段,否则 knownUsers 泄露检测静默失效);transport 列仍记 runner
+    consumer: null,
     purpose: "function",
     ticket: "",
     assignment: "",

@@ -232,7 +232,7 @@ cospi skill unshare <名> --to <subject>
 cospi runner health | list                   # 列已注册 Runner 的能力档与探活结果
 cospi fn list | run <名> [--args '<json>'] [--person x] [--timeout ms]
 cospi fn deploy <名> [--runner r] | invoke <名> [--args '<json>'] | remove <名> [--runner r]
-cospi acp [--user <名>] [--person <id>] [--channel acp]
+cospi acp [--user <名>] [--consumer <id>] [--channel acp]
 cospi tui [--once] [--send 文本] [--user u] [--channel c] [--scene <场景>] [--model-alias <alias>]
 ```
 

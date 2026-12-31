@@ -4,10 +4,10 @@ import { dirname, join, resolve } from "node:path";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { openEngine, ACCESS_FACES, WORKER_FACES, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, normalizeGrantSubject, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
+import { openEngine, ACCESS_FACES, WORKER_FACES, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, normalizeGrantSubject, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, triggerChannel, triggerUser, formatTrigger, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
-import type { Engine } from "@cospi/core";
+import type { Engine, NodeIdentity } from "@cospi/core";
 import { workerPrompt } from "./workerPrompt.ts"; // issue#134 G5:worker prompt 组装拆出(tests/output-test.mjs ③ 断真实形状)
 import { mountPanel } from "@cospi/webview";
 import { makePanelSkills } from "./skillspanel.ts";
@@ -21,7 +21,7 @@ import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
 import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, upgradePlugin, outdatedPlugins, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, probeFeedSources, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type MarketplacePlugin, type PluginEntry } from "@cospi/plugin";
 import { ProcessorRegistry } from "@cospi/core";
-import { readManifest, resolveStateDir, ensureNodeIdentity, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
+import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo, planCreateTarget, askLine, askUserName, askRemote, askPortPick, probePortFree, findFreePort, portOccupant, systemUserName } from "./scaffold.ts";
 import { checkDeps, cliVersion, readDaemonPid, readGwPortAt, runMigrations, runUpgrade, stopDaemon, upgradeStatus, type UpgradeReport } from "./upgrade.ts";
 import { probeNode } from "./nodehealth.ts";
@@ -347,7 +347,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // issue#130 降级三因非静默:输出降级事件 emit output.degraded(落 domain_events 可审计 + 总线可订阅);coalesceMs 缺省 500ms。
   // issue#131 回执链:ChannelManager 直拿 engine 做引用反查+建票(入站面与事件面共用同一条闸 Engine.actionReply)。
   // #136 终稿 durable:effects 接 engine.addEffect(once_key `deliver:<ticketId>:<assignmentId>` 幂等入队,重复/重放一行)。
-  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: masterKey, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine, effects: engine });
+  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: masterKey, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine, effects: engine, nodeId: engine.nodeId });
   // #135 G1 源端接流:kernel worker 的 output.delta → 渠道实时面 adapter.stream(无实时面 → 报告仍走 notify 整份投递)。
   const stopLiveOutputs = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
   // 资产生命周期(资产系统):boot 后稍后一扫,此后每日——归档/删除不靠人记。
@@ -404,8 +404,15 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       engine.recordEvent({ source: "cron", kind: `schedule.${state}`, key: `${id}:${state}`, text: `occurrence ${id} → ${state}` });
     },
   };
-  // issue#52:节点身份(cospi.json node_id/role,首启补生成)——only_on 门、api.node 与跨节点信封同源。
-  const node = ensureNodeIdentity(stateDir);
+  // issue#52:节点身份(cospi.json node_id/role)——only_on 门、api.node 与跨节点信封同源。node_id 必填:缺失=拒启(fail-closed,不首启补生成——身份缺失时跨节点信封没有 from,静默补生成会把「配置坏了」藏成「能用」)。
+  const manifest = readManifest(stateDir);
+  const nodeId = manifest?.node_id;
+  if (!nodeId) {
+    console.error(`start 拒绝启动:${stateDir} 缺 ${MANIFEST_NAME} 或未配 node_id——节点身份必填,先在 cospi.json 补 node_id 再启动`);
+    process.exitCode = 1;
+    return;
+  }
+  const node: NodeIdentity = { id: nodeId, role: manifest.role === "satellite" ? "satellite" : "primary" };
   const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler, journal: scheduleStore, node, logSinks });
 
   if (pluginHost) setPluginReloader((n) => pluginHost.reload(n)); // issue#68:热重载口接线
@@ -481,7 +488,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       plan = auth.plan;
     }
     // P0-4/issue#19:prompt 技能清单与内核技能视图同一收口(resolver use 闸);P0-5:计划段工具面物理只读。
-    const person = ticket.person ?? null;
+    const consumer = ticket.consumer ?? null;
     const planPhase = ticket.dryrun === "plan" || ticket.dryrun === "awaiting";
     // issue#43/#49:执行期 pi 扩展——手工清单 + 插件声明(安装元数据/运行期注册)合并去重,
     // 过逐票 `pi_ext:<名>` use 闸 + 计划段 readOnlySafe 收窄;required 扩展物化/预检不过即中止该票。
@@ -490,7 +497,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       ticketId: ticket.id,
       stateDir,
       alias: ticket.model_alias,
-      person,
+      person: consumer,
       resolver,
       planPhase,
       decls: collectPiExtensions(stateDir, { runtime: pluginHost?.piExtensions() ?? [] }).decls,
@@ -500,15 +507,15 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     await supervisor.launch({
       assignmentId: assignment.id,
       ticketId: ticket.id,
-      user: ticket.user,
-      channel: ticket.channel,
+      trigger: ticket.trigger,
+      consumer: ticket.consumer,
       alias: ticket.model_alias,
-      prompt: workerPrompt(ticket.brief, ticket.id, ticket.kind, ticket.dryrun, plan, skillsInventory(stateDir, person, resolver)),
+      prompt: workerPrompt(ticket.brief, ticket.id, ticket.kind, ticket.dryrun, plan, skillsInventory(stateDir, consumer, resolver)),
       timeoutMs,
       envTier: ticket.env_tier === "l1" ? "l1" : "l0",
       repo: ticket.repo ?? undefined,
-      skills: skillView(stateDir, person, resolver),
-      mcpServers: mcpServersFor(person),
+      skills: skillView(stateDir, consumer, resolver),
+      mcpServers: mcpServersFor(consumer),
       piExtensions: ext.refs, // issue#43:这一票的物化集(默认空清单=一个都不装)
       piExtConfig: ext.config, // issue#49:非敏感配置注入(cospi-ext-config.json + COSPI_PI_EXT_CONFIG)
       planPhase,
@@ -636,7 +643,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     accounteeOf: (assignmentId) => {
       const a = engine.getAssignment(assignmentId);
       const t = a ? engine.getTicket(a.ticket_id) : undefined;
-      return t ? { user: t.user, ticket: t.id } : undefined;
+      return t?.consumer ? { user: t.consumer, ticket: t.id } : undefined;
     },
     // issue#41:已知凭据不进上游。任务照常读得到 .env(工具面照常可用),
     // 但密钥本身不该顺着请求体出网——命中即拒发,错误串不含原文。
@@ -733,11 +740,11 @@ function inWorkerEnv(): boolean {
   return !!(process.env.COSPI_ATTR || process.env.COSPI_MCP_TOKEN);
 }
 
-/** worker 环境下的票面归因人(COSPI_ATTR 的 user;解析不出=null=fail-closed 全过滤)。自报不采信:面由 Supervisor 注入,CLI 只读不改权。 */
-function workerFaceUser(): string | null {
+/** worker 环境下的票面归因对象(COSPI_ATTR 的 consumer;解析不出=null=fail-closed 全过滤)。自报不采信:面由 Supervisor 注入,CLI 只读不改权。 */
+function workerFaceConsumer(): string | null {
   try {
-    const attr = JSON.parse(process.env.COSPI_ATTR ?? "") as { user?: unknown } | null;
-    return attr && typeof attr.user === "string" && attr.user !== "" ? attr.user : null;
+    const attr = JSON.parse(process.env.COSPI_ATTR ?? "") as { consumer?: unknown } | null;
+    return attr && typeof attr.consumer === "string" && attr.consumer !== "" ? attr.consumer : null;
   } catch {
     return null;
   }
@@ -786,10 +793,12 @@ async function cmdChat(text: string, flags: Record<string, string>): Promise<voi
 
 async function cmdSubmit(text: string, flags: Record<string, string>): Promise<void> {
   const port = gwFilePort() ?? readGwPort();
+  // issue#321: trigger=来源三段串 `@<instance>/<lane>/<identity>`(统一三段形,无两段形)。instance 段=本机 node_id;无节点身份时=local 哨兵(daemon 侧把 local 当「无节点身份」而非跨节点,不会 400 泛滥)。
+  const trigger = formatTrigger({ instance: readManifest(stateDir)?.node_id, lane: flags.channel ?? "cli", identity: flags.user ?? "anonymous" });
   const res = await fetch(`${daemonBase()}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cliToken()}` },
-    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined, destructive: flags.destructive, reviewOf: flags["review-of"], ...(flags.scene ? { scene: flags.scene } : {}), ...(flags["model-alias"] ? { modelAlias: flags["model-alias"] } : {}) }),
+    body: JSON.stringify({ text, trigger, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" || flags.exec === "human" ? flags.exec : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined, public: flags.public !== undefined, destructive: flags.destructive, reviewOf: flags["review-of"], ...(flags.scene ? { scene: flags.scene } : {}), ...(flags["model-alias"] ? { modelAlias: flags["model-alias"] } : {}) }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -1215,12 +1224,12 @@ async function cmdFn(args: string[], flags: Record<string, string>): Promise<voi
 }
 function cmdLs(stage?: string): void {
   const engine = openEngine(stateDir, { readOnly: true });
-  // worker 环境(执行体内环境)默认按票面收窄(落票整改):只见票面 person/user 的票;票面缺失/解析不出=空清单(fail-closed)。
+  // worker 环境(执行体内环境)默认按票面收窄(落票整改+321):授权只看 consumer——只见为本同一 consumer 做的票;票面缺失/解析不出=空清单(fail-closed)。
   const worker = inWorkerEnv();
-  const faceUser = worker ? workerFaceUser() : null;
-  const rows = worker ? (faceUser === null ? [] : engine.listTickets(stage, faceUser).filter((t) => t.user === faceUser || t.person === faceUser)) : engine.listTickets(stage);
+  const faceConsumer = worker ? workerFaceConsumer() : null;
+  const rows = worker ? (faceConsumer === null ? [] : engine.listTickets(stage, faceConsumer).filter((t) => t.consumer === faceConsumer)) : engine.listTickets(stage);
   for (const t of rows) {
-    console.log(`${t.id}  ${t.stage.padEnd(7)} ${t.model_alias.padEnd(7)} ${t.user.padEnd(10)} ${t.created_ts.slice(11, 19)}  ${t.title}`);
+    console.log(`${t.id}  ${t.stage.padEnd(7)} ${t.model_alias.padEnd(7)} ${(t.consumer ?? "-").padEnd(10)} ${t.created_ts.slice(11, 19)}  ${t.title}`);
   }
   engine.db.$client.close();
 }
@@ -1228,9 +1237,9 @@ function cmdLs(stage?: string): void {
 function cmdShow(id: string): void {
   const engine = openEngine(stateDir, { readOnly: true });
   const v = engine.ticketShow(id);
-  // worker 环境非票面票=与不存在同形(落票整改):不泄露他人票的存在性;票面按 COSPI_ATTR(Supervisor 注入,自报不采信)。
-  const faceUser = inWorkerEnv() ? workerFaceUser() : null;
-  if (v.ticket && inWorkerEnv() && (faceUser === null || (v.ticket.user !== faceUser && v.ticket.person !== faceUser))) {
+  // worker 环境非票面票=与不存在同形(落票整改+321):不泄露他人票的存在性;票面按 COSPI_ATTR(Supervisor 注入,自报不采信),授权只看 consumer。
+  const faceConsumer = inWorkerEnv() ? workerFaceConsumer() : null;
+  if (v.ticket && inWorkerEnv() && (faceConsumer === null || v.ticket.consumer !== faceConsumer)) {
     console.error(`no ticket ${id}`);
     process.exitCode = 1;
     return;
@@ -1243,8 +1252,8 @@ function cmdShow(id: string): void {
   const t = v.ticket;
   console.log(`ticket   ${t.id}`);
   console.log(`title    ${t.title}`);
-  console.log(`stage    ${t.stage}   alias ${t.model_alias}   user ${t.user}@${t.channel}`);
-  if (t.person) console.log(`person   ${t.person}`);
+  console.log(`stage    ${t.stage}   alias ${t.model_alias}   trigger ${t.trigger}`);
+  if (t.consumer) console.log(`consumer   ${t.consumer}`);
   if (t.exec_hint === "human") console.log("exec     human    人执行:面板人回合或 triage reply 回执即交付");
   else if (t.exec_hint === "external") {
     let caps: string[] = ["model.local"];
@@ -1304,9 +1313,9 @@ function cmdShow(id: string): void {
 
 function cmdUsage(): void {
   const engine = openEngine(stateDir, { readOnly: true });
-  console.log("user × channel × purpose × class × transport × basis");
+  console.log("identity × consumer × purpose × class × transport × basis");
   for (const r of engine.usageSummary()) {
-    console.log(`  ${r.user.padEnd(10)} ${r.channel.padEnd(6)} ${r.purpose.padEnd(13)} ${String(r.model_class).padEnd(5)} ${r.transport.padEnd(8)} ${r.basis.padEnd(18)} calls=${String(r.calls).padStart(3)} in=${String(r.tokens_in).padStart(7)} out=${String(r.tokens_out).padStart(5)} cost=${r.cost.toFixed(4)}`);
+    console.log(`  ${(r.identity ?? "-").padEnd(22)} ${(r.consumer ?? "-").padEnd(10)} ${r.purpose.padEnd(13)} ${String(r.model_class).padEnd(5)} ${r.transport.padEnd(8)} ${r.basis.padEnd(18)} calls=${String(r.calls).padStart(3)} in=${String(r.tokens_in).padStart(7)} out=${String(r.tokens_out).padStart(5)} cost=${r.cost.toFixed(4)}`);
   }
   console.log("stage durations (last tickets)");
   for (const d of engine.stageDurations().slice(-14)) {
@@ -1341,12 +1350,18 @@ function cmdReconcile(flags: Record<string, string>): void {
   const engine = openEngine(stateDir, { readOnly: true });
   try {
     const rows = engine.db
-      .select({ user: schema.usageLedger.user, cost: sql<number>`SUM(${schema.usageLedger.cost})` })
+      .select({ trigger: schema.usageLedger.trigger, cost: sql<number>`SUM(${schema.usageLedger.cost})` })
       .from(schema.usageLedger)
-      .where(and(like(schema.usageLedger.ts, `${day}%`), isNotNull(schema.usageLedger.user)))
-      .groupBy(schema.usageLedger.user)
-      .all() as unknown as { user: string; cost: number }[];
-    const ledger = new Map(rows.map((r) => [r.user, r.cost]));
+      .where(and(like(schema.usageLedger.ts, `${day}%`), isNotNull(schema.usageLedger.trigger)))
+      .groupBy(schema.usageLedger.trigger)
+      .all() as unknown as { trigger: string; cost: number }[];
+    // 按人查账=按 trigger 第三段(计费身份)聚合:结算文件的 user 键是裸账号名,整串 trigger 与之永不同形,故先解析再比(解析不出=不进对账,同旧 isNotNull 口径)。
+    const ledger = new Map<string, number>();
+    for (const r of rows) {
+      const id = triggerUser(r.trigger);
+      if (!id) continue;
+      ledger.set(id, (ledger.get(id) ?? 0) + r.cost);
+    }
     const settle = new Map<string, number>();
     for (const s of settlement) settle.set(s.user, (settle.get(s.user) ?? 0) + s.points / rate);
     const users = [...new Set([...ledger.keys(), ...settle.keys()])].sort();
@@ -1399,7 +1414,7 @@ function cmdFormat(args: string[], flags: Record<string, string>): void {
         process.exitCode = 1;
         return;
       }
-      channel = ticket.channel;
+      channel = triggerChannel(ticket.trigger) || undefined;
     }
     if (sub === "list") {
       console.log(JSON.stringify({ channel: channel ?? null, formats: listFormatsForChannel(channel, config) }, null, 2));

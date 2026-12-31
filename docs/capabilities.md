@@ -115,7 +115,7 @@
 | 面板登录面（#260） | `GET /panel/login`（`packages/webview/src/index.ts` 的 `oidcFaceOpen`）：登录页该列哪些登录入口由后端答，UI 只渲染结果 ⇒ 未配 `oidc.json` 的部署登录页零变化。与登录框同侧 ⇒ 一并列进鉴权闸豁免名单（探针压在闸内 = 永远问不到「这台部署开没开 OIDC」，自锁）；每请求现读 + `no-store`，坏 JSON / 缺 issuer / 缺 client_id 与缺文件同档（= `handleOidc` 的 503 口径） | `panel-login-test.mjs` |
 | 未认人降权 | 已验签未认领 → `oauth:<sub>` chat 级：可对话、票无委托人、admin 面全关；`auto_project_person` 默认 false（先认证后认人） | 同上（真闸 http 断言） |
 | 渠道身份翻译 | `api.channel` 扩 `resolveSender/resolveTarget/capabilities`：插件只做无状态翻译，映射归中心；webapp=session、qqbot=`user_openid`（c2c/群同人）；命中映射才顶替 IM 自报 user（票面/OAuth 验证身份优先） | `qqbot-mock-test.mjs`、`webapp-channel-test.mjs` |
-| 票面委托人 | `ticket.person` 列；chat/submit 带 `identity` 即解析落票；`show` 呈现；`/v1/admin/identity` list/issue/bind/revoke=admin/legacy 专属 | `identity-test.mjs`、`trust-test.mjs` |
+| 票面收件人 | `ticket.consumer` 列（DEC-33 改名后,前 `ticket.person`）；chat/submit 带 `identity` 即解析落票（=consumer）；`show` 呈现；`/v1/admin/identity` list/issue/bind/revoke=admin/legacy 专属 | `identity-test.mjs`、`trust-test.mjs` |
 
 > 身份边界：认证与登记已齐，**隔离面见下节**——wiki `acl` 检索期过滤与跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤。owner 硬闸现按 `@` 前段 person 匹配，identity 表就绪后可切 person id 直连。
 
