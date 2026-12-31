@@ -7,9 +7,10 @@
 //     1A) HTTP 拉取面：真 daemon + 真外部执行体子进程 claim 后遭 SIGKILL → watchdog 回收租约、票回 queued 不丢；
 //         过期租约打 POST /v1/exec/heartbeat 明确返 **HTTP 410**（gone=true，通知执行体弃做）；
 //         迟到 POST /v1/exec/report 返 HTTP 409 + 落 exec.late_report；新执行体重启接管后恰好完成一次（不重复执行）。
-//     1B) 会话层防双写：本地 Engine + SqliteSessionStore — 重启瞬间 sessionHot（60s mtime 冷却）阻止误重派；
-//         冷却后 recoverLocalAssignments 幂等重派；新代次 open 后旧代次写入由 **SqliteSessionStore.assertGeneration 抛错**
-//         （执行代次过期）拦截，绝不与 HTTP 拉取面 410 混写。
+//     1B) 会话层防双写：本地 Engine + sessionHot（60s mtime 冷却）— 重启瞬间冷却阻止误重派；
+//         冷却后 recoverLocalAssignments 幂等重派。（#317/DEC-28：SqliteSessionStore/session_meta/session_event
+//         与 assertGeneration 整面退场，会话层防双写单一真源 = engine 的 sessionHot 冷却；旧代次拒写面随之消失，
+//         本演练不再演练该面，只演练 sessionHot 冷却 + 幂等重派。）
 //   演练 2（网络中断）：
 //     双节点 SyncStore + 真实本地 HTTP 同步服务端 — 写入后断流（ACK 丢失）+ 服务端完全不可达（ECONNREFUSED）→
 //     断网期间已收未部署（received ≠ deployed）与部分 markDeployed 分账保持一致；网络恢复后带重叠游标重放严格幂等
@@ -24,7 +25,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, SqliteSessionStore, SyncStore, eq, schema } from "../packages/core/src/index.ts";
+import { Engine, SyncStore, eq, schema } from "../packages/core/src/index.ts";
 import { PluginHost } from "../packages/plugin/src/index.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -107,14 +108,15 @@ try {
   // ============================================================================
   // 演练 1：执行体进程被 SIGKILL
   //   1A) HTTP 拉取面：真子进程被 kill -9 → 租约过期回收 + HTTP 410 + 迟到 409 + 重启零丢单不重复执行
-  //   1B) 会话层防双写：sessionHot 60s 冷却 + SqliteSessionStore.assertGeneration 抛错（严禁与 410 混写）
+  //   1B) 会话层防双写：sessionHot 60s 冷却（#317/DEC-28 后单一真源；严禁与 410 混写）
   // ============================================================================
   {
     const home = join(workRoot, "drill1-daemon");
     mkdirSync(home, { recursive: true });
+    // #321/DEC-33：node_id 必填（daemon 缺 node_id 拒启，不再补生成兜底）——夹具显式写 node_id。
     writeFileSync(
       join(home, "cospi.json"),
-      JSON.stringify({ version: 1, createdAt: new Date().toISOString(), topLevel: [], runtime: "runtime" }, null, 2) + "\n",
+      JSON.stringify({ version: 1, createdAt: new Date().toISOString(), topLevel: [], runtime: "runtime", node_id: "drill-node" }, null, 2) + "\n",
     );
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
@@ -349,7 +351,7 @@ if (mode === "hold") {
 
     await killChild(daemon);
 
-    // ---- 1B) 会话层防双写：sessionHot 60s 冷却 + SqliteSessionStore.assertGeneration 抛错（严禁与 HTTP 410 混写） ----
+    // ---- 1B) 会话层防双写：sessionHot 60s 冷却（#317/DEC-28 后单一真源；严禁与 HTTP 410 混写） ----
     const localState = join(workRoot, "drill1-local-session");
     mkdirSync(localState, { recursive: true });
     const localEngine = new Engine(localState);
@@ -360,7 +362,6 @@ if (mode === "hold") {
         /* ignore */
       }
     });
-    const sess = new SqliteSessionStore(localEngine.db);
 
     const loc = localEngine.submit({ text: "演练1B:本地会话重启防双写", user: "drill-ops" });
     const locAsg = loc.assignmentId;
@@ -371,11 +372,6 @@ if (mode === "hold") {
     // 模拟首轮 launch_worker 处于运行中(崩溃时 worker 正在执行、effect 尚未 done)
     localEngine.db.$client.prepare("UPDATE effects SET status='running' WHERE kind='launch_worker' AND payload LIKE ?").run(`%"${locAsg}"%`);
     localEngine.markAssignmentStarted(locAsg, join(localState, "workers", loc.ticketId), locSessionDir, null);
-
-    // 打开会话第 1 代次
-    const gen1 = sess.open(locAsg, { assets: "digest-v1", model: "worker", tools: ["fs.read"] });
-    sess.append(locAsg, gen1, { kind: "message", payload: { role: "user", text: "gen1 正常写入" } });
-    sess.checkpoint(locAsg, gen1, { assets: "digest-v1", model: "worker", tools: ["fs.read"] });
 
     // 重启瞬间会话文件仍热（mtime < 60s）→ sessionHot 冷却拦截，不把热 running 派遣转回 pending
     const recoveredHot = localEngine.recoverOnBoot();
@@ -409,33 +405,9 @@ if (mode === "hold") {
       `演练1 [会话层]: 冷却后 recoverLocalAssignments 幂等重派 1 次（二次 tick 扫描=${recoveredCold2}, recovered 事件=${recEvCount}, launch_worker=${pendingLaunchAfterCool}）`,
     );
 
-    // 续跑开启新代次 gen2；旧代次 gen1 迟到写入必须由 SqliteSessionStore.assertGeneration 抛错拦截（非 HTTP 410）
-    const gen2 = sess.open(locAsg, { assets: "digest-v1", model: "worker", tools: ["fs.read"] });
-    ok(gen2 === 2 && gen2 > gen1, `演练1 [会话层]: 续跑开启新执行代次 (${gen1} → ${gen2})`);
-
-    let staleAppendErr = "";
-    try {
-      sess.append(locAsg, gen1, { kind: "message", payload: { role: "assistant", text: "旧代次僵尸写" } });
-    } catch (e) {
-      staleAppendErr = String(e.message);
-    }
-    let staleCheckpointErr = "";
-    try {
-      sess.checkpoint(locAsg, gen1, { assets: "digest-v1", model: "worker", tools: [] });
-    } catch (e) {
-      staleCheckpointErr = String(e.message);
-    }
-    ok(
-      staleAppendErr.includes("执行代次过期") && !staleAppendErr.includes("410"),
-      `演练1 [会话层]: 旧代次 append 触发 SqliteSessionStore.assertGeneration 抛错而非 HTTP 410 (${staleAppendErr})`,
-    );
-    ok(
-      staleCheckpointErr.includes("执行代次过期") && !staleCheckpointErr.includes("410"),
-      "演练1 [会话层]: 旧代次 checkpoint 同样触发 assertGeneration 抛错拒写",
-    );
-
-    sess.append(locAsg, gen2, { kind: "message", payload: { role: "assistant", text: "gen2 续跑完成" } });
-    ok(sess.events(locAsg).length === 2, "演练1 [会话层]: 会话事件仅含 gen1 合法事件 + gen2 续跑事件（0 条僵尸写）");
+    // #317/DEC-28：SqliteSessionStore/assertGeneration 整面退场 ⇒ 旧代次拒写面随之消失，
+    // 会话层防双写单一真源 = 上方已演练的 sessionHot 冷却 + recoverLocalAssignments 幂等重派。
+    // 此处只保留续跑副作用 once_key 幂等去重（与会话 store 无关）。
 
     const eff1 = localEngine.addEffect("drill1:notify", { ticket: loc.ticketId }, "drill1-once-key");
     const eff2 = localEngine.addEffect("drill1:notify", { ticket: loc.ticketId }, "drill1-once-key");
@@ -450,19 +422,19 @@ if (mode === "hold") {
           title: "执行体进程被 SIGKILL（杀进程演练）",
           whatHappened: [
             `外部执行体 worker-killed-1 (pid=${claimed1.pid}) 通过 HTTP 拉取面领取票 ${tid}（租约 ${claimed1.leaseId}，TTL=1200ms）后，在干活途中遭 SIGKILL 强杀。`,
-            `同步验证本地会话层：在 session .jsonl 仍处于 60s 热度窗时触发 recoverOnBoot，随后模拟冷却超 60s 恢复并开启新代次 gen1=${gen1} → gen2=${gen2}，回放旧代次 gen1 迟到写。`,
+            `同步验证本地会话层：在 session .jsonl 仍处于 60s 热度窗时触发 recoverOnBoot，随后模拟冷却超 60s 恢复并幂等重派（#317/DEC-28 后 SqliteSessionStore/assertGeneration 整面退场，会话层防双写单一真源 = sessionHot 冷却）。`,
           ],
           traces: [
             `[HTTP 拉取面 — 410 拒写口径] 过期租约 ${claimed1.leaseId} 调用 POST /v1/exec/heartbeat 返回 HTTP 410 (gone=true)；迟到 POST /v1/exec/report 返回 HTTP 409 (rejected=late) 并落 domain_events(exec.late_report)。`,
             `[HTTP 拉取面 — 租约与台账] watchdog 回收落 exec.lease_reclaimed，派遣表记 failed(lease expired)，票 exec_attempts=1；审计链含 exec.claimed / exec.lease_reclaimed / exec.late_report / exec.reported，外部自报台账 usage_ledger(reported_external) 恰 1 笔。`,
-            `[会话层 — assertGeneration + sessionHot 口径，严禁与 410 混写] sessionHot 在 60s 冷却期内拦截误重派（recovered=0）；冷却后落 assignment.recovered 与单条 launch_worker；旧代次 gen1 写入由 SqliteSessionStore.assertGeneration 同步抛错「${staleAppendErr}」（非 HTTP 410）。`,
+            `[会话层 — sessionHot 口径，严禁与 410 混写] sessionHot 在 60s 冷却期内拦截误重派（recovered=0）；冷却后落 assignment.recovered 与单条 launch_worker。（#317/DEC-28：旧代次拒写面 SqliteSessionStore.assertGeneration 已整面退场，不再演练。）`,
           ],
           closure: [
             `重启后的外部执行体 worker-recovered-2 重新 poll/claim 获得新租约 ${claimed2.leaseId}，完成执行并回写成功，票 ${tid} 收口 ready；实际执行日志恰好 1 条，重复回写返 409。`,
-            `本地会话层在 gen2 下正常续跑落事件（共 2 条，0 条旧代次污染），副作用 once_key 幂等去重（deduped=true）。`,
+            `本地会话层冷却后幂等重派（二次 tick 扫描不重复），副作用 once_key 幂等去重（deduped=true）。`,
           ],
         },
-        ["SIGKILL", "HTTP 410", "assertGeneration", "sessionHot", tid, claimed1.leaseId, claimed2.leaseId],
+        ["SIGKILL", "HTTP 410", "sessionHot", tid, claimed1.leaseId, claimed2.leaseId],
       ),
     );
   }
