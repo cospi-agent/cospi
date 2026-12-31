@@ -847,8 +847,8 @@ export class Engine implements ActionRefLedger {
 
   /**
    * 会话读面(#284):一条 assignment 的工具调用台账 + 工具耗时 p50/p95。
-   * 真源 = `tool_history`(与 `logTool` 同一份)⇒ **不另立第二份工具台账**:
-   * `session_event(kind:"tool")` 若再接一遍同样的事实,就是同一份数据的两个真源(DESIGN §2 会话三名)。
+   * 真源 = `tool_history`(与 `logTool` 同一份)⇒ **不另立第二份工具台账**:曾有 `session_event(kind:"tool")` 会话面,
+   * 再接一遍同样的事实就是同一份数据的两个真源(DESIGN §2 会话三名)——已按 DEC-28 / #317 整面退场,会话状态单真源 = `tool_history`。
    * 分位数口径见 `nearestRankPercentile`(最近秩,口径写死在这里,文档只引锚点不抄数字)。
    */
   sessionView(assignmentId: string, limit = 100): {
