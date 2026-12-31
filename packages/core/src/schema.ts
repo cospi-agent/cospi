@@ -159,6 +159,8 @@ export const reportArtifact = sqliteTable(
     sha256: text(),
     scope: text(),
     ts: text("ts").notNull(),
+    // #289 DEC-07:投递确认时间戳(可空);采集时落 N 行,投递确认后 UPDATE 落 sent_ts ⇒ 幂等凭据 = 该行已有 sent_ts
+    sentTs: text("sent_ts"),
   },
   (t) => [primaryKey({ columns: [t.assignmentId, t.artifactRef, t.target] }), index("idx_report_artifact_ticket").on(t.ticketId), index("idx_report_artifact_ref").on(t.artifactRef)],
 );
