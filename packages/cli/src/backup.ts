@@ -135,11 +135,15 @@ export function createBackup(home: string, out: string): BackupManifest {
     // 名单排除这几处,不许把整棵 runtime 树一起放过(那样克隆仓副本与 wiki 索引会静默丢失)。
     const scratch = (name: string): boolean => SCRATCH_NAMES.includes(name);
     // ① home 树:runtime 子树整棵跳过(它作为 runtime/ 成员单收,不双收)。
+    //    assets/ 是 LocalAssetStore 持久化产物面(Supervisor 采集的交付产物 key 前缀为 workers/<ticket>/session/<asg>/...),
+    //    不能按目录名 workers/session 误杀;顶层 home/workers/ 过程目录仍由 scratch 排除,secretSkip 照旧全树执法。
+    const assetsRoot = join(home, "assets");
+    const inAssets = (src: string): boolean => src === assetsRoot || src.startsWith(assetsRoot + sep);
     const homeSkip = (src: string): boolean => {
       const name = basename(src);
       if (src === rt.runtime) return true;
       if (rt.runtime.startsWith(home + sep) && src.startsWith(rt.runtime + sep)) return true;
-      if (scratch(name)) return true;
+      if (!inAssets(src) && scratch(name)) return true;
       if (name === "daemon.pid" || name === "daemon.log" || name === "write.lock") return true;
       return secretSkip(src);
     };

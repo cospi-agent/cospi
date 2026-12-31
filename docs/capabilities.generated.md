@@ -264,6 +264,7 @@
 - `tools/channel-remote-test.mjs`
 - `tools/chat-direct-test.mjs`
 - `tools/chat-ticket-test.mjs`
+- `tools/clean-deploy-e2e-test.mjs`
 - `tools/concept-test.mjs`
 - `tools/cpal-test.mjs`
 - `tools/create-home-test.mjs`

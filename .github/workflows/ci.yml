@@ -339,6 +339,9 @@ jobs:
       - name: "docker 启动面(镜像构建/首启自举/探活;可选,不阻塞默认 CI)"
         continue-on-error: true
         run: node tools/docker-test.mjs
+      # issue#298: 干净机完整部署端到端验证(无需真实模型凭据、零外部网络——使用本地回环 Mock OpenAI 模型服务端与 Mock npm registry)。
+      - name: "干净机完整部署 E2E(#298:干净目录+干净 HOME/create→配模型→doctor→service start→submit 报告与产物→upgrade→backup/restore 回滚与缺件清单;无需真实模型凭据)"
+        run: node tools/clean-deploy-e2e-test.mjs
       - name: ticket GC (全量归档/failed 保留/fail-closed)
         run: node tools/gc-test.mjs
       - name: event runtime (occurrence 幂等/async 总线/插件运行时)
