@@ -318,6 +318,8 @@ jobs:
         run: node tools/principal-test.mjs
       - name: "决策策略层(#107:级联漏斗计量/高频封顶零 agent/冲突人裁留痕/decision_log 回放归档/空槽位降级)"
         run: node tools/decision-test.mjs
+      - name: "dispatch.route 决策点(#318:票面能力声明喂入决策点/无人覆盖落人工不静默/空 need 不回落 MIN_CAPS/收件人三态/子票降权链)"
+        run: node tools/dispatch-route-test.mjs
       - name: "Trigger 双轨(#108:@实时必达/攒窗一次归纳计量/归并双向回溯/套娃限深/需人处理不吞单)"
         run: node tools/trigger-window-test.mjs
       - name: "PluginApi 五词面(#109:七域样例/越权 fail-closed 报角色缺域/老清单零迁移/词表单一真源)"

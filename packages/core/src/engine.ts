@@ -4,7 +4,8 @@ import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, not,
 import type { Db } from "./db.ts";
 import { LocalAssetStore, type AssetStore } from "./assets.ts";
 import { captureWorkProducts, type ArtifactRef } from "./assets/capture.ts";
-import type { DecisionInput, DecisionResult } from "./decision.ts";
+import { runDecision } from "./decision.ts";
+import type { DecisionInput, DecisionResult, DecisionMode, RuleHit } from "./decision.ts";
 import { openDb } from "./sqlite-node.ts";
 import * as schema from "./schema.ts";
 import { EventBus, isEventSource, type EventSource, type SysEvent } from "./events.ts";
@@ -2739,6 +2740,38 @@ export class Engine implements ActionRefLedger {
       });
     }
     return Number(r.lastInsertRowid);
+  }
+
+  /**
+   * #318 dispatch.route 决策点(runDecision 的第 2 个生产调用方;第 1 个 = router/triage 的 trigger.filter)。
+   * 名册有成员、缺选成员的口:这里把票面能力声明(need)接进 dispatch.route 的 rule 槽。
+   * DEC-01:need 唯一真源 = `ticket.caps`,单向只读投影到 `executors.json` 名册(不合名册);
+   * DEC-02:收件人 = 本票 `consumer`(issue#321 后委托方恒等于 consumer,见 TicketRow.delegation 注);无 ⇒ null ⇒ 留痕 recipient=none;
+   * DEC-03:空 need ⇒ 落人工(硬拦),**不**回落 MIN_CAPS、不「匹配全部」。
+   * 纪律:无执行体覆盖 ⇒ rule 不命中 ⇒ 级联穷尽落 waiting_human(不静默排队),全程 decision_log 可回放。
+   * #318 只供决策点 + 留痕;接进实际派发流(execClaim/dispatch)是 #283 的落地面。
+   */
+  async routeDispatch(ticketId: string): Promise<{ decision: string; mode: DecisionMode; escalated: boolean; recipient: string | null; emptyNeed: boolean }> {
+    const t = this.getTicket(ticketId);
+    const need: string[] = t?.caps ? (JSON.parse(t.caps) as string[]) : [];
+    const recipient = t?.consumer ?? null; // DEC-02:委托方在 consumer 列(#321 后委托方恒 = consumer)
+    const input: DecisionInput = { point: "dispatch.route", state: { need, ticket: ticketId, recipient }, subject: { ticket: ticketId } };
+    const result = await runDecision(input, {
+      rules: (): RuleHit[] => {
+        if (need.length === 0) return []; // DEC-03:空 need ⇒ 无 rule 命中 ⇒ 落人工(不回落 MIN_CAPS)
+        const { defs, staleAfterS } = this.registry();
+        const stale = this.staleIds(staleAfterS);
+        const eligible = defs.filter((e) => e.enabled !== false && !stale.has(e.id) && Engine.ownerOk(e, t?.consumer ?? null));
+        const covering = eligible.filter((e) => need.every((c) => e.caps.includes(c)));
+        if (covering.length === 0) return []; // 无人覆盖 ⇒ 无 rule 命中 ⇒ 落人工(不静默排队)
+        const pick = covering[0]!; // #318 确定性取首个覆盖者;#283 按优先级/并发/健康细化选面
+        return [{ decision: `to:${pick.id}`, confidence: 1, note: `need ${need.join(",")} ⊆ ${pick.id}` }];
+      },
+    });
+    this.recordDecision(input, result);
+    // 落人工判据 = 决策结论 waiting_human(dispatch.route 的 fallback/冲突/不确定三路都归此;runDecision.escalated 只覆盖冲突/不确定两路,故不以它为准)。
+    const fellToHuman = result.decision === "waiting_human";
+    return { decision: result.decision, mode: result.mode, escalated: fellToHuman, recipient: fellToHuman ? recipient : null, emptyNeed: need.length === 0 };
   }
 
   /** issue#107 决策回放面:按点/主体查漏斗全路径+置信("规则没命中→0.72→派给它"可回放)。 */
