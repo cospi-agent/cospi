@@ -35,9 +35,9 @@ const effect = (kind, payload, status, attempts, onceKey) =>
     .run(kind, JSON.stringify(payload), status, attempts, iso(), null, onceKey);
 
 // t1 = alice 满库票(已投×2 目标/未投/在途重投);t2 = alice 空库票;t3 = bob 票(跨 user 探针,带产物行与回执)
-const { ticketId: t1, assignmentId: asg1 } = engine.submit({ text: "投递账探针 A", user: "alice", channel: "test" });
-const { ticketId: t2 } = engine.submit({ text: "投递账探针 B", user: "alice", channel: "test" });
-const { ticketId: t3, assignmentId: asg3 } = engine.submit({ text: "跨 user 探针 TOP-SECRET-TEXT", user: "bob", channel: "test" });
+const { ticketId: t1, assignmentId: asg1 } = engine.submit({ text: "投递账探针 A", trigger: "@local/test/alice", consumer: "alice" });
+const { ticketId: t2 } = engine.submit({ text: "投递账探针 B", trigger: "@local/test/alice", consumer: "alice" });
+const { ticketId: t3, assignmentId: asg3 } = engine.submit({ text: "跨 user 探针 TOP-SECRET-TEXT", trigger: "@local/test/bob", consumer: "bob" });
 
 // t1 投递账:a.md → 两目标(asg1 效果 done ×1,im 回执已发)+ b.md 票级关联(无效果无回执)+ c.md(占位在途,重试 ×2)
 link(t1, asg1, "report/a.md", "im:feishu:chat1");
@@ -122,7 +122,7 @@ const base = `http://127.0.0.1:${srv.address().port}`;
 
 // 5) 份数上限 clamp:600 行 → 只返 500(面板 5 秒轮询 + 429 限流 ⇒ 全表扫读面带份数上限)
 {
-  const { ticketId: t4 } = engine.submit({ text: "clamp 探针", user: "alice", channel: "test" });
+  const { ticketId: t4 } = engine.submit({ text: "clamp 探针", trigger: "@local/test/alice", consumer: "alice" });
   for (let i = 0; i < 600; i++) {
     link(t4, `asg-f${i}`, `f/${i}.md`, "im:x:y");
     notify(t4, `asg-f${i}`, iso());

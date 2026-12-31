@@ -149,7 +149,7 @@ const tickUntil = async (pred, rounds = 60) => {
   return pred();
 };
 const mkTicket = (text, over = {}) =>
-  engine.submit({ text, user: "alice", channel: "im:dm1", alias: "writer", repo: "demo", execHint: "external", ...over });
+  engine.submit({ text, trigger: "@local/im/alice", replyTo: "im:dm1", alias: "writer", repo: "demo", execHint: "external", ...over });
 const propose = (ticket, patch, over = {}) =>
   proposeEvolution(engine, {
     ticket,
@@ -245,7 +245,7 @@ const effectRows = (once) => engine.db.$client.prepare("SELECT * FROM effects WH
 
 // ⑤ 回推走发起渠道且群聊产出不进群(im_notify 恰好一次)
 {
-  const t = mkTicket("回推场景(dm)", { channel: "im:dm1" });
+  const t = mkTicket("回推场景(dm)", { replyTo: "im:dm1" });
   const r = propose(t.ticketId, mkPatch({ "app.txt": "line-a\nline-d\n" }));
   ok(r.ok === true, `dm 出站:${r.ok ? r.branch : r.reason}`);
   const branch = branchOf(t.ticketId);
@@ -261,7 +261,7 @@ const effectRows = (once) => engine.db.$client.prepare("SELECT * FROM effects WH
   ok(linkMsgs().length === 1, "im_notify 恰好一次(重放不重发)");
 
   // 群票(非 public):产出(链接)不进群,群内只留状态摘要
-  const g = mkTicket("回推场景(群)", { channel: "im:grp-a" });
+  const g = mkTicket("回推场景(群)", { replyTo: "im:grp-a" });
   const r2 = propose(g.ticketId, mkPatch({ "app.txt": "line-a\nline-e\n" }));
   ok(r2.ok === true, `群出站:${r2.ok ? r2.branch : r2.reason}`);
   const branch2 = branchOf(g.ticketId);
@@ -274,7 +274,7 @@ const effectRows = (once) => engine.db.$client.prepare("SELECT * FROM effects WH
 
 // ⑥ happy path 返回 branch 且描述含四要素
 {
-  const t = mkTicket("happy path", { channel: "im:dm1", user: "alice" });
+  const t = mkTicket("happy path", { replyTo: "im:dm1" });
   const r = proposeEvolution(engine, {
     ticket: t.ticketId,
     title: "给 app.txt 加一行",
@@ -289,7 +289,7 @@ const effectRows = (once) => engine.db.$client.prepare("SELECT * FROM effects WH
   ok(await tickUntil(() => created.some((c) => c.head === branchOf(t.ticketId))), "happy:变更单已建");
   const mr = created.find((c) => c.head === branchOf(t.ticketId)) ?? { head: "", base: "", body: "" };
   // 描述四要素:需求来源(ticket/发起人/渠道)、变更摘要、验收结果、风险与回滚命令
-  ok(mr.body.includes(t.ticketId) && mr.body.includes("alice") && mr.body.includes("im:dm1"), "描述含需求来源(ticket/发起人/渠道)");
+  ok(mr.body.includes(t.ticketId) && mr.body.includes("发起人: alice") && mr.body.includes("渠道: im"), "描述含需求来源(ticket/发起人/渠道=trigger 解析)");
   ok(mr.body.includes("需求摘要锚"), "描述含变更摘要");
   ok(mr.body.includes("concept-audit") && mr.body.includes("✓") && mr.body.includes("通过率"), "描述含自动验收结果(命令+通过率)");
   ok(mr.body.includes("低风险锚") && mr.body.includes("回滚命令锚") && mr.body.includes("git revert"), "描述含风险与回滚命令");

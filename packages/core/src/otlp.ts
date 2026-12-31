@@ -5,6 +5,7 @@ import { eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import type { Engine } from "./engine.ts";
 import type { LogSink } from "./logsink.ts";
 import * as schema from "./schema.ts";
+import { triggerChannel, triggerUser } from "./trigger.ts";
 
 /**
  * OTLP 出库(§48):自建台账/事件/阶段耗时 → 任何 OTel 后端(Jaeger/Prometheus/Grafana/…)。
@@ -178,8 +179,8 @@ export class OtlpExporter {
           const endTs = String(t.updated_ts);
           const baseAttrs = [
             attr("cospi.ticket.id", String(t.id)),
-            attr("cospi.user", String(t.user ?? "")),
-            attr("cospi.channel", String(t.channel ?? "")),
+            attr("cospi.identity", String(triggerUser(t.trigger) ?? "")),
+            attr("cospi.lane", String(triggerChannel(t.trigger) ?? "")),
             attr("cospi.stage", String(t.stage)),
             attr("cospi.title", String(t.title ?? "")),
           ];
@@ -242,8 +243,8 @@ export class OtlpExporter {
       try {
         const rows = this.engine.db
           .select({
-            user: schema.usageLedger.user,
-            channel: schema.usageLedger.channel,
+            identity: schema.usageLedger.identity,
+            consumer: schema.usageLedger.consumer,
             purpose: schema.usageLedger.purpose,
             model_class: schema.usageLedger.model_class,
             transport: schema.usageLedger.transport,
@@ -254,7 +255,7 @@ export class OtlpExporter {
             cost: sql<number>`COALESCE(SUM(${schema.usageLedger.cost}),0)`,
           })
           .from(schema.usageLedger)
-          .groupBy(schema.usageLedger.user, schema.usageLedger.channel, schema.usageLedger.purpose, schema.usageLedger.model_class, schema.usageLedger.transport)
+          .groupBy(schema.usageLedger.identity, schema.usageLedger.consumer, schema.usageLedger.purpose, schema.usageLedger.model_class, schema.usageLedger.transport)
           .all();
         const now = nano(new Date().toISOString());
         const t0 = nano(new Date(0).toISOString());
@@ -266,8 +267,8 @@ export class OtlpExporter {
             isMonotonic: true,
             dataPoints: rows.map((r) => ({
               attributes: [
-                attr("user", String(r.user ?? "")),
-                attr("channel", String(r.channel ?? "")),
+                attr("identity", String(r.identity ?? "")),
+                attr("consumer", String(r.consumer ?? "")),
                 attr("purpose", String(r.purpose ?? "")),
                 attr("model_class", String(r.model_class ?? "")),
                 attr("transport", String(r.transport ?? "")),

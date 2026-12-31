@@ -755,10 +755,11 @@ export const OPENAPI_SPEC = {
         "x-curl":
           "curl -X POST http://127.0.0.1:3470/v1/admin/submit \\\n" +
           "  -H 'authorization: Bearer <token>' -H 'content-type: application/json' \\\n" +
-          "  -d '{\"text\":\"巡检仓库并整理 TODO\",\"channel\":\"cli\",\"maxCalls\":8}'",
+          "  -d '{\"text\":\"巡检仓库并整理 TODO\",\"lane\":\"cli\",\"maxCalls\":8}'",
         summary: "提交任务(建票)",
         description:
           "建 Ticket 的命令面。归因:已验证票面 user 强制(自报作废);legacy 受信渠道面自报照旧;identity 命中映射才换 person。" +
+          "#321:票面主体=trigger(整串 `@<instance>/<lane>/<identity>`,调用方给;给不出用 lane/user 兜底拼)+ consumer(为谁)。" +
           "#77:普通票仅本人;admin 全量。",
         requestBody: {
           required: true,
@@ -769,10 +770,13 @@ export const OPENAPI_SPEC = {
                 required: ["text"],
                 properties: {
                   text: { type: "string" },
-                  channel: { type: "string" },
+                  trigger: { type: "string", description: "整串来源 `@<instance>/<lane>/<identity>`(调用方拼好);缺省用 lane/user 兜底" },
+                  lane: { type: "string", description: "传输道/来源系统(trigger 中段;仅未给 trigger 时兜底用)" },
+                  replyTo: { type: "string", description: "回推投递地址 `adapter:target`(落 trigger_msg.channel)" },
                   alias: { type: "string" },
                   user: { type: "string", description: "仅 legacy 自报生效" },
-                  person: { type: "string" },
+                  consumer: { type: "string", description: "这张票为谁做(waiting_human 收件人)" },
+                  person: { type: "string", description: "已移除:用 consumer(传了即 400)" },
                   identity: { type: "object", properties: { provider: { type: "string" }, external_id: { type: "string" } } },
                   envTier: { type: "string", enum: ["l1"] },
                   repo: { type: "string" },
@@ -786,7 +790,7 @@ export const OPENAPI_SPEC = {
                   reviewOf: { type: "string" },
                 },
               },
-              example: { text: "巡检仓库并整理 TODO", channel: "cli", maxCalls: 8 },
+              example: { text: "巡检仓库并整理 TODO", lane: "cli", maxCalls: 8 },
             },
           },
         },

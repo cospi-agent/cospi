@@ -2,6 +2,15 @@
 
 本文件按 [语义化版本](https://semver.org/lang/zh-CN/) 记录；细节与动机见各条目引用的 issue。
 
+## [0.9.0] - 2026-12-31
+
+**破坏性变更 · 旧库不兼容**:票面主体从 `user` / `channel` / `person` / `on_behalf_of` 四列改为 `trigger`(`@<instance>/<lane>/<identity>`)/ `consumer` / `delegation`(DEC-33)。带旧列名的旧库新代码不认——`cospi doctor` 提示重建,**不自动迁移**;`POST /v1/admin/submit` 直接拒旧 `person` 入参;`usage_ledger` 维度改 `trigger × identity × consumer`。详见 #321 / PR #324。
+
+### 变更(issues)
+- #321 票面主体改为 trigger / consumer(删 user/channel/person/on_behalf_of 四列)
+- #323 票面主体改名台架断言随动
+- #325 改名缺口收口(5 处产品面)与台架随动
+
 ## [Unreleased] - 2026-12-22
 
 ### Fixed
@@ -570,3 +579,30 @@
 
 ### 变更(issues)
 - #284 [feat] SessionStore 接生产读面（会话五件套可查 + p50/p95）
+
+## [0.8.33] - 2026-12-28
+
+### 变更(issues)
+ 无关联 issue
+
+## [0.8.34] - 2026-12-31
+
+> 部分自动发布(仅若干包上架),已由 [0.9.0] 取代;真实变更见 0.9.0 条。
+
+### 变更(issues)
+- #321 票面主体改名(本次为部分自动发布,被 0.9.0 取代)
+
+## [0.9.1] - 2026-12-31
+
+### 变更(issues)
+ 无关联 issue
+
+## [0.9.2] - 2026-12-31
+
+### 变更(issues)
+- #319 [design] resource_catalog.path 三形混装 + 资产根形参与实参名不一致（#285 的另一半）
+- #318 [design] 执行体名册有成员没有选成员的口：dispatch.route 缺输入而非缺层
+- #317 [design] 会话状态有两个真源：session_meta/session_event 是无生产调用方的死面（按 DEC-28 整面退场）
+- #302 [design] 外部 Executor 接入契约与企业系统集成面
+- #300 [feat] 企业模板仓（内网 AssetFeed / MarketplaceSource）
+- #290 [design] Employee Manifest 规格收口：Draft 2 的三个分叉落成可执行规格

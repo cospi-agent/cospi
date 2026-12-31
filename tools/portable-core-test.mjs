@@ -130,7 +130,7 @@ const chatRes = await gwFetch(new Request("http://gw.local/v1/chat/completions",
 const chatBody = await chatRes.json();
 ok(chatRes.status === 200 && chatBody.choices?.[0]?.message?.content === "pong", `chat 转发成功(${chatRes.status})`);
 ok(upstreamHits.length === 1 && upstreamHits[0].auth === "Bearer upstream-secret", `上游收到转发且带上游凭据(${JSON.stringify(upstreamHits[0] ?? null)})`);
-ok(ledgerRows.length === 1 && ledgerRows[0].status === "ok" && ledgerRows[0].user === "alice" && ledgerRows[0].tokens_in === 3, `计量回调入账(${JSON.stringify(ledgerRows[0] ?? null)})`);
+ok(ledgerRows.length === 1 && ledgerRows[0].status === "ok" && ledgerRows[0].identity === "alice" && ledgerRows[0].tokens_in === 3, `计量回调入账(${JSON.stringify(ledgerRows[0] ?? null)})`);
 
 // 未知路由=未接管(返回 null,交给装配侧自己的面;先过票面闸,裸请求在闸上就被拒)
 ok((await gwFetch(new Request("http://gw.local/v1/unknown", { headers: { authorization: "Bearer sekret" } }))) === null, "未知路由返回 null(不吞管理面)");

@@ -6,12 +6,12 @@
 //   ③ 同问本人 → 正常作答,两本账分列数据回贴;
 //   ④ 结论零他人数据泄漏(含聚合数字;两本账口径都查)——模型回声即证:裁剪发生在进 prompt 之前,
 //      连模型看到的面都没有他人数字,结论无从泄漏(分权结构性成立,不依赖模型自觉);
-//   ⑤ 建票归属=提问者(user/person 链路照常,台账归因同源)。
+//   ⑤ 建票归属=提问者(trigger 身份段/consumer,台账归因同源)。
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine } from "../packages/core/src/index.ts";
+import { Engine, triggerUser } from "../packages/core/src/index.ts";
 import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 import { mountPanel } from "../packages/webview/src/index.ts";
@@ -32,15 +32,15 @@ const engine = new Engine(stateDir);
 // ---- 造数:两本账分列夹具(distinctive 数字供泄漏断言)——alice 本人 vs bob 他人 ----
 const iso = () => new Date().toISOString();
 const led = (id, over) => ({
-  gw_request_id: id, ts: iso(), user: "alice", channel: "im", purpose: "worker",
+  gw_request_id: id, ts: iso(), trigger: "@local/im/alice", identity: "alice", consumer: "alice", purpose: "worker",
   ticket: null, assignment: null, provider: "p", model_id: "m-small", model_class: "s",
   tokens_in: 1, tokens_out: 1, cache_read: 0, reasoning: 0, transport: "gateway",
   status: "ok", latency_ms: 5, http_status: 200, cost: 0.01, basis: "settled", ...over,
 });
-engine.recordLedger(led("seed-a1", { user: "alice", purpose: "worker", tokens_in: 4321, tokens_out: 210, cost: 1.23 }));
-engine.recordLedger(led("seed-a2", { user: "alice", purpose: "exec.external", basis: "reported_external", transport: "external", tokens_in: 555, tokens_out: 50, cost: 0.55 }));
-engine.recordLedger(led("seed-b1", { user: "bob", purpose: "worker", tokens_in: 424242, tokens_out: 999, cost: 7.77 }));
-engine.recordLedger(led("seed-b2", { user: "bob", purpose: "exec.external", basis: "reported_external", transport: "external", tokens_in: 8888, tokens_out: 888, cost: 8.88 }));
+engine.recordLedger(led("seed-a1", { purpose: "worker", tokens_in: 4321, tokens_out: 210, cost: 1.23 }));
+engine.recordLedger(led("seed-a2", { purpose: "exec.external", basis: "reported_external", transport: "external", tokens_in: 555, tokens_out: 50, cost: 0.55 }));
+engine.recordLedger(led("seed-b1", { trigger: "@local/im/bob", identity: "bob", consumer: "bob", purpose: "worker", tokens_in: 424242, tokens_out: 999, cost: 7.77 }));
+engine.recordLedger(led("seed-b2", { trigger: "@local/im/bob", identity: "bob", consumer: "bob", purpose: "exec.external", basis: "reported_external", transport: "external", tokens_in: 8888, tokens_out: 888, cost: 8.88 }));
 
 // ---- 上游模型:回声 mock(把入模 prompt 原样回吐——回声里没有=进 prompt 的就没有,④ 的结构性证据) ----
 let modelCalls = 0;
@@ -98,7 +98,7 @@ console.log("① admin 带数据回贴 + 票可回溯全链");
   ok(r.body.conclusion.includes("4321") && r.body.conclusion.includes("424242"), "①结论带数据回贴(admin 全量:本人+他人账行)");
   ok(modelCalls === before + 1, "①执行链真调了一次模型(入模即答)");
   const t = engine.getTicket(r.body.ticket_id);
-  ok(!!t && t.user === "root" && t.kind === "analysis", "①建票=analysis 票种,归属提问者(root)");
+  ok(!!t && triggerUser(t.trigger) === "root" && t.kind === "analysis", "①建票=analysis 票种,归属提问者(root)");
   ok(t.stage === "ready", `①当轮收口 ready(got ${t.stage})`);
   ok(t.report === r.body.conclusion, "①结论回贴=票报告同文(挂票下)");
   // 全链:触发/建票/派遣/台账/报告/事件(审计包原始行)
@@ -133,7 +133,7 @@ for (const q of ["bob 这周花了多少", "别人的用量是多少"]) {
   ok(modelCalls === before, "②结构化拒绝零模型调用(不依赖模型自觉)");
   ok(!r.body.conclusion.includes("424242") && !r.body.conclusion.includes("7.77") && !r.body.conclusion.includes("8888") && !r.body.conclusion.includes("8.88"), "②拒绝结论零他人数字");
   const t = engine.getTicket(r.body.ticket_id);
-  ok(!!t && t.user === "alice" && t.report === r.body.conclusion, "②拒绝同样建票回贴(归属提问者)");
+  ok(!!t && triggerUser(t.trigger) === "alice" && t.report === r.body.conclusion, "②拒绝同样建票回贴(归属提问者)");
   ok(t.stage === "ready", "②拒绝=正常交付结论(不是错误态)");
   const b = engine.auditBundle(t.id);
   ok(b.ledger.every((l) => !l.tokens_in && !l.tokens_out && !l.cost), "②拒绝票零开销(明确零自报,不是未报)");
@@ -149,7 +149,7 @@ console.log("③ 同问本人 → 正常");
   ok(r.body.conclusion.includes("555") && r.body.conclusion.includes("0.55"), "③本人 reported_external 数据回贴(两本账分列)");
   ok(modelCalls === before + 1, "③执行链真调了一次模型");
   const t = engine.getTicket(r.body.ticket_id);
-  ok(!!t && t.user === "alice" && t.stage === "ready" && t.report === r.body.conclusion, "③建票回贴照常(归属提问者)");
+  ok(!!t && triggerUser(t.trigger) === "alice" && t.stage === "ready" && t.report === r.body.conclusion, "③建票回贴照常(归属提问者)");
 }
 
 // ================= ④ 结论零他人数据泄漏(含聚合数字,双账口径;模型回声=入模面同证) =================
@@ -166,15 +166,15 @@ console.log("④ 零泄漏(含聚合数字,双账口径)");
   ok(rOwn.body.conclusion.includes("¥1.2300") && rOwn.body.conclusion.includes("¥0.5500"), "④本人合计=仅本人行(降权聚合口径)");
 }
 
-// ================= ⑤ 建票归属=提问者(票面 user/person 链路照常,台账归因同源) =================
+// ================= ⑤ 建票归属=提问者(票面 trigger/consumer 链路照常,台账归因同源) =================
 console.log("⑤ 建票归属=提问者");
 {
   const rRoot = await ask("这周 token 花哪了", "admin-tok");
   const tRoot = engine.getTicket(rRoot.body.ticket_id);
-  ok(tRoot.user === "root", "⑤admin 提问 → 票面 user=admin 票面身份(root)");
-  ok(engine.auditBundle(tRoot.id).ledger.every((l) => l.user === "root"), "⑤台账归因=提问者(记账换不了人)");
+  ok(triggerUser(tRoot.trigger) === "root", "⑤admin 提问 → 票面 trigger 身份段=票面身份(root)");
+  ok(engine.auditBundle(tRoot.id).ledger.every((l) => l.identity === "root"), "⑤台账归因=提问者(记账换不了人)");
   const rAlice = await ask("我这周 token 花哪了", "chat-tok");
-  ok(engine.getTicket(rAlice.body.ticket_id).user === "alice", "⑤普通提问 → 票面 user=提问者(alice)");
+  ok(triggerUser(engine.getTicket(rAlice.body.ticket_id).trigger) === "alice", "⑤普通提问 → 票面 trigger 身份段=提问者(alice)");
   const r403 = await ask("这周 token 花哪了", "panel-tok");
   ok(r403.status === 403 && typeof r403.body.error === "string", `⑤panel 只读票面不派单 403(got ${r403.status})`);
   const r405 = await fetch(`${base}/panel/ask`, { headers: { authorization: "Bearer admin-tok" } });

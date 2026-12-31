@@ -23,8 +23,8 @@ export const ticket = sqliteTable("ticket", {
   source: text(),
   title: text().notNull(),
   brief: text().notNull(),
-  user: text().notNull(),
-  channel: text().notNull(),
+  // issue#321 票面主体①「从哪来」= `@<instance>/<lane>/<identity>` 三段串；派生视图走 trigger.ts 的解析口，不另存列。
+  trigger: text().notNull(),
   origin_trigger: text(),
   model_alias: text().notNull().default("worker"),
   env_tier: text().notNull().default("l0"),
@@ -42,7 +42,8 @@ export const ticket = sqliteTable("ticket", {
   turn_ref: text(),
   report_json: text(),
   human: text(),
-  person: text(),
+  // issue#321 票面主体②「为谁做」= person id（= waiting_human 的收件人）。不再从 identity 反推。
+  consumer: text(),
   visibility: text().notNull().default("owner"),
   origin: text(),
   destructive: text().notNull().default("readonly"),
@@ -60,7 +61,8 @@ export const ticket = sqliteTable("ticket", {
   parent_id: text(),
   sub_policy: text(),
   // issue#116 on-behalf-of(防 confused deputy):委托人 person_id+有效 scope+请求 id,签名授权上下文贯穿派生链;权威只来自传输层。
-  on_behalf_of: text(),
+  // issue#321 委托授权上下文(JSON:{scope?,request?})：不再存 person（恒等于 consumer = 重复真源）；沿票链单调降权。
+  delegation: text(),
   // issue#131 回执链:派生/触发本票的那条动作回执引用;按它反查"这条回执是不是已经生效过"(同引用重发=查重)。
   action_ref: text(),
 });
@@ -175,8 +177,11 @@ export const usageLedger = sqliteTable(
     id: integer().primaryKey({ autoIncrement: true }),
     gw_request_id: text().notNull(),
     ts: text().notNull(),
-    user: text(),
-    channel: text(),
+    // issue#321 三个不同事实,不合并:trigger=从哪来(整条串,跨机审计用) / identity=谁的预算(等值键) / consumer=为谁做。
+    // 把 identity 折进 trigger 会让预算闸退化成前导通配 LIKE(用不上索引),且同一人跨两道会拆成两个桶 —— 与单键桶纪律相反。
+    trigger: text(),
+    identity: text(),
+    consumer: text(),
     purpose: text(),
     ticket: text(),
     assignment: text(),
@@ -201,7 +206,7 @@ export const usageLedger = sqliteTable(
     // issue#127 输出面:产出格式身份 = `spec:<specId>` 或 `<插件>:<id>`(自定前缀不保留);null=纯文本简写。
     format: text(),
   },
-  (t) => [index("idx_ledger_ticket").on(t.ticket), index("idx_ledger_user_day").on(t.user, t.ts), index("idx_ledger_scene_day").on(t.scene, t.ts)],
+  (t) => [index("idx_ledger_ticket").on(t.ticket), index("idx_ledger_identity_day").on(t.identity, t.ts), index("idx_ledger_scene_day").on(t.scene, t.ts)],
 );
 
 export const triggerQueue = sqliteTable(

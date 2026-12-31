@@ -1,0 +1,30 @@
+name: deprecate
+# 弃用 npm 旧版本(部分/中断发布的孤儿版本收尾)。手动触发:填要弃用的旧版本号。
+# 与 auto-release/publish 分开——这是人工清理闸,不随发布自动跑。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "要弃用的旧版本(如 0.8.34)"
+        required: true
+      message:
+        description: "弃用语(可选;缺省指向当前版本)"
+        required: false
+jobs:
+  deprecate:
+    runs-on: ubuntu-latest
+    environment: NPM_TOKEN # token 装在 Environment 里,job 必须声明才可见
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: deprecate old version
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || vars.NPM_TOKEN }}
+          OLD_VERSION: ${{ inputs.version }}
+          OLD_MESSAGE: ${{ inputs.message }}
+        run: node tools/deprecate-npm-version.mjs --version "$OLD_VERSION" ${OLD_MESSAGE:+--message "$OLD_MESSAGE"}

@@ -70,7 +70,7 @@ export class Inbox {
         id: `ticket:${t.id}`,
         kind: "ticket",
         priority: "decision",
-        subject: t.user,
+        subject: t.consumer ?? "",
         deep_link: `/panel?ticket=${t.id}`,
         lines: {
           blocker: String(top.question ?? "等人回执").slice(0, 120),
@@ -87,7 +87,7 @@ export class Inbox {
         id: `approval:${t.id}`,
         kind: "approval",
         priority: "decision",
-        subject: t.user,
+        subject: t.consumer ?? "",
         deep_link: `/panel?ticket=${t.id}`,
         lines: {
           blocker: "破坏性动作等人批(dry-run 清单已出)",

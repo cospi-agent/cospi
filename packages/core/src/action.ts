@@ -52,8 +52,9 @@ export type ActionRefOutcome =
 
 /** 回执链服务面(Engine 的结构性子集;入站面与事件面都只依赖这一层)。 */
 export interface ActionRefService {
-  /** 反查+消费+建票:反查失败=不建票、不派工、不进模型;成功=引用已消费并记进随之产生的票面归属。 */
-  actionReply(input: { ref: string; text: string; channel?: string; user?: string; cost?: number }):
+  /** 反查+消费+建票:反查失败=不建票、不派工、不进模型;成功=引用已消费并记进随之产生的票面归属。
+   *  issue#321:票面主体=trigger(哪来)+consumer(为谁)+replyTo(投递地址),与 Engine.actionReply 同形。 */
+  actionReply(input: { ref: string; text: string; trigger?: string; consumer?: string; replyTo?: string; cost?: number }):
     | { ok: true; ticketId: string; triggerId: string; assignmentId: string; format: string | null }
     | { ok: false; refused: true; kind: string; note: string };
   /** 只读反查(投递面判别用,不消费引用):查无此引用=undefined。 */

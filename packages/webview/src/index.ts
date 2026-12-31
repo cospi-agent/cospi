@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { isAdmin, principalOf, rankAtLeast, viewScopeOf, visibleTo, visibleSubjects, parseEnvKeyName, parseEnvExpiry, envExpired, Grants, type Engine, type EnvDeclSource } from "@cospi/core";
+import { isAdmin, principalOf, rankAtLeast, viewScopeOf, visibleTo, visibleSubjects, parseEnvKeyName, parseEnvExpiry, envExpired, Grants, triggerUser, type Engine, type EnvDeclSource } from "@cospi/core";
 import { openEventStream } from "./events.ts";
 import { askQuestion } from "./ask.ts";
 import { archivePreview, buildState, driftSnapshot, envView, eventsAggregate, eventsPage, historyIndex, registryView, traceChain, treeView, type ArchivePreview, type DriftSnapshotView, type EnvView, type EventsAggregate, type EventsPage, type HistoryResult, type PiExtensionView, type RegistryView, type TreeView } from "./state.ts";
@@ -462,7 +462,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         return true;
       }
       // §33.6:非 admin/legacy 只许导出本人票(别人的审计包=整条执行史,不存在"看一眼");被委托的人除外。
-      if (!visibleTo(scope, b.ticket.user) && !visibleTo(scope, b.ticket.person)) {
+      if (!visibleTo(scope, triggerUser(b.ticket.trigger)) && !visibleTo(scope, b.ticket.consumer)) {
         res.writeHead(403, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "audit of foreign ticket" }));
         return true;
@@ -513,7 +513,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
         return true;
       }
-      if (!visibleTo(scope, t.user) && !visibleTo(scope, t.person)) {
+      if (!visibleTo(scope, triggerUser(t.trigger)) && !visibleTo(scope, t.consumer)) {
         res.writeHead(403, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "audit of foreign ticket" }));
         return true;
@@ -534,7 +534,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 50) || 50, 1), 200);
       if (!full && subject.startsWith("ticket:")) {
         const t = engine.getTicket(subject.slice(7));
-        if (t && !visibleTo(scope, t.user) && !visibleTo(scope, t.person)) {
+        if (t && !visibleTo(scope, triggerUser(t.trigger)) && !visibleTo(scope, t.consumer)) {
           res.writeHead(403, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "audit of foreign ticket" }));
           return true;
@@ -604,7 +604,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         const t = engine.ticketShow(ticket).ticket;
         if (t) {
           text = t.report ?? "";
-          owner = { user: t.user, person: t.person };
+          owner = { user: triggerUser(t.trigger) ?? "", person: t.consumer };
         }
       } catch (err) {
         res.writeHead(500, { "content-type": "application/json" });
@@ -675,7 +675,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
         return true;
       }
-      if (!visibleTo(scope, t.user) && !visibleTo(scope, t.person)) {
+      if (!visibleTo(scope, triggerUser(t.trigger)) && !visibleTo(scope, t.consumer)) {
         res.writeHead(403, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "audit of foreign ticket" }));
         return true;

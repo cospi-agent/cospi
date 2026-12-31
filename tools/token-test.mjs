@@ -57,7 +57,7 @@ ok(maskToken(adminToken) !== adminToken && maskToken(adminToken).endsWith(adminT
   ok((await gate.check(fReq, new URL(fReq.url)))?.status === 401, "无票即拒(fail-closed,凭据即身份)");
 
   // foreign 审计包 403(双层不可见的 API 层;UI 层=按 principal 不渲染)——真实 u1 票,三视角导出
-  const { ticketId } = engine.submit({ text: "audit-fixture", user: "u1" });
+  const { ticketId } = engine.submit({ text: "audit-fixture", trigger: "@local/cli/u1", consumer: "u1" });
   const panel = mountPanel(engine, { approvals: () => ({ pending: [], stuck: [] }) });
   const auditFor = async (tok) => {
     const req = new Request(`http://gw.local/panel/audit?ticket=${ticketId}&format=jsonl`, { headers: { authorization: `Bearer ${tok}` } });

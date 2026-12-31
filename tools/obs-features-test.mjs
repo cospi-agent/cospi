@@ -65,8 +65,9 @@ engine.markAssignmentStarted(tC.assignmentId, join(stateDir, "work"), join(state
 engine.finishAssignment(tC.assignmentId, true, { result: "完成", tokensIn: 0, tokensOut: 0, cost: 0 });
 
 const iso = (d) => d.toISOString();
+// issue#321:账行票面主体=trigger(哪来,@<instance>/<lane>/<identity>)与 consumer(为谁);分维 user=身份段、channel=consumer。
 const led = (id, over) => ({
-  gw_request_id: id, ts: iso(new Date()), user: "alice", channel: "im", purpose: "worker",
+  gw_request_id: id, ts: iso(new Date()), trigger: "@local/im/alice", consumer: "alice", purpose: "worker",
   ticket: null, assignment: null, provider: "p", model_id: "m-small", model_class: "s",
   tokens_in: 1, tokens_out: 1, cache_read: 0, reasoning: 0, transport: "gateway",
   status: "ok", latency_ms: 5, http_status: 200, cost: 0.01, basis: "settled", ...over,
@@ -77,9 +78,9 @@ engine.recordLedger(led("gw-a2", { ticket: tA.ticketId, assignment: tA.assignmen
 engine.recordLedger(led("gw-c1", { ticket: tC.ticketId, assignment: tC.assignmentId, basis: "settled", cost: 0, tokens_in: 0, tokens_out: 0, ts: iso(localAt(0, 10, 0)) }));
 engine.recordLedger(led("gw-r1", { ticket: tR.ticketId, basis: "settled", cost: 0.25, tokens_in: 1, tokens_out: 1, ts: iso(localAt(-1, 10, 0)) }));
 engine.recordLedger(led("gw-r2", { ticket: tR.ticketId, basis: "reported_external", cost: 1.0, tokens_in: 2, tokens_out: 2, purpose: "exec.external", transport: "external", ts: iso(localAt(-1, 11, 0)) }));
-engine.recordLedger(led("gw-p1", { user: "bob", channel: "cli", purpose: "router", basis: "settled", cost: 0.05, ts: iso(localAt(-8, 10, 0)) }));
-engine.recordLedger(led("gw-p2", { user: "bob", purpose: "exec.external", transport: "external", basis: "reported_external", cost: 0.15, ts: iso(localAt(-9, 10, 0)) }));
-engine.recordLedger(led("gw-old", { user: "bob", purpose: "router", basis: "settled", cost: 9.99, ts: iso(localAt(-20, 10, 0)) }));
+engine.recordLedger(led("gw-p1", { trigger: "@local/cli/bob", consumer: "bob", purpose: "router", basis: "settled", cost: 0.05, ts: iso(localAt(-8, 10, 0)) }));
+engine.recordLedger(led("gw-p2", { trigger: "@local/im/bob", consumer: "bob", purpose: "exec.external", transport: "external", basis: "reported_external", cost: 0.15, ts: iso(localAt(-9, 10, 0)) }));
+engine.recordLedger(led("gw-old", { trigger: "@local/im/bob", consumer: "bob", purpose: "router", basis: "settled", cost: 9.99, ts: iso(localAt(-20, 10, 0)) }));
 
 // C3 事件夹具(data 夹密钥验出口脱敏)+ recon.diff 事件夹具。
 engine.emit("probe.needle", `ticket:${tA.ticketId}`, { note: `haystack-needle ${SECRET}` });

@@ -21,6 +21,7 @@ const home = join(sandbox, "workspace");
   assert.ok(existsSync(join(home, "workspaces", "_shared")), "workspaces/_shared 应生成");
   const m = readManifest(home);
   assert.ok(m && m.version === 1, "manifest 应在且可读");
+  assert.ok(m && m.node_id, "create 产物 manifest 必含 node_id(DEC-33:trigger 第一段=node_id,必填不补生成)");
   assert.deepEqual([...m.topLevel].sort(), [...TOP_LEVEL_WHITELIST].sort(), "manifest 顶层白名单写死");
   const ig = readFileSync(join(home, ".gitignore"), "utf8");
   assert.ok(ig.includes("runtime/"), "runtime 不进 git");

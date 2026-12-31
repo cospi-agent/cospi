@@ -78,6 +78,7 @@
 | 插件 · 全新安装(`manager.ts` 的 `installPlugin`) | 缺 `sha256` **警告放行** | 本地文件 / 自签插件是常态入口;一刀切拒 = 逼用户绕过这道闸 |
 | 插件 · 同名再装与自动升级(`installPlugin` 的 `prior` 分支、`upgradePlugin` 的 `sha256` 不匹配分支) | **硬拒** | 换掉**正在跑**的文件 ⇒ 来源完整性不可验就不许自动换,留旧版继续跑 |
 | 多源回落(`marketUrl()` / `listMarketplaceAll()` / `findOnMarket()`) | **允许回落,但必须留痕** | 单源故障不该拖垮其余;静默回落 = 用户以为在用配置源,实际打到了别处 |
+| 模板分发源(`template.ts` 的 `findTemplateInFeed()` / `installTemplate()`) | **自建/内网源不可达时拒回落官方源;自建源间降级必留痕** | 模板源并入 `state/sources.json` 多源机制(`AssetFeed` / `MarketplaceSource`),内网仓零外网访问;安装/更新过四道安全闸(敏感文件/明文密钥/路径穿越/symlink)后落位 `bundles/templates/<name>` |
 
 - ⛔ 警告文案不许出现「可放心升级」这类暗示:首装放行与升级拒绝是**两条纪律**,糊成一条等于把 fail-closed 那半边悄悄降成警告。
 - 回落留痕的落点 = `InstallResult.warnings` / `UpgradeResult.warnings`(CLI 打印它,面板插件面回传它)⇒ 新增「静默源」时先问这条有没有出现在输出上,再问要不要另立台账。

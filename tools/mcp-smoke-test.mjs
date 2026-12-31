@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Engine, Grants, schema } from "../packages/core/src/index.ts";
+import { Engine, Grants, schema, triggerUser } from "../packages/core/src/index.ts";
 import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 
@@ -59,10 +59,10 @@ assert(REG.length > 0, "①DESIGN §4.2 登记表可解析(工具=" + REG.join("
     }),
   );
   const iso = () => new Date().toISOString();
-  const a = engine.submit({ text: `alice 排障任务 ${SECRET}`, user: "alice", channel: "im", alias: "worker" });
-  const b = engine.submit({ text: "bob 的任务", user: "bob", channel: "im", alias: "worker" });
+  const a = engine.submit({ text: `alice 排障任务 ${SECRET}`, trigger: "@local/im/alice", consumer: "alice", alias: "worker" });
+  const b = engine.submit({ text: "bob 的任务", trigger: "@local/im/bob", consumer: "bob", alias: "worker" });
   const led = (id, user, t, cost) => ({
-    gw_request_id: id, ts: iso(), user, channel: "im", purpose: "worker",
+    gw_request_id: id, ts: iso(), trigger: `@local/im/${user}`, identity: user, consumer: user, purpose: "worker",
     ticket: t.ticketId, assignment: t.assignmentId, provider: "p", model_id: "m-small", model_class: "s",
     tokens_in: 1, tokens_out: 1, cache_read: 0, reasoning: 0, transport: "gateway",
     status: "ok", latency_ms: 5, http_status: 200, cost,
@@ -143,7 +143,7 @@ assert(REG.length > 0, "①DESIGN §4.2 登记表可解析(工具=" + REG.join("
     assert(!ta.body.result.isError && tickets.length === 2, "③admin ticket_query 全量(2 票): got " + tickets.length);
     const tc = await call("ticket_query", {}, "chat-tok");
     const own = JSON.parse(tc.text).tickets ?? [];
-    assert(!tc.body.result.isError && own.length === 1 && own[0].user === "alice", "③普通票 ticket_query 仅本人票: " + JSON.stringify(own.map((t) => t.user)));
+    assert(!tc.body.result.isError && own.length === 1 && own[0].consumer === "alice", "③普通票 ticket_query 仅本人票: " + JSON.stringify(own.map((t) => t.consumer)));
     const td = await call("ticket_query", { ticket_id: a.ticketId }, "chat-tok");
     assert(!td.body.result.isError && td.text.includes(a.ticketId), "③本人票详情可查");
     const tf = await call("ticket_query", { ticket_id: b.ticketId }, "chat-tok");
@@ -170,7 +170,7 @@ assert(REG.length > 0, "①DESIGN §4.2 登记表可解析(工具=" + REG.join("
   {
     const uc = await call("usage_query", {}, "chat-tok");
     const rows = JSON.parse(uc.text).rows ?? [];
-    assert(!uc.body.result.isError && rows.length > 0 && rows.every((r) => r.user === "alice"), "③普通票查账只见本人: " + JSON.stringify(rows.map((r) => r.user)));
+    assert(!uc.body.result.isError && rows.length > 0 && rows.every((r) => r.identity === "alice"), "③普通票查账只见本人: " + JSON.stringify(rows.map((r) => r.identity)));
     const ux = await call("usage_query", { user: "bob" }, "chat-tok");
     assert(ux.body.result.isError && ux.text.startsWith("403"), "③跨 user 查账 403: " + ux.text.slice(0, 80));
     const ug = await call("usage_query", { by: "user" }, "chat-tok");
@@ -374,7 +374,7 @@ assert(REG.length > 0, "①DESIGN §4.2 登记表可解析(工具=" + REG.join("
     const stChatJson = JSON.parse(stChat.text);
     assert(stChat.status === 200 && !stChat.body.result.isError && typeof stChatJson.ticket_id === "string", "③chat 档 submit_task 可调: " + stChat.text.slice(0, 120));
     const tk = engine.getTicket(stChatJson.ticket_id);
-    assert(!!tk && tk.user === "alice", "③submit_task 归属=票面 user(自报 mallory 作废): user=" + JSON.stringify(tk?.user));
+    assert(!!tk && triggerUser(tk.trigger) === "alice", "③submit_task 归属=票面身份段(自报 mallory 作废): trigger=" + JSON.stringify(tk?.trigger));
 
     // worker 档整面被鉴权闸拒(§82 白名单不含 /v1/mcp);即便放行也须在工具/档位层拒,且不得建票(#159-3)。
     const stWorker = await call("submit_task", { text: "worker 想建票" }, "worker-tok");

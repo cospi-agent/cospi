@@ -30,9 +30,9 @@ const expire = (ticketId) => {
 const aidOf = (ticketId) => engine.db.$client.prepare("SELECT id FROM assignment WHERE ticket_id=? ORDER BY created_ts").get(ticketId).id;
 
 // —— 造四类"等人" ——
-const t1 = engine.submit({ text: "等人票", user: "alice", channel: "test" });
+const t1 = engine.submit({ text: "等人票", trigger: "@local/test/alice", consumer: "alice" });
 engine.askHuman(t1.ticketId, { question: "用哪个方案?", options: ["A 方案", "B 方案"] });
-const t2 = engine.submit({ text: "破坏性动作", user: "alice", channel: "test", destructive: "irreversible", alias: "w1" });
+const t2 = engine.submit({ text: "破坏性动作", trigger: "@local/test/alice", consumer: "alice", destructive: "irreversible", alias: "w1" });
 engine.markAssignmentStarted(aidOf(t2.ticketId), "", null, null);
 engine.finishAssignment(aidOf(t2.ticketId), true, { result: "PLAN v1: 备份 → 变更" }); // dryrun plan → awaiting 人批
 const trg = engine.addTrigger({ source: "manual", kind: "x", text: "需裁决事件" }).triggerId;
@@ -82,7 +82,7 @@ const gaps = [{ key: "pk:KEY", desc: "密钥", plugin: "pk" }];
 // ④ 通知卫生(once-only/活跃抑制/burst 折叠;决策类不折)
 {
   // 造一决策 + 两动作
-  const t3 = engine.submit({ text: "又一张等人票", user: "bob", channel: "test" });
+  const t3 = engine.submit({ text: "又一张等人票", trigger: "@local/test/bob", consumer: "bob" });
   engine.askHuman(t3.ticketId, { question: "决策卡?", options: ["是", "否"] });
   const g2 = [{ key: "p1:K", desc: "d", plugin: "p1" }, { key: "p2:K", desc: "d", plugin: "p2" }];
   const items = inbox.list({ gaps: g2 });
@@ -103,7 +103,7 @@ const gaps = [{ key: "pk:KEY", desc: "密钥", plugin: "pk" }];
 
 // ⑤ snooze/归档/静音 + 深链
 {
-  const t4 = engine.submit({ text: "延后票", user: "carol", channel: "test" });
+  const t4 = engine.submit({ text: "延后票", trigger: "@local/test/carol", consumer: "carol" });
   engine.askHuman(t4.ticketId, { question: "稍后答?", options: ["好"] });
   const id = `ticket:${t4.ticketId}`;
   inbox.snooze(id, new Date(Date.now() + 3_600_000).toISOString());
@@ -112,7 +112,7 @@ const gaps = [{ key: "pk:KEY", desc: "密钥", plugin: "pk" }];
   inbox.markRead(id);
   inbox.archive(id);
   assert.ok(!inbox.list({ gaps, includeSnoozed: true, includeRead: true }).some((i) => i.id === id), "归档退出活跃面");
-  const t5 = engine.submit({ text: "静音票", user: "dave", channel: "test" });
+  const t5 = engine.submit({ text: "静音票", trigger: "@local/test/dave", consumer: "dave" });
   engine.askHuman(t5.ticketId, { question: "dave 的问题", options: ["答"] });
   inbox.mute("dave", new Date(Date.now() + 3_600_000).toISOString());
   assert.ok(!inbox.list({ gaps }).some((i) => i.subject === "dave"), "per-agent 静音生效");
