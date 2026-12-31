@@ -138,7 +138,7 @@ export default function setup(api: PluginApi, cfg: GhConfig): void {
           api.log(`merge ${act.origin}: 已有票,不再重复派单`);
           sendJson(res, 200, { ok: true, action: "merged" });
         } else {
-          const { ticketId } = api.submit({ text: `${act.title}\n\n${act.body}`.trim(), user: cfg.user ?? "github", channel: `github:${payload.repository?.full_name}`, origin: act.origin, public: cfg.public });
+          const { ticketId } = api.submit({ text: `${act.title}\n\n${act.body}`.trim(), trigger: `@local/github/${cfg.user ?? "github"}`, origin: act.origin, public: cfg.public });
           api.log(`dispatch ${act.origin} → ${ticketId}`);
           sendJson(res, 201, { ok: true, action: "dispatched", ticketId });
         }

@@ -1,4 +1,4 @@
-import { runDecision, resolveRoute, type DecisionInput, type RuleHit, type RoutesConfig } from "@cospi/core";
+import { formatTrigger, runDecision, resolveRoute, type DecisionInput, type RuleHit, type RoutesConfig } from "@cospi/core";
 import type { Engine, TriggerQueueRow } from "@cospi/core";
 import type { Router } from "./router.ts";
 
@@ -224,7 +224,7 @@ export class Triage {
         headers: {
           "content-type": "application/json",
           ...(this.opts.token ? { authorization: `Bearer ${this.opts.token}` } : {}),
-          "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "window", ...(routed ? { scene: routed.scene, chain: routed.chain } : {}) }),
+          "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "window", trigger: formatTrigger({ instance: this.engine.nodeId, lane: "triage", identity: "system" }), ...(routed ? { scene: routed.scene, chain: routed.chain } : {}) }),
         },
         body: JSON.stringify({
           model: alias,
@@ -292,7 +292,7 @@ export class Triage {
         headers: {
           "content-type": "application/json",
           ...(this.opts.token ? { authorization: `Bearer ${this.opts.token}` } : {}),
-          "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "filter", ...(scene ? { scene } : {}), ...(chain ? { chain } : {}) }),
+          "x-mastrap-attribution": JSON.stringify({ user: "system", channel: "triage", purpose: "filter", trigger: formatTrigger({ instance: this.engine.nodeId, lane: "triage", identity: "system" }), ...(scene ? { scene } : {}), ...(chain ? { chain } : {}) }),
         },
         body: JSON.stringify({
           model: alias,

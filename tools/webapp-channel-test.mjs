@@ -116,7 +116,10 @@ assert(chats.length === 1 && chats[0].session === "web:tab1" && chats[0].user ==
 
 // ③ 任务报告经 notify 恰好一次回推同一通道(#128:OutputDoc 整份替换帧 doc.replace,带 sessionKey 归属)
 const textOf = (doc) => doc?.blocks?.find((b) => b.type === "Text")?.text ?? "";
-await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "ready", title: "跑个数", report: "结果是 42" });
+// 真票:新 notify 面按 origin_trigger→trigger_msg.channel 反查投递地址(票面 channel 键已退场),手拼旧形票对象解析不出地址。
+const t9 = engine.submit({ text: "跑个数", trigger: "@local/web/webuser", replyTo: "web:tab1" });
+engine.db.$client.prepare("UPDATE ticket SET report='结果是 42', stage='ready' WHERE id=?").run(t9.ticketId);
+await channels.notify(engine.getTicket(t9.ticketId));
 const rep = await next("doc.replace");
 assert(rep.doc?.final === true && rep.doc.sessionKey === "web:tab1" && textOf(rep.doc).includes("结果是 42"), `报告文档:${JSON.stringify(rep.doc)}`);
 const traceBlocks = (rep.doc?.blocks ?? []).filter((b) => b.type === "ToolTrace");
@@ -128,10 +131,11 @@ const merged = await next("doc.replace");
 assert(merged.doc.sessionKey === "web:tab1" && textOf(merged.doc) === "并入 live 卡的增量报告", `worker-report 并入 live 文档:${textOf(merged.doc)}`);
 
 // 幂等键=(票,派遣)(中危#10):dry-run 重跑=新派遣=第二份报告必须照发
-await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "ready", title: "跑个数", report: "重跑后的最终结果 43" }, "asg_2");
+engine.db.$client.prepare("UPDATE ticket SET report='重跑后的最终结果 43' WHERE id=?").run(t9.ticketId);
+await channels.notify(engine.getTicket(t9.ticketId), "asg_2");
 const rerun = await next("doc.replace");
 assert(textOf(rerun.doc).includes("重跑后的最终结果 43"), `重跑二次投递:${textOf(rerun.doc)}`);
-await channels.notify({ id: "tkt_9", channel: "web:tab1", stage: "ready", title: "跑个数", report: "重复" });
+await channels.notify(engine.getTicket(t9.ticketId));
 let leaked = false;
 try {
   await next("doc.replace", 400);

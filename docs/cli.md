@@ -195,13 +195,25 @@ cospi plugin reload <名>                     # 热重载单个（需 daemon 运
 cospi plugin upgrade <name> [--from <源>] [--force --yes] [--no-reload]
 cospi plugin outdated [--from <源>]
 cospi plugin market [--all]                  # 市场目录；--all 全源合并
-cospi plugin source [add <名> <url> | remove <名> | use <名>]
+cospi plugin source [add <名> <url> | remove <名> | use <名> | probe]
 ```
 
 - `install` 的 spec = 本地 `.ts` / 本地目录（批量）/ 市场插件名；重装同名 = 升级。
 - `plugin upgrade` 同版本 = no-op；**降级必须 `--force --yes` 人批**；失败自动回滚旧版快照，但命令仍以非零退出码返回。
 - 多源并存：官方市场与自建市场同挂（`state/sources.json` 持久）。按名寻源时默认源优先，单源故障不拖垮其余。
 - 分发形制与解析优先级见 [插件市场与分发面](/plugin-market)。
+
+```bash
+cospi template list [--all | --installed | --from <源>]
+cospi template install <名> [--from <源>]
+cospi template update <名> [--from <源>] [--force]
+cospi template remove <名>
+cospi template source [list | add <名> <url> | remove <名> | use <名> | default <名> | probe]
+```
+
+- **企业模板仓（`AssetFeed` / `MarketplaceSource`）**：模板源并入既有 `state/sources.json` 多源机制（默认源指针 + `probe` 逐源探活），不新建独立源管理，也不与 `/panel/registry` / `registry_query` 撞名。
+- 安装与更新落位在顶层白名单 `bundles/templates/<名>` + `config/templates.lock.json`（不新增顶层目录），全程先过模板四道安全硬闸（敏感文件 / 内联明文密钥 / 路径穿越 / symlink）与可选 `sha256` 校验，任一不过 fail-closed 零写入；`cospi create --template <名>` 优先离线消费本地已安装模板。
+- 内网模板仓零外网访问（配合 `COSPI_TEMPLATES_URL` 与 `cospi doctor` 分发源行）：当默认源为自建/内网源且不可达时，**绝不静默回落到官方源**；存在其他自建源降级时必须在输出中显式留痕。
 
 ```bash
 cospi skill market [--all] | inspect <名> | install <名> | update <名> | remove <名> | list
@@ -220,7 +232,7 @@ cospi skill unshare <名> --to <subject>
 cospi runner health | list                   # 列已注册 Runner 的能力档与探活结果
 cospi fn list | run <名> [--args '<json>'] [--person x] [--timeout ms]
 cospi fn deploy <名> [--runner r] | invoke <名> [--args '<json>'] | remove <名> [--runner r]
-cospi acp [--user <名>] [--person <id>] [--channel acp]
+cospi acp [--user <名>] [--consumer <id>] [--channel acp]
 cospi tui [--once] [--send 文本] [--user u] [--channel c] [--scene <场景>] [--model-alias <alias>]
 ```
 

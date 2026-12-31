@@ -97,12 +97,33 @@ export const DEFAULT_MARKETPLACE_URL = (process.env.COSPI_MARKETPLACE_URL ?? "")
 /** 本地路径形 spec(不存在时报"路径不存在",而不是去市场里找):文件名/相对/绝对/家目录/Windows 路径。 */
 const PATH_SPEC_RE = /^(?:[./~]|[A-Za-z]:)|\.ts$|\\/;
 
-/** 市场源(多源并存):官方内置 + 自建可同挂;`state/sources.json` 持久,旧 `state/market.json` 单 URL 自动迁移为 custom 源。 */
+/** 市场源 / 资产分发源(多源并存):官方内置 + 自建可同挂;`state/sources.json` 持久,旧 `state/market.json` 单 URL 自动迁移为 custom 源。 */
 export interface MarketSource {
   name: string;
   url: string;
-  /** 内置官方源:remove=重置回内置地址,不可真正移除。 */
+  /** 内置官方源:插件面 remove=重置回内置地址;模板面存在其他源时可彻底移除以保证内网零官方源。 */
   official?: boolean;
+}
+
+/** 统一分发源条目(与 MarketSource 同形;对外命名避开已占用的 Registry 词,用 AssetFeed / MarketplaceSource)。 */
+export type AssetFeedSource = MarketSource;
+export type MarketplaceSource = MarketSource;
+export type AssetFeedKind = "plugin" | "template";
+
+export interface FeedSourcesConfig {
+  default: string;
+  sources: MarketSource[];
+}
+
+export interface AssetFeedProbeResult {
+  name: string;
+  url: string;
+  isDefault: boolean;
+  official: boolean;
+  ok: boolean;
+  count?: number;
+  error?: string;
+  latencyMs: number;
 }
 
 interface SourcesConfig {
@@ -114,14 +135,35 @@ const SOURCES_FILE = "sources.json";
 const SOURCE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 const OFFICIAL: MarketSource = { name: "official", url: DEFAULT_MARKETPLACE_URL, official: true };
 
-function readSources(stateDir: string | undefined): SourcesConfig {
-  if (!stateDir) return { default: "official", sources: [OFFICIAL] };
+function readRawSourcesFile(stateDir: string | undefined): Record<string, unknown> {
+  if (!stateDir) return {};
   try {
-    const raw = JSON.parse(readFileSync(join(stateDir, SOURCES_FILE), "utf8")) as SourcesConfig;
+    const raw = JSON.parse(readFileSync(join(stateDir, SOURCES_FILE), "utf8")) as unknown;
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRawSourcesFile(stateDir: string, doc: Record<string, unknown>): void {
+  mkdirSync(stateDir, { recursive: true });
+  const tmp = join(stateDir, `${SOURCES_FILE}.tmp`);
+  writeFileSync(tmp, JSON.stringify(doc, null, 2));
+  renameSync(tmp, join(stateDir, SOURCES_FILE));
+}
+
+function readSources(stateDir: string | undefined): SourcesConfig {
+  const envOverride = (process.env.COSPI_MARKETPLACE_URL ?? "").trim();
+  const officialEntry: MarketSource = { name: "official", url: envOverride || DEFAULT_MARKETPLACE_URL, official: true };
+  if (!stateDir) return { default: "official", sources: [officialEntry] };
+  try {
+    const raw = readRawSourcesFile(stateDir) as Partial<SourcesConfig>;
     if (Array.isArray(raw.sources) && raw.sources.length) {
-      const sources = raw.sources.filter((s) => s && typeof s.name === "string" && typeof s.url === "string");
-      const def = sources.some((s) => s.name === raw.default) ? raw.default : "official";
-      return { default: def, sources: sources.some((s) => s.name === "official") ? sources : [OFFICIAL, ...sources] };
+      const sources = raw.sources
+        .filter((s) => s && typeof s.name === "string" && typeof s.url === "string")
+        .map((s) => (s.official === true && envOverride ? { ...s, url: envOverride } : { ...s }));
+      const def = sources.some((s) => s.name === raw.default) ? (raw.default as string) : "official";
+      return { default: def, sources: sources.some((s) => s.name === "official") ? sources : [officialEntry, ...sources] };
     }
   } catch {
     /* 缺失/损坏走迁移或默认 */
@@ -129,18 +171,39 @@ function readSources(stateDir: string | undefined): SourcesConfig {
   // 旧单 URL 市场(state/market.json)→ 迁移为 custom 源:换过源的安装保持既有行为
   try {
     const legacy = JSON.parse(readFileSync(join(stateDir, "market.json"), "utf8")) as { url?: string };
-    if (legacy.url) return { default: "custom", sources: [OFFICIAL, { name: "custom", url: legacy.url }] };
+    if (legacy.url) return { default: "custom", sources: [officialEntry, { name: "custom", url: legacy.url }] };
   } catch {
     /* 无旧配置 */
   }
-  return { default: "official", sources: [OFFICIAL] };
+  return { default: "official", sources: [officialEntry] };
 }
 
 function writeSources(stateDir: string, cfg: SourcesConfig): void {
-  mkdirSync(stateDir, { recursive: true });
-  const tmp = join(stateDir, `${SOURCES_FILE}.tmp`);
-  writeFileSync(tmp, JSON.stringify(cfg, null, 2));
-  renameSync(tmp, join(stateDir, SOURCES_FILE));
+  const raw = readRawSourcesFile(stateDir);
+  writeRawSourcesFile(stateDir, { ...raw, default: cfg.default, sources: cfg.sources });
+}
+
+function readScopedFeedSources(stateDir: string | undefined, section: "templates", defaultUrl: string, envOverrideUrl?: string): FeedSourcesConfig {
+  const effectiveDefault = (envOverrideUrl ?? "").trim() || defaultUrl;
+  const fallback: FeedSourcesConfig = { default: "official", sources: [{ name: "official", url: effectiveDefault, official: true }] };
+  if (!stateDir) return fallback;
+  const raw = readRawSourcesFile(stateDir);
+  const sub = raw[section];
+  if (!sub || typeof sub !== "object" || Array.isArray(sub)) return fallback;
+  const cfg = sub as Partial<FeedSourcesConfig>;
+  if (!Array.isArray(cfg.sources) || cfg.sources.length === 0) return fallback;
+  const override = (envOverrideUrl ?? "").trim();
+  const sources = cfg.sources
+    .filter((s): s is MarketSource => !!s && typeof s.name === "string" && typeof s.url === "string")
+    .map((s) => (s.official === true && override ? { ...s, url: override } : { ...s }));
+  if (sources.length === 0) return fallback;
+  const def = typeof cfg.default === "string" && sources.some((s) => s.name === cfg.default) ? cfg.default : sources[0].name;
+  return { default: def, sources };
+}
+
+function writeScopedFeedSources(stateDir: string, section: "templates", cfg: FeedSourcesConfig): void {
+  const raw = readRawSourcesFile(stateDir);
+  writeRawSourcesFile(stateDir, { ...raw, [section]: { default: cfg.default, sources: cfg.sources } });
 }
 
 function validUrl(url: string): string {
@@ -205,6 +268,121 @@ export function marketUrl(stateDir: string, source?: string): string {
   } catch {
     throw new Error(`未知市场源: ${source}(在册:${cfg.sources.map((s) => s.name).join(", ")})`);
   }
+}
+
+/** 统一多源查询(state/sources.json 共用一套多源机制 + 默认源指针;plugin 走顶层,template 走 templates 段)。 */
+export function listFeedSources(stateDir: string | undefined, kind: AssetFeedKind, opts?: { defaultUrl?: string; envOverrideUrl?: string }): FeedSourcesConfig {
+  if (kind === "plugin") return readSources(stateDir);
+  return readScopedFeedSources(stateDir, "templates", opts?.defaultUrl ?? "", opts?.envOverrideUrl);
+}
+
+/** 统一多源登记/更新(按名 upsert,写入 state/sources.json 并保留其他资产面)。 */
+export function addFeedSource(stateDir: string, kind: AssetFeedKind, name: string, url: string, opts?: { defaultUrl?: string; envOverrideUrl?: string }): MarketSource {
+  if (kind === "plugin") return addSource(stateDir, name, url);
+  if (!SOURCE_NAME_RE.test(name)) throw new Error(`源名不合法(小写字母/数字/._- 开头): ${name}`);
+  const cfg = readScopedFeedSources(stateDir, "templates", opts?.defaultUrl ?? "", opts?.envOverrideUrl);
+  const cleanUrl = validUrl(url);
+  const i = cfg.sources.findIndex((s) => s.name === name);
+  if (i >= 0) {
+    cfg.sources[i] = { ...cfg.sources[i], url: cleanUrl, ...(name === "official" ? {} : { official: undefined }) };
+  } else {
+    cfg.sources.push({ name, url: cleanUrl });
+  }
+  writeScopedFeedSources(stateDir, "templates", cfg);
+  return cfg.sources[i >= 0 ? i : cfg.sources.length - 1];
+}
+
+/** 统一多源移除:template 面存在其他源时允许彻底移除 official(保证内网零官方源);仅剩最后一个源时重置为内置缺省。 */
+export function removeFeedSource(stateDir: string, kind: AssetFeedKind, name: string, opts?: { defaultUrl?: string; envOverrideUrl?: string }): boolean {
+  if (kind === "plugin") return removeSource(stateDir, name);
+  const cfg = readScopedFeedSources(stateDir, "templates", opts?.defaultUrl ?? "", opts?.envOverrideUrl);
+  const i = cfg.sources.findIndex((s) => s.name === name);
+  if (i < 0) return false;
+  const fallbackUrl = (opts?.envOverrideUrl ?? "").trim() || (opts?.defaultUrl ?? "");
+  if (cfg.sources.length <= 1) {
+    cfg.sources = [{ name: "official", url: fallbackUrl, official: true }];
+    cfg.default = "official";
+  } else {
+    cfg.sources.splice(i, 1);
+    if (cfg.default === name) cfg.default = cfg.sources[0].name;
+  }
+  writeScopedFeedSources(stateDir, "templates", cfg);
+  return true;
+}
+
+/** 统一设默认源(必须在册)。 */
+export function setDefaultFeedSource(stateDir: string, kind: AssetFeedKind, name: string, opts?: { defaultUrl?: string; envOverrideUrl?: string }): void {
+  if (kind === "plugin") {
+    setDefaultSource(stateDir, name);
+    return;
+  }
+  const cfg = readScopedFeedSources(stateDir, "templates", opts?.defaultUrl ?? "", opts?.envOverrideUrl);
+  if (!cfg.sources.some((s) => s.name === name)) throw new Error(`未登记的模板源: ${name}(在册:${cfg.sources.map((s) => s.name).join(", ")})`);
+  cfg.default = name;
+  writeScopedFeedSources(stateDir, "templates", cfg);
+}
+
+/** 统一解析源地址:from=源名或完整 URL(直通);缺省=当前默认源。 */
+export function feedSourceUrl(stateDir: string | undefined, kind: AssetFeedKind, from?: string, opts?: { defaultUrl?: string; envOverrideUrl?: string }): string {
+  if (kind === "plugin") return marketUrl(stateDir ?? "", from);
+  const cfg = readScopedFeedSources(stateDir, "templates", opts?.defaultUrl ?? "", opts?.envOverrideUrl);
+  if (!from) return cfg.sources.find((s) => s.name === cfg.default)?.url ?? ((opts?.envOverrideUrl ?? "").trim() || (opts?.defaultUrl ?? ""));
+  const named = cfg.sources.find((s) => s.name === from);
+  if (named) return named.url;
+  try {
+    return validUrl(from);
+  } catch {
+    throw new Error(`未知模板源: ${from}(在册:${cfg.sources.map((s) => s.name).join(", ")})`);
+  }
+}
+
+/** 统一逐源探活(多源并存:逐个拉取索引 JSON 并报告 ok/count/error/latencyMs,单源故障不拖垮其余)。 */
+export async function probeFeedSources(
+  stateDir: string | undefined,
+  kind: AssetFeedKind,
+  opts?: {
+    from?: string;
+    defaultUrl?: string;
+    envOverrideUrl?: string;
+    limits?: FetchLimits;
+    countOf?: (raw: unknown) => number;
+  },
+): Promise<AssetFeedProbeResult[]> {
+  const cfg = listFeedSources(stateDir, kind, { defaultUrl: opts?.defaultUrl, envOverrideUrl: opts?.envOverrideUrl });
+  const targets: { name: string; url: string; isDefault: boolean; official: boolean }[] = opts?.from
+    ? (() => {
+        const named = cfg.sources.find((s) => s.name === opts.from);
+        if (named) return [{ name: named.name, url: named.url, isDefault: named.name === cfg.default, official: !!named.official }];
+        const url = feedSourceUrl(stateDir, kind, opts.from, { defaultUrl: opts.defaultUrl, envOverrideUrl: opts.envOverrideUrl });
+        return [{ name: "(url)", url, isDefault: false, official: false }];
+      })()
+    : cfg.sources.map((s) => ({ name: s.name, url: s.url, isDefault: s.name === cfg.default, official: !!s.official }));
+
+  const defaultCount = (raw: unknown): number => {
+    if (!raw || typeof raw !== "object") throw new Error("索引不是合法 JSON 对象");
+    const obj = raw as Record<string, unknown>;
+    if (kind === "plugin") {
+      if (!Array.isArray(obj.plugins)) throw new Error("市场索引缺 plugins 数组");
+      return obj.plugins.length;
+    }
+    const t = obj.templates;
+    if (Array.isArray(t)) return t.length;
+    if (t && typeof t === "object") return Object.keys(t as Record<string, unknown>).length;
+    throw new Error("模板源索引缺 templates 字段");
+  };
+  const countFn = opts?.countOf ?? defaultCount;
+  const results: AssetFeedProbeResult[] = [];
+  for (const s of targets) {
+    const t0 = Date.now();
+    try {
+      const raw = JSON.parse((await fetchBytes(s.url, opts?.limits)).toString("utf8")) as unknown;
+      const count = countFn(raw);
+      results.push({ ...s, ok: true, count, latencyMs: Date.now() - t0 });
+    } catch (e) {
+      results.push({ ...s, ok: false, error: String((e as Error)?.message ?? e).slice(0, 160), latencyMs: Date.now() - t0 });
+    }
+  }
+  return results;
 }
 
 /** 兼容旧面:url=登记 custom 源并设默认;null=回官方内置。 */

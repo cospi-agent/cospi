@@ -23,9 +23,9 @@ const state = mkdtempSync(join(tmpdir(), "iso-"));
 const engine = new Engine(state);
 
 // ---- 1) task_status 主体过滤:他人票脱敏、本人/public 可见 ----
-const tAlice = engine.submit({ text: "alice 的活", user: "alice", person: "alice" });
-const tBob = engine.submit({ text: "bob 的私活", user: "bob", person: "bob" });
-const tPub = engine.submit({ text: "公开的活", user: "bob", person: "bob", public: true });
+const tAlice = engine.submit({ text: "alice 的活", trigger: "@local/cli/alice", consumer: "alice" });
+const tBob = engine.submit({ text: "bob 的私活", trigger: "@local/cli/bob", consumer: "bob" });
+const tPub = engine.submit({ text: "公开的活", trigger: "@local/cli/bob", consumer: "bob", public: true });
 
 const toolsA = createRouterTools(engine, "alice", "cli", [], "alice");
 const bobView = await toolsA.task_status.execute({ ticket_id: tBob.ticketId });

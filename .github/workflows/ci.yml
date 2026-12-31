@@ -80,6 +80,8 @@ jobs:
         run: node tools/asset-feed-test.mjs
       - name: "distribution integrity (issue #287:多源回落必须留痕 · 无 sha256 首装放行 ≠ 升级硬拒 · 警告文案不越界)"
         run: node tools/distribution-integrity-test.mjs
+      - name: "template asset feed (issue #300:企业模板仓多源 state/sources.json + 逐源探活 + list/install/update/remove + 四道安全闸 + 不静默回落官方源)"
+        run: node tools/template-feed-test.mjs
       - name: "session read face (issue #284:会话读面 p50/p95 最近秩口径 · 跨人 404 与查无同形 · 匿名 401)"
         run: node tools/session-read-test.mjs
       - run: node tools/agui-envelope-test.mjs
@@ -210,6 +212,10 @@ jobs:
         run: node tools/concept-test.mjs
       - name: resource grants (catalog/grant/组/懒建、lower-upper 视图、双向检测)
         run: node tools/grant-test.mjs
+      - name: asset face ⊆ authorization face (issue #285:三种 path 形状在 canPath 下必须归位)
+        run: node tools/asset-face-test.mjs
+      - name: executor contract (issue #302:契约引用路径实存 + sync 分账不串 + 无厂商后端模块)
+        run: node tools/executor-contract-test.mjs
       - name: grant CLI（cospi grant add/list/remove + cospi skill share/unshare，#146）
         run: node tools/grant-cli-test.mjs
       - name: grant single-writer（daemon 持 write.lock 时授权面拒并发写，§3 单写者）
@@ -316,6 +322,8 @@ jobs:
         run: node tools/principal-test.mjs
       - name: "决策策略层(#107:级联漏斗计量/高频封顶零 agent/冲突人裁留痕/decision_log 回放归档/空槽位降级)"
         run: node tools/decision-test.mjs
+      - name: "dispatch.route 决策点(#318:票面能力声明喂入决策点/无人覆盖落人工不静默/空 need 不回落 MIN_CAPS/收件人三态/子票降权链)"
+        run: node tools/dispatch-route-test.mjs
       - name: "Trigger 双轨(#108:@实时必达/攒窗一次归纳计量/归并双向回溯/套娃限深/需人处理不吞单)"
         run: node tools/trigger-window-test.mjs
       - name: "PluginApi 五词面(#109:七域样例/越权 fail-closed 报角色缺域/老清单零迁移/词表单一真源)"

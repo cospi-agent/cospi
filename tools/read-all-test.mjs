@@ -30,10 +30,10 @@ const ok = (c, m) => {
 
 const home = mkdtempSync(join(tmpdir(), "read-all-"));
 const engine = new Engine(home);
-const tA = engine.submit({ text: "甲的活(甲=alice)", user: "alice", channel: "webapp" });
-const tB = engine.submit({ text: "乙的活(乙=bob)", user: "bob", channel: "webapp" });
+const tA = engine.submit({ text: "甲的活(甲=alice)", trigger: "@local/webapp/alice", consumer: "alice" });
+const tB = engine.submit({ text: "乙的活(乙=bob)", trigger: "@local/webapp/bob", consumer: "bob" });
 const led = (id, user, ticket) => ({
-  gw_request_id: id, ts: new Date().toISOString(), user, channel: "webapp", purpose: "worker",
+  gw_request_id: id, ts: new Date().toISOString(), trigger: `@local/webapp/${user}`, identity: user, consumer: user, purpose: "worker",
   ticket, assignment: `asg-${id}`, provider: "p", model_id: "m", model_class: "s",
   tokens_in: 10, tokens_out: 5, cache_read: 0, reasoning: 0, transport: "local",
   status: "ok", latency_ms: 1, http_status: 200, cost: 0.1, basis: "reported_external",
@@ -121,7 +121,7 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
   const tickets = await daemon("/v1/admin/tickets", { principal: ALICE });
   ok(!tickets.json().tickets.some((t) => t.id === tB.ticketId), "①默认 daemon 票面列不出他人票");
   const usage = await daemon("/v1/usage", { principal: ALICE });
-  ok(usage.json().rows.every((r) => r.user === "alice"), `①默认 usage 只回本人账:${JSON.stringify(usage.json().rows.map((r) => r.user))}`);
+  ok(usage.json().rows.every((r) => r.identity === "alice"), `①默认 usage 只回本人账:${JSON.stringify(usage.json().rows.map((r) => r.identity))}`);
 }
 
 // ---- ② 授予后:同一主体能跨身份读(四张面一起放开) ----
@@ -140,9 +140,9 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
   const one = await daemon(`/v1/admin/ticket?id=${tB.ticketId}`, { principal: ALICE });
   ok(one.status === 200, `②授予后看得起他人的单票详情(got ${one.status})`);
   const usage = await daemon("/v1/usage", { principal: ALICE });
-  ok(usage.json().rows.some((r) => r.user === "bob"), "②授予后 usage 不再夹回本人");
+  ok(usage.json().rows.some((r) => r.identity === "bob"), "②授予后 usage 不再夹回本人");
   const narrowed = await daemon(`/v1/usage?person=bob`, { principal: ALICE });
-  ok(narrowed.json().rows.every((r) => r.user === "bob"), "②?person= 指名他人也放行(跨身份读=可指名,不只是放开全量)");
+  ok(narrowed.json().rows.every((r) => r.identity === "bob"), "②?person= 指名他人也放行(跨身份读=可指名,不只是放开全量)");
 
   // 审计面:持有清单要答得出「谁持有 / 谁给的 / 何时过期」。
   const list = await daemon("/v1/admin/permissions", { principal: ROOT });
@@ -159,7 +159,7 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
   const afterAudit = await face(`/panel/audit?ticket=${tB.ticketId}`, { principal: ALICE });
   ok(afterAudit.status === 403, `③撤销后导他人票审计回到 403(got ${afterAudit.status})`);
   const afterUsage = await daemon("/v1/usage", { principal: ALICE });
-  ok(afterUsage.json().rows.every((r) => r.user === "alice"), "③撤销后 usage 回到只回本人");
+  ok(afterUsage.json().rows.every((r) => r.identity === "alice"), "③撤销后 usage 回到只回本人");
   const listed = await daemon("/v1/admin/permissions", { principal: ROOT });
   ok(!listed.json().holders.some((h) => h.subject === "person:alice"), "③撤销后审计面也查不到这一行");
 }
@@ -186,7 +186,7 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
     const aud = await face(`/panel/audit?ticket=${tB.ticketId}`, { principal: p });
     ok(aud.status === 200, `⑤${label} 导他人票审计仍=200(got ${aud.status})`);
     const usage = await daemon("/v1/usage", { principal: p });
-    ok(usage.json().rows.some((r) => r.user === "bob"), `⑤${label} usage 仍不被夹回本人`);
+    ok(usage.json().rows.some((r) => r.identity === "bob"), `⑤${label} usage 仍不被夹回本人`);
     const list = await daemon("/v1/admin/permissions", { principal: p });
     ok(list.status === 200, `⑤${label} 查持有清单=200(got ${list.status})`);
   }
@@ -230,7 +230,7 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
 
 // ---- ⑦ 按人委托(perm:read.person:<id>):只放开「那一个人的票」,不是全量 ----
 {
-  const tD = engine.submit({ text: "丁的活(丁=dave)", user: "dave", channel: "webapp" });
+  const tD = engine.submit({ text: "丁的活(丁=dave)", trigger: "@local/webapp/dave", consumer: "dave" });
   engine.recordLedger(led("gd", "dave", tD.ticketId));
   const grants = () => new Grants(engine.db, { truth: { path: join(home, "config", "grants.json") } });
   const ERIN = { user: "erin", scope: "chat" };
@@ -258,13 +258,13 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
   ok(list.json().tickets.some((t) => t.id === tB.ticketId) && !list.json().tickets.some((t) => t.id === tD.ticketId), "⑦daemon 票面列得出乙的票、列不出丁的票");
 
   const usage = await daemon("/v1/usage", { principal: ALICE });
-  ok(usage.json().rows.every((r) => r.user === "alice"), `⑦默认 usage 仍只回本人:${JSON.stringify(usage.json().rows.map((r) => r.user))}`);
+  ok(usage.json().rows.every((r) => r.identity === "alice"), `⑦默认 usage 仍只回本人:${JSON.stringify(usage.json().rows.map((r) => r.identity))}`);
   const delegated = await daemon("/v1/usage?user=bob", { principal: ALICE });
-  ok(delegated.json().rows.every((r) => r.user === "bob"), `⑦?user= 指名被委托人放行:${JSON.stringify(delegated.json().rows.map((r) => r.user))}`);
+  ok(delegated.json().rows.every((r) => r.identity === "bob"), `⑦?user= 指名被委托人放行:${JSON.stringify(delegated.json().rows.map((r) => r.identity))}`);
   const over = await daemon("/v1/usage?user=dave", { principal: ALICE });
-  ok(over.json().rows.every((r) => r.user === "alice"), `⑦?user= 指名未委托人夹回本人:${JSON.stringify(over.json().rows.map((r) => r.user))}`);
+  ok(over.json().rows.every((r) => r.identity === "alice"), `⑦?user= 指名未委托人夹回本人:${JSON.stringify(over.json().rows.map((r) => r.identity))}`);
   const narrowed = await daemon("/v1/usage?person=bob", { principal: ALICE });
-  ok(narrowed.json().rows.every((r) => r.user === "bob"), "⑦?person= 指名被委托人放行");
+  ok(narrowed.json().rows.every((r) => r.identity === "bob"), "⑦?person= 指名被委托人放行");
 
   // 委托有生产入口:管理档经 /v1/admin/permissions 发·撤,不必手编 grants.json,也不另建第二份名单。
   const issued = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "grant", subject: "person:alice", resource: "perm:read.person:dave" }), principal: ROOT });

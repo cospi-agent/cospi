@@ -173,7 +173,7 @@ export default defineConfig({
     },
   },
   themeConfig: {
-    logo: { light: "/logo-light.svg", dark: "/logo-dark.svg" },
+    logo: { light: "/cospi/logo-light.svg", dark: "/cospi/logo-dark.svg" },
     socialLinks: [{ icon: "github", link: "https://github.com/cospi-agent/cospi" }],
     search: { provider: "local" },
   },

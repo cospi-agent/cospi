@@ -19,11 +19,11 @@ const engine = new Engine(state);
 
 // 素材:一张 ready 票 + 一张 failed 票,各带台账与阶段
 const mkTicket = (user, okFlag, cost) => {
-  const r = engine.submit({ text: `任务 ${user}`, user, channel: "cli" });
+  const r = engine.submit({ text: `任务 ${user}`, trigger: `@local/cli/${user}` });
   const aid = engine.db.$client.prepare("SELECT id FROM assignment WHERE ticket_id=?").get(r.ticketId).id;
   engine.finishAssignment(aid, okFlag, okFlag ? { result: "done", cost } : { error: "boom", cost });
   engine.recordLedger({
-    gw_request_id: `otlp-${user}`, ts: new Date().toISOString(), user, channel: "cli", purpose: "worker",
+    gw_request_id: `otlp-${user}`, ts: new Date().toISOString(), trigger: `@local/cli/${user}`, identity: user, consumer: null, purpose: "worker",
     ticket: r.ticketId, assignment: aid, provider: "p", model_id: "m", model_class: "s",
     tokens_in: 100, tokens_out: 20, cache_read: 5, reasoning: 0, transport: "remote",
     status: "ok", latency_ms: 10, http_status: 200, cost,
@@ -60,7 +60,7 @@ ok(r1.traces.includes("sent 2"), "终态工单→2 条 trace");
 const spans = got.traces[0].resourceSpans.flatMap((rs) => rs.scopeSpans.flatMap((ss) => ss.spans));
 const aliceRoot = spans.find((s) => s.name === `ticket ${tAlice}`);
 ok(aliceRoot && /^[0-9a-f]{32}$/.test(aliceRoot.traceId) && /^[0-9a-f]{16}$/.test(aliceRoot.spanId), "root span+id 形态(32/16 hex)");
-ok(aliceRoot.attributes.some((a) => a.key === "cospi.user" && a.value.stringValue === "alice"), "属性带归属");
+ok(aliceRoot.attributes.some((a) => a.key === "cospi.identity" && a.value.stringValue === "alice"), "属性带归属(cospi.identity=trigger 身份段)");
 const aliceChildren = spans.filter((s) => s.parentSpanId === aliceRoot.spanId);
 ok(aliceChildren.some((s) => s.name.startsWith("stage:")) && aliceChildren.some((s) => s.name.startsWith("assignment ")), "子 span=stage 段+assignment");
 ok(aliceChildren.every((s) => s.traceId === aliceRoot.traceId), "子 span 同 traceId");
@@ -71,8 +71,8 @@ ok(stageSpans.length >= 2 && BigInt(stageSpans[0].endTimeUnixNano) <= BigInt(sta
 // ---- metrics ----
 const metrics = got.metrics[0].resourceMetrics[0].scopeMetrics[0].metrics;
 const cost = metrics.find((m) => m.name === "cospi.cost");
-const alicePoint = cost.sum.dataPoints.find((p) => p.attributes.some((a) => a.key === "user" && a.value.stringValue === "alice"));
-ok(alicePoint && alicePoint.asDouble === 0.02, "cost 累计按 user 分列");
+const alicePoint = cost.sum.dataPoints.find((p) => p.attributes.some((a) => a.key === "identity" && a.value.stringValue === "alice"));
+ok(alicePoint && alicePoint.asDouble === 0.02, "cost 累计按 identity 分列");
 ok(metrics.find((m) => m.name === "cospi.calls").sum.aggregationTemporality === 2, "累计口径(cumulative)");
 const hist = metrics.find((m) => m.name === "cospi.ticket.lead_time_ms");
 ok(hist && hist.histogram.dataPoints.every((p) => p.bucketCounts.length === p.explicitBounds.length + 1), "lead_time 直方图桶形合法");

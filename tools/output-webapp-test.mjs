@@ -223,16 +223,23 @@ ok(sse1.hello?.target === "tab1", "SSE 长连接建立(真 webapp /events)");
   const webGroupText = { ...webGroup, name: "webgrouptext", capabilities: ["dm"], caps: { ...web.caps, stream: false } };
   channels.register(webGroup);
   channels.register(webGroupText);
+  // 真票:新 notify 面按 origin_trigger→trigger_msg.channel 反查投递地址(票面 channel 键已退场),
+  // 手拼旧形票对象解析不出地址;群/公开形态由 visibility 决定(public≠public 即摘要)。
+  const mkGroup = (addr, pub) => {
+    const r = engine.submit({ text: "群票", trigger: "@local/web/webuser", replyTo: addr, ...(pub ? { public: true } : {}) });
+    engine.db.$client.prepare("UPDATE ticket SET report=?, stage='ready' WHERE id=?").run(SECRET, r.ticketId);
+    return engine.getTicket(r.ticketId);
+  };
   const sse6 = await openSse("g6");
   degraded.length = 0;
-  await channels.notify({ id: "tkt_g6", channel: "webgroup:g6", stage: "ready", title: "群票", report: SECRET, visibility: "team" });
+  await channels.notify(mkGroup("webgroup:g6", false));
   const f = await sse6.next("doc.replace");
   const txt = textOfDoc(f?.doc);
   ok(f?.doc?.blocks?.length === 1 && txt.includes("完整报告见面板") && !txt.includes(SECRET), `⑥非 public 群票(stream 形态)只发摘要、SSE 帧不含未脱敏全文:${txt.slice(0, 80)}`);
   // 纯文本兜底形态:同一张票换渠道再投一次(新派遣名,im_notify 幂等键独立)
   const sse7t = await openSse("g7");
   degraded.length = 0;
-  await channels.notify({ id: "tkt_g6b", channel: "webgrouptext:g7", stage: "ready", title: "群票", report: SECRET, visibility: "team" });
+  await channels.notify(mkGroup("webgrouptext:g7", false));
   const ft = await sse7t.next("message");
   const ftText = typeof ft?.text === "string" ? ft.text : "";
   ok(ftText.length > 0 && !ftText.includes(SECRET) && ftText.includes("完整报告见面板"), `⑥非 public 群票(text 兜底=纯文本 SSE message)同样只有摘要、不含未脱敏全文:${ftText.slice(0, 80)}`);
@@ -240,7 +247,7 @@ ok(sse1.hello?.target === "tab1", "SSE 长连接建立(真 webapp /events)");
   sse7t.close();
   // public 票仍全文
   const sse8 = await openSse("g8");
-  await channels.notify({ id: "tkt_g8", channel: "webgroup:g8", stage: "ready", title: "群票", report: SECRET, visibility: "public" });
+  await channels.notify(mkGroup("webgroup:g8", true));
   const fp = await sse8.next("doc.replace");
   sse8.close();
   ok(textOfDoc(fp?.doc).includes(SECRET), "⑥public 群票仍全文(群隔离不误伤)");
@@ -252,7 +259,7 @@ ok(sse1.hello?.target === "tab1", "SSE 长连接建立(真 webapp /events)");
   engine.onReport = async (t, asg) => {
     await channels.notify(t, asg ?? undefined);
   };
-  const sub = engine.submit({ text: "同 scope 两次投递", user: "webuser", channel: "web:tab7" });
+  const sub = engine.submit({ text: "同 scope 两次投递", trigger: "@local/web/webuser", replyTo: "web:tab7" });
   const ticketId = sub.ticketId;
   const insAsg = engine.db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)");
   insAsg.run("asg_w1", ticketId, new Date().toISOString(), "done");

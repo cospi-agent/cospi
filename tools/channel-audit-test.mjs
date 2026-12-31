@@ -80,7 +80,7 @@ const runEffect = async (ticketId) => {
 
 // ─────────────── ①/② 回推失败→退避→重试成功:审计时点 + 单次派遣恰好送达一次 ───────────────
 {
-  const sub = engine.submit({ text: "外跑:回推审计", user: "bob", channel: "im:u1", execHint: "external" });
+  const sub = engine.submit({ text: "外跑:回推审计", trigger: "@local/im/bob", replyTo: "im:u1", execHint: "external" });
   const ticketId = sub.ticketId;
   const claim = engine.execClaim("runner-x", ticketId, ["model.local"]);
   ok(claim.ok === true, "external 票正常 claim");
@@ -141,7 +141,7 @@ const runEffect = async (ticketId) => {
 // ─────────────── ②b 上轨道后才失败:重试=同一张 live 卡更新帧(upsert),不产生第二张卡 ───────────────
 {
   failMode = "wire-then-throw";
-  const sub = engine.submit({ text: "外跑:轨道后失败", user: "bob", channel: "im:u2", execHint: "external" });
+  const sub = engine.submit({ text: "外跑:轨道后失败", trigger: "@local/im/bob", replyTo: "im:u2", execHint: "external" });
   const ticketId = sub.ticketId;
   const claim = engine.execClaim("runner-x", ticketId, ["model.local"]);
   ok(claim.ok === true, "②b external 票正常 claim");
@@ -166,7 +166,7 @@ const runEffect = async (ticketId) => {
   const off = engine.onEvent((e) => {
     if (e.type === "worker-report") wrEvents.push(e);
   });
-  const sub = engine.submit({ text: "失败 turn", user: "alice", channel: "im:u3" });
+  const sub = engine.submit({ text: "失败 turn", trigger: "@local/im/alice", replyTo: "im:u3" });
   engine.finishAssignment(sub.assignmentId, false, { error: "XML syntax error on line 101: unexpected EOF", errorKind: "StreamProviderError" });
   await runEffect(sub.ticketId);
   const frame = wire.find((w) => w.target === "u3");
@@ -174,7 +174,7 @@ const runEffect = async (ticketId) => {
   ok(frameText.includes("执行出错(StreamProviderError): XML syntax error on line 101: unexpected EOF"), `③turn 报错回流渠道错误态显式(#128 单形态无卡):${frameText.slice(0, 120)}`);
   ok(frameText.includes("StreamProviderError") && frameText.includes("XML syntax error"), "③错误正文带 {kind,message}(显式 error 形)");
   ok(frameText.trim().length > 0, "③错误正文显式非空(不空卡不静默)");
-  ok(frame?.sessionKey === "im:u3", `③帧 sessionKey 归属同源 ticket.channel:${frame?.sessionKey}`);
+  ok(frame?.sessionKey === "im:u3", `③帧 sessionKey 归属同源 replyTo:${frame?.sessionKey}`);
   const wr = wrEvents.at(-1);
   ok(wr?.data.ticketId === sub.ticketId && wr.data.sessionKey === "im:u3" && wr.data.ok === false && wr.data.error?.kind === "StreamProviderError",
     `③worker-report 事件体带 ticketId/body/sessionKey 归属:${JSON.stringify(wr?.data)}`);

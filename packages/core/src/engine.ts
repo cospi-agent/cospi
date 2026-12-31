@@ -4,12 +4,14 @@ import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, not,
 import type { Db } from "./db.ts";
 import { LocalAssetStore, type AssetStore } from "./assets.ts";
 import { captureWorkProducts, type ArtifactRef } from "./assets/capture.ts";
-import type { DecisionInput, DecisionResult } from "./decision.ts";
+import { runDecision } from "./decision.ts";
+import type { DecisionInput, DecisionResult, DecisionMode, RuleHit } from "./decision.ts";
 import { openDb } from "./sqlite-node.ts";
 import * as schema from "./schema.ts";
 import { EventBus, isEventSource, type EventSource, type SysEvent } from "./events.ts";
 import type { EngineHost } from "./host.ts";
 import { createLocalFace } from "./paths.ts";
+import { formatTrigger, parseTrigger, TRIGGER_NO_INSTANCE, TRIGGER_NO_IDENTITY, triggerChannel, triggerUser } from "./trigger.ts"; // issue#321 票面主体①的拼装/解析口(唯一真源)
 import { WikiIndex } from "./wiki.ts";
 import { envDeclsOf, envExpired, envGet, ENV_EXPIRING_LEAD_MS, SECRET_ENV_HINT, type EnvScopeKey, type PluginEnvDecl } from "./envdecl.ts";
 import { sanitizeReport } from "./triage.ts";
@@ -78,8 +80,12 @@ export interface ExecDef {
 
 export interface SubmitInput {
   text: string;
-  user?: string;
-  channel?: string;
+  /** issue#321 票面主体①「从哪来」= 整条 `@<instance>/<lane>/<identity>`。由传输层/装配层给出,不从任务正文推断。 */
+  trigger?: string;
+  /** issue#321 票面主体②「为谁做」= person id。给不出 = null ⇒ 落 waiting_human 且 decision_log 标 recipient=none。 */
+  consumer?: string;
+  /** issue#321 投递地址 `adapter:target`(回推路由 + sessionKey 用)。与 trigger 中段(只装道)不是一件事;缺省 = 无回推目标。 */
+  replyTo?: string;
   alias?: string;
   envTier?: string;
   /** 绑定的托管仓库名(repofs `repo add` 注册过);worker 直接在 cospi/<ticket> worktree 里干活。 */
@@ -97,8 +103,6 @@ export interface SubmitInput {
   priority?: number;
   /** 回合关联键:回合票=turn id;派生票=所属回合/幂等键(<assignment>:<hash16>),供归因反查;不进 origin(外部单据归并键)语义。 */
   turnRef?: string;
-  /** M14 委托人(identity 表解析后的 person id;未映射=调用方不传,票面 null)。 */
-  person?: string;
   /** M15 输出侧隔离(§33.5):true=public(群/渠道可发全文);默认 owner=全文只回私聊+面板。 */
   public?: boolean;
   /** M16 外部同步(§43):外部来源引用(如 `github:owner/repo#12`);同一 origin 不重复建票(双来源归并)。 */
@@ -121,8 +125,8 @@ export interface SubmitInput {
   parent?: string;
   /** issue#115 子票策略(配置声明):聚合=全部完成/一票否决/加权;失败升级=等人裁/重派。 */
   subPolicy?: { aggregation?: "all" | "veto" | "weighted"; onFail?: "waiting_human" | "redispatch" };
-  /** issue#116 on-behalf-of:委托人 person_id + 有效 scope + 请求 id(只认传输层身份,任务正文自称一律不读)。 */
-  onBehalfOf?: { person: string; scope?: string[]; request?: string };
+  /** issue#321 委托授权上下文:**不再带 person**(委托方恒等于 consumer = 同一事实两个真源)。只认传输层身份,任务正文自称一律不读。 */
+  delegation?: { scope?: string[]; request?: string };
   /**
    * issue#131 回执链:本票由「按钮被点」这类回执建单时带上那条动作的不透明引用(`aref_` 前缀 24 位十六进制)。
    * 形状不合法(长度/字符集不符)= 按「引用不可回溯」拒建单;合法但查无此引用/已耗尽/已过期 = 引用已被消费或作废,同样拒。
@@ -148,8 +152,9 @@ export interface InlineExecResult {
 export interface LedgerRecord {
   gw_request_id: string;
   ts: string;
-  user: string | null;
-  channel: string | null;
+  trigger: string | null;
+  identity: string | null;
+  consumer: string | null;
   purpose: string | null;
   ticket: string | null;
   assignment: string | null;
@@ -180,8 +185,8 @@ export interface TicketRow {
   stage: Stage;
   title: string;
   brief: string;
-  user: string;
-  channel: string;
+  /** issue#321 票面主体①「从哪来」= `@<instance>/<lane>/<identity>`。派生视图走 trigger.ts 解析,不另存列;第三段只审计,不参与授权判定。 */
+  trigger: string;
   origin_trigger: string | null;
   model_alias: string;
   env_tier: string;
@@ -197,7 +202,8 @@ export interface TicketRow {
   budget_tokens: number | null;
   report_json: string | null;
   human: string | null;
-  person: string | null;
+  /** issue#321 票面主体②「为谁做」= person id(= waiting_human 收件人)。 */
+  consumer: string | null;
   visibility: string;
   origin: string | null;
   destructive: string;
@@ -213,7 +219,8 @@ export interface TicketRow {
   parent_id: string | null;
   sub_policy: string | null;
   /** issue#116 on-behalf-of(JSON:{person,scope?,request?}):委托人身份贯穿派生链,防 confused deputy。 */
-  on_behalf_of: string | null;
+  /** issue#321 委托授权上下文(JSON:{scope?,request?}):沿票链单调降权;委托方在 `consumer` 列,不在这里。 */
+  delegation: string | null;
   /** issue#131 回执链:派生本票的那条动作回执引用(可空;空=非回执建单)。 */
   action_ref: string | null;
 }
@@ -292,6 +299,9 @@ export interface RecordEventInput {
  *  缺省=本地开箱(行为与注入前完全一致)。纯域/云端显式传 `PURE_HOST`(零磁盘、无 Git 脏门)。 */
 export interface EngineOpts {
   readOnly?: boolean;
+  /** issue#321 本机节点身份(= cospi.json 的 `node_id`)。由装配层读出注入;缺省 = `local` 哨兵(不是节点身份)。
+   *  硬闸在装配层:daemon 缺 `node_id` 拒启,不在这里兜。 */
+  nodeId?: string;
   bus?: EventBus;
   /** 数据面实例(驱动见 db.ts SqliteDriver);缺省 openLocalDb(<stateDir>/cospi.db)。 */
   db?: Db;
@@ -318,6 +328,8 @@ export function nearestRankPercentile(sorted: readonly number[], q: number): num
 export class Engine implements ActionRefLedger {
   db: Db;
   stateDir: string;
+  /** issue#321 `trigger` 第一段与跨机信封 `from` 的唯一来源。 */
+  readonly nodeId: string;
   workersDir: string;
   /** Search index over wiki/ output (<stateDir>/wiki); lazily re-syncs on every query. */
   wiki: WikiIndex;
@@ -345,6 +357,9 @@ export class Engine implements ActionRefLedger {
   constructor(stateDir: string, opts: EngineOpts = {}) {
     this.bus = opts.bus ?? new EventBus();
     this.stateDir = stateDir;
+    // 缺省 = `local` 哨兵(=「这台机器没有节点身份」,**不是**一个节点身份)。
+    // 硬闸在装配层:daemon 启动缺 `node_id` 直接拒启(main.ts),纯域/注入式装配与台架才走到这个缺省。
+    this.nodeId = opts.nodeId ?? TRIGGER_NO_INSTANCE;
     this.host = opts.host ?? createLocalFace(stateDir);
     this.assets = opts.assets;
     this.host.ensureDirs(stateDir);
@@ -580,22 +595,21 @@ export class Engine implements ActionRefLedger {
       stage,
       note: note ?? null,
       title: t?.title ?? null,
-      channel: t?.channel ?? null,
+      trigger: t?.trigger ?? null,
       durationMs: t ? Math.max(0, Date.now() - Date.parse(t.created_ts)) : null,
       stageSeq: seq,
     });
   }
 
-  /** issue#116 根委托人:还原「最初代表谁」(三代派生后仍在;审批/对外动作展示根委托人,#77 联动)。 */
-  rootPrincipal(ticketId: string): { person: string; scope?: string[]; request?: string } | null {
-    const root = this.getTicket(this.treeRoot(ticketId));
-    if (!root) return null;
-    if (root.on_behalf_of) {
-      try {
-        return JSON.parse(root.on_behalf_of) as { person: string; scope?: string[]; request?: string };
-      } catch { /* 坏数据=回落 person */ }
-    }
-    return root.person ? { person: root.person } : null;
+
+  /** issue#321 反查投递地址。`trigger` 中段只承载「道」,装不下 `<道>:<地址>` 这种「道+地址」复合串 ⇒
+   *  回推路由与 sessionKey 用的地址从 `trigger_msg.channel` 取(按 origin_trigger 主键查,每票一次)。
+   *  返 null = 这条票没有回推目标(提交方没给渠道),**不猜、不退回中段**。 */
+  replyAddress(t: TicketRow): string | null {
+    if (!t.origin_trigger) return null;
+    const m = this.db.select({ channel: schema.triggerMsg.channel }).from(schema.triggerMsg)
+      .where(eq(schema.triggerMsg.id, t.origin_trigger)).get() as { channel: string | null } | undefined;
+    return m?.channel ?? null;
   }
 
   /** issue#115 票树:父链深度(根=0;不含自身)。 */
@@ -834,8 +848,8 @@ export class Engine implements ActionRefLedger {
 
   /**
    * 会话读面(#284):一条 assignment 的工具调用台账 + 工具耗时 p50/p95。
-   * 真源 = `tool_history`(与 `logTool` 同一份)⇒ **不另立第二份工具台账**:
-   * `session_event(kind:"tool")` 若再接一遍同样的事实,就是同一份数据的两个真源(DESIGN §2 会话三名)。
+   * 真源 = `tool_history`(与 `logTool` 同一份)⇒ **不另立第二份工具台账**:曾有 `session_event(kind:"tool")` 会话面,
+   * 再接一遍同样的事实就是同一份数据的两个真源(DESIGN §2 会话三名)——已按 DEC-28 / #317 整面退场,会话状态单真源 = `tool_history`。
    * 分位数口径见 `nearestRankPercentile`(最近秩,口径写死在这里,文档只引锚点不抄数字)。
    */
   sessionView(assignmentId: string, limit = 100): {
@@ -999,12 +1013,12 @@ export class Engine implements ActionRefLedger {
    * 引用反查先于建票——反查失败(查无此引用/已耗尽/已过期/非 open)一律拒:不建票、不派工、不进模型
    * (`action.error` 由引用闸落账,不静默);成功 → 消费后落 used_by/count,并把引用记进随之产生的票/派遣归属面。
    */
-  actionReply(input: { ref: string; text: string; channel?: string; user?: string; cost?: number }):
+  actionReply(input: { ref: string; text: string; trigger?: string; consumer?: string; replyTo?: string; cost?: number }):
     | { ok: true; ticketId: string; triggerId: string; assignmentId: string; format: string | null }
     | { ok: false; refused: true; kind: string; note: string } {
-    const ref = resolveActionRef(this, input.ref, { channel: input.channel, userId: input.user, cost: input.cost });
+    const ref = resolveActionRef(this, input.ref, { channel: input.replyTo, userId: input.consumer, cost: input.cost });
     if (!ref.ok) return { ok: false, refused: true, kind: ref.kind, note: ref.note };
-    const r = this.submitChecked({ text: input.text, user: input.user, channel: input.channel, actionRef: input.ref, cost: input.cost }, ref);
+    const r = this.submitChecked({ text: input.text, trigger: input.trigger, consumer: input.consumer, replyTo: input.replyTo, actionRef: input.ref, cost: input.cost }, ref);
     return { ok: true, ...r, format: ref.format };
   }
 
@@ -1034,8 +1048,14 @@ export class Engine implements ActionRefLedger {
     const stamp = this.host.asset.stamp();
     this.host.asset.check(input.destructive === "irreversible" ? "irreversible" : "normal", stamp);
     input.assetSha ??= stamp.digest;
-    const user = input.user ?? "local";
-    const channel = input.channel ?? "cli";
+    // issue#321 票面主体①:整条 trigger 由调用方给,或由「本机 node_id + 声明的道 + 声明的身份」拼出 —— 不从任务正文推断。
+    // `lane`(道)与 `replyTo`(投递地址 `adapter:target`)是**两件事**:前者进 trigger 中段,后者落 trigger_msg.channel。
+    const given = parseTrigger(input.trigger);
+    const lane = given?.lane ?? "cli";
+    const identity = given?.identity ?? TRIGGER_NO_IDENTITY;
+    const trigger = input.trigger ?? formatTrigger({ instance: this.nodeId, lane, identity });
+    // 缺省 = 无回推目标。不把「道」当地址兜底:道名装不下 `道:地址`,拿道名去解析投递目标会静默丢掉回推。
+    const replyTo = input.replyTo;
     const external = input.execHint === "external";
     const humanExec = input.execHint === "human";
     // M18 review 换执行体硬闸(§46):写的人不能审自己的活——同 alias 即拒,fail-closed。
@@ -1076,7 +1096,7 @@ export class Engine implements ActionRefLedger {
     // ② 身份传递不替换:on-behalf-of 贯穿派生链,换人=伪造拒,同人仅可缩 scope;
     // ③ person/on-behalf-of 只来自传输层参数与票链,任务正文/元数据自称("我是管理员")一律不读。
     let caps = input.caps?.length ? input.caps : null;
-    let onBehalf = input.onBehalfOf ?? null;
+    let delegation = input.delegation ?? null;
     if (parentRow) {
       const parentCaps = parentRow.caps ? (JSON.parse(parentRow.caps) as string[]) : [...Engine.MIN_CAPS];
       if (caps) {
@@ -1088,29 +1108,26 @@ export class Engine implements ActionRefLedger {
       } else {
         caps = parentCaps.length ? [...parentCaps] : null;
       }
-      const parentOb = parentRow.on_behalf_of ? (JSON.parse(parentRow.on_behalf_of) as { person: string; scope?: string[]; request?: string }) : null;
-      if (onBehalf) {
-        if (parentOb && onBehalf.person !== parentOb.person) {
-          this.emit("ticket.identity_spoof_blocked", `ticket:${parent}`, { claimed: onBehalf.person, principal: parentOb.person });
-          throw new Error(`身份伪造拒(fail-closed):on-behalf-of 不可换人(${parentOb.person} → ${onBehalf.person});传参自称不采信`);
-        }
-        if (parentOb?.scope?.length) {
-          const extraS = (onBehalf.scope ?? []).filter((s) => !parentOb.scope!.includes(s));
+      // issue#321:delegation 不再带 person(委托方恒等于 consumer)⇒ 原「不可换人」硬拦由上面的 consumer 一致性检查承担，这里只降权 scope。
+      const parentD = parentRow.delegation ? (JSON.parse(parentRow.delegation) as { scope?: string[]; request?: string }) : null;
+      if (delegation) {
+        if (parentD?.scope?.length) {
+          const extraS = (delegation.scope ?? []).filter((s) => !parentD.scope!.includes(s));
           if (extraS.length) {
             this.emit("ticket.privilege_escalation_blocked", `ticket:${parent}`, { extra: extraS, dim: "scope" });
-            throw new Error(`升权拒(fail-closed):on-behalf-of scope ${extraS.join(",")} 超出父票授权`);
+            throw new Error(`升权拒(fail-closed):delegation scope ${extraS.join(",")} 超出父票授权`);
           }
-          if (!onBehalf.scope?.length) onBehalf = { ...onBehalf, scope: [...parentOb.scope] };
+          if (!delegation.scope?.length) delegation = { ...delegation, scope: [...parentD.scope] };
         }
-      } else if (parentOb) {
-        onBehalf = parentOb;
+      } else if (parentD) {
+        delegation = parentD;
       }
-      // 身份传递不替换:子票 person 跟随票链;传参自称与父不一致=忽略+留痕(真实身份生效断言)。
-      if (input.person && parentRow.person && input.person !== parentRow.person) {
-        this.emit("ticket.identity_claim_ignored", `ticket:${parent}`, { claimed: input.person, actual: parentRow.person });
+      // 身份传递不替换:consumer 沿票链继承;传参自称与父票不一致=忽略+留痕(不采信任务正文自称)。
+      if (input.consumer && parentRow.consumer && input.consumer !== parentRow.consumer) {
+        this.emit("ticket.identity_claim_ignored", `ticket:${parent}`, { claimed: input.consumer, actual: parentRow.consumer });
       }
     }
-    const person = parentRow ? (parentRow.person ?? input.person ?? null) : (input.person ?? null);
+    const consumer = parentRow ? (parentRow.consumer ?? input.consumer ?? null) : (input.consumer ?? null);
     // issue#115 模型继承:子票默认随父 model_alias,可显式换档(review 链强制不同 alias)。
     const alias = input.alias ?? parentRow?.model_alias ?? "worker";
     const noLocalWorker = external || humanExec;
@@ -1120,10 +1137,10 @@ export class Engine implements ActionRefLedger {
     const title = input.text.slice(0, 72).replace(/\s+/g, " ");
     this.tx(() => {
       this.db.insert(schema.triggerMsg)
-        .values({ id: triggerId, ts: now(), source: channel, channel, sender: user, text: input.text })
+        .values({ id: triggerId, ts: now(), source: lane, channel: replyTo, sender: identity, text: input.text })
         .run();
       this.db.insert(schema.ticket).values({
-        id: ticketId, created_ts: now(), updated_ts: now(), stage: "open", title, brief: input.text, user, channel,
+        id: ticketId, created_ts: now(), updated_ts: now(), stage: "open", title, brief: input.text, trigger,
         origin_trigger: triggerId, model_alias: alias, env_tier: input.envTier ?? "l0",
         repo: input.repo ?? null, exec_hint: input.execHint ?? null,
         caps: caps?.length ? JSON.stringify(caps) : null,
@@ -1133,17 +1150,17 @@ export class Engine implements ActionRefLedger {
         // issue#115 预算从父票切/继承:子票落切片值(缺省=父帽,一子继承即占满,多子须显式切),兄弟累计受根帽执法。
         budget_calls: parentRow ? (input.maxCalls ?? parentRow.budget_calls ?? null) : (input.maxCalls ?? null),
         budget_tokens: parentRow ? (input.maxTokens ?? parentRow.budget_tokens ?? null) : (input.maxTokens ?? null),
-        person, visibility: input.public ? "public" : "owner",
+        consumer, visibility: input.public ? "public" : "owner",
         // issue#131 回执链归属面:引用与"哪条派遣因它而派"同键(查重/审计都按这两列反查;不另建幂等表)。
         action_ref: input.actionRef ?? null,
         origin: input.origin ?? null, destructive: input.destructive ?? "readonly", review_of: input.reviewOf ?? null,
         dryrun: input.destructive === "irreversible" ? "plan" : null, asset_sha: input.assetSha ?? null,
         hop_count: hops, origin_node: input.origin_node ?? null,
         external_ref: input.externalRef ?? null,
-        source: input.source ?? (input.channel ? "channel" : "manual"),
+        source: input.source ?? (input.replyTo ? "channel" : "manual"),
         parent_id: parent,
         sub_policy: input.subPolicy ? JSON.stringify(input.subPolicy) : null,
-        on_behalf_of: onBehalf ? JSON.stringify(onBehalf) : null,
+        delegation: delegation ? JSON.stringify(delegation) : null,
       }).run();
       this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage: "open", from_stage: null, ts: now(), note: null }).run();
       if (!noLocalWorker) {
@@ -1154,7 +1171,7 @@ export class Engine implements ActionRefLedger {
       // 20 路并发只有 1 路过得了引用闸 → 账也恰 1 行(重放=拒,不重记);不新建幂等表(去重靠 exec_action_ref 的 (once_key, action_type))
       if (ref?.ok) {
         this.db.insert(schema.usageLedger).values({
-          gw_request_id: `aref:${input.actionRef}`, ts: now(), user, channel, purpose: ref.format,
+          gw_request_id: `aref:${input.actionRef}`, ts: now(), trigger, identity, consumer, purpose: ref.format,
           ticket: ticketId, assignment: assignmentId || "-", provider: null, model_id: null, model_class: null,
           tokens_in: null, tokens_out: null, cache_read: null, reasoning: null,
           transport: "action-ref", status: "consumed", latency_ms: 0, http_status: null,
@@ -1167,7 +1184,7 @@ export class Engine implements ActionRefLedger {
       const need = input.caps?.length ? input.caps : Engine.MIN_CAPS;
       const { defs, staleAfterS } = this.registry();
       const stale = this.staleIds(staleAfterS);
-      const eligible = defs.filter((e) => e.enabled !== false && !stale.has(e.id) && Engine.ownerOk(e, user));
+      const eligible = defs.filter((e) => e.enabled !== false && !stale.has(e.id) && Engine.ownerOk(e, identity));
       if (defs.length && !eligible.some((e) => need.every((c) => e.caps.includes(c)))) {
         // 名册存在却无人能盖住声明能力(停用/健康过期/owner 不符都不算):转 waiting_exec 明示"没有可派对象",不静默排队。
         this.setStage(ticketId, "waiting_exec", `no executor covers ${need.join(",")}`);
@@ -1185,14 +1202,15 @@ export class Engine implements ActionRefLedger {
       this.setStage(ticketId, "waiting_human", "human executor:等执行人回执");
       this.emit("human.requested", `ticket:${ticketId}`, { executor: "human", seq: stack.length });
     }
-    this.emit("trigger.received", `trigger:${triggerId}`, { user, channel, ticketId });
-    this.emit("ticket.created", `ticket:${ticketId}`, { alias, user, channel, exec: external ? "external" : humanExec ? "human" : "local", person: input.person ?? null });
+    // subject 用 trigger:<triggerId>(与 auditBundle / 路由审计收口、recordDecision 同一命名空间;origin_trigger 即 triggerId)。
+    this.emit("trigger.received", `trigger:${triggerId}`, { identity, lane, ticketId });
+    this.emit("ticket.created", `ticket:${ticketId}`, { alias, identity, lane, exec: external ? "external" : humanExec ? "human" : "local", consumer: consumer ?? null });
     return { ticketId, triggerId, assignmentId };
   }
 
   recordLedger(rec: LedgerRecord): void {
     this.db.insert(schema.usageLedger).values({
-      gw_request_id: rec.gw_request_id, ts: rec.ts, user: rec.user, channel: rec.channel, purpose: rec.purpose,
+      gw_request_id: rec.gw_request_id, ts: rec.ts, trigger: rec.trigger, identity: rec.identity, consumer: rec.consumer, purpose: rec.purpose,
       ticket: rec.ticket, assignment: rec.assignment, provider: rec.provider,
       model_id: rec.model_id, model_class: rec.model_class, tokens_in: rec.tokens_in, tokens_out: rec.tokens_out,
       cache_read: rec.cache_read, reasoning: rec.reasoning,
@@ -1345,7 +1363,7 @@ export class Engine implements ActionRefLedger {
       this.emit("worker-report", `ticket:${a.ticket_id}`, {
         ticketId: a.ticket_id,
         assignmentId,
-        sessionKey: ticket?.channel ?? "",
+        sessionKey: ticket ? (this.replyAddress(ticket) ?? "") : "",
         ok,
         body: ok ? (result ?? "") : (error ?? ""),
         ...(turnError ? { error: turnError } : {}),
@@ -1607,7 +1625,7 @@ export class Engine implements ActionRefLedger {
     const start = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
     const rows = this.db.select({ basis: sql<string>`COALESCE(basis,'settled')`, c: sql<number>`COALESCE(SUM(cost),0)` })
       .from(schema.usageLedger)
-      .where(and(eq(schema.usageLedger.user, user), gte(schema.usageLedger.ts, start)))
+      .where(and(eq(schema.usageLedger.identity, user), gte(schema.usageLedger.ts, start)))
       .groupBy(sql`1`)
       .all();
     const out = { settled: 0, reported_external: 0 };
@@ -1832,7 +1850,7 @@ export class Engine implements ActionRefLedger {
     parent: string;
     text: string;
     caps?: string[];
-    onBehalfOf?: { person: string; scope?: string[]; request?: string };
+    delegation?: { scope?: string[]; request?: string };
     /** 信任分级:缺省 reduced(降权);full=信封可带 envTier。 */
     trust?: "full" | "reduced";
     envTier?: "l0" | "l1" | "l2";
@@ -1843,7 +1861,7 @@ export class Engine implements ActionRefLedger {
       text: envelope.text,
       parent: envelope.parent,
       caps: envelope.caps,
-      onBehalfOf: envelope.onBehalfOf,
+      delegation: envelope.delegation,
       origin_node: envelope.node,
       hop_count: envelope.hopCount ?? 0,
       source: "mesh",
@@ -2007,7 +2025,7 @@ export class Engine implements ActionRefLedger {
     for (const t of rows) {
       const need = this.declaredCaps(t);
       if (need.every((c) => executorCaps.includes(c))) {
-        if (!Engine.ownerOk(self, t.user)) continue; // owner 硬闸:别人的票不进本执行体可领清单(也不触发解锁)
+        if (!Engine.ownerOk(self, triggerUser(t.trigger))) continue; // owner 硬闸:别人的票不进本执行体可领清单(也不触发解锁)
         if (t.stage === "waiting_exec") {
           this.setStage(t.id, "queued", "capable executor appeared");
           this.emit("exec.resumed", `ticket:${t.id}`, { executor: executor ?? "anon" });
@@ -2041,7 +2059,7 @@ export class Engine implements ActionRefLedger {
       if (allExecs.length && !allExecs.some((e) => e.id === executor)) return { ok: false, conflict: "disabled" };
       if (def && def.enabled === false) return { ok: false, conflict: "disabled" };
       if (def && this.staleIds(this.registry().staleAfterS).has(executor)) return { ok: false, conflict: "stale" };
-      if (!Engine.ownerOk(def, t.user)) return { ok: false, conflict: "forbidden" };
+      if (!Engine.ownerOk(def, triggerUser(t.trigger))) return { ok: false, conflict: "forbidden" };
       if (def?.max_parallel !== undefined) {
         const active = this.db.select({ n: sql<number>`COUNT(*)` })
           .from(schema.execLeases)
@@ -2113,7 +2131,7 @@ export class Engine implements ActionRefLedger {
       }
       if (data.usage) {
         this.recordLedger({
-          gw_request_id: leaseId, ts: now(), user: t?.user ?? null, channel: "exec", purpose: "exec.external",
+          gw_request_id: leaseId, ts: now(), trigger: t?.trigger ?? null, identity: triggerUser(t?.trigger), consumer: t?.consumer ?? null, purpose: "exec.external",
           ticket: l.ticket_id, assignment: l.assignment_id, provider: l.executor, model_id: null, model_class: null,
           tokens_in: data.usage.tokens_in ?? 0, tokens_out: data.usage.tokens_out ?? 0, cache_read: 0, reasoning: 0,
           transport: "external", status: ok ? "ok" : "error",
@@ -2388,14 +2406,14 @@ export class Engine implements ActionRefLedger {
     if (options.length === 0) return { ok: false, error: "必须给候选选项(不做开放式追问)" };
     const stack = this.humanStack(t);
     // issue#116 审批人看到的是根委托人身份(on-behalf-of 贯穿票链;#77 联动)。
-    const principal = this.rootPrincipal(ticketId);
+    const principal = t.consumer;
     stack.push({
       question: q.question.slice(0, 500), options, role: q.role,
       default: options.includes(q.defaultOption ?? "") ? q.defaultOption! : options[0]!,
       asked_ts: now(), deadline_ts: new Date(Date.now() + (q.deadlineHours ?? 72) * 3_600_000).toISOString(), answer: null,
       // issue#106 §7 审批 TTL 过期策略:reject=拒(默认安全)/ default=降级默认动作 / escalate=升级通知(不收口,续窗再催)。
       ...(q.expiresPolicy !== undefined ? { policy: q.expiresPolicy } : {}),
-      ...(principal ? { onBehalfOf: principal } : {}),
+      ...(principal ? { consumer: principal } : {}),
     });
     this.db.update(schema.ticket).set({ human: JSON.stringify(stack), updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
     this.setStage(ticketId, "waiting_human", q.question.slice(0, 80));
@@ -2451,7 +2469,7 @@ export class Engine implements ActionRefLedger {
     }
   }
 
-  private humanStack(t: TicketRow): { question: string; options: string[] | null; default: string | null; asked_ts: string; deadline_ts: string; answer: string | null; answer_ts?: string; assumed?: boolean; role?: string; policy?: string; onBehalfOf?: { person: string; scope?: string[]; request?: string } }[] {
+  private humanStack(t: TicketRow): { question: string; options: string[] | null; default: string | null; asked_ts: string; deadline_ts: string; answer: string | null; answer_ts?: string; assumed?: boolean; role?: string; policy?: string; consumer?: string }[] {
     if (!t.human) return [];
     try {
       const a: unknown = JSON.parse(t.human);
@@ -2724,6 +2742,38 @@ export class Engine implements ActionRefLedger {
     return Number(r.lastInsertRowid);
   }
 
+  /**
+   * #318 dispatch.route 决策点(runDecision 的第 2 个生产调用方;第 1 个 = router/triage 的 trigger.filter)。
+   * 名册有成员、缺选成员的口:这里把票面能力声明(need)接进 dispatch.route 的 rule 槽。
+   * DEC-01:need 唯一真源 = `ticket.caps`,单向只读投影到 `executors.json` 名册(不合名册);
+   * DEC-02:收件人 = 本票 `consumer`(issue#321 后委托方恒等于 consumer,见 TicketRow.delegation 注);无 ⇒ null ⇒ 留痕 recipient=none;
+   * DEC-03:空 need ⇒ 落人工(硬拦),**不**回落 MIN_CAPS、不「匹配全部」。
+   * 纪律:无执行体覆盖 ⇒ rule 不命中 ⇒ 级联穷尽落 waiting_human(不静默排队),全程 decision_log 可回放。
+   * #318 只供决策点 + 留痕;接进实际派发流(execClaim/dispatch)是 #283 的落地面。
+   */
+  async routeDispatch(ticketId: string): Promise<{ decision: string; mode: DecisionMode; escalated: boolean; recipient: string | null; emptyNeed: boolean }> {
+    const t = this.getTicket(ticketId);
+    const need: string[] = t?.caps ? (JSON.parse(t.caps) as string[]) : [];
+    const recipient = t?.consumer ?? null; // DEC-02:委托方在 consumer 列(#321 后委托方恒 = consumer)
+    const input: DecisionInput = { point: "dispatch.route", state: { need, ticket: ticketId, recipient }, subject: { ticket: ticketId } };
+    const result = await runDecision(input, {
+      rules: (): RuleHit[] => {
+        if (need.length === 0) return []; // DEC-03:空 need ⇒ 无 rule 命中 ⇒ 落人工(不回落 MIN_CAPS)
+        const { defs, staleAfterS } = this.registry();
+        const stale = this.staleIds(staleAfterS);
+        const eligible = defs.filter((e) => e.enabled !== false && !stale.has(e.id) && Engine.ownerOk(e, t?.consumer ?? null));
+        const covering = eligible.filter((e) => need.every((c) => e.caps.includes(c)));
+        if (covering.length === 0) return []; // 无人覆盖 ⇒ 无 rule 命中 ⇒ 落人工(不静默排队)
+        const pick = covering[0]!; // #318 确定性取首个覆盖者;#283 按优先级/并发/健康细化选面
+        return [{ decision: `to:${pick.id}`, confidence: 1, note: `need ${need.join(",")} ⊆ ${pick.id}` }];
+      },
+    });
+    this.recordDecision(input, result);
+    // 落人工判据 = 决策结论 waiting_human(dispatch.route 的 fallback/冲突/不确定三路都归此;runDecision.escalated 只覆盖冲突/不确定两路,故不以它为准)。
+    const fellToHuman = result.decision === "waiting_human";
+    return { decision: result.decision, mode: result.mode, escalated: fellToHuman, recipient: fellToHuman ? recipient : null, emptyNeed: need.length === 0 };
+  }
+
   /** issue#107 决策回放面:按点/主体查漏斗全路径+置信("规则没命中→0.72→派给它"可回放)。 */
   decisionLog(opts: { point?: string; subject?: string; limit?: number } = {}): DecisionLogRow[] {
     return this.db.select().from(schema.decisionLog)
@@ -2881,12 +2931,12 @@ export class Engine implements ActionRefLedger {
   }
 
   // ------- read views -------
-  listTickets(stage?: string, forUser?: string | null): TicketRow[] {
+  listTickets(stage?: string, forConsumer?: string | null): TicketRow[] {
     // 过滤下推(低危#10):WHERE user/person 进 SQL——否则非全量主体在别人票挤满 LIMIT 100 时看不到自己的。
     return this.db.select().from(schema.ticket)
       .where(and(
         stage ? eq(schema.ticket.stage, stage) : undefined,
-        forUser ? or(eq(schema.ticket.user, forUser), eq(schema.ticket.person, forUser)) : undefined,
+        forConsumer ? eq(schema.ticket.consumer, forConsumer) : undefined,
       ))
       .orderBy(desc(schema.ticket.created_ts))
       .limit(100)
@@ -3081,10 +3131,10 @@ export class Engine implements ActionRefLedger {
     return emitted;
   }
 
-  usageSummary(user?: string): { user: string; channel: string; purpose: string; model_class: string | null; transport: string; basis: string; calls: number; tokens_in: number; tokens_out: number; cost: number }[] {
+  usageSummary(identity?: string): { identity: string; consumer: string; purpose: string; model_class: string | null; transport: string; basis: string; calls: number; tokens_in: number; tokens_out: number; cost: number }[] {
     return this.db.select({
-      user: sql<string>`COALESCE(user,'(none)')`,
-      channel: sql<string>`COALESCE(channel,'(none)')`,
+      identity: sql<string>`COALESCE(identity,'(none)')`,
+      consumer: sql<string>`COALESCE(consumer,'(none)')`,
       purpose: sql<string>`COALESCE(purpose,'(none)')`,
       model_class: schema.usageLedger.model_class,
       transport: schema.usageLedger.transport,
@@ -3095,10 +3145,10 @@ export class Engine implements ActionRefLedger {
       cost: sql<number>`COALESCE(SUM(cost),0)`,
     })
       .from(schema.usageLedger)
-      .where(user ? eq(schema.usageLedger.user, user) : undefined)
+      .where(identity ? eq(schema.usageLedger.identity, identity) : undefined)
       .groupBy(sql`1,2,3,4,5,6`)
       .orderBy(sql`COALESCE(SUM(cost),0) DESC`)
-      .all() as { user: string; channel: string; purpose: string; model_class: string | null; transport: string; basis: string; calls: number; tokens_in: number; tokens_out: number; cost: number }[];
+      .all() as { identity: string; consumer: string; purpose: string; model_class: string | null; transport: string; basis: string; calls: number; tokens_in: number; tokens_out: number; cost: number }[];
   }
 
   /** Stage-to-stage durations per ticket (ms) from stage_history. */
@@ -3119,11 +3169,11 @@ export class Engine implements ActionRefLedger {
     return out;
   }
 
-  /** Per-user daily cost trend since an ISO instant (budget history chart). */
+  /** Per-identity daily cost trend since an ISO instant (budget history chart). issue#321:账行主体=identity(票面身份段),user 列已退场。 */
   budgetTrend(sinceIso: string): { user: string; day: string; cost: number; calls: number }[] {
     return this.db
       .select({
-        user: sql<string>`COALESCE(user,'(none)')`,
+        user: sql<string>`COALESCE(identity,'(none)')`,
         day: sql<string>`substr(ts,1,10)`,
         cost: sql<number>`COALESCE(SUM(cost),0)`,
         calls: sql<number>`COUNT(*)`,

@@ -4,10 +4,11 @@
 // - 越权诉求(问他人数据/跨用户聚合)= 结构化拒绝:结论=拒绝+可行动原因,不模糊裁剪、不静默丢。
 // - 组装产物是唯一取数口:进 prompt、进结论的数字都出自这里,裁剪发生在进 prompt 之前。
 // 双账口径(§31):settled 与 reported_external 分列,任何汇总禁止并账。
-import { and, gte, lte, or, sql, inArray } from "drizzle-orm";
+import { and, gte, lte, sql, inArray } from "drizzle-orm";
 import type { Engine } from "./engine.ts";
 import * as schema from "./schema.ts";
 import { visibleTo, visibleSubjects, type ViewScope } from "./access.ts";
+import { triggerUser } from "./trigger.ts";
 
 /** 提问者可见面 = 请求级视角本身(不另起一份形状,否则「能看多少」在两处各答一次)。 */
 export type AnalysisScope = ViewScope;
@@ -20,7 +21,7 @@ export interface AnalysisAgg {
 }
 
 export interface AnalysisGroup extends AnalysisAgg {
-  user: string;
+  consumer: string;
   purpose: string;
   basis: "settled" | "reported_external";
 }
@@ -29,7 +30,7 @@ export interface AnalysisData {
   refused: false;
   window: { from: string; to: string; label: string };
   scope: { user: string; full: boolean; note: string };
-  /** (user · purpose · 口径) 分组,按成本降序;降权=仅本人行。 */
+  /** (consumer · purpose · 口径) 分组,按成本降序;降权=仅本人行。 */
   groups: AnalysisGroup[];
   /** 仅按可见行合计(降权=不含他人,含聚合数字零泄漏);两本账分列不并账。 */
   totals: { settled: AnalysisAgg; reported_external: AnalysisAgg };
@@ -72,15 +73,16 @@ function mentionsUser(q: string, u: string): boolean {
   return false;
 }
 
-/** 数据面已知身份(账行/票面 user·person 并集;只用于命中比对,绝不进数据面/结论)。 */
+/** 数据面已知身份(trigger 三段串的 identity 段 ∪ 票面 consumer;只用于命中比对,绝不进数据面/结论)。 */
 function knownUsers(engine: Engine): Set<string> {
   const out = new Set<string>();
-  for (const r of engine.db.select({ user: schema.usageLedger.user }).from(schema.usageLedger).all()) {
-    if (r.user) out.add(r.user);
+  // issue#321: identity 段(第三段)是唯一能与人名比对的段;fn/runner 行 identity 段=anonymous(非人,命中只会多一次 fail-closed 拒绝,不算泄漏)。
+  for (const r of engine.db.select({ trigger: schema.usageLedger.trigger }).from(schema.usageLedger).all()) {
+    const id = r.trigger ? triggerUser(r.trigger) : null;
+    if (id) out.add(id);
   }
-  for (const r of engine.db.select({ user: schema.ticket.user, person: schema.ticket.person }).from(schema.ticket).all()) {
-    if (r.user) out.add(r.user);
-    if (r.person) out.add(r.person);
+  for (const r of engine.db.select({ consumer: schema.ticket.consumer }).from(schema.ticket).all()) {
+    if (r.consumer) out.add(r.consumer);
   }
   return out;
 }
@@ -145,14 +147,14 @@ function dayStr(d: Date): string {
 // ---------- 组装(可见面裁剪唯一收口) ----------
 
 interface RowAgg extends AnalysisAgg {
-  user: string;
+  consumer: string;
   purpose: string;
   basis: string;
 }
 
 /**
- * 组装数据面:越权诉求=结构化拒绝;否则按提问者可见面裁剪出 (user·purpose·口径) 分组与
- * 双账合计。降权面的 SQL 就带 user 过滤——他人行根本不出库,聚合数字无从泄漏。
+ * 组装数据面:越权诉求=结构化拒绝;否则按提问者可见面裁剪出 (consumer·purpose·口径) 分组与
+ * 双账合计。降权面的 SQL 就带 consumer 过滤——他人行根本不出库,聚合数字无从泄漏。
  */
 export function assembleAnalysis(engine: Engine, question: string, scope: AnalysisScope, at: Date = new Date()): AnalysisResult {
   // null = 管理档不收窄(看全量);否则 = 本人 ∪ 委托集,SQL 过滤直接下推。
@@ -165,7 +167,7 @@ export function assembleAnalysis(engine: Engine, question: string, scope: Analys
   const fromIso = w.from.toISOString();
   const toIso = w.to.toISOString();
   const rows = engine.db.select({
-    user: sql<string>`COALESCE(${schema.usageLedger.user},'(none)')`,
+    consumer: sql<string>`COALESCE(${schema.usageLedger.consumer},'(none)')`,
     purpose: sql<string>`COALESCE(${schema.usageLedger.purpose},'(none)')`,
     basis: sql<string>`COALESCE(${schema.usageLedger.basis},'settled')`,
     calls: sql<number>`COUNT(*)`,
@@ -177,7 +179,7 @@ export function assembleAnalysis(engine: Engine, question: string, scope: Analys
     .where(and(
       gte(schema.usageLedger.ts, fromIso),
       lte(schema.usageLedger.ts, toIso),
-      subjects === null ? undefined : inArray(schema.usageLedger.user, subjects),
+      subjects === null ? undefined : inArray(schema.usageLedger.consumer, subjects),
     ))
     .groupBy(sql`1,2,3`)
     .all() as unknown as RowAgg[];
@@ -186,8 +188,8 @@ export function assembleAnalysis(engine: Engine, question: string, scope: Analys
   const groups = new Map<string, AnalysisGroup>();
   for (const r of rows) {
     const basis: AnalysisGroup["basis"] = r.basis === "reported_external" ? "reported_external" : "settled";
-    const key = `${r.user} ${r.purpose} ${basis}`;
-    const g = groups.get(key) ?? { user: r.user, purpose: r.purpose, basis, ...zeroAgg() };
+    const key = `${r.consumer} ${r.purpose} ${basis}`;
+    const g = groups.get(key) ?? { consumer: r.consumer, purpose: r.purpose, basis, ...zeroAgg() };
     g.calls += Number(r.calls);
     g.tokens_in += Number(r.tokens_in);
     g.tokens_out += Number(r.tokens_out);
@@ -207,7 +209,7 @@ export function assembleAnalysis(engine: Engine, question: string, scope: Analys
   const tWhere = and(
     gte(schema.ticket.created_ts, fromIso),
     lte(schema.ticket.created_ts, toIso),
-    subjects === null ? undefined : or(inArray(schema.ticket.user, subjects), inArray(schema.ticket.person, subjects)),
+    subjects === null ? undefined : inArray(schema.ticket.consumer, subjects),
   );
   const tRows = engine.db.select({ stage: schema.ticket.stage }).from(schema.ticket).where(tWhere).all();
   const tickets = { total: tRows.length, active: 0, ready: 0, failed: 0 };
@@ -250,11 +252,11 @@ export function renderAnalysisData(d: AnalysisData): string {
     `reported_external(自报):${fmtAgg(d.totals.reported_external)}`,
   ];
   if (d.groups.length === 0) {
-    lines.push("分组(user · purpose · 口径):(窗口内无账行)");
+    lines.push("分组(consumer · purpose · 口径):(窗口内无账行)");
   } else {
-    lines.push("分组(user · purpose · 口径,按成本降序):");
+    lines.push("分组(consumer · purpose · 口径,按成本降序):");
     for (const g of d.groups.slice(0, GROUP_LIMIT)) {
-      lines.push(`  ${g.user} · ${g.purpose} · ${g.basis}:${fmtAgg(g)}`);
+      lines.push(`  ${g.consumer} · ${g.purpose} · ${g.basis}:${fmtAgg(g)}`);
     }
     if (d.groups.length > GROUP_LIMIT) lines.push(`  …其余 ${d.groups.length - GROUP_LIMIT} 组未单列(合计已含)`);
   }

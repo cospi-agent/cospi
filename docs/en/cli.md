@@ -36,7 +36,7 @@ Global environment variables: `COSPI_HOME` (state directory: **unset = the neare
 | `cospi chat "<message>"` | Talk to the Router (may dispatch); `--user` / `--channel` |
 | `cospi ls [--stage s]` | Ticket list + stages |
 | `cospi show <ticket>` | Single ticket: timeline, ownership, ledger, report, human turns |
-| `cospi usage` | Five-dimension ledger (user×channel×purpose×class×transport) + recent stage durations |
+| `cospi usage` | Five-dimension ledger (trigger×consumer×purpose×class×transport) + recent stage durations |
 | `cospi trigger "<event>"` | External event into the proactive queue; `--kind`, `--source`, `--key` (dedupe) |
 
 ## Triage
@@ -192,6 +192,9 @@ The panel's **Skills** tab uses the same data surface: `GET /panel/skills` (inst
 
 | Command | Notes |
 | --- | --- |
+| `cospi template list [--all\|--installed\|--from <source>]` | Browse built-in, installed, and configured `AssetFeed` / `MarketplaceSource` template feeds (stored in shared `state/sources.json`, never colliding with `/panel/registry` / `registry_query`) |
+| `cospi template install\|update\|remove <name>` | Install/update templates into `bundles/templates/<name>` + `config/templates.lock.json` (passing all four security gates: sensitive files, inline plaintext secrets, path traversal, symlinks); unreachable custom/intranet sources never silently fall back to the official feed |
+| `cospi template source [list\|add\|remove\|use\|default\|probe]` | Manage multi-source template feeds in `state/sources.json` (default source pointer + per-source health probe; zero external network calls for intranet feeds) |
 | `cospi audit` | **Grant audit** (the pre-commit hook body, read-only): cross-checks manifests (`config/grants.json` / `config/repos.json` / `cospi.json`) against the staged resource inventory — dangling grants / staged deletions of resources / missing manifests / secret-like content block the commit (non-zero exit); never writes the DB or catalog |
 
 The full record of one ticket (**audit bundle**) comes from the panel ticket-row "audit bundle / jsonl" export links (also inside the ticket detail), or straight from the endpoint:

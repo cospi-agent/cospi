@@ -1,6 +1,6 @@
 {
   "name": "@cospi/channel",
-  "version": "0.8.32",
+  "version": "0.9.2",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

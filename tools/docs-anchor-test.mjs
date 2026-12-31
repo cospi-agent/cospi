@@ -29,6 +29,7 @@ const docs = [
   "docs/en/capabilities.md",
   "docs/capabilities.generated.md",
   "docs/doc-code-drift.md",
+  "docs/design-decisions.md",
 ];
 
 const listDir = (dir) => readdirSync(dir).filter((f) => statSync(join(dir, f)).isFile());

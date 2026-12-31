@@ -68,9 +68,9 @@ export function resourceId(r: Pick<Resource, "type" | "id">): string {
 }
 
 /** 唯一扫描口:skills(递归 *.md)、workflows(带 WORKFLOW.md|workflow.json 的目录)、mcp(config/mcp.json)。 */
-export function loadResources(assetsRoot: string): { skills: Resource[]; workflows: Resource[]; mcp: Resource[]; fns: Resource[]; all: Resource[] } {
+export function loadResources(stateDir: string): { skills: Resource[]; workflows: Resource[]; mcp: Resource[]; fns: Resource[]; all: Resource[]; missing: string[] } {
   // skills:资产树 skills/ 下每个 *.md;id = 相对路径去扩展名。
-  const skillsDir = join(assetsRoot, "skills");
+  const skillsDir = join(stateDir, "skills");
   const skills: Resource[] = walkMd(skillsDir).map((p) => {
     const meta = parseMd(readFileSync(p, "utf8"));
     return {
@@ -86,7 +86,7 @@ export function loadResources(assetsRoot: string): { skills: Resource[]; workflo
 
   // workflows:workflows/<name>/ 目录带 WORKFLOW.md 或 workflow.json 才算;id = 目录名。
   const workflows: Resource[] = [];
-  const wfRoot = join(assetsRoot, "workflows");
+  const wfRoot = join(stateDir, "workflows");
   if (existsSync(wfRoot)) {
     for (const e of readdirSync(wfRoot, { withFileTypes: true })) {
       if (!e.isDirectory()) continue;
@@ -117,7 +117,7 @@ export function loadResources(assetsRoot: string): { skills: Resource[]; workflo
 
   // mcp:config/mcp.json 的 mcpServers 逐条;id = 键名,description = command/args 摘要。
   const mcp: Resource[] = [];
-  const mcpPath = join(assetsRoot, "config", "mcp.json");
+  const mcpPath = join(stateDir, "config", "mcp.json");
   if (existsSync(mcpPath)) {
     try {
       const cfg = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers?: Record<string, { command?: string; args?: string[]; url?: string } | undefined> };
@@ -131,7 +131,11 @@ export function loadResources(assetsRoot: string): { skills: Resource[]; workflo
   }
 
   // issue#64:固化函数一等资源(fn:<name>;违规函数 issues 非空不登记=不可授权不可调用)。
-  const fns = fnResources(listFunctions(assetsRoot));
+  const fns = fnResources(listFunctions(stateDir));
 
-  return { skills, workflows, mcp, fns, all: [...skills, ...workflows, ...mcp, ...fns] };
+  // DEC-32:资产树目录「不存在」与「存在但为空」可区分——缺失显式留痕,不静默塌成空面。
+  // 两处扫描口都不得静默:skills/(walkMd 扫)与 functions/(listFunctions 扫)缺失都进 missing。
+  const missing = ["skills", "workflows", "functions"].filter((d) => !existsSync(join(stateDir, d)));
+
+  return { skills, workflows, mcp, fns, all: [...skills, ...workflows, ...mcp, ...fns], missing };
 }

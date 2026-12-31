@@ -79,22 +79,29 @@ await channels.ingest("tg", "u1", "alice", "hi");
 const lastEnv = envelopes.at(-1)?.body;
 ok(lastEnv?.text === "pong" && lastEnv?.context?.model === "deepseek/deepseek-c" && lastEnv?.context?.tokensIn === 150, `#145 远端信封同带 footer 原料且不混正文(${JSON.stringify({ text: lastEnv?.text, context: lastEnv?.context })})`);
 
-const ticket = (over) => ({
-  id: over.id ?? `tkt_${envelopes.length}_${Math.random().toString(36).slice(2, 8)}`,
-  created_ts: "2026-01-01T00:00:00.000Z",
-  updated_ts: "2026-01-01T00:00:00.000Z",
-  stage: "ready",
-  title: "标题",
-  brief: "摘要",
-  user: "alice",
-  channel: "tg:g1",
-  report: "SECRET FULL REPORT 正文",
-  report_ts: "2026-01-01T00:01:00.000Z",
-  visibility: "owner",
-  model_alias: "worker",
-  env_tier: "l0",
-  ...over,
-});
+// 投递地址进 trigger_msg.channel(notify 面按 origin_trigger 反查;票面 channel 键已退场),手拼票对象须带 origin_trigger。
+let trgSeq = 0;
+const ticket = ({ channel = "tg:g1", ...over } = {}) => {
+  const trgId = `trg_remote_${++trgSeq}_${Math.random().toString(36).slice(2, 8)}`;
+  engine.db.$client.prepare("INSERT INTO trigger_msg (id, ts, source, channel, sender, text) VALUES (?,?,?,?,?,?)")
+    .run(trgId, new Date().toISOString(), channel.split(":")[0], channel, "alice", "标题");
+  return {
+    id: over.id ?? `tkt_${envelopes.length}_${Math.random().toString(36).slice(2, 8)}`,
+    created_ts: "2026-01-01T00:00:00.000Z",
+    updated_ts: "2026-01-01T00:00:00.000Z",
+    stage: "ready",
+    title: "标题",
+    brief: "摘要",
+    trigger: `@local/${channel.split(":")[0]}/alice`,
+    origin_trigger: trgId,
+    report: "SECRET FULL REPORT 正文",
+    report_ts: "2026-01-01T00:01:00.000Z",
+    visibility: "owner",
+    model_alias: "worker",
+    env_tier: "l0",
+    ...over,
+  };
+};
 const outEvents = (id) => engine.auditBundle(id).output_events;
 const hasDegraded = (evs, reason) => {
   const rows = evs.filter((e) => e.type === "output.degraded");

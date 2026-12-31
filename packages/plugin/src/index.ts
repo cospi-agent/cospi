@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isFlatName } from "@cospi/core";
+import { formatTrigger, isFlatName } from "@cospi/core";
 import { qualifyExtName, type PiExtensionDeclInput } from "./piExtension.ts";
 import { resolveSecrets, validatePermissions, effectiveDomains, DEFAULT_PLUGIN_PERMISSIONS, hasInlineSecrets, envDeclIssues, envDeclKey, envDeclsOf, envKeysFor, parseEnvKeyName, ProcessorRegistry, ProcessorScanner, schema, eq, EventBus, Scheduler, SyncStore, LogSinkHub, qualifyFormatId, formatRegistry, type Db, type Engine, type Permission, type Domain, type EventSource, type OccurrenceJournal, type OutputDoc, type ChannelCapabilities, type RedactResult, type NodeIdentity, type SyncRecord, type SyncDelta, type SyncImportResult, type LogSink, type PluginEnvDecl, type ProcessorDef } from "@cospi/core";
 export { principalOf, BUILTIN_OUTPUT_FORMATS, OutputDocToText } from "@cospi/core"; // 插件从 @cospi/plugin 拿得到已验证身份、内置输出 format 表与 OutputDoc 纯文本渲染,不必直依赖 core
@@ -12,7 +12,7 @@ export type { NodeIdentity, SyncRecord, SyncCursor, SyncDelta, SyncImportResult 
 export type { LogSink } from "@cospi/core"; // issue#87 A7②:daemon 日志流出库 sink 契约(单一真源 core)
 export type { PluginEnvDecl, EnvEntryView } from "@cospi/core"; // issue#101:manifest env 声明形(单一真源 core)
 export { listPiExtensions, piExtensionsFor, collectPiExtensions, planPiExtensions, gatePiExtensionLaunch, preflightPiExtension, piExtensionCatalog, qualifyExtName, type PiExtensionEntry, type PiExtensionRef, type PiExtensionDef, type PiExtensionDecl, type PiExtensionDeclInput, type PiExtensionCollection, type PiExtensionPlan, type PiExtensionIssue, type PiExtLaunchEngine } from "./piExtension.ts";
-export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, upgradeAction, outdatedPlugins, upgradePlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, flatPluginSegment, pluginExtDir, type MarketSource, type PluginEntry, type PluginSource, type PiExtensionMeta, type MarketplaceIndex, type MarketplacePlugin, type InstallResult, type InspectResult, type UpgradeAction, type OutdatedRow, type UpgradeResult } from "./manager.ts";
+export { listPlugins, installPlugin, removePlugin, setEnabled, inspectPlugin, upgradeAction, outdatedPlugins, upgradePlugin, DEFAULT_MARKETPLACE_URL, listMarketplace, listMarketplaceAll, marketUrl, setMarketUrl, listSources, addSource, removeSource, setDefaultSource, listFeedSources, addFeedSource, removeFeedSource, setDefaultFeedSource, feedSourceUrl, probeFeedSources, flatPluginSegment, pluginExtDir, type MarketSource, type AssetFeedSource, type MarketplaceSource, type AssetFeedKind, type FeedSourcesConfig, type AssetFeedProbeResult, type FetchLimits, type PluginEntry, type PluginSource, type PiExtensionMeta, type MarketplaceIndex, type MarketplacePlugin, type InstallResult, type InspectResult, type UpgradeAction, type OutdatedRow, type UpgradeResult } from "./manager.ts";
 import type { PluginEntry } from "./manager.ts"; // 唯一定义(manager):注册行 + 溯源;此处仅用不重定义
 
 /**
@@ -458,7 +458,7 @@ export interface PluginApi {
     importRecords(records: SyncRecord[]): SyncImportResult;
   };
   /** permission "submit"。issue#52:hop_count/origin_node 跨节点委派防环(超上限 fail-closed 拒建单)。 */
-  submit(input: { text: string; user?: string; channel?: string; alias?: string; origin?: string; public?: boolean; hop_count?: number; origin_node?: string }): { ticketId: string };
+  submit(input: { text: string; trigger?: string; replyTo?: string; consumer?: string; alias?: string; origin?: string; public?: boolean; hop_count?: number; origin_node?: string }): { ticketId: string };
   /**
    * permission "submit"。外部来源引用反查(§43 双来源归并):已建过票的 origin 不再重复派单。
    * 返回 null=无票。
@@ -610,7 +610,7 @@ export interface PluginApi {
   };
   /** 票面读写 + 挂人工环节/卡片回执(转 waiting_human、人答回灌)。 */
   ticket: {
-    submit(input: { text: string; user?: string; channel?: string; alias?: string; origin?: string; public?: boolean; hop_count?: number; origin_node?: string }): { ticketId: string };
+    submit(input: { text: string; trigger?: string; replyTo?: string; consumer?: string; alias?: string; origin?: string; public?: boolean; hop_count?: number; origin_node?: string }): { ticketId: string };
     find(origin: string): { id: string; stage: string } | null;
     get(ticketId: string): { id: string; stage: string; origin: string | null } | null;
     close(ticketId: string, note: string): boolean;
@@ -1170,8 +1170,10 @@ export class PluginHost {
         if (!granted.has("submit")) deny("submit");
         const r = host.engine.submit({
           text: input.text,
-          user: input.user ?? "cron",
-          channel: input.channel ?? `cron:${name}`,
+          // issue#321 插件侧不再各拼 `@…` 串:缺省由「本机 node_id + cron 道 + 自称身份」拼,拼不出就不写。
+          trigger: input.trigger ?? formatTrigger({ instance: host.engine.nodeId, lane: "cron", identity: input.consumer ?? "cron" }),
+          replyTo: input.replyTo ?? `cron:${name}`,
+          consumer: input.consumer,
           alias: input.alias,
           origin: input.origin,
           public: input.public,
@@ -1414,8 +1416,9 @@ export class PluginHost {
           needDomain("ticket");
           const r = host.engine.submit({
             text: input.text,
-            user: input.user ?? "cron",
-            channel: input.channel ?? `cron:${name}`,
+            trigger: input.trigger ?? formatTrigger({ instance: host.engine.nodeId, lane: "cron", identity: input.consumer ?? "cron" }),
+            replyTo: input.replyTo ?? `cron:${name}`,
+            consumer: input.consumer,
             alias: input.alias,
             origin: input.origin,
             public: input.public,

@@ -298,7 +298,7 @@ const errFrames = [
   engine.onReport = async (t, asg) => {
     await channels.notify(t, asg ?? undefined);
   };
-  const sub = engine.submit({ text: "同 scope 两次投递", user: "alice", channel: "im:u7" });
+  const sub = engine.submit({ text: "同 scope 两次投递", trigger: "@local/im/alice", replyTo: "im:u7" });
   const ticketId = sub.ticketId;
   const asg1 = "asg_scope_1";
   const asg2 = "asg_scope_2";
@@ -355,7 +355,7 @@ const errFrames = [
   const sent10 = [];
   ch10.register({ name: "im2", send: async (t, txt, o) => sent10.push({ t, txt, sk: o?.sessionKey }), resolveTarget: (t) => ({ kind: "dm", id: t }) });
   e10.onReport = async (t, asg) => { await ch10.notify(t, asg ?? undefined); };
-  const sub10 = e10.submit({ text: "durable 终稿", user: "alice", channel: "im2:u10" });
+  const sub10 = e10.submit({ text: "durable 终稿", trigger: "@local/im2/alice", replyTo: "im2:u10" });
   const tid10 = sub10.ticketId;
   const aid10 = "asg_dur_1";
   e10.db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)").run(aid10, tid10, new Date().toISOString(), "done");
@@ -395,7 +395,7 @@ const errFrames = [
     },
   });
   e11.onReport = async (t, asg) => { await ch11.notify(t, asg ?? undefined); };
-  const sub11 = e11.submit({ text: "429 退让", user: "alice", channel: "rl:u11" });
+  const sub11 = e11.submit({ text: "429 退让", trigger: "@local/rl/alice", replyTo: "rl:u11" });
   const tid11 = sub11.ticketId;
   const aid11 = "asg_429_1";
   e11.db.$client.prepare("INSERT INTO assignment (id, ticket_id, created_ts, status) VALUES (?,?,?,?)").run(aid11, tid11, new Date().toISOString(), "done");
@@ -488,7 +488,7 @@ const errFrames = [
     resolveTarget: (t) => ({ kind: "dm", id: t }),
   });
   const stop = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
-  const sub12 = engine.submit({ text: "流式源工单", user: "alice", channel: "liveout:u12" });
+  const sub12 = engine.submit({ text: "流式源工单", trigger: "@local/liveout/alice", replyTo: "liveout:u12" });
   const tid12 = sub12.ticketId;
   // #140:源端一律走 emitEphemeral(只过总线,不落 domain_events)——与 kernel supervisor 的 text_delta 出口同形
   engine.emitEphemeral("output.delta", "assignment:asg_live", { assignmentId: "asg_live", ticketId: tid12, index: 0, text: "第一段" });
@@ -517,7 +517,7 @@ const errFrames = [
     resolveTarget: (t) => ({ kind: "dm", id: t }),
   });
   // 同一条订阅要能同时服务多个渠道:states 按派遣分键,不是按渠道分键
-  const sub17 = engine.submit({ text: "长回答流式票", user: "alice", channel: "livebig:u17" });
+  const sub17 = engine.submit({ text: "长回答流式票", trigger: "@local/livebig/alice", replyTo: "livebig:u17" });
   const n100 = Array.from({ length: 100 }, (_, i) => `片段${i}`);
   for (const [i, t] of n100.entries()) engine.emitEphemeral("output.delta", "assignment:asg_u17", { assignmentId: "asg_u17", ticketId: sub17.ticketId, index: i, text: t });
   engine.emit("assignment.process_closed", "assignment:asg_u17", {});
@@ -530,7 +530,7 @@ const errFrames = [
     `⑭聚合不丢字:stream 终稿含全部 100 段(实收 ${bigGot.length} 份,终稿长度 ${last17?.blocks?.[0]?.text?.length ?? 0}/${n100.join("").length})`,
   );
   // 无实时面的渠道不另开流(不重复投递;报告仍走 notify 整份投递)
-  const sub13 = engine.submit({ text: "无实时面工单", user: "alice", channel: "bare:u13" });
+  const sub13 = engine.submit({ text: "无实时面工单", trigger: "@local/bare/alice", replyTo: "bare:u13" });
   bareSends.length = 0;
   events.length = 0;
   engine.emitEphemeral("output.delta", "assignment:asg_live2", { assignmentId: "asg_live2", ticketId: sub13.ticketId, index: 0, text: "无流式渠道的增量" });
@@ -558,7 +558,7 @@ const errFrames = [
   });
   const stop = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
   // ① 群 + owner(非 public)票:整条直播面不许开,降级事件也不虚报(摘要文档留给 notify 投)
-  const sub14 = engine.submit({ text: "群聊机密票", user: "alice", channel: "grp:g14" });
+  const sub14 = engine.submit({ text: "群聊机密票", trigger: "@local/grp/alice", replyTo: "grp:g14" });
   events.length = 0;
   engine.emitEphemeral("output.delta", "assignment:asg_g14", { assignmentId: "asg_g14", ticketId: sub14.ticketId, index: 0, text: "机密全文-不应出群" });
   engine.emitEphemeral("output.delta", "assignment:asg_g14", { assignmentId: "asg_g14", ticketId: sub14.ticketId, index: 1, text: "(续)" });
@@ -569,7 +569,7 @@ const errFrames = [
     `⑬群 + 非 public 票 → 直播面 0 调用且不虚报降级(实得 stream=${grpGot.filter((x) => x.target === "g14").length},degraded=${events.filter((e) => e.type === "output.degraded").length})`,
   );
   // ② 同群 public 票:照常开流(证明不是把整条流式面掐死)
-  const sub15 = engine.submit({ text: "群聊公开票", user: "alice", channel: "grp:g15", public: true });
+  const sub15 = engine.submit({ text: "群聊公开票", trigger: "@local/grp/alice", replyTo: "grp:g15", public: true });
   engine.emitEphemeral("output.delta", "assignment:asg_g15", { assignmentId: "asg_g15", ticketId: sub15.ticketId, index: 0, text: "公开全文" });
   engine.emit("assignment.process_closed", "assignment:asg_g15", {});
   await sleep(80);
@@ -579,7 +579,7 @@ const errFrames = [
     `⑬public 群票照常开流且终稿带 context(stream=${got15.length},doc=${JSON.stringify(got15[0]?.doc?.blocks?.[0]?.text)})`,
   );
   // ③ 私聊 owner 票:不受影响(§33.5 只掐群面)
-  const sub16 = engine.submit({ text: "私聊票", user: "alice", channel: "grp:u16" });
+  const sub16 = engine.submit({ text: "私聊票", trigger: "@local/grp/alice", replyTo: "grp:u16" });
   engine.emitEphemeral("output.delta", "assignment:asg_u16", { assignmentId: "asg_u16", ticketId: sub16.ticketId, index: 0, text: "私聊全文" });
   engine.emit("assignment.process_closed", "assignment:asg_u16", {});
   await sleep(80);

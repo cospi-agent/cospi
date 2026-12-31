@@ -14,7 +14,6 @@ import {
   Deployer,
   MemVersionStore,
   SqliteDeployStore,
-  SqliteSessionStore,
   SecretVault,
   SyncStore,
   Engine,
@@ -126,21 +125,7 @@ sync.markDeployed({ origin_node: "node-b", entity_type: "ticket", entity_id: "t1
 ok(sync.receivedNotDeployed().length === 2, "标记已部署后对账面递减(收到仍不算生效)");
 ok(sync.importRecords([{ origin_node: "node-b", entity_type: "ticket", entity_id: "t1", seq: 1, payload: {} }]).duplicates === 1, "重复导入幂等(不重收)");
 
-// ---------- ⑤ 会话恢复:五件套 + 检查点续跑 + 执行代次防双写 ----------
-const sess = new SqliteSessionStore(db);
-const gen1 = sess.open("asg1", { assets: m1, model: "worker", tools: ["fs.read", "run"] });
-sess.append("asg1", gen1, { kind: "message", payload: { role: "user", text: "开工" } });
-sess.append("asg1", gen1, { kind: "tool", payload: { tool: "run", ok: true } });
-sess.checkpoint("asg1", gen1, { assets: m1, model: "worker", tools: ["fs.read", "run"] });
-const cp = sess.restore("asg1");
-ok(cp && cp.assets === m1 && cp.generation === gen1 && Array.isArray(cp.tools), "恢复检查点=五件套(资产版本/模型引用/工具权限快照/消息工具记录/检查点)");
-ok(sess.events("asg1").length === 2, "查看历史可回看(查看/续跑/分叉三分)");
-const gen2 = sess.open("asg1", { assets: m2, model: "worker", tools: [] }); // 续跑/分叉=新代次
-ok(gen2 > gen1, `续跑=新执行代次(${gen1} → ${gen2})`);
-assert.throws(() => sess.append("asg1", gen1, { kind: "message", payload: {} }), /执行代次过期/, "旧代次迟到写入拒(会话防双写)");
-sess.append("asg1", gen2, { kind: "message", payload: { role: "assistant", text: "续跑" } });
-
-// 检查点续跑不重发副作用:Effects once_key 幂等(恢复后重放同一逻辑效果只生效一次)
+// ---------- ⑤ 续跑不重发副作用(Effects once_key 幂等;会话层防双写唯一归口 sessionHot,见 engine) ----------
 const engine = new Engine(join(box, "no-disk"), { db, host: PURE_HOST });
 const first = engine.addEffect("test:deploy", { from: "resume" }, "resume-once-1");
 const again = engine.addEffect("test:deploy", { from: "resume" }, "resume-once-1");

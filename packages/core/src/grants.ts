@@ -11,6 +11,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "./db.ts";
 import { resourceCatalog, resourceGrant, personGroup } from "./schema.ts";
 import { resourceId as catalogResourceId, type Resource } from "./catalog.ts";
+import { toAssetRelative } from "./asset-dirs.ts";
 import { writeAtomic } from "./paths.ts";
 
 export type GrantLevel = "read" | "use";
@@ -245,7 +246,10 @@ export class Grants {
     for (const r of scanned) {
       const id = catalogResourceId(r);
       seen.add(id);
-      this.upsertResource({ ...r, id });
+      // DEC-30:落库形状一律收敛为仓内相对形(与 toAssetRelative 同形)——扫描侧 skills/workflows/mcp 是
+      // 绝对路径、fnResources 已是相对形,在这里单向收敛,resource_catalog.path 只存一种形状。
+      // processor 不走本口(注册面直插,授权走 id),是既定例外,不在此收敛。
+      this.upsertResource({ ...r, id, path: toAssetRelative(r.path) });
     }
     const managed = new Set(managedTypes);
     for (const row of this.db.select({ id: resourceCatalog.id, type: resourceCatalog.type }).from(resourceCatalog).all()) {
@@ -504,22 +508,49 @@ export class ResourceResolver {
     return resourceIds.filter((id) => this.can(principal, id, action));
   }
 
-  /** 路径 → 资源 id:catalog 物理路径(如 skills/deploy.md)或派生覆盖路径(resources/<id>[.md])都归位。 */
+  /**
+   * 路径 → 资源 id。三形同判(issue#285):catalog 的 `path` 一列混了绝对路径(skills/workflows)、
+   * 仓内相对(`functions/<name>/function.json`)与裸 family 名(processor)三种形状,
+   * 两侧都先过 `toAssetRelative()` 收敛成同一个相对形再比,不再靠「目录名在不在字面量里」判。
+   */
   idForPath(logicalPath: string): string | undefined {
-    const norm = logicalPath.split("\\").join("/").replace(/^\/+/, "");
+    const norm = toAssetRelative(logicalPath);
     const derived = norm.match(/^resources\/(.+?)(?:\.md)?$/);
-    if (derived) return derived[1];
+    if (derived?.[1] !== undefined) return derived[1];
     for (const r of this.grants.resources()) {
-      const m = r.path.split("\\").join("/").match(/(?:^|\/)(skills|workflows|config)\/(.+)$/);
-      const rel = (m ? `${m[1]}/${m[2]}` : r.path).replace(/^\/+/, "");
-      if (rel === norm) return r.id;
+      if (toAssetRelative(r.path) === norm) return r.id;
     }
     return undefined;
   }
 
-  /** 路径闸(override 不许旁路):先归位到资源 id 再判;归不了位=未知资源,fail-closed。 */
+  /**
+   * 路径闸(override 不许旁路):先归位到资源 id 再判;归不了位 = 未知资源,fail-closed。
+   * 布尔面保留给「只要一个是/否」的调用方;要区分「未授权」与「形态未登记」用 `pathDecision()`。
+   */
   canPath(principal: string | null, logicalPath: string, action: ResourceAction): boolean {
+    return this.pathDecision(principal, logicalPath, action).ok === true;
+  }
+
+  /**
+   * 路径闸的**可区分**结论:`denied` = 资源存在且已登记,只是这个 principal 没权;
+   * `unregistered` = 路径归不了位(形态未登记 / catalog 无条目)。
+   * 两者必须可分辨 —— 前者该去翻 `grants.json`,后者翻 `grants.json` 永远是什么都查不到,
+   * 于是「装了、用不了、不知道为什么」变成不可诊断状态。
+   */
+  pathDecision(principal: string | null, logicalPath: string, action: ResourceAction): PathDecision {
     const id = this.idForPath(logicalPath);
-    return id !== undefined && this.can(principal, id, action);
+    if (id === undefined) return { ok: false, reason: "unregistered" };
+    return this.can(principal, id, action)
+      ? { ok: true, resourceId: id }
+      : { ok: false, reason: "denied", resourceId: id };
   }
 }
+
+/**
+ * 路径闸结论(issue#285):`unregistered` 与 `denied` 不可混为一谈。
+ * `denied` 按 principal 判(换个人可能就有权),`unregistered` 与 principal 无关(这条路径
+ * 在授权面上根本不存在)—— 所以后者才是「白名单漏登记」的信号,前者是「该给谁授权」的信号。
+ */
+export type PathDeny = "unregistered" | "denied";
+
+export type PathDecision = { ok: true; resourceId: string } | { ok: false; reason: PathDeny; resourceId?: string };

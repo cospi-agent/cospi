@@ -145,8 +145,8 @@ const gatePass = async (cookie) => {
 
 // ⑤ 受邀链:认领一次性 + 按人收窄 + 越权 403 + 吊销即拒
 {
-  const alice = engine.submit({ text: "alice 的单", user: "alice", channel: "test" });
-  const bob = engine.submit({ text: "bob 的单", user: "bob", channel: "test" });
+  const alice = engine.submit({ text: "alice 的单", trigger: "@local/test/alice", consumer: "alice" });
+  const bob = engine.submit({ text: "bob 的单", trigger: "@local/test/bob", consumer: "bob" });
   const inv = engine.claimIssue("panel", "bob-handle");
   const r = await call("/v1/auth/claim", { method: "POST", body: JSON.stringify({ code: inv.code, person: "bob" }) });
   assert.equal(r.status, 200, `认领成功:${r.text}`);

@@ -1,6 +1,6 @@
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import { resolveRoute, type Engine, type RoutesConfig, type TicketRow } from "@cospi/core";
+import { formatTrigger, resolveRoute, type Engine, type RoutesConfig, type TicketRow } from "@cospi/core";
 
 /** issue#123 派工场景解析上下文(Router 按本回合带入;routes 缺省=不解析,沿用既有 alias 行为)。 */
 export interface RouteToolOptions {
@@ -67,7 +67,16 @@ export function createRouterTools(
         engine.emit("route.selected", `scene:${sel.scene}`, { scene: sel.scene, chain: sel.chain, hop: sel.hop, user: sel.user });
       }
       // 派工排队档:high=插队(1),其余=0(只改 tick 认领顺序,不动并发/预算/审批闸)。
-      const r = engine.submit({ text, user, channel, alias: chosen, person, priority: priority === "high" ? 1 : 0, turnRef: turn });
+      // issue#321 票面两个主体分写两格:`channel`(投递地址 `adapter:target`)进 replyTo,`user`(身份)进 trigger 第三段,`person`(为谁做)进 consumer。
+      const r = engine.submit({
+        text,
+        trigger: formatTrigger({ instance: engine.nodeId, lane: channel.split(":")[0] ?? "cli", identity: user }),
+        consumer: person,
+        replyTo: channel,
+        alias: chosen,
+        priority: priority === "high" ? 1 : 0,
+        turnRef: turn,
+      });
       const result = { ticket_id: r.ticketId, assignment_id: r.assignmentId, status: "queued" };
       audit.push({ tool: "submit_task", args: { text, alias: chosen, ...(priority ? { priority } : {}) }, result });
       return result;
@@ -75,8 +84,8 @@ export function createRouterTools(
   });
 
   // 主体可见性(§33.5/§33.6 对等隔离):本人票(person 命中)或显式 public;其余与不存在同形脱敏。
-  const ticketVisible = (t: Pick<TicketRow, "person" | "visibility"> | undefined): boolean =>
-    !!t && (t.visibility === "public" || (!!person && t.person === person));
+  const ticketVisible = (t: Pick<TicketRow, "consumer" | "visibility"> | undefined): boolean =>
+    !!t && (t.visibility === "public" || (!!person && t.consumer === person));
 
   const taskStatus = createTool({
     id: "task_status",
@@ -96,8 +105,8 @@ export function createRouterTools(
                 id: s.ticket.id,
                 stage: s.ticket.stage,
                 title: s.ticket.title,
-                user: s.ticket.user,
-                channel: s.ticket.channel,
+                trigger: s.ticket.trigger,
+                consumer: s.ticket.consumer,
                 model_alias: s.ticket.model_alias,
               },
               timeline: s.timeline.map((t) => ({ stage: t.stage, ts: t.ts, note: t.note })),
@@ -122,7 +131,7 @@ export function createRouterTools(
           tickets: [...seen.values()]
             .sort((a, b) => b.created_ts.localeCompare(a.created_ts))
             .slice(0, 10)
-            .map((t) => ({ id: t.id, stage: t.stage, title: t.title, user: t.user, channel: t.channel })),
+            .map((t) => ({ id: t.id, stage: t.stage, title: t.title, trigger: t.trigger, consumer: t.consumer })),
         };
       }
       audit.push({ tool: "task_status", args: { ticket_id }, result });
