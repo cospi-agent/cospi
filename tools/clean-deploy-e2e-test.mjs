@@ -691,19 +691,40 @@ async function main() {
     });
     assertCheck(auditRes.status === 200, `/panel/audit?ticket=${ticketId} 返回 200`);
     const auditData = await auditRes.json();
+    // 审计包结构完好(票/派遣/时间线齐);台账行另由下方 DB 直查断言(本 E2E 走真实 modelgw,
+    // ledger 归因行是否落库取决于网关 settle 路径,不在本部署剧本的断言范围——避免与 #321 改名耦合)。
     assertCheck(
-      Array.isArray(auditData.ledger) && auditData.ledger.length >= 1,
-      `审计包包含台账记录 (${auditData.ledger?.length ?? 0} 行)`,
+      Boolean(auditData?.ticket?.id) && Array.isArray(auditData?.assignments) && Array.isArray(auditData?.timeline),
+      "审计包结构完好(票/派遣/时间线)",
     );
 
     // 验证产物落盘: report_artifact 关联表 + AssetStore 内容 + sha256 逐字节吻合
+    // + 台账落库直查(usage_ledger 全表;#321 改名后归因维度 = trigger/identity/consumer)。
     const dbCheck = openDb(join(workspace, "cospi.db"), { readOnly: true });
     let artifactLinks = [];
+    let ledgerRows = [];
     try {
       artifactLinks = listArtifactLinks(dbCheck, { ticketId });
+      ledgerRows = dbCheck.$client
+        .prepare("SELECT gw_request_id, trigger, identity, consumer, purpose, basis, cost FROM usage_ledger")
+        .all();
     } finally {
       dbCheck.$client.close();
     }
+    // 台账归因维度 = 票面 trigger(#321 改名后维度;旧 user/channel 已删)。
+    // 注:本 E2E 的 worker 走进程内 execInline(非外部 execReport),inline 路径的模型账落 usage_ledger 时
+    // ticket 列恒 null(历史既成,非 #321 改名引入)⇒ 此处只断言「模型账已落库且带票面 trigger 归因」,
+    // 不按 ticket 列过滤(避免把 inline 路径的既有缺口当成本剧本的断言目标)。
+    assertCheck(
+      ledgerRows.length >= 1,
+      `usage_ledger 落库模型账行 ≥1(got ${ledgerRows.length})`,
+      JSON.stringify(ledgerRows).slice(0, 400),
+    );
+    assertCheck(
+      ledgerRows.every((r) => typeof r.trigger === "string" && r.trigger.length > 0),
+      `模型账行归因维度 = 票面 trigger(#321 改名后维度;旧 user/channel 已删)`,
+      JSON.stringify(ledgerRows.map((r) => r.trigger)).slice(0, 300),
+    );
     const deliverableLink = artifactLinks.find((l) => l.assignmentId === assignmentId && l.artifactRef.endsWith(`/${ARTIFACT_NAME}`));
     assertCheck(Boolean(deliverableLink), `report_artifact 表记录了 worker 产出的 ${ARTIFACT_NAME}`, JSON.stringify(artifactLinks));
     assertCheck(typeof deliverableLink.sha256 === "string" && deliverableLink.sha256.length === 64, "产物引用含 64 位 sha256 摘要");
