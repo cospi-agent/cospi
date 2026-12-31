@@ -183,3 +183,94 @@ Cospi = **数字员工底座 + 管理面**：在 `cospi-agent/templates` 的 `co
 **剩下的活**：三条已拍 ⇒ 规则源可以写了。落点 = `executors.json`（`ExecRegistry` 热读，缺失 = 空名册 = 闸门关闭）→ `RuleHit` 的映射，插 `dispatch.route` 的 `rule` 槽位；typesafe decider 将来插 `system_one`/`system_two` **槽位**，不是新层。
 
 ---
+
+## 14. Employee Manifest 可执行规格（#290 收口 · 按 DEC-12/13/14/15 落定）
+
+> 本节是**可执行规格**（不写实现代码；实现在 #291/#292/#293/#294/#295）。三个分叉的终局裁定已在 `docs/design-decisions.md` **DEC-12/13/14** 写定，本节只写「按 DEC-xx 的落地」。字段表里每个真源指向都能反查：**代码符号 = 文件路径 + 符号名**；**运行时配置 = state 目录形态 + `docs/*.example.json` 示例**（仓根 `config/` 只有 `grants.json` 与 `repos.json`，两者分别写清、不混写）。
+
+### 14.1 归位：Employee 落在哪条缝（不是第 6 个核心概念）
+
+DESIGN §2 五概念链 `Event → Trigger → Ticket → Executor → Report(+ledger)`，四条缝 `EventSource / Executor / Tool / Storage`。**Employee 归 `Executor` 缝——它是「谁来执行」的修饰词，不新增核心概念。**
+
+- 概念预算 `+1` 必须并 `1`：Employee 不新增第 5/6 个概念，它是 `Executor` 缝上一种**可安装、可配置**的执行形态（与 L0 本机 worktree / L1 硬件隔离 VM / L2 平台中立 Runner / 外部拉取执行体并列）。
+- 依据：**DEC-13**（员工不是 person、不加 `kind` 列）+ **DEC-14**（Instance = `assignment` 两属性）。
+- 判据：写成「第 6 个核心概念」或指不到缝 = 判红。本节指 `Executor` 缝。
+
+### 14.2 Manifest 落点与文件形态（DEC-12）
+
+员工 Manifest = **既有模板契约面 `template.json`**（`packages/cli/src/template.ts` 的 `TemplateContract`，已被 `cospi create --template` 消费、带四道安全闸）。
+
+- **不动刻意空壳的 `cospi.json`**（`packages/cli/src/manifest.ts` 的 `CreateManifest`；`resolveStateDir()` 靠「哪个目录树里有 `cospi.json`」判 state 根）。
+- **不开新文件形态**（新文件形态要进授权面 + 版本层多处白名单）。
+- 员工 = 一份带员工语义段的 `template.json`；契约面以可选 `employee` 段扩展（本节字段表即其规格；实现在 #291–#295）。
+
+### 14.3 Manifest 字段表（字段名 | 语义 | 真源指向）
+
+每字段的真源是**唯一**既有真源；Manifest 只声明 / 引用，不复制出第二份。
+
+| 字段 | 语义 | 真源指向（唯一，不复制） |
+| --- | --- | --- |
+| `id` | 员工标识（可安装可配置主体） | `template.json` 的 `name`（`TemplateContract.name`，`packages/cli/src/template.ts`）；运行实例标识落 `assignment` 侧车（见 14.6 / 14.7） |
+| `persona` | 性格 / 口吻 / 禁区 | `packages/cli/templates/soul.md` 的 `cospi:persona` 段（二选一裁定见 14.5） |
+| `capabilities` | 能力集合（`CapabilitySet`，见 14.4） | `template.json` 声明；派发时**单向只读投影**到 `ticket.caps` + `ProcessorDef.provides`（DEC-01），**不存第三份** |
+| `model` | 缺省模型 / 别名 | 运行时配置 `config/gw.json` + `config/routes.json`（示例 `docs/gw.example.json` / `docs/routes.example.json`；读取面 = 模型解析链 `resolveSceneName()`，`packages/cli/src/routes.ts`） |
+| `budget` | 独立预算桶 | 运行时配置 `config/principals.json` 票面（示例 `docs/principals.example.json`；单键桶 `dayCostByBasis(user)`，`packages/core/src/engine.ts`；DEC-17 不加列、不扩 `scope`） |
+| `grants` | 授权面 | `config/grants.json`（仓根，实存）+ `resource_grant` 表（`packages/core/src/schema.ts` 的 `resourceGrant`）；判定式 `packages/core/src/grants.ts` |
+| `memory` | 记忆隔离 | `vfs_node` 表（`packages/core/src/schema.ts` 的 `vfsNode`，主键含 `person_id`） |
+| `executor` | 执行体 / 名册 | 运行时配置 `config/executors.json`（示例 `docs/executors.example.json`；`ExecRegistry` 热读，`packages/core/src/engine.ts` / `host.ts`） |
+| `min_core_version` / `requires_host` | 宿主能力与版本闸 | `template.json` 的 `TemplateHostDecl`（`requires_host` / `min_core_version`，`packages/cli/src/template.ts`；词表 `HOST_CAPABILITIES`，`packages/plugin/src/index.ts`） |
+
+> 台架（#291–#295 落地时）：在**临时 stateDir** 下创建 `config/gw.json` / `config/routes.json` / `config/principals.json` / `config/executors.json` 四文件后，上表指向可解析。这四个是**运行时 state 文件**；仓根 `config/` 只有 `grants.json` 与 `repos.json`。
+
+### 14.4 `CapabilitySet` 与 6 个 `Capability` 概念位
+
+`Capability`（既有 `Capability{id, description?, run}`，Tool 缝）及其近亲**已占 6 个概念位**。员工能力集合因此另起名 **`CapabilitySet`**（不复用 `Capability`），与 6 个概念位的关系逐个点名：
+
+| 概念位 | 真源 | 与 `Capability` 同名？ | 与 `CapabilitySet` 包含关系 |
+| --- | --- | --- | --- |
+| `HostCapability` | `HOST_CAPABILITIES` / `HostCapability`，`packages/plugin/src/index.ts` | 否（`HostCapability` 异名） | 不互相包含——宿主运行能力（long-connection / local-process / stdio），与员工能力集**正交**；员工侧只经 `requires_host` **引用**它 |
+| 插件 `provides()` | 插件 `provides()` 权限面，`packages/plugin/src/index.ts` | 否 | 不互相包含——插件渠道 / 权限声明，不属员工能力维 |
+| `requires_host` | `TemplateHostDecl.requires_host`，`packages/cli/src/template.ts` | 否 | 不互相包含——是**需求**声明（员工要哪些宿主能力），非能力集合本体 |
+| `ticket.caps` | `ticket.caps`（`packages/core/src/schema.ts`；两消费方 = 子票升权拦截 + exec 侧覆盖判定，`packages/core/src/engine.ts`） | 否（异名 `caps`） | **单向只读投影**：`CapabilitySet` → `ticket.caps`（DEC-01），不回灌、不另存 |
+| `RunnerCapability` | `RunnerCapability`（`ephemeral` / `deployed`），`packages/plugin/src/index.ts` | 否（异名） | 不互相包含——L2 Runner 形态词表，正交 |
+| `ProcessorDef.provides` | `ProcessorDef.provides`，`packages/core/src/processor.ts` | 否（异名） | **单向只读投影**：`CapabilitySet` → `provides`（DEC-01），派发选 `provides ⊇ need` |
+
+> 结论：`CapabilitySet` 是**声明侧聚合**（员工「要装哪些能力」），派发时**单向只读投影**到 `ticket.caps` 与 `ProcessorDef.provides` 两个既有词表（DEC-01），**不合名册**。6 个概念位各保留各名，不合并、不改名；`Capability` 仍只指 Tool 缝那一个。
+
+### 14.5 人设落点（二选一，写死）
+
+**裁定：复用 `cospi:persona` 标记，不新增 Manifest 人设字段。**
+
+- 理由：`packages/cli/templates/soul.md` 已有 `<!-- cospi:persona:start/end -->` 段，明写「个性段（你的；升级重放绝不覆盖本段）」，且受 `config/managed.json` hash 保护 ⇒ 它已是带升级保护的员工人设半成品。
+- Manifest 的 `persona` 字段只**指向**该段（真源 = `soul.md`），不承载人设本体 ⇒ 避免第二份人设真源。
+- 写「都要」「待定」或两可 = 未收口。本节写死为**复用**。
+
+### 14.6 与 `config/executors.json` 的关系（二选一，写死）
+
+**裁定：员工 = 可安装可配置的执行主体（一等对象），不等于名册条目。**
+
+- 员工有生命周期（#293 安装 / 升级 / 卸载）与 Manifest（#290 本节）⇒ 是一等对象，不是 `executors.json` 里的一行。
+- **是否进 `ExecRegistry` 读取面**：员工的**运行态存在**落 `executors.json`（安装时其能力集投影进名册 `caps`），`ExecRegistry` 读取面**保持不变**（只热读 `executors.json`，`packages/core/src/engine.ts`）⇒ **不新增第二读取面**。员工对象 ≠ 名册条目：对象是可安装包，名册是它的运行态投影。
+- 与 DEC-01（一名册、单向投影）、DEC-15（资产落既有白名单层；员工包进 `bundles/`，是 `TOP_LEVEL_WHITELIST` 既有项）一致。
+
+### 14.7 身份与授权（按 DEC-13 写定）
+
+- **`identity` 与 `person` 两表无新增 `kind` 列**（`packages/core/src/schema.ts`：`person(id, display, role, created_ts)`、`identity(provider, external_id, person_id, note, claimed_ts, revoked_ts)`——均无 `kind`）。
+- **`SCOPE_RANK` 无新增档位**（`packages/core/src/access.ts`：仍 `worker:0 / panel:1 / chat:2 / admin:3` 四档）。
+- 员工身份走 **`Principal.assignment` 侧车**（`packages/core/src/principal.ts` 的 `Principal.assignment?`）；员工不占 `person` 行、不扩 `Principal.scope` 值域。
+- Instance = `assignment` 两属性（员工标识 + 实例标识，DEC-14），**不建独立运行态表**。
+
+### 14.8 资产形态清单（与 #292 同批收口；DEC-15 不被推翻）
+
+员工资产全部复用**既有** `ASSET_DIRS`（`packages/core/src/asset-dirs.ts` = `skills / workflows / config / functions / pi-extensions`）与资源 id 派生（`packages/core/src/resolver.ts` 三类 id 形 `skill:<name>` / `mcp:<server>.<tool>` / `processor:<id>`）；员工对象与导出包落 `bundles/`（`packages/cli/src/manifest.ts` 的 `TOP_LEVEL_WHITELIST` 既有项，与 DEC-25 的 `bundles/templates/<name>` 同层）。
+
+| 资产形态 | 既有 `ASSET_DIRS` / 资源 id 派生里的同形物 |
+| --- | --- |
+| 员工技能 | `ASSET_DIRS.skills` + `skill:<name>` |
+| 员工工作流 | `ASSET_DIRS.workflows` + workflow id |
+| 员工 MCP 引用 | `mcp:<server>.<tool>`（resolver 三类 id 形） |
+| 员工固化函数 | `ASSET_DIRS.functions` + fn id |
+| 员工 pi 扩展 | `ASSET_DIRS.pi-extensions` + `pi_ext` 登记形 |
+| 员工对象 / 导出包 | `bundles/`（`TOP_LEVEL_WHITELIST` 既有项） |
+
+> 上表每个 id 形制都能在既有 `ASSET_DIRS` / 资源 id 派生里找到同形物 ⇒ **不新增顶层目录、不新增 `ASSET_DIRS` 项 ⇒ DEC-15 成立（未被推翻）**。若某资产形态找不到同形物 ⇒ 按 DEC-15 视为新增顶层目录 = DEC-15 被推翻，须回 `docs/design-decisions.md` 改 DEC-15（不在本单处理）。
