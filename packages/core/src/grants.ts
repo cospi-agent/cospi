@@ -246,7 +246,10 @@ export class Grants {
     for (const r of scanned) {
       const id = catalogResourceId(r);
       seen.add(id);
-      this.upsertResource({ ...r, id });
+      // DEC-30:落库形状一律收敛为仓内相对形(与 toAssetRelative 同形)——扫描侧 skills/workflows/mcp 是
+      // 绝对路径、fnResources 已是相对形,在这里单向收敛,resource_catalog.path 只存一种形状。
+      // processor 不走本口(注册面直插,授权走 id),是既定例外,不在此收敛。
+      this.upsertResource({ ...r, id, path: toAssetRelative(r.path) });
     }
     const managed = new Set(managedTypes);
     for (const row of this.db.select({ id: resourceCatalog.id, type: resourceCatalog.type }).from(resourceCatalog).all()) {
