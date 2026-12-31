@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, Grants, openDb } from "../packages/core/src/index.ts";
+import { Engine, Grants, openDb, triggerUser } from "../packages/core/src/index.ts";
 import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 import { READONLY_TOOLS, writeAgentDir } from "../packages/kernel/src/agentdir.ts";
 import { resolveStateDir } from "../packages/cli/src/manifest.ts";
@@ -122,23 +122,26 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
   assert.equal(r.data.user, "bob", "legacy 自报 user 归因照旧(CLI/渠道)");
   assert.equal("person" in r.data, false, "legacy 自报 person 不采信(不得 cross-person 冒名)");
 }
-// P0-3 ③:submit 同法——无 identity 键 ⇒ 不走 348e013 的 403 口;具名票强制 user、拒 person 冒充;legacy 自报+person 照收(门面契约)
+// P0-3 ③:submit 同法——无 identity 键 ⇒ 不走 348e013 的 403 口;person 键整键拒(DEC-33:「为谁做」走 consumer,无双读无兼容);
+// 具名票自报 user 作废(票面强制);legacy 自报 user 归因照旧
 {
   const bad = await call("alice-tok", "POST", "/v1/admin/submit", { text: "冒充票", user: "mallory", person: "bob" });
-  assert.equal(bad.status, 201);
-  const t1 = engine.getTicket(bad.data.ticketId);
-  assert.equal(t1.user, "alice", "submit user=票面");
-  assert.equal(t1.person, null, "person 冒充(bob)不采信");
-  const self = await call("alice-tok", "POST", "/v1/admin/submit", { text: "本人票", person: "alice" });
-  assert.equal(engine.getTicket(self.data.ticketId).person, "alice", "具名票可声明本人 person");
-  const legacy = await call("root-tok", "POST", "/v1/admin/submit", { text: "门面票", user: "bob", person: "petra" });
+  assert.equal(bad.status, 400, "person 键整键拒(DEC-33:旧入参直接拒,不做双读)");
+  assert.ok(String(bad.data?.error ?? "").includes("consumer"), "400 带可行动原因(指向 consumer)");
+  const spoof = await call("alice-tok", "POST", "/v1/admin/submit", { text: "自报作废", user: "mallory" });
+  assert.equal(spoof.status, 201);
+  assert.equal(triggerUser(engine.getTicket(spoof.data.ticketId).trigger), "alice", "submit trigger 身份段=票面(自报 user 作废)");
+  const self = await call("alice-tok", "POST", "/v1/admin/submit", { text: "本人票", consumer: "alice" });
+  assert.equal(engine.getTicket(self.data.ticketId).consumer, "alice", "具名票可声明本人 consumer");
+  const legacy = await call("root-tok", "POST", "/v1/admin/submit", { text: "门面票", user: "bob" });
+  assert.equal(legacy.status, 201);
   const t2 = engine.getTicket(legacy.data.ticketId);
-  assert.equal(t2.user, "bob", "legacy 自报 user 归因照旧");
-  assert.equal(t2.person, null, "legacy 自报 person 不采信(issue#157:只认票面/verified)");
+  assert.equal(triggerUser(t2.trigger), "bob", "legacy 自报 user 归因照旧");
+  assert.equal(t2.consumer, null, "无 consumer 声明 ⇒ null(waiting_human 收件人=none)");
 }
 // P0-3 ④:claim executor 票面优先;legacy 自报照旧但留痕 self_reported
 {
-  const ext1 = engine.submit({ text: "外部任务A", user: "bob", execHint: "external", caps: ["model.local"] });
+  const ext1 = engine.submit({ text: "外部任务A", consumer: "bob", execHint: "external", caps: ["model.local"] });
   // issue#18:具名票 body executor 与票面不符=伪造 → 403 零副作用(执行体身份绑定 token,不再静默覆盖);
   const forged = await call("alice-tok", "POST", "/v1/exec/claim", { executor: "fake-runner", ticket_id: ext1.ticketId, caps: ["model.local"] });
   assert.equal(forged.status, 403, "伪造 executor=403(执行体身份绑定 token)");
@@ -152,7 +155,7 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
   const ev1 = engine.db.$client.prepare("SELECT data FROM domain_events WHERE type='exec.claimed' AND subject=?").get(`ticket:${ext1.ticketId}`);
   assert.equal(String(ev1.data).includes("self_reported"), false, "票面来源不标自报");
 
-  const ext2 = engine.submit({ text: "外部任务B", user: "bob", execHint: "external", caps: ["model.local"] });
+  const ext2 = engine.submit({ text: "外部任务B", consumer: "bob", execHint: "external", caps: ["model.local"] });
   const cl2 = await call("root-tok", "POST", "/v1/exec/claim", { executor: "runner-x", ticket_id: ext2.ticketId, caps: ["model.local"] });
   assert.equal(cl2.status, 200);
   const lease2 = engine.db.$client.prepare("SELECT * FROM exec_leases WHERE ticket_id=?").get(ext2.ticketId);
@@ -292,10 +295,10 @@ const countEvent = (type) => engine.db.$client.prepare("SELECT COUNT(*) n FROM d
 
 // P0-5 ⑨:engine 兜底——计划段票的写/执行类工具拒记成功 + 留痕;只读工具与普通票不受限
 {
-  const t1 = engine.submit({ text: "普通票", user: "bob" });
+  const t1 = engine.submit({ text: "普通票", consumer: "bob" });
   engine.logTool(t1.assignmentId, 1, "write", true, 3);
   assert.equal(engine.toolHistory(t1.assignmentId).at(-1).ok, true, "普通票 write 正常记成功(行为不变)");
-  const t2 = engine.submit({ text: "不可逆票", user: "bob" });
+  const t2 = engine.submit({ text: "不可逆票", consumer: "bob" });
   engine.db.$client.prepare("UPDATE ticket SET dryrun='plan' WHERE id=?").run(t2.ticketId);
   engine.logTool(t2.assignmentId, 1, "write", true, 3);
   assert.equal(engine.toolHistory(t2.assignmentId).at(-1).ok, false, "计划段 write 拒记成功");

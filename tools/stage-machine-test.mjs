@@ -100,7 +100,7 @@ const toReady = (text) => {
   const row = engine.getTicket(a.ticketId);
   assert.equal(row.external_ref, "github:pr#12", "external_ref 落票");
   assert.equal(row.source, "github", "source 落票");
-  const b = engine.submit({ text: "渠道单", channel: "im-x", alias: "w1" });
+  const b = engine.submit({ text: "渠道单", replyTo: "im-x", alias: "w1" });
   assert.equal(engine.getTicket(b.ticketId).source, "channel", "缺省按渠道推断:channel");
   const c = engine.submit({ text: "手单", alias: "w1" });
   assert.equal(engine.getTicket(c.ticketId).source, "manual", "缺省 manual");

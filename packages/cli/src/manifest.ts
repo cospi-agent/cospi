@@ -41,18 +41,16 @@ export function buildManifest(runtimeRel: string): CreateManifest {
 }
 
 /**
- * issue#52:读取节点身份;老仓库缺 node_id 就地补生成一次(此后不变)。
+ * issue#52 / issue#321:读取节点身份。**缺 `node_id` 直接抛,不补生成** ——
+ * 静默补生成会把「这台机器没有节点身份」伪装成「有」:跨节点信封的 `from` 与 trigger 第一段都读它,
+ * 补出来的 id 每次可能不同,而 `@local/…` 会被判成跨节点。配置坏了就该报「配置坏了」。
  * role 尊重现值(便携节点手改 satellite),缺省 primary。
  */
 export function ensureNodeIdentity(home: string): NodeIdentity {
-  const p = join(home, MANIFEST_NAME);
   const m = readManifest(home);
   if (!m) throw new Error(`节点身份无处安放:${home} 没有 ${MANIFEST_NAME}`);
-  const id = m.node_id ?? newNodeId();
-  if (!m.node_id) {
-    writeFileSync(p, JSON.stringify({ ...m, node_id: id }, null, 2) + "\n");
-  }
-  return { id, role: m.role === "satellite" ? "satellite" : "primary" };
+  if (!m.node_id) throw new Error(`节点身份缺失:${MANIFEST_NAME} 没有 node_id —— 必填,不自动补生成`);
+  return { id: m.node_id, role: m.role === "satellite" ? "satellite" : "primary" };
 }
 
 export function readManifest(home: string): CreateManifest | null {

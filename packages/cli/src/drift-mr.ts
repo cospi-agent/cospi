@@ -10,7 +10,7 @@
  * 单独成文件也要能被 tools/drift-test.mjs 直接 import——闭环真伪必须由 CI 说得出口。
  */
 import { join, resolve } from "node:path";
-import { PathGuard, proposeEvolution, type DriftPropose, type Engine, type RuntimeContext } from "@cospi/core";
+import { PathGuard, formatTrigger, proposeEvolution, type DriftPropose, type Engine, type RuntimeContext } from "@cospi/core";
 import { RepoFs } from "@cospi/repofs";
 
 /** 漂移处 → 托管仓注册名(按 runtime/repos/<name> 的物理落点反查);非托管仓副本=undefined。 */
@@ -25,7 +25,7 @@ export function createDriftPropose(engine: Engine, rt: RuntimeContext): DriftPro
     const repo = managedRepoAt(rfs, rt, ctx.dir);
     if (!repo) return { ok: false, reason: `漂移处 ${ctx.dir} 不是托管仓副本:补丁只入档,不建 MR` };
     // 先建票:proposeEvolution 认的是真票(且必须绑了 repo),不是 drift-<ts> 快照号。
-    const t = engine.submit({ text: o.title, user: "cospi", channel: "cospi", repo, execHint: "external" });
+    const t = engine.submit({ text: o.title, trigger: formatTrigger({ instance: engine.nodeId, lane: "cospi", identity: "cospi" }), repo, execHint: "external" });
     if (!engine.getTicket(t.ticketId)?.repo) return { ok: false, reason: `进化票 ${t.ticketId} 未绑定托管仓 ${repo}:拒绝建 MR` };
     return proposeEvolution(engine, { ...o, ticket: t.ticketId });
   };

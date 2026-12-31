@@ -1,7 +1,7 @@
 // issue#67:cospi acp——ACP v1 stdio 薄 channel 适配器(console/webapp 同型语义):
 // 只做协议翻译与消息收发——不私调模型、不存会话历史、不做权限判定;历史/权限/脱敏/计量全走
 // 本机 daemon /v1/chat 与既有治理面。stdout 只输出单行 \n 分隔的 JSON-RPC 2.0;日志一律 stderr。
-// 安全红线(fail-closed):仅本机回环 daemon;未配 person 降权;出口文本/错误脱敏(含 daemon.secret);
+// 安全红线(fail-closed):仅本机回环 daemon;未配 consumer 降权;出口文本/错误脱敏(含 daemon.secret);
 // 只消费内联 resource.text(file:// 不读取);hop_count 透传递增,超限 refusal(防环)。
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -75,11 +75,11 @@ export async function cmdAcp(flags: Record<string, string>, stateDir: string, po
   const token = masterKeys(stateDir)[0] ?? "";
   const pkg: unknown = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"));
   const agentVersion = typeof pkg === "object" && pkg !== null && "version" in pkg && typeof pkg.version === "string" ? pkg.version : "0";
-  // 主体隔离(红线2):person/user/channel 只来自启动配置;客户端消息里的一切自报身份一概不采信,
-  // 未配 person 即降权(daemon 端只看 public)。
+  // 主体隔离(红线2):consumer/user/channel 只来自启动配置;客户端消息里的一切自报身份一概不采信,
+  // 未配 consumer 即降权(daemon 端只看 public)。
   const user = flags.user ?? (process.env.COSPI_ACP_USER || "acp");
   const channel = flags.channel ?? (process.env.COSPI_ACP_CHANNEL || "acp");
-  const person = flags.person ?? (process.env.COSPI_ACP_PERSON || undefined);
+  const consumer = flags.consumer ?? (process.env.COSPI_ACP_CONSUMER || undefined);
 
   const send = (msg: unknown): void => void process.stdout.write(`${JSON.stringify(msg)}\n`);
   const reply = (id: unknown, result: unknown): void => send({ jsonrpc: "2.0", id, result });
@@ -98,7 +98,7 @@ export async function cmdAcp(flags: Record<string, string>, stateDir: string, po
       const res = await fetch(`${base}/v1/chat`, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ message, session: s.id, user, channel, ...(person ? { person } : {}), hop_count: hop, origin_node: "acp" }),
+        body: JSON.stringify({ message, session: s.id, user, channel, ...(consumer ? { consumer } : {}), hop_count: hop, origin_node: "acp" }),
         signal: ctrl.signal,
       });
       const raw: unknown = await res.json().catch(() => ({}));

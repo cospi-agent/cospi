@@ -1,7 +1,7 @@
 // issue#58 可自动化联调切片(可选集成测试,不阻塞默认 CI):
 //  ① 假 OIDC issuer:本地 RSA 密钥签发 id_token(RS256)→ verifyJwt 资源服务器路径(通/篡改/错 iss/过期/未知 alg);
 //  ② GitHub webhook HMAC:X-Hub-Signature-256 签名过 github-sync 真路由(有效 200 / 篡改 401 / 未配 secret 跳过);
-//  ③ OTLP 出库:本地接收端收 traces/metrics/logs 三流,带鉴权头与 user/channel/purpose 属性。
+//  ③ OTLP 出库:本地接收端收 traces/metrics/logs 三流,带鉴权头与 identity/purpose 属性(lane 随 trace 面)。
 // 真实外部服务(真 IdP / 真 GitHub / 真 collector 容器)联调记录见 docs/integration-log.md。
 import { createHmac, createSign, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -106,12 +106,12 @@ const b64u = (buf) => Buffer.from(buf).toString("base64url");
   });
   await new Promise((r) => sink.listen(0, "127.0.0.1", r));
   const engine = new Engine(state);
-  const r = engine.submit({ text: "otlp 联调票", user: "alice", channel: "cli" });
+  const r = engine.submit({ text: "otlp 联调票", trigger: "@local/cli/alice" });
   const { assignment, usageLedger } = await import("../packages/core/src/schema.ts");
   const aid = engine.db.select().from(assignment).all()[0].id;
   engine.finishAssignment(aid, true, { result: "done", cost: 0.01 });
-  // 台账行是 metrics 的聚合面(user/channel/purpose 属性就在这);不记账=metrics 空。
-  engine.recordLedger({ gw_request_id: "gw-int", ts: new Date().toISOString(), user: "alice", channel: "cli", purpose: "worker", ticket: r.ticketId, assignment: aid, provider: "p", model_id: "m", model_class: "l", tokens_in: 1, tokens_out: 2, transport: "gateway", status: "ok", latency_ms: 5, http_status: 200, cost: 0.01 });
+  // 台账行是 metrics 的聚合面(identity/consumer/purpose 属性就在这;lane 随 trace 面);不记账=metrics 空。
+  engine.recordLedger({ gw_request_id: "gw-int", ts: new Date().toISOString(), trigger: "@local/cli/alice", identity: "alice", consumer: null, purpose: "worker", ticket: r.ticketId, assignment: aid, provider: "p", model_id: "m", model_class: "l", tokens_in: 1, tokens_out: 2, transport: "gateway", status: "ok", latency_ms: 5, http_status: 200, cost: 0.01 });
   void usageLedger;
   const exporter = new OtlpExporter(engine, state, {
     endpoint: `http://127.0.0.1:${sink.address().port}`,
@@ -129,8 +129,8 @@ const b64u = (buf) => Buffer.from(buf).toString("base64url");
   ok(got.every((g) => g.auth === "Bearer otlp-token"), "鉴权头原样带上");
   const trace = got.find((g) => g.path === "/v1/traces");
   const metrics = got.find((g) => g.path === "/v1/metrics");
-  ok(!!trace && /ticket|tkt_/.test(trace.body), "trace 面含工单 span");
-  ok(!!metrics && /alice/.test(metrics.body) && /cli/.test(metrics.body) && /purpose/.test(metrics.body), "metrics 数据点属性含 user/channel/purpose(alice/cli)");
+  ok(!!trace && /ticket|tkt_/.test(trace.body) && /cospi\.lane/.test(trace.body) && /cli/.test(trace.body), "trace 面含工单 span + lane 属性(cospi.lane=cli)");
+  ok(!!metrics && /alice/.test(metrics.body) && /purpose/.test(metrics.body) && /worker/.test(metrics.body), "metrics 数据点属性含 identity/purpose(alice/worker)");
   void r;
 }
 

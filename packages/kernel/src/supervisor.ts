@@ -40,8 +40,10 @@ function latestSession(sessionDir: string): string | undefined {
 export interface WorkerSpec {
   assignmentId: string;
   ticketId: string;
-  user: string;
-  channel: string;
+  /** 来源三段串 `@<instance>/<lane>/<identity>`(issue#321:取代旧 user/channel 两键)。 */
+  trigger: string;
+  /** 为谁做的 person id;null=无对象。授权与按人查账只看它,不看 trigger 的 identity 段。 */
+  consumer: string | null;
   alias: string;
   prompt: string;
   timeoutMs: number;
@@ -148,8 +150,8 @@ export class Supervisor {
       ? `上一进程在执行本任务时中断。会话已恢复，请先快速检查当前进度（如已产出/已验证的部分），然后从中断处继续完成任务，不要重复已完成的工作，最终给出完整报告。原始任务：\n\n${spec.prompt}`
       : spec.prompt;
     const attribution = JSON.stringify({
-      user: spec.user,
-      channel: spec.channel,
+      trigger: spec.trigger,
+      consumer: spec.consumer,
       purpose: "worker",
       ticket: spec.ticketId,
       assignment: spec.assignmentId,
@@ -160,7 +162,8 @@ export class Supervisor {
     // resume and archival keep working without touching the guest layout.
     const guestArgs = resumeFrom ? ["--session-dir", sessionDir, "--session", resumeFrom] : ["--session-dir", sessionDir];
     // issue#31:每派遣铸窄作用域票面(token 绑定 assignment)——归因随绑定,收口即废(finishAssignment)。
-    const workerToken = this.engine.mintWorkerToken(spec.user, null, spec.assignmentId);
+    // issue#321: 票面身份段=consumer(为谁做;null→anonymous),不再是提交者身份——use 闸与预算归因都只看 consumer。
+    const workerToken = this.engine.mintWorkerToken(spec.consumer ?? "anonymous", null, spec.assignmentId);
     let client: RpcClient;
     if (spec.envTier === "l1") {
       if (!this.sandbox) throw new BusyError(`ticket ${spec.ticketId} asks for L1 sandbox but none configured (set COSPI_SANDBOX=1)`);

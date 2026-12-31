@@ -155,7 +155,7 @@
 
 | 项 | 现状 | 写成什么验收 |
 |---|---|---|
-| `node_id` 生成覆盖范围 | **已核**：`buildManifest()` 建时写入 + `ensureNodeIdentity()` 读时补生成 | 台架逐路径断言每条 create 路径的产物都含 `node_id`；必填后缺 `node_id` 的 `cospi.json` 直接报错 |
+| `node_id` 生成覆盖范围 | **已核**：`buildManifest()` 建时写入；改动前 `ensureNodeIdentity()` 的「缺即补生成」兜底随本 PR 退场（缺 `node_id` 直接报错，见 §6.1） | 台架逐路径断言每条 create 路径的产物都含 `node_id`；必填后缺 `node_id` 的 `cospi.json` 直接报错 |
 | `Engine.rootPrincipal()` 的全部调用方 | **已核**：`engine.ts` 内 `humanStack` 一处 + `tools/subagent-perm-test.mjs` 一处 | 验收：全仓 0 命中 `rootPrincipal`（并入 `node tools/concept-audit.mjs`） |
 | `ticket.user` / `channel` / `person` / `on_behalf_of` 的读写点 | 分散在 `schema.ts` / `engine.ts` / `routes.ts` / `openapi.ts`，**不写计数** | `pnpm typecheck` 绿（编译期兜住静态引用）+ `concept-audit` 0 命中旧命名 |
 | `usage_ledger` 聚合维度的读者 | 分散在 `analysis.ts` / `otlp.ts` / `output.ts` / `processor.ts` / `router.ts` / `webview` 等，**不写计数** | 台架：多员工 + 多渠道聚合正确、隔离正确；报表口径随新维度**重算**，不沿用旧口径 |

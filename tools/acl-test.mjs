@@ -43,7 +43,7 @@ mgr.register({
   resolveTarget: (t) => ({ kind: t.startsWith("group:") ? "group" : "dm", id: t.slice(6) }),
 });
 const mk = (channel, pub) => {
-  const r = engine.submit({ text: "排障产物", user: "alice", channel, public: pub });
+  const r = engine.submit({ text: "排障产物", trigger: "@local/qqbot/alice", replyTo: channel, public: pub });
   engine.db.$client.prepare("UPDATE ticket SET report='TOP-SECRET-REPORT', stage='ready' WHERE id=?").run(r.ticketId);
   return engine.getTicket(r.ticketId);
 };
@@ -55,12 +55,12 @@ await mgr.notify(mk("qqbot:c2c:u9", false));
 ok(sent[2].text.includes("TOP-SECRET-REPORT"), "私聊票全文照发");
 
 // ---- 3) buildState scope:chat 主体只见本人 ----
-const tBob = engine.submit({ text: "bob 的活", user: "bob" });
-const tAl = engine.submit({ text: "alice 的活", user: "carol", person: "alice" });
-engine.recordLedger({ gw_request_id: "r1", ts: new Date().toISOString(), user: "alice", channel: "chat", purpose: "chat", ticket: null, assignment: null, provider: "p", model_id: "m", model_class: "s", tokens_in: 100, tokens_out: 10, cache_read: 0, reasoning: 0, transport: "remote", status: "ok", latency_ms: 1, http_status: 200, cost: 0.5 });
+const tBob = engine.submit({ text: "bob 的活", trigger: "@local/cli/bob", consumer: "bob" });
+const tAl = engine.submit({ text: "alice 的活", trigger: "@local/cli/carol", consumer: "alice" });
+engine.recordLedger({ gw_request_id: "r1", ts: new Date().toISOString(), trigger: "@local/chat/alice", identity: "alice", consumer: "alice", purpose: "chat", ticket: null, assignment: null, provider: "p", model_id: "m", model_class: "s", tokens_in: 100, tokens_out: 10, cache_read: 0, reasoning: 0, transport: "remote", status: "ok", latency_ms: 1, http_status: 200, cost: 0.5 });
 const bobS = buildState(engine, undefined, [{ user: "alice", used: 0.5, hard: null, soft: null }], { user: "bob", full: false });
-ok(bobS.tickets.map((t) => t.id).join() === tBob.ticketId, "chat scope 票列表=仅本人(user 或 person 命中)");
-ok(bobS.usageSummary.every((g) => g.user === "bob") && bobS.budgets.length === 0 && bobS.triggers.length === 0, "跨 user 聚合(用量/水位/trigger)对 chat 关闭");
+ok(bobS.tickets.map((t) => t.id).join() === tBob.ticketId, "chat scope 票列表=仅本人(consumer 命中)");
+ok(bobS.usageSummary.every((g) => g.identity === "bob") && bobS.budgets.length === 0 && bobS.triggers.length === 0, "跨 user 聚合(用量/水位/trigger)对 chat 关闭");
 ok(bobS.recentEvents.every((e) => String(e.subject).startsWith("ticket:") === false || String(e.subject) === `ticket:${tBob.ticketId}`), "域事件流只含本人票");
 ok(buildState(engine, tAl.ticketId, [], { user: "bob", full: false }).detail === undefined, "chat 拉他人票详情=不存在");
 const admS = buildState(engine, tAl.ticketId, [], { user: "local", full: true });
@@ -79,7 +79,7 @@ writeFileSync(join(home, "gw.json"), JSON.stringify(gw));
 writeFileSync(join(home, "principals.json"), JSON.stringify({ "chat-tok": { user: "bob", scope: "chat" } }));
 const boot = new Engine(home);
 boot.wiki.setAcl("demo", "priv.md", ["alice"]);
-const tAl2 = boot.submit({ text: "alice 活体票", user: "alice" });
+const tAl2 = boot.submit({ text: "alice 活体票", trigger: "@local/cli/alice", consumer: "alice" });
 boot.db.$client.close();
 const proc = spawn(process.execPath, ["packages/cli/src/main.ts", "start"], { cwd: ROOT, env: { ...process.env, COSPI_HOME: home, COSPI_TOKEN: "root-tok" }, stdio: "ignore" });
 const BASE = `http://127.0.0.1:${gw.port}`;
@@ -92,7 +92,7 @@ ok((await j("/v1/wiki/search?q=zeta", "chat-tok")).b.hits.length === 1, "活体 
 ok((await j("/v1/wiki/search?q=zeta", "root-tok")).b.hits.length === 2, "活体 legacy 2 hits");
 ok((await j("/v1/wiki/page?repo=demo&path=priv.md", "chat-tok")).s === 403, "活体私有页正文 403(fail-closed)");
 ok((await j("/v1/admin/ticket?id=" + tAl2.ticketId, "chat-tok")).s === 404, "活体他人票详情=404");
-const sub = await fetch(`${BASE}/v1/admin/submit`, { method: "POST", headers: hdr("chat-tok"), body: JSON.stringify({ text: "bob 活体票" }) });
+const sub = await fetch(`${BASE}/v1/admin/submit`, { method: "POST", headers: hdr("chat-tok"), body: JSON.stringify({ text: "bob 活体票", consumer: "bob" }) });
 const tBob2 = (await sub.json()).ticketId;
 const st = await j("/panel/state", "chat-tok");
 ok(st.b.tickets.map((t) => t.id).join() === tBob2, "活体 panel state:chat 票只见自己");

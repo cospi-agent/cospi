@@ -1,9 +1,9 @@
 // ACP 渠道验收(issue#67):零网络——本地 mock daemon + 子进程拉起 `cospi acp`(stdio JSON-RPC 2.0)。
 // 五组:①initialize 版本协商(1→1、99→1)+ stdout 零杂音;②session/new→prompt(text+内联 resource)
-// → session/update(agent_message_chunk)+ stopReason end_turn(归属缺省 user=acp/channel=acp、无 person=降权);
+// → session/update(agent_message_chunk)+ stopReason end_turn(归属缺省 user=acp/channel=acp、无 consumer=降权);
 // ③session/cancel 与 $/cancel_request 真实取消(在途 HTTP 中止 + daemon /v1/chat/cancel 收到且 daemon 侧
 // 工单真取消——mock 只认 cancel 调用才算取消,只断连接不算);④session/close 后 prompt 返回标准 JSON-RPC
-// 错误且进程不退出;⑤安全红线:非回环 COSPI_URL 拒启、客户端伪造 person/user 无效、file:// 不读取、
+// 错误且进程不退出;⑤安全红线:非回环 COSPI_URL 拒启、客户端伪造 consumer/user 无效、file:// 不读取、
 // 出口脱敏(token/sk- 密钥)、hop_count 透传递增+超限 refusal。
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
@@ -75,7 +75,7 @@ const daemon = createServer((req, res) => {
 const clients = [];
 function makeClient(env) {
   const child = spawn(process.execPath, ["packages/cli/src/main.ts", "acp"], {
-    env: { ...process.env, COSPI_URL: base, COSPI_TOKEN: TOKEN, COSPI_MAX_HOPS: "3", COSPI_ACP_PERSON: "", COSPI_ACP_USER: "", COSPI_ACP_CHANNEL: "", ...env },
+    env: { ...process.env, COSPI_URL: base, COSPI_TOKEN: TOKEN, COSPI_MAX_HOPS: "3", COSPI_ACP_CONSUMER: "", COSPI_ACP_USER: "", COSPI_ACP_CHANNEL: "", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const raw = []; // 原始 stdout 行(零杂音断言面)
@@ -208,7 +208,7 @@ daemon.listen(0, "127.0.0.1", async () => {
           { type: "resource", resource: { uri: "memo://n1", text: "inline-资源文本" } },
         ],
         // 客户端伪造身份:不得采信、不得透传
-        person: "admin",
+        consumer: "admin",
         user: "root",
       });
       assert(pr.result?.stopReason === "end_turn", "stopReason end_turn: " + JSON.stringify(pr).slice(0, 160));
@@ -222,17 +222,17 @@ daemon.listen(0, "127.0.0.1", async () => {
       assert(chat, "daemon 未收到 /v1/chat");
       assert(chat.body.message.includes("hello-文本") && chat.body.message.includes("inline-资源文本"), "text+内联 resource 拼接: " + JSON.stringify(chat.body));
       assert(chat.body.session === sid && chat.body.user === "acp" && chat.body.channel === "acp", "归属透传: " + JSON.stringify(chat.body));
-      assert(!("person" in chat.body), "未配 person 必须降权(不得带 person): " + JSON.stringify(chat.body));
+      assert(!("consumer" in chat.body), "未配 consumer 必须降权(不得带 consumer): " + JSON.stringify(chat.body));
       void c.close();
 
-      // 红线2 正面:显式配置 COSPI_ACP_PERSON 才带上 person
-      const c3 = makeClient({ COSPI_ACP_PERSON: "alice" });
+      // 红线2 正面:显式配置 COSPI_ACP_CONSUMER 才带上 consumer
+      const c3 = makeClient({ COSPI_ACP_CONSUMER: "alice" });
       await c3.rpc("initialize", initParams);
       const sid3 = (await c3.rpc("session/new", {})).result.sessionId;
       const before3 = seen.length;
       await c3.rpc("session/prompt", { sessionId: sid3, prompt: [{ type: "text", text: "hi" }] });
       const chat3 = seen.slice(before3).find((x) => x.path === "/v1/chat");
-      assert(chat3?.body?.person === "alice", "显式 person 透传: " + JSON.stringify(chat3?.body));
+      assert(chat3?.body?.consumer === "alice", "显式 consumer 透传: " + JSON.stringify(chat3?.body));
       void c3.close();
     }
 

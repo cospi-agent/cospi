@@ -1,4 +1,4 @@
-// M14 身份基座验收:L1 verifyJwt 全分支;L2 认领码生命周期/解绑留痕/fail-closed/OAuth→person 闸/票面 person。CI 常跑。
+// M14 身份基座验收:L1 verifyJwt 全分支;L2 认领码生命周期/解绑留痕/fail-closed/OAuth→person 闸/票面 consumer。CI 常跑。
 import { createServer } from "node:http";
 import { createHmac, createSign, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -59,8 +59,8 @@ ok(!engine.claimBind(c3.code, "carol").ok, "过期码拒");
 ok(engine.revokeIdentity("qq", "openid-1").ok && engine.resolvePerson("qq", "openid-1") === null, "解绑后解析=null");
 ok(!engine.revokeIdentity("qq", "openid-1").ok, "本就未绑定,再解绑拒");
 ok(engine.db.$client.prepare("SELECT COUNT(*) n FROM identity WHERE provider='qq' AND external_id='openid-1' AND revoked_ts IS NOT NULL").get().n === 1, "解绑不删行(revoked_ts 留痕)");
-const t = engine.submit({ text: "身份票测试", user: "alice@webapp", person: "alice" });
-ok(engine.getTicket(t.ticketId).person === "alice", "票面 person 持久化");
+const t = engine.submit({ text: "身份票测试", trigger: "@local/webapp/alice", consumer: "alice" });
+ok(engine.getTicket(t.ticketId).consumer === "alice", "票面 consumer 持久化");
 
 // ---- L2:oauth 子 → person 闸(HS256 JWT 进 makeAuthGate) ----
 const gate = makeAuthGate(() => [], () => ({}), {

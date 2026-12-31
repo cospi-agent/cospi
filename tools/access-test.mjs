@@ -30,10 +30,10 @@ const ok = (c, m) => {
 
 const home = mkdtempSync(join(tmpdir(), "access-"));
 const engine = new Engine(home);
-const tA = engine.submit({ text: "甲的活(甲=alice)", user: "alice", channel: "webapp" });
-const tB = engine.submit({ text: "乙的活(乙=bob)", user: "bob", channel: "webapp" });
+const tA = engine.submit({ text: "甲的活(甲=alice)", trigger: "@local/webapp/alice", consumer: "alice" });
+const tB = engine.submit({ text: "乙的活(乙=bob)", trigger: "@local/webapp/bob", consumer: "bob" });
 const led = (id, user, ticket) => ({
-  gw_request_id: id, ts: new Date().toISOString(), user, channel: "webapp", purpose: "worker",
+  gw_request_id: id, ts: new Date().toISOString(), trigger: `@local/webapp/${user}`, identity: user, consumer: user, purpose: "worker",
   ticket, assignment: `asg-${id}`, provider: "p", model_id: "m", model_class: "s",
   tokens_in: 10, tokens_out: 5, cache_read: 0, reasoning: 0, transport: "local",
   status: "ok", latency_ms: 1, http_status: 200, cost: 0.1, basis: "reported_external",
@@ -214,7 +214,7 @@ async function daemon(path, { method = "GET", body, principal } = {}) {
   const grants = () => new Grants(engine.db, { truth: { path: join(home, "config", "grants.json") } });
   const MALLORY = { user: "mallory", scope: "chat" };
   const reply = (body, principal) => daemon("/v1/triage/reply", { method: "POST", body: JSON.stringify(body), principal });
-  const tC = engine.submit({ text: "丙的活(丙=carol)", user: "carol", channel: "webapp" });
+  const tC = engine.submit({ text: "丙的活(丙=carol)", trigger: "@local/webapp/carol", consumer: "carol" });
 
   ok(!operableTo(mockReq("GET", undefined, ALICE), "bob", grants()), "⑥空授权清单 = 没有写委托(默认关闭不靠档位兜底)");
   ok(!operableTo(mockReq("GET", undefined, ALICE), "bob", undefined), "⑥不递授权快照 = 查不到写委托(与 viewScopeOf 同口径)");

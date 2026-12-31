@@ -204,10 +204,10 @@ const ALICE = { user: "alice", scope: "chat" };
 const MALLORY = { user: "mallory", scope: "chat" };
 
 // 造数:一张 alice 的票(report 全文)+ failed 终态 + 一张仅存归档的已回收票
-const { ticketId } = engine.submit({ text: "ux 验收票", user: "alice", channel: "test" });
+const { ticketId } = engine.submit({ text: "ux 验收票", trigger: "@local/test/alice", consumer: "alice" });
 const REPORT_TEXT = ["# 报告", "第一行", "R".repeat(400)].join("\n");
 engine.db.update(schema.ticket).set({ report: REPORT_TEXT }).where(eq(schema.ticket.id, ticketId)).run();
-const { ticketId: failedId } = engine.submit({ text: "会失败的票", user: "alice", channel: "test" });
+const { ticketId: failedId } = engine.submit({ text: "会失败的票", trigger: "@local/test/alice", consumer: "alice" });
 engine.setStage(failedId, "failed", "验收造数");
 
 // ---------- ⑥ 查看器端点真链:report / drift / events?since= ----------
@@ -484,19 +484,19 @@ console.log("⑦ 面板 UX 第二批(#113)");
 console.log("8 issue#241:票树 /panel/tree 契约(200 {ticket,root,depth,members,truncated} · 403 foreign · 404 {error})+ 快照两列");
 {
   // 造一棵三层树:root(alice)→ child(alice)→ grand(mallory);另造 mallory 的独立票与 alice 的独立票
-  const rootId = engine.submit({ text: "树根票", user: "alice", channel: "test" }).ticketId;
-  const childId = engine.submit({ text: "子票", user: "alice", channel: "test" }).ticketId;
-  const grandId = engine.submit({ text: "孙票(别人的)", user: "mallory", channel: "test" }).ticketId;
-  const foreignId = engine.submit({ text: "别人的独立票", user: "mallory", channel: "test" }).ticketId;
-  const soloId = engine.submit({ text: "独立票", user: "alice", channel: "test" }).ticketId;
+  const rootId = engine.submit({ text: "树根票", trigger: "@local/test/alice", consumer: "alice" }).ticketId;
+  const childId = engine.submit({ text: "子票", trigger: "@local/test/alice", consumer: "alice" }).ticketId;
+  const grandId = engine.submit({ text: "孙票(别人的)", trigger: "@local/test/mallory", consumer: "mallory" }).ticketId;
+  const foreignId = engine.submit({ text: "别人的独立票", trigger: "@local/test/mallory", consumer: "mallory" }).ticketId;
+  const soloId = engine.submit({ text: "独立票", trigger: "@local/test/alice", consumer: "alice" }).ticketId;
   engine.db.update(schema.ticket).set({ parent_id: rootId }).where(eq(schema.ticket.id, childId)).run();
   engine.db.update(schema.ticket).set({ parent_id: childId }).where(eq(schema.ticket.id, grandId)).run();
   engine.setStage(childId, "working", "造数·执行");
   engine.setStage(childId, "ready", "造数·复核");
   const ledgerTs = new Date().toISOString();
   engine.db.insert(schema.usageLedger).values([
-    { gw_request_id: "req-241-a", ts: ledgerTs, user: "alice", ticket: childId, cost: 0.25, basis: "settled" },
-    { gw_request_id: "req-241-b", ts: ledgerTs, user: "alice", ticket: childId, cost: 0.5, basis: "reported_external" },
+    { gw_request_id: "req-241-a", ts: ledgerTs, trigger: "@local/test/alice", identity: "alice", ticket: childId, cost: 0.25, basis: "settled" },
+    { gw_request_id: "req-241-b", ts: ledgerTs, trigger: "@local/test/alice", identity: "alice", ticket: childId, cost: 0.5, basis: "reported_external" },
   ]).run();
 
   const t1 = await panelCall(panel, `/panel/tree?ticket=${grandId}`, ADMIN);

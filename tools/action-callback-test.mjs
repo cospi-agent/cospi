@@ -59,6 +59,7 @@ const channels = new ChannelManager({
   db: engine.db,
   emit: (type, subject, data) => engine.emit(type, subject, data),
   refs: engine,
+  nodeId: engine.nodeId,
 });
 
 const stateOk = join(dir, "state-ok");
@@ -221,12 +222,13 @@ await next("message");
 
 // ───────────────────────── ④ 真 webapp channel:live 卡 upsert 不回归 + 群隔离脱敏 ─────────────────────────
 // (a) live 卡:notify 报告帧 + worker-report 并入同 sessionKey 的 live 文档(整份替换帧,不新开卡)
-const tLive = q(engine, "SELECT id, stage, title FROM ticket ORDER BY created_ts DESC, id DESC LIMIT 1");
-const liveTicket = { id: "tkt_live1", channel: "web:tab1", stage: "ready", title: "跑个数", report: "结果是 42", visibility: "owner", report_json: null };
-await channels.notify(liveTicket, "asg_live");
+// issue#321:notify 面按 origin_trigger→trigger_msg.channel 反查投递地址(票面 channel 键已退场)⇒ 用真票,手拼旧形票对象解析不出地址。
+const liveTicket = engine.submit({ text: "跑个数", trigger: "@local/web/webuser", replyTo: "web:tab1" });
+engine.db.$client.prepare("UPDATE ticket SET report='结果是 42', stage='ready' WHERE id=?").run(liveTicket.ticketId);
+await channels.notify(engine.getTicket(liveTicket.ticketId), "asg_live");
 const rep = await next("doc.replace");
 ok(rep.doc?.final === true && rep.doc.sessionKey === "web:tab1" && rep.doc.blocks.some((b) => b.type === "Text" && b.text.includes("结果是 42")), "webapp notify → doc.replace 报告帧(含结果正文)");
-engine.emit("worker-report", `ticket:${liveTicket.id}`, { ticketId: liveTicket.id, assignmentId: "asg_live", sessionKey: "web:tab1", ok: true, body: "并入 live 卡的增量报告" });
+engine.emit("worker-report", `ticket:${liveTicket.ticketId}`, { ticketId: liveTicket.ticketId, assignmentId: "asg_live", sessionKey: "web:tab1", ok: true, body: "并入 live 卡的增量报告" });
 const merged = await next("doc.replace");
 ok(merged.doc.sessionKey === "web:tab1" && merged.doc.blocks.some((b) => b.type === "Text" && b.text === "并入 live 卡的增量报告"), "onWorkerReport 并入同 sessionKey live 文档(整份替换,不回归)");
 ok(merged.doc.docId === rep.doc.docId, `并入后仍是同一张 live 卡(docId=${merged.doc.docId})`);
@@ -255,15 +257,17 @@ channels.register({
   resolveTarget: (t) => ({ kind: "group", id: t }),
   capabilities: ["dm", "group"],
 });
-const grpTicket = { id: "tkt_grp1", channel: "im:g1", stage: "ready", title: "内部报告", report: "机密全文-不应出群", visibility: "owner", report_json: null };
-await channels.notify(grpTicket, "asg_grp");
+const grpTicket = engine.submit({ text: "内部报告", trigger: "@local/im/webuser", replyTo: "im:g1", public: false });
+engine.db.$client.prepare("UPDATE ticket SET report='机密全文-不应出群', stage='ready' WHERE id=?").run(grpTicket.ticketId);
+await channels.notify(engine.getTicket(grpTicket.ticketId), "asg_grp");
 const g1 = groupSends.get("g1") ?? [];
 const g2 = groupSends.get("g2") ?? [];
 ok(g1.length === 1 && g1[0].includes("已完成") && !g1[0].includes("机密全文-不应出群"), "非 public 群票只发摘要(不含全文)");
 ok(g2.length === 0 && !g2.join("").includes("已完成") && !g2.join("").includes("机密全文"), "跨群面(g2)既无摘要也无全文");
 // public 群票才发全文(同一条投递链)
-const pubTicket = { id: "tkt_grp2", channel: "im:g1", stage: "ready", title: "公开报告", report: "公开全文可以出群", visibility: "public", report_json: null };
-await channels.notify(pubTicket, "asg_grp2");
+const pubTicket = engine.submit({ text: "公开报告", trigger: "@local/im/webuser", replyTo: "im:g1", public: true });
+engine.db.$client.prepare("UPDATE ticket SET report='公开全文可以出群', stage='ready' WHERE id=?").run(pubTicket.ticketId);
+await channels.notify(engine.getTicket(pubTicket.ticketId), "asg_grp2");
 const g1b = groupSends.get("g1") ?? [];
 ok(g1b.length === 2 && g1b[1].includes("公开全文可以出群"), "public 群票发全文(对照)");
 const g2b = groupSends.get("g2") ?? [];

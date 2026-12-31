@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
+import { triggerUser } from "../packages/core/src/trigger.ts";
 import { PluginHost, PluginHttpRegistry } from "../packages/plugin/src/index.ts";
 import { decideConflict, classifyInbound } from "./fixtures/github-sync.ts";
 
@@ -97,7 +98,7 @@ const d1 = await hook("issues", issueEv(1, "opened"));
 const t1 = d1.b?.ticketId;
 ok(d1.s === 201 && !!t1, "带标 issue opened→建票");
 const row1 = engine2.ticketByOrigin("github:acme/app#1");
-ok(row1?.id === t1 && row1.user === "gh-user" && row1.channel === "github:acme/app", "票面 origin/user/channel 正确");
+ok(row1?.id === t1 && triggerUser(row1.trigger) === "gh-user", "票面 origin/trigger 身份段正确(仓库名在 origin)");
 ok((await hook("issues", issueEv(1, "opened"))).b.action === "merged", "同 origin 再到达=归并不建票(双来源)");
 ok(engine2.db.$client.prepare("SELECT COUNT(*) c FROM ticket WHERE origin='github:acme/app#1'").get().c === 1, "同 issue 只有一张票");
 ok((await hook("issues", issueEv(2, "opened", "bot"))).b.action === "ignored", "活体防回声:bot 自发 opened 不派单");
@@ -155,7 +156,7 @@ const runRecon = (home, settlePath, tol) => {
 // 口径差在阈值内→ok 放行
 const homeA = join(root3, "homeA");
 const ea = new Engine(homeA);
-ea.recordLedger({ gw_request_id: "r1", ts: new Date().toISOString(), user: "alice", channel: "gw", purpose: "worker", ticket: null, assignment: null, provider: "p", model_id: "m", model_class: "s", tokens_in: 1, tokens_out: 1, cache_read: 0, reasoning: 0, transport: "remote", status: "ok", latency_ms: 1, http_status: 200, cost: 0.98 });
+ea.recordLedger({ gw_request_id: "r1", ts: new Date().toISOString(), trigger: "@local/gw/alice", identity: "alice", consumer: null, purpose: "worker", ticket: null, assignment: null, provider: "p", model_id: "m", model_class: "s", tokens_in: 1, tokens_out: 1, cache_read: 0, reasoning: 0, transport: "remote", status: "ok", latency_ms: 1, http_status: 200, cost: 0.98 });
 ea.db.$client.close();
 const settle1 = join(root3, "settle-ok.json");
 writeFileSync(settle1, JSON.stringify([{ user: "alice", points: 1000 }])); // 结算 1.0 vs 台账 0.98

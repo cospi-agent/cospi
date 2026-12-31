@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine } from "../packages/core/src/index.ts";
+import { Engine, formatTrigger, triggerUser, triggerChannel } from "../packages/core/src/index.ts";
 import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 import { Router } from "../packages/router/src/router.ts";
@@ -38,8 +38,7 @@ const engine = new Engine(stateDir);
 // ---- 造链:事件→建单→执行→模型调用→出站(一条真实链路;文本故意夹带密钥,验出口脱敏) ----
 const { ticketId, triggerId, assignmentId } = engine.submit({
   text: `排障探针任务 ${SECRET}`,
-  user: "alice",
-  channel: "im",
+  trigger: "@local/im/alice",
   alias: "worker",
 });
 engine.markAssignmentStarted(assignmentId, join(stateDir, "work"), join(stateDir, "session"), null);
@@ -50,13 +49,13 @@ engine.emit("probe.foreign", "ticket:tkt-unrelated", { note: "无关票事件,�
 // 模型调用归因:router/过滤/执行/外部自报各一笔(gw-1 无票、model_id 夹密钥验脱敏)。
 const iso = () => new Date().toISOString();
 const led = (id, over) => ({
-  gw_request_id: id, ts: iso(), user: "alice", channel: "im", purpose: "worker",
+  gw_request_id: id, ts: iso(), trigger: "@local/im/alice", identity: "alice", consumer: null, purpose: "worker",
   ticket: null, assignment: null, provider: "p", model_id: "m-small", model_class: "s",
   tokens_in: 1, tokens_out: 1, cache_read: 0, reasoning: 0, transport: "gateway",
   status: "ok", latency_ms: 5, http_status: 200, cost: 0.01, ...over,
 });
 engine.recordLedger(led("gw-1", { purpose: "router", model_id: `m-router-${SECRET}`, model_class: "s", cost: 0.01 }));
-engine.recordLedger(led("gw-2", { purpose: "filter", user: "system", channel: "triage", cost: 0.02 }));
+engine.recordLedger(led("gw-2", { purpose: "filter", trigger: "@local/triage/system", identity: "system", consumer: null, cost: 0.02 }));
 engine.recordLedger(led("gw-3", { purpose: "worker", ticket: ticketId, assignment: assignmentId, model_class: "l", cost: 0.4 }));
 engine.recordLedger(led("gw-4", { purpose: "exec.external", ticket: ticketId, assignment: assignmentId, model_class: "l", transport: "external", basis: "reported_external", cost: 0.5 }));
 
@@ -233,7 +232,7 @@ toolRound = 0;
 await triage.tick(); // 一次裁决连续两次 submit_task → 两张派生票;无关触发被规则吞掉
 {
   const qr = queueRow(q.triggerId);
-  const derived = engine.db.$client.prepare("SELECT id, title FROM ticket WHERE user = 'system' ORDER BY created_ts, id").all();
+  const derived = engine.db.$client.prepare("SELECT id, title FROM ticket WHERE trigger = '@local/trigger/system' ORDER BY created_ts, id").all();
   ok(derived.length === 2, `⑦一次触发派生两张工单(got ${derived.length})`);
   const [tA, tB] = derived;
   ok(!!qr && qr.status === "routed" && qr.ticket_id === tA.id, "⑦首票字段兼容(trigger_queue.ticket_id=首张派生票)");
@@ -270,7 +269,8 @@ await triage.tick(); // 一次裁决连续两次 submit_task → 两张派生票
   ok(!!r1.turn && !!r2.turn && r1.turn !== r2.turn, `⑧并发两回合各有回合 ID(${r1.turn} vs ${r2.turn})`);
   const rows = engine.db.$client.prepare("SELECT * FROM usage_ledger WHERE turn_ref IN (?, ?)").all(r1.turn, r2.turn);
   ok(rows.length === 2 && rows.some((r) => r.turn_ref === r1.turn) && rows.some((r) => r.turn_ref === r2.turn), "⑧两笔账各归各回合(关联键实测)");
-  ok(rows.every((r) => r.user === "alice" && r.channel === "im"), "⑧同人同渠道不混账");
+  // issue#321:账行主体=trigger(哪来:身份段+道)与 consumer(为谁);user/channel 列已退场。
+  ok(rows.every((r) => triggerUser(r.trigger) === "alice" && triggerChannel(r.trigger) === "im"), "⑧同人同渠道不混账");
   ok(rows.every((r) => r.ticket === null && r.turn_ref !== null), "⑧允许无票调用:无票同样入键");
   const qr = engine.db.$client.prepare("SELECT purpose, turn_ref, ticket FROM usage_ledger WHERE turn_ref = ?").all(q.triggerId);
   ok(qr.length >= 3 && qr.every((r) => r.turn_ref === q.triggerId), `⑧各归各触发:同一触发的 ${qr.length} 笔调用全挂源队列 ID`);

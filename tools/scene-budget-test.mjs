@@ -1,5 +1,5 @@
 // issue#124 场景路由组③(按场景记账 + 场景预算帽执法)验收:场景日帽三态(hard 429 含 scene+used+cap / soft 每场景每日一次不拦)、
-// 按人只记录不拦(同场景两人都记 ledger.user、拦截按 scene 聚合)、个人场景帽(场景名=user 名)、scene 键控 inflight、
+// 按人只记录不拦(同场景两人都记 ledger.identity、拦截按 scene 聚合)、个人场景帽(场景名=user 名)、scene 键控 inflight、
 // principals 同名兼容回退 / 场景优先、显式覆盖绕组不绕帽、本地日分日。真 gateway + 桩上游,确定性,CI 常跑。
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -113,13 +113,13 @@ const sqlCount = (sql, ...p) => engine.db.$client.prepare(sql).get(...p).n;
   const d = JSON.parse(ev.data);
   ok(d.scene === "solo" && d.soft === 0.01, `② budget.soft data 带场景与软线(${ev.data})`);
 }
-// ---- ③ 按人只记录不拦:同场景两人触发都记 ledger.user;拦截按 scene 聚合(不按 user) ----
+// ---- ③ 按人只记录不拦:同场景两人触发都记 ledger.identity;拦截按 scene 聚合(不按人) ----
 {
   ok((await call("alice-tok", { user: "alice", scene: "team" })).status === 200, "③ team: alice 第 1 笔放行");
   ok((await call("bob-tok", { user: "bob", scene: "team" })).status === 200, "③ team: bob 第 1 笔放行(同场景聚合 0.02→0.04)");
   ok((await call("bob-tok", { user: "bob", scene: "team" })).status === 200, "③ team: bob 第 2 笔放行(0.04→0.06)");
-  const users = engine.db.$client.prepare("SELECT DISTINCT user FROM usage_ledger WHERE scene='team' ORDER BY user").all().map((r) => r.user);
-  ok(users.join(",") === "alice,bob", `③ 两人都记在 ledger.user(${users.join(",")})`);
+  const users = engine.db.$client.prepare("SELECT DISTINCT identity FROM usage_ledger WHERE scene='team' ORDER BY identity").all().map((r) => r.identity);
+  ok(users.join(",") === "alice,bob", `③ 两人都记在 ledger.identity(${users.join(",")})`);
   const r = await call("alice-tok", { user: "alice", scene: "team" });
   const body = JSON.stringify(await r.json());
   ok(r.status === 429 && /场景日预算耗尽:team/.test(body), `③ alice 自己只用 0.02<0.06 仍被拒:拦截按 scene 聚合不按 user(${r.status})`);
@@ -157,7 +157,7 @@ const sqlCount = (sql, ...p) => engine.db.$client.prepare(sql).get(...p).n;
 // ---- ⑦ 并发闸(scene 键控 inflight;零在途允许最后一笔越顶;完成后零残留) ----
 {
   // 预置今日已用 0.06(hard 0.10);长 prompt 让 est ≈ 0.1 → 首笔靠「零在途允许越顶」放行,在途第二笔被并发闸拒
-  engine.db.$client.prepare("INSERT INTO usage_ledger (gw_request_id, ts, user, scene, cost, basis) VALUES (?,?,?,?,?,?)")
+  engine.db.$client.prepare("INSERT INTO usage_ledger (gw_request_id, ts, identity, scene, cost, basis) VALUES (?,?,?,?,?,?)")
     .run("seed-gate", new Date().toISOString(), "alice", "gate", 0.06, "settled");
   const long = "x".repeat(5000);
   slowMs = 400;
@@ -177,9 +177,9 @@ const sqlCount = (sql, ...p) => engine.db.$client.prepare(sql).get(...p).n;
 // ---- ⑧ 本地日分日(跨零点)+ 两本账不混算 ----
 {
   const yst = new Date(Date.now() - 24 * 3600_000).toISOString();
-  engine.db.$client.prepare("INSERT INTO usage_ledger (gw_request_id, ts, user, scene, cost, basis) VALUES (?,?,?,?,?,?)")
+  engine.db.$client.prepare("INSERT INTO usage_ledger (gw_request_id, ts, identity, scene, cost, basis) VALUES (?,?,?,?,?,?)")
     .run("seed-yday", yst, "alice", "daycap", 1.0, "settled");
-  engine.db.$client.prepare("INSERT INTO usage_ledger (gw_request_id, ts, user, scene, cost, basis) VALUES (?,?,?,?,?,?)")
+  engine.db.$client.prepare("INSERT INTO usage_ledger (gw_request_id, ts, identity, scene, cost, basis) VALUES (?,?,?,?,?,?)")
     .run("seed-ext", new Date().toISOString(), "alice", "daycap", 1.0, "reported_external");
   ok(engine.sceneDayCost("daycap") === 0, `⑧ 昨日 1.0 元 + 今日 reported_external 1.0 元都不计入今日 settled 场景花费(实测 ${engine.sceneDayCost("daycap")})`);
   const r = await call("alice-tok", { user: "alice", scene: "daycap" });

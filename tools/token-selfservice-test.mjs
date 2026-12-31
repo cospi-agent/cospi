@@ -94,7 +94,7 @@ const events = (type) =>
   const models = await get("/v1/models", r2.token);
   assert.equal(models.status, 200, "worker 票调任务面 /v1/models 成功(最小开放集)");
   const r3 = await (await post("/v1/tokens/request", { scope: "chat", ttl_hours: 1 }, "caller-chat")).json();
-  const t = engine.submit({ text: "探针票", user: "alice", person: "alice", alias: "w1" });
+  const t = engine.submit({ text: "探针票", trigger: "@local/cli/alice", consumer: "alice", alias: "w1" });
   const ask = await post("/v1/triage/ask", { ticket_id: t.ticketId, question: "继续?", options: ["是", "否"] }, r3.token);
   assert.equal(ask.status, 200, "chat 票调本人票审批面成功(最小开放集)");
   // panel 票=面板面(/panel/* 不在此 harness;/v1/auth/check 即面板 bootstrap 面)+ /v1/* 正确拦

@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import type { Engine, TicketRow } from "./engine.ts";
+import { triggerChannel, triggerUser } from "./trigger.ts";
 import * as schema from "./schema.ts";
 import { checkPatchPaths } from "./selfdev.ts";
 import { findSecretText, isSensitivePath } from "./secrets.ts";
@@ -303,7 +304,7 @@ export function proposeEvolution(engine: Engine, opts: { ticket: string; title: 
       try {
         const rv = engine.submit({
           text: `互审:${opts.title}`, alias: reviewer, reviewOf: ticketId,
-          execHint: "external", user: t.user, channel: t.channel,
+          execHint: "external", trigger: t.trigger ?? undefined, consumer: t.consumer ?? undefined,
         });
         const row = engine.getTicket(rv.ticketId);
         if (row) reviews.push(row);
@@ -340,7 +341,7 @@ export function proposeEvolution(engine: Engine, opts: { ticket: string; title: 
       : "(无)";
     const description = [
       "## 需求来源",
-      `- ticket: ${ticketId} / 发起人: ${t.user} / 渠道: ${t.channel}`,
+      `- ticket: ${ticketId} / 发起人: ${triggerUser(t.trigger) ?? ""} / 渠道: ${triggerChannel(t.trigger) ?? ""}`,
       "## 变更摘要",
       opts.summary,
       "## 自动验收结果",
@@ -358,7 +359,7 @@ export function proposeEvolution(engine: Engine, opts: { ticket: string; title: 
     // outbox 幂等出站:once_key 防重复建单,崩溃重放/重试复用原行;push_state 供消费端判 head/补推。
     engine.addEffect("create_mr", {
       ticketId, title: opts.title, branch, repo: repoName, base,
-      description, request, user: t.user, channel: t.channel, ts: new Date().toISOString(),
+      description, request, user: triggerUser(t.trigger), channel: triggerChannel(t.trigger), ts: new Date().toISOString(),
       push_state: pushState,
       ...(assets ? { assets } : {}),
     }, onceKey);
