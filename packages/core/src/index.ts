@@ -103,11 +103,10 @@ export type { Category } from "./categories.ts";
 export { Grants, ResourceResolver, importGrantsText, normalizeGrantSubject } from "./grants.ts";
 export type { GrantLevel, GrantRow, DanglingGrant, DefaultPolicy, ResourceInput, ResourceAction, GrantsTruth, GrantsFile, GrantsFileEntry } from "./grants.ts";
 export { resolveRuntime, DURABILITY } from "./runtime.ts";
-// issue#76 四层 Storage 缝接口族(DESIGN §13):版本/部署/会话存储 + 内容取用协议;CursorStore 在 otlp。
+// issue#76 四层 Storage 缝接口族(DESIGN §13):版本/部署存储 + 内容取用协议;CursorStore 在 otlp。会话状态单真源 = tool_history(DEC-28 / #317:SessionStore 退场)。
 export {
   MemVersionStore,
   SqliteDeployStore,
-  SqliteSessionStore,
   contentDigest,
   verifyContent,
   entriesFromArchive,
@@ -117,9 +116,6 @@ export {
   type VersionStore,
   type ActivationRecord,
   type DeployStore,
-  type SessionStore,
-  type SessionCheckpoint,
-  type SessionEvent,
 } from "./stores.ts";
 export { Deployer, type DeployStages, type DeployInput } from "./deploy.ts";
 export { DirVersionStore, GitObjectProvider, materialize } from "./localstores.ts";
