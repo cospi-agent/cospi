@@ -328,6 +328,9 @@ jobs:
         run: node tools/dispatch-route-test.mjs
       - name: "employee deps (#292:能力集合→引用集三类 id 形/版本冲突点名/宿主能力+min_core 拒装/未登记形态 fail-closed/登记 resource_catalog path 仓内相对形)"
         run: node tools/employee-deps-test.mjs
+      - name: "employee export/import (#291:自包含包 DEC-21/篡改拒装/含密钥拒导/重复导入幂等/安全闸同 template.ts 口径)"
+        run: node tools/employee-export-import-test.mjs
+>>>>>>> 554987d (feat(cli): 员工包导出/导入——自包含包(DEC-21)+ sha256 校验 + 安全闸同 template.ts 口径 (#291))
       - name: "Trigger 双轨(#108:@实时必达/攒窗一次归纳计量/归并双向回溯/套娃限深/需人处理不吞单)"
         run: node tools/trigger-window-test.mjs
       - name: "PluginApi 五词面(#109:七域样例/越权 fail-closed 报角色缺域/老清单零迁移/词表单一真源)"

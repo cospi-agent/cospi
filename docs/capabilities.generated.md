@@ -129,6 +129,7 @@
 | `cospi plugin` | `cmdPlugin` |
 | `cospi skill` | `cmdSkill` |
 | `cospi template` | `cmdTemplate` |
+| `cospi employee` | `cmdEmployee` |
 | `cospi grant` | `cmdGrant` |
 
 <a id="stage-transitions"></a>
@@ -279,6 +280,7 @@
 - `tools/docs-impact-test.mjs`
 - `tools/drift-test.mjs`
 - `tools/employee-deps-test.mjs`
+- `tools/employee-export-import-test.mjs`
 - `tools/env-test.mjs`
 - `tools/event-runtime-test.mjs`
 - `tools/event-unsubscribe-test.mjs`

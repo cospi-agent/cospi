@@ -52,6 +52,7 @@ import {
   type TemplateSelection,
 } from "./template.ts";
 import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, parseSkillEnvDecls, skillEnvProblems, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
+import { exportEmployee, importEmployee } from "./employeestore.ts";
 import { createHash } from "node:crypto";
 import { setPluginReloader, adminRouter, recordOtlpFlush } from "./routes.ts";
 import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
@@ -2801,6 +2802,9 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
   case "template":
     await cmdTemplate(positional, flags);
     break;
+  case "employee":
+    await cmdEmployee(positional, flags);
+    break;
   case "grant":
     await cmdGrant(positional, flags);
     break;
@@ -3214,6 +3218,30 @@ function printGrantRows(rows: GrantRowView[], drift: boolean): void {
   }
   for (const r of rows) console.log(`${r.subject}\t→\t${r.resource_id}\t[${r.level}]${r.note ? `  ${r.note}` : ""}`);
   if (drift) console.error("⚠ 上面是**生效面**的内容,与真源 config/grants.json 不一致 ⇒ 真源改动未被采用(daemon 只按上一份索引判定);重启 daemon 或走 daemon 管理面才会生效。");
+}
+
+/** #291 员工包导出/导入——`cospi employee export <id> --out <file>` / `cospi employee import <file> [--employee-id <id>]`。 */
+async function cmdEmployee(args: string[], flags: Record<string, string>): Promise<void> {
+  const sub = args[0];
+  const stateDir = resolveStateDir();
+  if (sub === "export") {
+    const id = args[1];
+    const out = flags.out;
+    if (!id || !out) { console.error("usage: cospi employee export <id> --out <file>"); process.exitCode = 1; return; }
+    const r = exportEmployee(stateDir, id, { out });
+    if (!r.ok) { console.error(`导出失败:${r.error}`); process.exitCode = 1; return; }
+    console.log(`导出成功:${r.file}(${r.fileCount} 个文件)`);
+  } else if (sub === "import") {
+    const file = args[1];
+    if (!file) { console.error("usage: cospi employee import <file> [--employee-id <id>]"); process.exitCode = 1; return; }
+    const r = importEmployee(stateDir, file, { employeeId: flags["employee-id"] });
+    if (!r.ok) { console.error(`导入失败:${r.error}`); if (r.conflict?.length) console.error(`冲突文件:${r.conflict.join(",")}`); process.exitCode = 1; return; }
+    console.log(`导入成功:${r.installed?.length ?? 0} 个文件装入`);
+    if (r.conflict?.length) console.log(`冲突(未覆盖):${r.conflict.join(",")}`);
+  } else {
+    console.error("usage: cospi employee export <id> --out <file> | import <file> [--employee-id <id>]");
+    process.exitCode = 1;
+  }
 }
 
 /** issue#146:分享入口——`cospi grant [list]|add <subject> <resource> [--level read|use] [--note …]|remove <subject> <resource>`。 */
