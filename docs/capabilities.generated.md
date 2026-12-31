@@ -128,6 +128,7 @@
 | `cospi restore` | `cmdRestore` |
 | `cospi plugin` | `cmdPlugin` |
 | `cospi skill` | `cmdSkill` |
+| `cospi template` | `cmdTemplate` |
 | `cospi grant` | `cmdGrant` |
 
 <a id="stage-transitions"></a>
@@ -372,6 +373,7 @@
 - `tools/stage-machine-test.mjs`
 - `tools/subagent-perm-test.mjs`
 - `tools/sync-test.mjs`
+- `tools/template-feed-test.mjs`
 - `tools/template-test.mjs`
 - `tools/ticket-tree-test.mjs`
 - `tools/token-selfservice-test.mjs`

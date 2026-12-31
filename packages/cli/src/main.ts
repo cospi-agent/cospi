@@ -19,7 +19,7 @@ import { handleOidc, type OidcFaceDeps } from "./oidc-login.ts";
 import { Router, Triage } from "@cospi/router";
 import { ChannelManager } from "@cospi/channel";
 import { RepoFs } from "@cospi/repofs";
-import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, upgradePlugin, outdatedPlugins, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type MarketplacePlugin, type PluginEntry } from "@cospi/plugin";
+import { ExecRegistry, PluginHttpRegistry, PluginHost, collectPiExtensions, gatePiExtensionLaunch, piExtensionCatalog, listPiExtensions, installPlugin, inspectPlugin, upgradePlugin, outdatedPlugins, listMarketplace, listMarketplaceAll, listPlugins, listSources, addSource, removeSource, setDefaultSource, marketUrl, probeFeedSources, removePlugin, setEnabled, setMarketUrl, detectHostCapabilities, detectCoreVersion, hostGateReason, manifestGateReason, type ExecProvider, type MarketplacePlugin, type PluginEntry } from "@cospi/plugin";
 import { ProcessorRegistry } from "@cospi/core";
 import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "./manifest.ts"; // create 策略(manifest/白名单/根解析)归 cli:core 不点名用户目录
 import { askPm, detectPm, isPm, applyManagedFiles, scaffoldRepo, planCreateTarget, askLine, askUserName, askRemote, askPortPick, probePortFree, findFreePort, portOccupant, systemUserName } from "./scaffold.ts";
@@ -28,7 +28,29 @@ import { probeNode } from "./nodehealth.ts";
 import { apiHostAt, apiUrlHost, assertExposureAllowed, isLoopback, readListenHostAt, resolveListenHost } from "./listen.ts";
 import { cmdAcp } from "./acp.ts";
 import { cmdTui } from "./tui.ts";
-import { askComma, askGrouped, askTemplate, loadTemplate, planTemplate, resolveTemplate, DEFAULT_TEMPLATES_URL, type TemplatePlan, type TemplateSelection } from "./template.ts";
+import {
+  BUILTIN_TEMPLATES,
+  addTemplateSource,
+  askComma,
+  askGrouped,
+  askTemplate,
+  installTemplate,
+  listInstalledTemplates,
+  listTemplateFeed,
+  listTemplateFeedsAll,
+  listTemplateSources,
+  loadTemplate,
+  planTemplate,
+  probeTemplateSources,
+  removeTemplate,
+  removeTemplateSource,
+  resolveTemplate,
+  setDefaultTemplateSource,
+  templateFeedUrl,
+  updateTemplate,
+  type TemplatePlan,
+  type TemplateSelection,
+} from "./template.ts";
 import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, parseSkillEnvDecls, skillEnvProblems, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
 import { createHash } from "node:crypto";
 import { setPluginReloader, adminRouter, recordOtlpFlush } from "./routes.ts";
@@ -2063,7 +2085,7 @@ async function cmdDoctor(flags: Record<string, string> = {}): Promise<void> {
     // 但缺省值散在三处 ⇒ 没有一处可查口就答不出「这台机器现在在从哪拉资产」。覆写键设了却仍解析到官方域名
     // = 覆写没生效(键名写错 / 该面另有硬编码缺省),必须点名 —— 缺省回落是静默的,不点名就没人知道在打官方源。
     {
-      const feeds = activeFeeds(marketUrl(stateDir), DEFAULT_SKILLS_URL, DEFAULT_TEMPLATES_URL);
+      const feeds = activeFeeds(marketUrl(stateDir), DEFAULT_SKILLS_URL, templateFeedUrl(stateDir));
       row("分发源", feeds.map((f) => `${f.face}=${f.overridden ? "覆写" : "缺省"}:${f.url}`).join(" "));
       for (const f of feeds) if (f.overridden && isOfficialFeed(f.url)) console.log(`      ⚠ ${f.face}面已设 ${f.envKey},但生效源仍指官方域名 ⇒ 覆写没生效(会静默回落官方源)`);
     }
@@ -2329,12 +2351,20 @@ async function cmdPlugin(args: string[], flags: Record<string, string>): Promise
         });
         return;
       }
-      if (op === "use") {
+      if (op === "use" || op === "default") {
         const name = args[2] ?? "";
         await pluginWrite({ op: "source-use", name }, async () => {
           setDefaultSource(stateDir, name);
           return { lines: [`默认源 → ${name}`] };
         });
+        return;
+      }
+      if (op === "probe") {
+        const results = await probeFeedSources(stateDir, "plugin", { from, limits: { timeoutMs: 5000 } });
+        for (const r of results) {
+          console.log(`  ${r.ok ? "[ok ]" : "[err]"} ${r.isDefault ? "[默认]" : "[    ]"} ${r.name.padEnd(12)} ${r.url}  ${r.ok ? `(${r.count ?? 0} 个插件, ${r.latencyMs}ms)` : `— ${r.error ?? ""}`}`);
+        }
+        if (results.some((r) => !r.ok)) process.exitCode = 1;
         return;
       }
       const cfg = listSources(stateDir);
@@ -2768,11 +2798,14 @@ switch (cmd ?? (process.stdin.isTTY ? "tui" : "")) {
   case "skill":
     await cmdSkill(positional, flags);
     break;
+  case "template":
+    await cmdTemplate(positional, flags);
+    break;
   case "grant":
     await cmdGrant(positional, flags);
     break;
   default:
-    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|uninstall [dir] [--yes|--dry-run]|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|grant [list]|add <subject> <resource> [--level read|use]|remove <subject> <resource>|skill share <n> --to <subject>|unshare <n> --to <subject>|token list [--user <名>]|issue --user <名> [--scope admin|panel|chat|worker]|rotate --key <票面>|--user <名>|revoke --key <票面>|--user <名>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
+    console.log("usage: cospi create [dir] [--template plain|personal|team|<spec>] [--channels a,b] [--market-plugins a,b|category:<词>|none] [--pi-ext a,b|none] [--skills a,b|category:<词>|none] [--pm npm|pnpm|yarn|bun] [--install] [--dir <path>] [--port N] [--user <名>] [--remote <url>]|init|start|stop|uninstall [dir] [--yes|--dry-run]|service start|stop|restart|status|logs|install|uninstall|doctor|upgrade [target] [--dry-run|--yes|--no-restart|--no-backup|--skip-plugins|--json]|upgrade status|managed-replay|grant [list]|add <subject> <resource> [--level read|use]|remove <subject> <resource>|skill share <n> --to <subject>|unshare <n> --to <subject>|token list [--user <名>]|issue --user <名> [--scope admin|panel|chat|worker]|rotate --key <票面>|--user <名>|revoke --key <票面>|--user <名>|audit|hooks doctor|curate|review|pending|backup [file]|restore <file> [--force]|submit [--exec external|human] [--caps a,b] [--destructive g]|chat|trigger|ls|show|usage|format list|format get|env <ls|set <插件名>:<KEY> [--expires <TTL|ISO>]|rm>|reconcile --settlement f --rate r|wiki|repo|integrate|plugin list|install|remove|enable|disable|inspect|reload <名>|market [--all]|source [add|remove|use|probe]|skill market|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use]|template list [--all|--installed|--from 源]|install <n>|update <n>|remove <n>|source [list|add|remove|use|default|probe]|runner health|list|fn list|run|deploy|invoke|remove|acp(ACP v1 stdio 通道)|identity list");
     process.exitCode = cmd ? 1 : 0;
 }
 
@@ -2969,6 +3002,149 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
   }
   console.error("用法: cospi skill market [--category <词>] [--search <词>]|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use] [--from 源]|share <n> --to <subject> [--level read|use]|unshare <n> --to <subject>");
   process.exitCode = 1;
+}
+
+/** issue#300:企业模板仓(AssetFeed / MarketplaceSource)——共用 state/sources.json 多源机制,过四道安全闸落位 bundles/templates/<名>。 */
+async function cmdTemplate(args: string[], flags: Record<string, string>): Promise<void> {
+  const sub = args[0] ?? "";
+  const from = flags.from;
+  try {
+    if (sub === "source") {
+      const op = args[1] ?? "list";
+      if (op === "add") {
+        const name = args[2];
+        const url = args[3];
+        if (!name || !url) throw new Error("用法: cospi template source add <名> <templates.json URL>");
+        mkdirSync(stateDir, { recursive: true });
+        await offlineWrite(() => {
+          const added = addTemplateSource(stateDir, name, url);
+          console.log(`template source + ${added.name} → ${added.url}`);
+        });
+        return;
+      }
+      if (op === "remove" || op === "rm") {
+        const name = args[2] ?? "";
+        if (!name) throw new Error("用法: cospi template source remove <名>");
+        mkdirSync(stateDir, { recursive: true });
+        const gone = await offlineWrite(() => removeTemplateSource(stateDir, name));
+        if (gone) console.log(`template source - ${name}`);
+        else {
+          console.error(`没有模板源: ${name}`);
+          process.exitCode = 1;
+        }
+        return;
+      }
+      if (op === "use" || op === "default") {
+        const name = args[2] ?? "";
+        if (!name) throw new Error("用法: cospi template source use <名>");
+        mkdirSync(stateDir, { recursive: true });
+        await offlineWrite(() => {
+          setDefaultTemplateSource(stateDir, name);
+          console.log(`默认模板源 → ${name}`);
+        });
+        return;
+      }
+      if (op === "probe") {
+        const results = await probeTemplateSources(stateDir, { from });
+        for (const r of results) {
+          console.log(`  ${r.ok ? "[ok ]" : "[err]"} ${r.isDefault ? "[默认]" : "[    ]"} ${r.name.padEnd(12)} ${r.url}  ${r.ok ? `(${r.count ?? 0} 个模板, ${r.latencyMs}ms)` : `— ${r.error ?? ""}`}`);
+        }
+        if (results.some((r) => !r.ok)) process.exitCode = 1;
+        return;
+      }
+      const cfg = listTemplateSources(stateDir);
+      for (const s of cfg.sources) {
+        console.log(`  ${s.name === cfg.default ? "[默认]" : "[    ]"} ${s.name.padEnd(12)} ${s.url}${s.official ? " (内置)" : ""}`);
+      }
+      return;
+    }
+
+    if (sub === "list") {
+      const installed = listInstalledTemplates(stateDir);
+      const installedMap = new Map(installed.map((t) => [t.name, t]));
+      if (flags.installed !== undefined) {
+        if (!installed.length) {
+          console.log("(未安装模板;运行 cospi template install <名>)");
+          return;
+        }
+        for (const t of installed) {
+          console.log(`  [已装] ${t.name.padEnd(18)} ${t.version.padEnd(10)} source=${t.source}  files=${Object.keys(t.files).length}${t.exists ? "" : " (文件缺失)"}`);
+        }
+        return;
+      }
+      if (flags.all !== undefined) {
+        const all = await listTemplateFeedsAll({ stateDir });
+        for (const s of all.sources) {
+          console.log(`  ${s.ok ? "[ok ]" : "[err]"} ${s.isDefault ? "[默认]" : "[    ]"} ${s.name.padEnd(12)} ${s.url}${s.ok ? "" : ` — ${s.error ?? ""}`}`);
+        }
+        console.log(`内置模板: ${BUILTIN_TEMPLATES.join(", ")}`);
+        console.log(`分发源模板(共 ${all.templates.length} 件,同名默认源优先):`);
+        for (const t of all.templates) {
+          const mark = installedMap.has(t.name) ? "[已装]" : "[    ]";
+          console.log(`  ${mark} ${t.name.padEnd(18)} ${(t.version ?? "-").padEnd(10)} @${t.source}  ${t.description ?? ""}`);
+        }
+        if (all.sources.some((s) => !s.ok)) process.exitCode = 1;
+        return;
+      }
+      const feed = await listTemplateFeed({ stateDir, from });
+      console.log(`template feed: ${feed.source} (${feed.url})`);
+      console.log(`内置模板: ${BUILTIN_TEMPLATES.join(", ")}`);
+      if (!feed.templates.length) {
+        console.log("(当前模板源无条目)");
+      } else {
+        for (const t of feed.templates) {
+          const mark = installedMap.has(t.name) ? "[已装]" : "[    ]";
+          console.log(`  ${mark} ${t.name.padEnd(18)} ${(t.version ?? "-").padEnd(10)} ${t.description ?? ""}`);
+        }
+      }
+      const extraInstalled = installed.filter((i) => !feed.templates.some((t) => t.name === i.name));
+      if (extraInstalled.length) {
+        console.log("已安装(非当前源):");
+        for (const t of extraInstalled) {
+          console.log(`  [已装] ${t.name.padEnd(18)} ${t.version.padEnd(10)} source=${t.source}`);
+        }
+      }
+      return;
+    }
+
+    if (sub === "install" || sub === "update") {
+      const name = args[1] ?? "";
+      if (!name) throw new Error(`用法: cospi template ${sub} <名> [--from <源|URL>]${sub === "update" ? " [--force]" : ""}`);
+      mkdirSync(stateDir, { recursive: true });
+      const r = await offlineWrite(() =>
+        sub === "update"
+          ? updateTemplate({ stateDir, name, from, force: flags.force !== undefined })
+          : installTemplate({ stateDir, name, from }),
+      );
+      for (const w of r.warnings) console.log(`  ⚠ ${w}`);
+      if (r.conflict.length) {
+        console.error(`拒绝覆盖(用户改过或非本工具管理): ${r.conflict.join(", ")}`);
+        process.exitCode = 1;
+        return;
+      }
+      if (r.upToDate) {
+        console.log(`${r.name} 已是最新(${r.version})`);
+        return;
+      }
+      console.log(`${sub} → bundles/templates/${r.name}@${r.version} (${r.installed.length} 个文件, source=${r.source}, SHA ${r.sha256.slice(0, 12)}…)`);
+      return;
+    }
+
+    if (sub === "remove" || sub === "rm") {
+      const name = args[1] ?? "";
+      if (!name) throw new Error("用法: cospi template remove <名>");
+      mkdirSync(stateDir, { recursive: true });
+      const r = await offlineWrite(() => removeTemplate(stateDir, name));
+      console.log(`remove → ${name}(删 ${r.removed.length} 个 managed 文件${r.kept.length ? `,保留改过的:${r.kept.join(", ")}` : ""})`);
+      return;
+    }
+
+    console.error("用法: cospi template list [--all|--installed|--from 源]|install <名> [--from 源]|update <名> [--from 源] [--force]|remove <名>|source [list|add <名> <url>|remove <名>|use <名>|default <名>|probe [--from 源]]");
+    process.exitCode = 1;
+  } catch (e) {
+    console.error(String((e as Error)?.message ?? e));
+    process.exitCode = 1;
+  }
 }
 
 /** issue#146:CLI 授权面 = 同一 Grants 真源(config/grants.json 写穿 + git 提交),与 daemon/面板同一写链。
@@ -3400,7 +3576,7 @@ async function cmdCreate(flags: Record<string, string>, positional: string[]): P
     if (!process.stdin.isTTY || !process.stdout.isTTY || choices.length === 0) return undefined;
     return askGrouped(label, groupByCategory(choices, (c) => catCache.get(kind)?.get(c.name)).map(([title, items]) => ({ title, items })));
   };
-  const src = await resolveTemplate(templateSpec);
+  const src = await resolveTemplate(templateSpec, { stateDir });
   let plan: TemplatePlan;
   try {
     const loaded = loadTemplate(src.root);
