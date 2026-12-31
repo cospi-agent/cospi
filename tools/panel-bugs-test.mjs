@@ -173,7 +173,7 @@ console.log("② #92 票详情:切票重拉新票报告 + stale 防护(清旧值
   };
 
   const mkReady = (text, report) => {
-    const { ticketId } = engine.submit({ text, user: "alice", channel: "test" });
+    const { ticketId } = engine.submit({ text, trigger: "@local/test/alice", consumer: "alice" });
     engine.setStage(ticketId, "working"); // issue#104:转移表执法,夹具走合法路径(queued→working→ready)
     engine.setStage(ticketId, "ready");
     engine.db.update(schema.ticket).set({ report }).where(eq(schema.ticket.id, ticketId)).run();
@@ -210,7 +210,7 @@ console.log("② #92 票详情:切票重拉新票报告 + stale 防护(清旧值
 
   // 抽屉打开中 执行中→就绪:整板刷新带当前票重拉,详情同步出新报告
   {
-    const { ticketId: tC } = engine.submit({ text: "票C", user: "alice", channel: "test" });
+    const { ticketId: tC } = engine.submit({ text: "票C", trigger: "@local/test/alice", consumer: "alice" });
     engine.setStage(tC, "working");
     const { loader, emitted, inflight } = makeLoader();
     loader.select(tC);
@@ -231,7 +231,7 @@ console.log("③ #93 统计:总量计数不随列表 LIMIT 100 缩水(全表口�
   const engine = openEngine(stateDir);
   const panel = mountPanel(engine);
   const mk = (text, user, stage) => {
-    const { ticketId } = engine.submit({ text, user, channel: "test" });
+    const { ticketId } = engine.submit({ text, trigger: `@local/test/${user}`, consumer: user });
     if (stage !== "queued") engine.setStage(ticketId, "working"); // issue#104:转移表执法,夹具走合法路径
     engine.setStage(ticketId, stage);
     return ticketId;
@@ -271,7 +271,7 @@ console.log("④ #94 报告:降级 verdict 渲染为待验证(不显示 confirme
     ],
     pending_hypotheses: [],
   });
-  const { ticketId: tri, assignmentId: triA } = engine.submit({ text: "排障票", user: "alice", channel: "test", kind: "triage" });
+  const { ticketId: tri, assignmentId: triA } = engine.submit({ text: "排障票", trigger: "@local/test/alice", consumer: "alice", kind: "triage" });
   engine.finishAssignment(triA, true, { result: VERDICT_RAW });
   const rj = JSON.parse(engine.getTicket(tri).report_json ?? "{}");
   ok((rj.findings?.length ?? 0) === 1 && (rj.pending_hypotheses?.length ?? 0) === 1, "夹具过宿主证据降级(1 结论 + 1 待验证)");
@@ -286,12 +286,12 @@ console.log("④ #94 报告:降级 verdict 渲染为待验证(不显示 confirme
   const preview = st.tickets.find((t) => t.id === tri)?.report_preview ?? "";
   ok(preview.includes("待验证") && preview.includes("Missing evidence") && !preview.includes("confirmed"), "票卡预览同口径:降级项=待验证,不回显 confirmed");
 
-  const { ticketId: plain, assignmentId: plainA } = engine.submit({ text: "普通票", user: "alice", channel: "test" });
+  const { ticketId: plain, assignmentId: plainA } = engine.submit({ text: "普通票", trigger: "@local/test/alice", consumer: "alice" });
   engine.finishAssignment(plainA, true, { result: "普通文本报告" });
   const rvPlain = (await panelCall(panel, `/panel/state?ticket=${plain}`, ADMIN)).json().detail.report_view;
   ok(rvPlain.mode === "plain" && rvPlain.raw === "普通文本报告", "普通票维持原文");
 
-  const { ticketId: bad, assignmentId: badA } = engine.submit({ text: "排障票-非结构化", user: "alice", channel: "test", kind: "triage" });
+  const { ticketId: bad, assignmentId: badA } = engine.submit({ text: "排障票-非结构化", trigger: "@local/test/alice", consumer: "alice", kind: "triage" });
   engine.finishAssignment(badA, true, { result: "not json at all" });
   const rvBad = (await panelCall(panel, `/panel/state?ticket=${bad}`, ADMIN)).json().detail.report_view;
   ok(rvBad.mode === "unstructured" && rvBad.raw === "not json at all", "排障票解析失败=未结构化 + 原文");
@@ -317,8 +317,9 @@ console.log("⑤ #95 预算趋势:本地日界分日,7 天=7 格,今日=本地�
       engine.recordLedger({
         gw_request_id: `bug95-${i}-${tag}`,
         ts: new Date(day + offset).toISOString(),
-        user: "alice",
-        channel: "gw",
+        trigger: "@local/gw/alice",
+        identity: "alice",
+        consumer: null,
         purpose: "worker",
         ticket: null,
         assignment: null,
