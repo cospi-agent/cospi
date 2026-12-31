@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { findSecretText, hasInlineSecrets, isSensitivePath, isTemplateConfigPath, writeAtomic } from "@cospi/core";
+import type { CapabilitySet } from "@cospi/core";
 import {
   addFeedSource,
   detectCoreVersion,
@@ -139,6 +140,8 @@ export interface TemplateContract {
   envVars?: TemplateEnvVar[];
   /** 允许叠加的顶层目录面(∩ 标准树白名单 + pi-extensions/);缺省=零目录叠加。 */
   overlay?: string[];
+  /** #292 员工能力集合(§14.4 CapabilitySet);派发时单向只读投影到 ticket.caps + ProcessorDef.provides(DEC-01),不存第三份。 */
+  capabilities?: CapabilitySet[];
 }
 
 export interface TemplateSource {
