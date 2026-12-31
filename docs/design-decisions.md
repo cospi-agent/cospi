@@ -100,8 +100,17 @@
 
 票面**只有两个主体**：
 
-- **`trigger`**（单列，结构化串 `@<instance>/<channel>/<user>`）= 这张票**从哪来**。`instance` = `cospi.json` 的 `node_id`，三段**恒齐全**；派生视图由解析得出，不另存列。
-- **`consumer`**（`ticket.consumer` = person id）= 这张票**为谁做** = `waiting_human` 的收件人（接 DEC-02）。
+- **`trigger`**（单列，结构化串 `@<instance>/<lane>/<identity>`）= 这张票**从哪来**。`instance` = `cospi.json` 的 `node_id`，三段**恒齐全**；派生视图由解析得出，不另存列。
+
+**`consumer`**（`ticket.consumer` = person id）= 这张票**为谁做** = `waiting_human` 的收件人（接 DEC-02）。
+
+**三段的值域（这条没定就写不下去，必须先读）**：
+
+- **第一段 `instance`** = 本机 `node_id`；**`local` 是保留哨兵**，表示「这台机器没有节点身份」。它**不是**一个节点身份，因此「第一段 ≠ 本机 `node_id` ⇒ 判跨节点」的写法必须把 `local` 排除在外，否则所有 `@local/…` 票会被判成跨节点。
+- **第二段 `lane`** = 传输道 / 来源系统（`feishu` / `email` / `exec` / `runner` / `mcp` / `cli` / `panel`…）。**runner 与 function 的源名进这一段**。
+- **第三段 `identity`** = **只放身份名**（person 或 principals 名册里的归因身份名）。函数 / runner 自触发**没有身份** ⇒ 落 `anonymous`。
+
+为什么第三段不许混进源名：`usage_ledger` 的 `user` 列**现状就混装了两种语义**（`packages/core/src/functions.ts` 写 `user: rec.source` = 源名，其余写身份名），而 `packages/core/src/analysis.ts` 的 `knownUsers()` 把 `usageLedger.user ∪ ticket.user ∪ ticket.person` 并集后喂给 `visibleTo()` 与 `mentionsUser()` —— 那是**跨身份泄露检测**，不是报表。三段串若把源名放进第三段，`knownUsers()` 会拿 `deepwiki` 这类源名去匹配身份 ⇒ 检测**静默失效且没有测试会红**。改法：`knownUsers()` 只解析第三段，并集的第二输入由 `ticket.user` 换成 `ticket.consumer`。
 
 随之退场：
 
@@ -124,7 +133,7 @@
 **无双读、无回填、无兼容 shim。**
 
 - 旧库不认：`cospi doctor` 报「库版本过旧，需重建」。
-- 旧 API 入参**直接拒**。
+- **HTTP 面没有「旧入参」可拒** —— `POST /v1/admin/submit` 的 handler 把 body 当 `Record<string, unknown>` 逐键读，**全仓 zod 只出现在 `chatconfig.ts` 与 `output.ts` 两个配置文件解析器里**，HTTP 面从来没有 body 级 schema。`user` / `channel` 是**可选**键，`onBehalfOf` **根本不是 HTTP body 键**（只存在于 core 的 TS 类型）。⇒ 本条的落地形状不是「旧入参直接拒」，而是**新增一道未知键 400 闸**；且自报 `user` 在**非 legacy 受信面原本是静默忽略**，改成 400 属**行为变更**，`docs/openapi.json` 与 `docs/en/` 的 400 描述要同步重写。
 - `CreateManifest.node_id` 由可选转**必填** ⇒ `readManifest()` 不再容忍缺失，`ensureNodeIdentity()` 现有的「缺即补生成」随之退场。**它是生成器不是兼容层**：保留它 = 保留「没有节点身份也能跑」这条缝，而 `trigger` 的第一段正是 `node_id`。
 
 ### 6.4 破坏面（六处，逐处点名）
@@ -193,3 +202,56 @@ graph LR
   I302[#302 Executor 契约] --> I298[#298 干净机部署]
   I317[#317 会话状态删面] -.同批.-> I299[#299 多节点演练]
 ```
+
+## 7. 未决与已拍（#321 开工前必读）
+
+**OPEN-1 · 投递地址这一事实放哪。→ 已拍 = DEC-34（见 §7.1）。**
+
+`ticket.channel` 现状**一列两用**：`packages/channel/src/index.ts` 的 deliver 面把它按 `:` 拆成「适配器名 + 投递地址」用于回推路由，整串同时当 `sessionKey`（会话隔离键）。而 `trigger` 的中段**只承载道**（`feishu`），装不下 `feishu:pm`。⇒ 「`user`/`channel` 直接退场」会把回推路由与会话隔离一起拆掉，且**没有测试会红**（与 DEC-33 §6.1 第三段那条同源）。
+
+三个选项与代价：
+
+| 选项 | 代价 |
+|---|---|
+| A `origin_trigger` → `trigger_msg.channel` 反查 | 反查面多一次 join；`trigger_msg.channel` 可空（提交方没给渠道时为空），但**join 恒能解析** |
+| B `ticket` 上另留一列存投递地址 | 与 `trigger` 不重叠（「从哪来」≠「回给谁」），但破坏面从 3 列变 4 列 |
+| C 塞进 `trigger` 第四段 | 破坏「三段恒齐全」不变量，`trigger.ts` 的解析口要重写 |
+
+**已验事实**：`origin_trigger` **恒非空**（`engine.ts` 建单路径唯一写入点，无条件赋 `triggerId`，`uid("trg")` 恒生成），且 `trigger_msg.channel` 与 `ticket.channel` 由**同一组局部变量**写入 ⇒ A 的反查路径每条票都走得通。倾向 **A**（同时满足 §0 纪律 5：同一事实只留一个真源）。
+
+**OPEN-2 · `listTickets` 的过滤面收窄。**
+
+现状同时匹配 `user`（发送方）与 `person`（委托方）。按 DEC-02/DEC-33 改成只看 `consumer` 之后，「发送方是 A、为谁做是 B」的票会在 A 的**非管理面清单里消失**。这是**刻意的收窄**，不是等价改写 ⇒ 必须在 PR body 里写成行为变更，否则复审会当 bug 打回。
+
+### 7.1 DEC-34 · 投递地址不落 `ticket`，走 `origin_trigger` 反查（拍定）
+
+**结论**：`ticket.user` / `ticket.channel` 按 DEC-33 直接退场，**不另留投递地址列**。回推路由与 `sessionKey` 需要的 `adapter:target` 复合串，从 `ticket.origin_trigger` → `trigger_msg.channel` 取；发送方身份从 `trigger_msg.sender` 取。
+
+**为什么是 A 而不是 B/C**：
+
+- `ticket.channel` 与 `trigger_msg.channel` 现状由**同一组局部变量**写入（`engine.ts` 建单时 `triggerMsg` 与 `ticket` 两行同源）⇒ 选 B 等于把同一个事实永久存两处，撞 §0 纪律 5；
+- `origin_trigger` **恒非空**（建单路径唯一写入点，无条件赋 `triggerId`）⇒ 反查每条票都解析得开，不存在「反查落空」那一类票；
+- C 会破坏「三段恒齐全」，且 `trigger.ts` 的解析口要为此多认一种段数 —— 派生数与形状一起腐。
+
+**落地要点（三条，缺一条就是静默失效）**：
+
+1. `packages/channel/src/index.ts` 的 deliver 面改为先按 `ticket.origin_trigger` 取 `trigger_msg` 行，再拆它的 `channel`。**`trigger_msg.channel` 可空**（提交方没给渠道时为空）⇒ 空值 = **无回推路由，fail-closed 不猜**，不许退化成「拿中段当地址」。
+2. `sessionKey` 同源于 `trigger_msg.channel`。这是每条入站消息的热路径 ⇒ 反查必须走 `trigger_msg.id` **主键查**（`origin_trigger` 存的就是那个 id），不是扫描；每票一次，结果随票缓存。
+3. `trigger` 的**中段只承载道**（`feishu`），**装不下** `feishu:pm` ⇒ 任何「从中段反推投递地址」的写法都是错的，包括把 `triggerChannel()` 的返回值直接当投递地址用。要地址走第 1 条。
+
+**连带**：`ticket.person` → `ticket.consumer` 之后，`channel/src/index.ts` 的 sender 槽（原 `ticket.person ?? ticket.user`）改取 `trigger_msg.sender`，与 `trigger` 第三段同源同值 ⇒ 授权判定只看 `consumer`（§6.2），sender 只审计。
+
+**DEC-34 的已知缺口（动手前必读，别当 A 无代价）**：`ticket.channel` 与 `ticket.user` 在 `schema.ts` 里是 **`text().notNull()`**，而反查目标 `trigger_msg.channel` / `trigger_msg.sender` 是**可空** `text()`。⇒ 反查路径**恒能解析到一行**（`origin_trigger` 恒非空），但**那一列的值可能为空**，而旧列在同一个位置**恒有值**。所以 A 不是无损换形：凡「提交方没给渠道」的票，改完之后拿不到回推地址，而改之前拿得到。落地必须显式处理这一档（fail-closed 不回推 + 留痕），不许让它在「查不到 ⇒ 静默不回」里消失。
+
+### 7.2 改列名之前必须一起改的消费方（回代码反查过，非穷举＝按符号名反查会漏）
+
+**不是「改名会编译不过」的问题，是下面 4 处会静默改变行为**：
+
+| 落点 | 现状 | 改完之后会怎样 |
+|---|---|---|
+| `packages/core/src/engine.ts` 的 `dayCostByBasis()` | 按 `usageLedger.user` **等值**过滤算日预算 | 折进 `trigger` 后只剩 `LIKE '%/'‖identity`，**前导通配用不上任何索引** ⇒ 每次模型调用前的预算闸走全表扫；且同一人跨两道 = 两个桶（撞 DEC-17 单键桶） |
+| `packages/core/src/otlp.ts` 的用量聚合 | `groupBy(usageLedger.user, usageLedger.channel, …)` | 两列并一列 ⇒ 分组维度从「人 × 道」变「整条串」，**报表口径静默换轨** |
+| `packages/channel/src/index.ts` 的 deliver 面 | 把 `ticket.channel` 按 `:` 拆成 `adapterName` + `target` 做**回推路由**，整串兼作 `sessionKey`（每条入站消息的热路径） | `trigger` 中段只装道（`feishu`），**装不下 `feishu:pm`** ⇒ 按 §7.1 走 `trigger_msg.channel` 反查；该列**可空**，旧列 NOT NULL ⇒ 「提交方没给渠道」那批票改完拿不到地址 |
+| `packages/cli/src/routes.ts` 的 `owns` 归属闸 | `ticket.user === caller ‖ ticket.person === caller` | 收窄成只看 `consumer` = **跨主体隔离回归**（「发送方是 A、为谁做是 B」的票在 A 的非管理面清单里消失），必须在 PR body 写成行为变更 |
+
+**另**：`packages/core/src/db.ts` 的 `migrate()` 里 `CREATE TABLE IF NOT EXISTS` 对**既有库不生效**，而 `user`/`channel`/`person`/`on_behalf_of` 是 `NOT NULL`/既有列 ⇒ 光改 DDL 文本对老库无效，会得到同一逻辑表两套列名且无人报错。DEC-33 的「旧库不认」需要一个**真的 fail-closed 闸**（`cospi doctor` 侧），不是改 DDL 字符串就算完。
