@@ -80,8 +80,8 @@ const chat = (auth, attrUser, scene) =>
 {
   const r = await chat("bob-tok", "alice", "bob");
   ok(r.status === 200, `bob 首次调用应放行, got ${r.status}`);
-  const rows = engine.db.$client.prepare("SELECT user,purpose,cost FROM usage_ledger WHERE user='bob'").all();
-  ok(rows.length === 1 && rows[0].user === "bob", `归因必须票面=bob(冒充作废): ${JSON.stringify(rows)}`);
+  const rows = engine.db.$client.prepare("SELECT identity,purpose,cost FROM usage_ledger WHERE identity='bob'").all();
+  ok(rows.length === 1 && rows[0].identity === "bob", `归因必须票面=bob(冒充作废): ${JSON.stringify(rows)}`);
   ok(Math.abs(rows[0].cost - 0.02) < 1e-9, `成本入账 ${rows[0].cost}`);
   ok(Math.abs(engine.dayCost("bob") - 0.02) < 1e-9, "dayCost 同步");
 }
@@ -96,7 +96,7 @@ const chat = (auth, attrUser, scene) =>
   ok(r.status === 429, `hard 0.05 已越(0.06),第四次应 429, got ${r.status}`);
   const rb = JSON.stringify(await r.json());
   ok(rb.includes("预算") && rb.includes("场景日预算耗尽:bob"), "429 说明含场景预算");
-  ok(engine.db.$client.prepare("SELECT COUNT(*) AS n FROM usage_ledger WHERE user='bob'").get().n === 3, "被拒调用不进 ledger(零模型流量)");
+  ok(engine.db.$client.prepare("SELECT COUNT(*) AS n FROM usage_ledger WHERE identity='bob'").get().n === 3, "被拒调用不进 ledger(零模型流量)");
   ok(softs.n === 1 && engine.db.$client.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject='scene:bob'").get().n === 1, "soft 仍一条");
 }
 // 3 scope:panel 票能看面板、碰模型端点 403
@@ -110,8 +110,8 @@ const chat = (auth, attrUser, scene) =>
 {
   const r = await chat("root-tok", "whoever");
   ok(r.status === 200, "legacy 票放行");
-  const row = engine.db.$client.prepare("SELECT user FROM usage_ledger WHERE purpose='test' ORDER BY id DESC LIMIT 1").get();
-  ok(row.user === "whoever", `legacy 不覆盖自报归因: ${JSON.stringify(row)}`);
+  const row = engine.db.$client.prepare("SELECT identity FROM usage_ledger WHERE purpose='test' ORDER BY id DESC LIMIT 1").get();
+  ok(row.identity === "whoever", `legacy 不覆盖自报归因: ${JSON.stringify(row)}`);
 }
 // 5 cookie 流转:bob 换 cookie → 面板可看;check 回显票面 user
 {
