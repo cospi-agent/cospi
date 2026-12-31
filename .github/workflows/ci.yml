@@ -340,6 +340,8 @@ jobs:
         run: node tools/capability-editor-test.mjs
       - name: "panel export/import (#297:Panel→CLI→本地工作区闭环;依赖 #291(未合入,验证占位响应)+可行动提示提取)"
         run: node tools/panel-export-import-test.mjs
+      - name: "employee monitoring (#301:从既有表聚合/跨员工不串账/隔离正确/不新建第二本账 DEC-19/DEC-20)"
+        run: node tools/employee-monitoring-test.mjs
       - name: "Trigger 双轨(#108:@实时必达/攒窗一次归纳计量/归并双向回溯/套娃限深/需人处理不吞单)"
         run: node tools/trigger-window-test.mjs
       - name: "PluginApi 五词面(#109:七域样例/越权 fail-closed 报角色缺域/老清单零迁移/词表单一真源)"
