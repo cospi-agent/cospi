@@ -259,6 +259,7 @@
 - `tools/audit-test.mjs`
 - `tools/auth-test.mjs`
 - `tools/backup-test.mjs`
+- `tools/capability-editor-test.mjs`
 - `tools/capability-registration-test.mjs`
 - `tools/channel-audit-test.mjs`
 - `tools/channel-contract-test.mjs`
