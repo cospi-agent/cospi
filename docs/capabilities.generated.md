@@ -278,6 +278,7 @@
 - `tools/docs-anchor-test.mjs`
 - `tools/docs-impact-test.mjs`
 - `tools/drift-test.mjs`
+- `tools/employee-deps-test.mjs`
 - `tools/env-test.mjs`
 - `tools/event-runtime-test.mjs`
 - `tools/event-unsubscribe-test.mjs`
