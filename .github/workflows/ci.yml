@@ -334,6 +334,8 @@ jobs:
         run: node tools/employee-credentials-test.mjs
       - name: "employee lifecycle (#293:安装→升级→回滚→卸载四态闭环/升级失败留脏可续跑/卸载不误删共享资源/DEC-15 落既有白名单层)"
         run: node tools/employee-lifecycle-test.mjs
+      - name: "panel employees (#295:只读读面/数据只来自既有真源/预算聚合复用既有列/不新建第二套聚合真源)"
+        run: node tools/panel-employees-test.mjs
       - name: "Trigger 双轨(#108:@实时必达/攒窗一次归纳计量/归并双向回溯/套娃限深/需人处理不吞单)"
         run: node tools/trigger-window-test.mjs
       - name: "PluginApi 五词面(#109:七域样例/越权 fail-closed 报角色缺域/老清单零迁移/词表单一真源)"
