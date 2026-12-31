@@ -606,3 +606,8 @@
 - #302 [design] 外部 Executor 接入契约与企业系统集成面
 - #300 [feat] 企业模板仓（内网 AssetFeed / MarketplaceSource）
 - #290 [design] Employee Manifest 规格收口：Draft 2 的三个分叉落成可执行规格
+
+## [0.9.3] - 2026-12-31
+
+### 变更(issues)
+- #298 [test] 干净机完整部署验证（create → start → 派单 → 交付 → 升级 → 回滚）
