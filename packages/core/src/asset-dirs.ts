@@ -1,14 +1,15 @@
 /**
  * 资产目录词表(issue#285 唯一真源)。
  *
- * 为什么要有这个文件:`resource_catalog.path` 一列混了**三种形状** ——
- *   · `loadResources()` 的 skills/workflows 存**绝对路径**(`join(assetsRoot, ...)`);
+ * 为什么要有这个文件:`resource_catalog.path` 历史上混了**三种形状** ——
+ *   · `loadResources()` 扫描侧 skills/workflows 的 `Resource.path` 存**绝对路径**(skills.ts 靠它直读文件,扫描侧保留绝对形);
  *   · `fnResources()` 存**仓内相对**(`functions/<name>/function.json`);
- *   · `processor.ts` 存**裸 family 名**(`def.family`,既非路径也非目录)。
- * 而 `ResourceResolver.idForPath()` 原先把目录名写成字面量 `(skills|workflows|config)`,
- * 于是 `functions/` 与 `pi-extensions/` 里的资产**会被登记进 catalog**(扫描面认它),
- * 却在**授权面归不了位** ⇒ `canPath()` 恒 false,且报错与「未授权」同形 ——
- * 运维去翻 `grants.json` 会发现什么都没缺,真相是这条路径**根本没走到授权判定**。
+ *   · `processor.ts` 存**裸 family 名**(`def.family`,既非路径也非目录;既定例外,授权走 id,不收敛)。
+ * #285 让 `ResourceResolver.idForPath()` 用本函数把三形归一到同一键(兼容层);#319(DEC-30)进一步让
+ * **落库侧** `Grants.syncCatalog` 单向收敛为仓内相对形 ⇒ `resource_catalog.path` 只存一种形状(processor 例外),
+ * 「扫到了没登记」与「登记了查不到」从此可诊断。
+ * 在 #285 之前,`idForPath()` 把目录名写成字面量 `(skills|workflows|config)`,`functions/` 与 `pi-extensions/`
+ * 里的资产会被登记进 catalog 却在授权面归不了位 ⇒ `canPath()` 恒 false 且与「未授权」同形,运维翻 `grants.json` 查不出缺什么。
  *
  * ⇒ 不变量:**登记面 ⊆ 授权面**。新增资产目录只改本词表一处;
  *   `tools/toplevel-guard-test.mjs` 的 D3 断言「被扫描/登记的形态 ⊆ 本词表」,漏登记 = CI 判红。
