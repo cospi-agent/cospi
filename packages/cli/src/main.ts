@@ -325,7 +325,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // issue#130 降级三因非静默:输出降级事件 emit output.degraded(落 domain_events 可审计 + 总线可订阅);coalesceMs 缺省 500ms。
   // issue#131 回执链:ChannelManager 直拿 engine 做引用反查+建票(入站面与事件面共用同一条闸 Engine.actionReply)。
   // #136 终稿 durable:effects 接 engine.addEffect(once_key `deliver:<ticketId>:<assignmentId>` 幂等入队,重复/重放一行)。
-  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: masterKey, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine, effects: engine });
+  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: masterKey, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine, effects: engine, nodeId: engine.nodeId });
   // #135 G1 源端接流:kernel worker 的 output.delta → 渠道实时面 adapter.stream(无实时面 → 报告仍走 notify 整份投递)。
   const stopLiveOutputs = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
   // 资产生命周期(资产系统):boot 后稍后一扫,此后每日——归档/删除不靠人记。

@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine } from "../packages/core/src/index.ts";
+import { Engine, formatTrigger, triggerUser, triggerChannel } from "../packages/core/src/index.ts";
 import { createGwServer, makeAuthGate } from "../packages/modelgw/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
 import { Router } from "../packages/router/src/router.ts";
@@ -269,7 +269,8 @@ await triage.tick(); // 一次裁决连续两次 submit_task → 两张派生票
   ok(!!r1.turn && !!r2.turn && r1.turn !== r2.turn, `⑧并发两回合各有回合 ID(${r1.turn} vs ${r2.turn})`);
   const rows = engine.db.$client.prepare("SELECT * FROM usage_ledger WHERE turn_ref IN (?, ?)").all(r1.turn, r2.turn);
   ok(rows.length === 2 && rows.some((r) => r.turn_ref === r1.turn) && rows.some((r) => r.turn_ref === r2.turn), "⑧两笔账各归各回合(关联键实测)");
-  ok(rows.every((r) => r.user === "alice" && r.channel === "im"), "⑧同人同渠道不混账");
+  // issue#321:账行主体=trigger(哪来:身份段+道)与 consumer(为谁);user/channel 列已退场。
+  ok(rows.every((r) => triggerUser(r.trigger) === "alice" && triggerChannel(r.trigger) === "im"), "⑧同人同渠道不混账");
   ok(rows.every((r) => r.ticket === null && r.turn_ref !== null), "⑧允许无票调用:无票同样入键");
   const qr = engine.db.$client.prepare("SELECT purpose, turn_ref, ticket FROM usage_ledger WHERE turn_ref = ?").all(q.triggerId);
   ok(qr.length >= 3 && qr.every((r) => r.turn_ref === q.triggerId), `⑧各归各触发:同一触发的 ${qr.length} 笔调用全挂源队列 ID`);

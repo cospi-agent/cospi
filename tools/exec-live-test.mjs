@@ -167,7 +167,7 @@ try {
   ok(types.has("ticket.created") && types.has("exec.claimed") && types.has("exec.reported"), "审计包含 created/claimed/reported 事件");
   ok(types.has("exec.late_report"), "迟到回写留痕 exec.late_report");
   const led = audit.data.ledger.find((l) => l.basis === "reported_external");
-  ok(led?.ticket === tid && led.transport === "external" && led.user === "demo", "审计包账行归因照票面 user + transport=external");
+  ok(led?.ticket === tid && led.transport === "external" && led.identity === "demo", "审计包账行归因照票面身份段(identity=demo)+ transport=external");
 
   const usage = await get("/v1/usage");
   const row = usage.data.rows.find((r) => r.transport === "external" && r.purpose === "exec.external");

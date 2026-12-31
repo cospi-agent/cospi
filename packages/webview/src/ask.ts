@@ -27,7 +27,7 @@ export interface AskInput {
 }
 
 /** 模型调用:单轮非流式,记账走网关计量收口(attribution=purpose:analysis+票/派遣,全链可对)。 */
-async function callAnalysisModel(input: AskInput, ticketId: string, assignmentId: string, system: string, prompt: string):
+async function callAnalysisModel(engine: Engine, input: AskInput, ticketId: string, assignmentId: string, system: string, prompt: string):
   Promise<{ content: string; tokensIn: number; tokensOut: number }> {
   const res = await fetch(`${input.gateway}/v1/chat/completions`, {
     method: "POST",
@@ -35,7 +35,7 @@ async function callAnalysisModel(input: AskInput, ticketId: string, assignmentId
       "content-type": "application/json",
       ...(input.credentials.authorization ? { authorization: input.credentials.authorization } : {}),
       ...(input.credentials.cookie ? { cookie: input.credentials.cookie } : {}),
-      "x-mastrap-attribution": JSON.stringify({ user: input.scope.user, channel: "panel", purpose: "analysis", ticket: ticketId, assignment: assignmentId }),
+      "x-mastrap-attribution": JSON.stringify({ user: input.scope.user, channel: "panel", purpose: "analysis", trigger: formatTrigger({ instance: engine.nodeId, lane: "panel", identity: input.scope.user }), consumer: input.person ?? input.scope.user, ticket: ticketId, assignment: assignmentId }),
     },
     body: JSON.stringify({
       model: "analysis",
@@ -85,7 +85,7 @@ export async function askQuestion(engine: Engine, input: AskInput): Promise<AskR
         return { ok: true, result: a.conclusion, tokensIn: 0, tokensOut: 0, cost: 0 };
       }
       const { system, user: prompt } = analysisPrompt(input.text, a);
-      const m = await callAnalysisModel(input, ticketId, assignmentId, system, prompt);
+      const m = await callAnalysisModel(engine, input, ticketId, assignmentId, system, prompt);
       return {
         ok: true,
         result: `${m.content}\n\n—— 数据面引用(口径分列,零并账) ——\n${renderAnalysisData(a)}`,

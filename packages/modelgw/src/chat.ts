@@ -65,7 +65,7 @@ function parseAttribution(header: string | undefined): Attribution {
     if (!raw || typeof raw !== "object") return {};
     const o = raw as Record<string, unknown>;
     const out: Attribution = {};
-    for (const k of ["user", "channel", "purpose", "ticket", "assignment", "scene"] as const) {
+    for (const k of ["user", "channel", "purpose", "ticket", "assignment", "scene", "trigger", "consumer"] as const) {
       if (typeof o[k] === "string") out[k] = o[k] as string;
     }
     if (Array.isArray(o.chain)) out.chain = o.chain.filter((x): x is string => typeof x === "string").slice(0, 16);

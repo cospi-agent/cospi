@@ -326,8 +326,10 @@ function addFig(a: UsageFig, calls: number, tokens_in: number, tokens_out: numbe
 interface UsageWindowRow {
   ts: string;
   basis: string;
-  user: string | null;
-  channel: string | null;
+  /** issue#321:账行票面主体①=trigger(哪来);身份段经 triggerUser 取(下方 dimKey 同口径)。 */
+  trigger: string | null;
+  /** issue#321:账行票面主体②=consumer(为谁)。 */
+  consumer: string | null;
   purpose: string | null;
   model_class: string | null;
   alias: string | null;
@@ -342,7 +344,7 @@ function fetchUsageWindow(engine: Engine, startIso: string, endIso: string): Usa
     .select({
       ts: schema.usageLedger.ts,
       basis: sql<string>`COALESCE(${schema.usageLedger.basis},'settled')`,
-      identity: schema.usageLedger.identity,
+      trigger: schema.usageLedger.trigger,
       consumer: schema.usageLedger.consumer,
       purpose: schema.usageLedger.purpose,
       model_class: schema.usageLedger.model_class,
@@ -1288,8 +1290,11 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       sendJson(res, 201, { ok: true, ticketId: rr.ticketId, triggerId: rr.triggerId, assignmentId: rr.assignmentId });
       return true;
     }
+    // issue#321:trigger 是调用方给的整串(CLI 已按 node_id+lane+identity 拼好);给不出才用 lane/user 兜底拼。
+    // 此前路由无视 raw.trigger 重拼 ⇒ CLI 的 --user/--channel 静默丢失(票面落 anonymous/cli)。
+    const rawTrigger = str(raw.trigger);
     const r = engine.submit({
-      text, trigger: formatTrigger({ instance: engine.nodeId, lane: str(raw.lane) ?? "cli", identity: user }), consumer: consumer, replyTo: str(raw.replyTo), alias,
+      text, trigger: rawTrigger ?? formatTrigger({ instance: engine.nodeId, lane: str(raw.lane) ?? "cli", identity: user }), consumer: consumer, replyTo: str(raw.replyTo), alias,
       envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),
       execHint: raw.execHint === "external" || raw.execHint === "human" ? raw.execHint : undefined,
       caps: Array.isArray(raw.caps) ? raw.caps.map(String) : undefined,
@@ -2979,8 +2984,9 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     const dims: Record<string, Map<string, { cur: ByBasis; prev: ByBasis }>> = {
       user: new Map(), alias: new Map(), purpose: new Map(), class: new Map(), channel: new Map(),
     };
+    // issue#321:分维五轴=user(身份段)/alias/purpose/class/channel(传输道=trigger 中段),与 state.ts 账行口径一致。
     const dimKey = (r: UsageWindowRow, dim: string): string =>
-      (dim === "user" ? r.user : dim === "alias" ? r.alias : dim === "purpose" ? r.purpose : dim === "class" ? r.model_class : r.channel) ?? "(none)";
+      (dim === "user" ? triggerUser(r.trigger) : dim === "alias" ? r.alias : dim === "purpose" ? r.purpose : dim === "class" ? r.model_class : triggerChannel(r.trigger)) ?? "(none)";
     for (const r of rows) {
       const day = localDayOf(r.ts);
       if (day === null) continue;

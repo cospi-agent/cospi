@@ -1201,7 +1201,8 @@ export class Engine implements ActionRefLedger {
       this.setStage(ticketId, "waiting_human", "human executor:等执行人回执");
       this.emit("human.requested", `ticket:${ticketId}`, { executor: "human", seq: stack.length });
     }
-    this.emit("trigger.received", `trigger_msg:${triggerId}`, { identity, lane, ticketId });
+    // subject 用 trigger:<triggerId>(与 auditBundle / 路由审计收口、recordDecision 同一命名空间;origin_trigger 即 triggerId)。
+    this.emit("trigger.received", `trigger:${triggerId}`, { identity, lane, ticketId });
     this.emit("ticket.created", `ticket:${ticketId}`, { alias, identity, lane, exec: external ? "external" : humanExec ? "human" : "local", consumer: consumer ?? null });
     return { ticketId, triggerId, assignmentId };
   }
@@ -3135,11 +3136,11 @@ export class Engine implements ActionRefLedger {
     return out;
   }
 
-  /** Per-user daily cost trend since an ISO instant (budget history chart). */
+  /** Per-identity daily cost trend since an ISO instant (budget history chart). issue#321:账行主体=identity(票面身份段),user 列已退场。 */
   budgetTrend(sinceIso: string): { user: string; day: string; cost: number; calls: number }[] {
     return this.db
       .select({
-        user: sql<string>`COALESCE(user,'(none)')`,
+        user: sql<string>`COALESCE(identity,'(none)')`,
         day: sql<string>`substr(ts,1,10)`,
         cost: sql<number>`COALESCE(SUM(cost),0)`,
         calls: sql<number>`COUNT(*)`,

@@ -39,6 +39,8 @@ import {
   OutputDocToText,
   OutputFrameQueue,
   outputRetryAfterMs,
+  formatTrigger,
+  TRIGGER_NO_INSTANCE,
 } from "@cospi/core";
 import type { ActionRefService, OutputEffectQueue } from "@cospi/core";
 
@@ -107,6 +109,8 @@ export interface ChannelManagerOpts {
   baseUrl: string;
   db: Db;
   token?: string;
+  /** issue#321 本机节点身份(= cospi.json 的 `node_id`,daemon 装配注入):入站回执建票拼 trigger 用;缺省 `local` 哨兵。 */
+  nodeId?: string;
   /** #131 可交互动作引用面(只读反查 + 消费):Engine 的结构子集,缺省=不接线(带 ref 的入站按拒收处理)。 */
   refs?: ActionRefService;
   /** #130 `output.degraded` 域事件出口:daemon 装配接 engine.emit(落 domain_events + 总线,两形态可查);缺省 console.warn(不静默)。 */
@@ -168,6 +172,7 @@ export class ChannelManager implements ChannelBus {
   private readonly adapters = new Map<string, ChannelEndpoint>();
   private readonly baseUrl: string;
   private readonly token?: string; // 内部凭据(daemon.secret):/v1/chat 闸必开,ingest 必须携带(issue#9 P0)
+  private readonly nodeId: string;
   private readonly db: Db;
   private readonly refs: ActionRefService | undefined;
   private readonly effects: OutputEffectQueue | undefined;
@@ -180,6 +185,7 @@ export class ChannelManager implements ChannelBus {
     this.baseUrl = opts.baseUrl;
     this.db = opts.db;
     this.token = opts.token;
+    this.nodeId = opts.nodeId ?? TRIGGER_NO_INSTANCE;
     this.refs = opts.refs;
     this.effects = opts.effects;
     this.emitFn = opts.emit ?? ((type, subject, data) => console.warn(`[${type}] ${subject} ${JSON.stringify(data)}`));
@@ -575,7 +581,9 @@ export class ChannelManager implements ChannelBus {
         await this.deliverSend(adapter, target, msg, { visibility: "owner", redacted: false, sessionKey: channel, ref: ref })
           .catch((e) => console.error(`channel ${adapterName} send:`, e));
       };
-      const r = this.refs?.actionReply({ ref, text, channel, user });
+      // issue#321:回执建票的票面主体 = trigger(哪来)+ consumer(为谁)。渠道侧只声明「哪来」(道+身份),
+      // 投递地址就是本会话 channel(`<渠道>:<目标>`),消费者=发回执的人。
+      const r = this.refs?.actionReply({ ref, text, trigger: formatTrigger({ instance: this.nodeId, lane: adapterName, identity: user }), consumer: user, replyTo: channel });
       if (r === undefined) {
         this.emitFn("action.error", `actionRef:${ref}`, { kind: "unknown_ref", note: "引用面未接线(回执拒,不建票不进模型)" }); // #154:不带 ref 键
         await sendRefusal(`回执拒收:引用 ${ref} 不可回溯(引用面未接线),已拒,不再触发。`);
