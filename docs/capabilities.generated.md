@@ -281,6 +281,7 @@
 - `tools/evolve-test.mjs`
 - `tools/exec-live-test.mjs`
 - `tools/exec-test.mjs`
+- `tools/executor-contract-test.mjs`
 - `tools/external-integration-test.mjs`
 - `tools/external-sync-test.mjs`
 - `tools/four-layer-test.mjs`
