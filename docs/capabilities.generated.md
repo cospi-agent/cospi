@@ -309,6 +309,7 @@
 - `tools/mcp-auth-test.mjs`
 - `tools/mcp-proxy-test.mjs`
 - `tools/mcp-smoke-test.mjs`
+- `tools/multi-node-fault-drills-test.mjs`
 - `tools/multi-node-primitives-test.mjs`
 - `tools/node-resolution-test.mjs`
 - `tools/obs-features-test.mjs`

@@ -216,7 +216,7 @@
 | # | 差距 | 现状 vs 目标 |
 | --- | --- | --- |
 | 4 | 面板深化 | 导航 = **单条内联 TabsList**（`webview/ui/src/App.tsx`；**条数写死必腐，要引用现查该文件**）：票详情 stage 流水 + 台账关联 + report、票行审计包导出（json/jsonl）、drift 漂移卡片、用量日成本/硬预算水位——面板二期已落。缺：Decision 理由链详情、Replay 渲染、Audit CSV 导出、p50/p95 |
-| 5 | 常驻运维 | `cospi service install`（macOS LaunchAgent / systemd user）与 `cospi backup`/`restore`（凭据擦除、restore 报重新供给清单）已落；缺 magpie 降级演练脚本（"杀进程零丢单"机制已有，缺演练自动化） |
+| 5 | 常驻运维 | `cospi service install`（macOS LaunchAgent / systemd user）与 `cospi backup`/`restore`（凭据擦除、restore 报重新供给清单）已落；多节点故障演练自动化已落（`tools/multi-node-fault-drills-test.mjs`：杀进程 SIGKILL 零丢单 + HTTP 拉取面 410 与会话层 `assertGeneration`/`sessionHot` 严格分口径 / 断网重放 `received ≠ deployed` 分账不串 / 主节点切换防环 + 可读事故报告）；残余 = magpie 专属降级演练脚本 |
 | 6 | 端点调度 | **残余（2026-12-23 重核，旧口径作废）**：`chat.ts` 已有 issue#125 组内顺序降级链（`routing:"order"` 候选链逐跳 + 每跳留账 + 全链尽 503 fail-closed）+ `SceneRouting.chain` + `class_cap` 4 档 `ModelClass` ⇒「无 fallback / 无 tier 路由」不成立。真残余 = 流式短路（响应头已发，首字节后才降级会断中途流 ⇒ 单跳，注释已记）+ 无 provider 注册位；闲置 compaction / 面板 WebLLM·WebMCP（选配）不变 |
 | 7 | 审计增强 | 一票全记录 JSON/JSONL 审计包导出已落（M10 契约）；缺 CSV 导出、Decisions 流（含 ignore 与 "would accept"）与 policy 版本史成表 |
 

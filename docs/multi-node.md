@@ -104,4 +104,4 @@ store.restore(sessionKey, gen);               // 恢复检查点续跑，不重�
 
 ## 验收
 
-`tools/multi-node-primitives-test.mjs`（`only_on` 门 / hop 防环 / `sync` 权限闸 / 导出脱敏与幂等导入）、`tools/four-layer-test.mjs`（`sync_deploy` received≠deployed 分账 / 执行代次防双写 / 会话恢复）。
+`tools/multi-node-primitives-test.mjs`（`only_on` 门 / hop 防环 / `sync` 权限闸 / 导出脱敏与幂等导入）、`tools/four-layer-test.mjs`（`sync_deploy` received≠deployed 分账 / 执行代次防双写 / 会话恢复）、`tools/multi-node-fault-drills-test.mjs`（杀进程 SIGKILL / 断网重放 / 主节点切换三场演练与可读事故报告，明确区分 HTTP 拉取面 410 与会话层 `SqliteSessionStore.assertGeneration` 抛错 + `sessionHot` 冷却）。

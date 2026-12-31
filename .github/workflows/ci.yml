@@ -148,6 +148,8 @@ jobs:
         run: node tools/pi-extension-plugin-test.mjs
       - name: multi-node primitives (issue #52: only_on gate / hop loop guard / sync permission / idempotent import)
         run: node tools/multi-node-primitives-test.mjs
+      - name: "multi-node fault drills (issue #299: SIGKILL 零丢单+410/assertGeneration+sessionHot 分口径 / 断网重放分账 / 主切防环+事故报告)"
+        run: node tools/multi-node-fault-drills-test.mjs
       - name: "ticket tree (#115: 父子派生/深度上限拒/取消传播无孤儿/预算树聚合防拆票逃预算/模型继承/失败升级)"
         run: node tools/ticket-tree-test.mjs
       - name: "subagent permissions (#116: on-behalf-of 贯穿链/单调降权父∩子/payload 自称忽略/rootPrincipal 审计回放)"

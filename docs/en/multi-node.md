@@ -68,4 +68,4 @@ Two common real scenarios push single-machine cospi into multi-node shape:
 COSPI_MAX_HOPS=3 cospi start   # delegation chain cap (default 3); over-limit ticket creation is refused with ticket.hop_limit_exceeded
 ```
 
-Acceptance coverage: `tools/multi-node-primitives-test.mjs` (only_on gate / hop loop guard / sync permission gate / export redaction and idempotent import), `tools/four-layer-test.mjs` (`sync_deploy` received≠deployed accounting / execution-generation double-write guard / session restore).
+Acceptance coverage: `tools/multi-node-primitives-test.mjs` (only_on gate / hop loop guard / sync permission gate / export redaction and idempotent import), `tools/four-layer-test.mjs` (`sync_deploy` received≠deployed accounting / execution-generation double-write guard / session restore), `tools/multi-node-fault-drills-test.mjs` (SIGKILL / network-partition / primary-failover fault drills with readable incident reports, explicitly separating HTTP pull-face 410 from session-layer `SqliteSessionStore.assertGeneration` throws + `sessionHot` cooldown).
