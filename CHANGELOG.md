@@ -596,3 +596,13 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.9.2] - 2026-12-31
+
+### 变更(issues)
+- #319 [design] resource_catalog.path 三形混装 + 资产根形参与实参名不一致（#285 的另一半）
+- #318 [design] 执行体名册有成员没有选成员的口：dispatch.route 缺输入而非缺层
+- #317 [design] 会话状态有两个真源：session_meta/session_event 是无生产调用方的死面（按 DEC-28 整面退场）
+- #302 [design] 外部 Executor 接入契约与企业系统集成面
+- #300 [feat] 企业模板仓（内网 AssetFeed / MarketplaceSource）
+- #290 [design] Employee Manifest 规格收口：Draft 2 的三个分叉落成可执行规格
