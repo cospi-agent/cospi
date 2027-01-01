@@ -8,6 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, OP_PERSON_PREFIX, normalizeGrantSubject, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, formatTrigger, triggerChannel, triggerUser, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { checkPrincipal, issueToken, maskToken, readPrincipals, revokeScopeForUser, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
+import { exportEmployee, importEmployee } from "./employeestore.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
 import { dirHash } from "./skillstore.ts";
@@ -3287,6 +3288,21 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       return true;
     }
     rpcError(-32601, `method not found: ${msg.method}`);
+    return true;
+  }
+  // #347:员工包导出/导入 HTTP 面 —— 面板走服务面,不直接写 state 目录。
+  if (req.method === "POST" && url.pathname === "/v1/admin/employee/export") {
+    const body = JSON.parse((await readReqBody(req)).toString("utf8")) as { employeeId?: string; out?: string };
+    if (!body.employeeId || !body.out) { sendJson(res, 400, { error: "employeeId 和 out 必填" }); return true; }
+    const r = exportEmployee(engine.stateDir, body.employeeId, { out: body.out });
+    sendJson(res, r.ok ? 200 : 400, r);
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/admin/employee/import") {
+    const body = JSON.parse((await readReqBody(req)).toString("utf8")) as { file?: string; employeeId?: string };
+    if (!body.file) { sendJson(res, 400, { error: "file 必填" }); return true; }
+    const r = importEmployee(engine.stateDir, body.file, body.employeeId ? { employeeId: body.employeeId } : {});
+    sendJson(res, r.ok ? 200 : 400, r);
     return true;
   }
   return false;

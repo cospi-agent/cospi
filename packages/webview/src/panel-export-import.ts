@@ -21,35 +21,31 @@ export interface PanelImportResult {
 
 /**
  * 面板导出员工包。
- * 注:依赖 #291 的 exportEmployee(未合入,返回占位)。
- * DEC-23:调用同一份导出实现,不复制逻辑。
+ * #347:#291 已合入,通过 routes.ts 注入的 exportFn 调用同一份实现(DEC-23:不复制逻辑)。
+ * 未注入 ⇒ 返回占位(向后兼容)。
  */
 export async function panelExportEmployee(
   engine: Engine,
   employeeId: string,
   out: string,
+  exportFn?: (stateDir: string, employeeId: string, opts: { out: string }) => { ok: boolean; error?: string; file?: string },
 ): Promise<PanelExportResult> {
-  // TODO: #291 合入后启用真实导出
-  return {
-    ok: false,
-    error: "面板导出功能依赖 #291,待其合入后启用",
-  };
+  if (!exportFn) return { ok: false, error: "导出功能未接线(路由层未注入 exportEmployee)" };
+  return exportFn(engine.stateDir, employeeId, { out });
 }
 
 /**
  * 面板导入员工包到本地工作区。
- * 注:依赖 #291 的 importEmployee(未合入,返回占位)。
+ * #347:#291 已合入,通过 routes.ts 注入的 importFn 调用同一份实现。
  * 红线:面板不直接写 state 目录,走既有服务面。
  */
 export async function panelImportEmployee(
   engine: Engine,
   file: string,
+  importFn?: (stateDir: string, file: string, opts?: { employeeId?: string }) => { ok: boolean; error?: string },
 ): Promise<PanelImportResult> {
-  // TODO: #291 合入后启用真实导入
-  return {
-    ok: false,
-    error: "面板导入功能依赖 #291,待其合入后启用",
-  };
+  if (!importFn) return { ok: false, error: "导入功能未接线(路由层未注入 importEmployee)" };
+  return importFn(engine.stateDir, file);
 }
 
 /**

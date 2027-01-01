@@ -339,6 +339,7 @@
 - `tools/panel-category-test.mjs`
 - `tools/panel-employees-test.mjs`
 - `tools/panel-export-import-test.mjs`
+- `tools/panel-export-wire-test.mjs`
 - `tools/panel-login-test.mjs`
 - `tools/panel-perf-test.mjs`
 - `tools/panel-skills-test.mjs`
