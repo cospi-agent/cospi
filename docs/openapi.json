@@ -352,6 +352,34 @@
         "note": "admin/legacy 专属(env_kv 写)"
       },
       {
+        "capability": "员工包导出(/v1/admin/employee/export)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "full",
+          "worker": "deny"
+        },
+        "ops": [
+          "GET /v1/admin/employee/export"
+        ],
+        "note": "任何在场票面可读;员工包导出(自包含 + sha256 校验)"
+      },
+      {
+        "capability": "员工包导入(/v1/admin/employee/import)",
+        "external": true,
+        "cells": {
+          "admin": "full",
+          "panel": "deny",
+          "chat": "full",
+          "worker": "deny"
+        },
+        "ops": [
+          "POST /v1/admin/employee/import"
+        ],
+        "note": "任何在场票面可写;员工包导入(sha256 校验 + 安全闸)"
+      },
+      {
         "capability": "触发队列(/v1/trigger)",
         "cells": {
           "admin": "full",
@@ -3509,6 +3537,91 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/admin/employee/export": {
+      "get": {
+        "x-scope": "admin|chat",
+        "x-scope-note": "任何在场票面可读;员工包导出(自包含 + sha256 校验)",
+        "summary": "员工包导出",
+        "description": "任何在场票面可读。导出员工清单 + 能力包 + sha256 校验,自包含格式。",
+        "responses": {
+          "200": {
+            "description": "{ok:true,manifest:EmployeePackage}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/admin/employee/import": {
+      "post": {
+        "x-scope": "admin|chat",
+        "x-scope-note": "任何在场票面可写;员工包导入(sha256 校验 + 安全闸)",
+        "summary": "员工包导入",
+        "description": "任何在场票面可写。导入员工包,sha256 校验 + 安全闸(同 template.ts 口径)。",
+        "security": [
+          {
+            "adminAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "manifest"
+                ],
+                "properties": {
+                  "manifest": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ok:true,imported:EmployeeImportResult}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid manifest / sha256 mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
