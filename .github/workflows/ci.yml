@@ -288,6 +288,8 @@ jobs:
         run: node tools/panel-ux-test.mjs
       - name: "投递账只读面(#236:fixture 直插 report_artifact/im_notify/effects → /panel/audit → 投递账装配;空库空数组/满库非空/跨 user 403+404 零泄漏/600→500 clamp)"
         run: node tools/deliver-test.mjs
+      - name: "deliver 多目标交付(#289:派发侧透传 targets/关联面 N 行/sent_ts 幂等凭据/重放不重铸/失败目标单独补投/once_key 两段不变/im_notify 表结构不变)"
+        run: node tools/deliver-multi-target-test.mjs
       - name: "面板实测 bug(#91-#95:卡壳分类/切票重拉/全表计数/降级渲染/日界口径)"
         run: node tools/panel-bugs-test.mjs
       - name: "channel 契约收口(#86:turn 错误态/toolTrace 结构化/worker-report 并卡/reload 单例压测)"

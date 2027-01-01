@@ -519,6 +519,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
       mcpServers: mcpServersFor(consumer),
       piExtensions: ext.refs, // issue#43:这一票的物化集(默认空清单=一个都不装)
       piExtConfig: ext.config, // issue#49:非敏感配置注入(cospi-ext-config.json + COSPI_PI_EXT_CONFIG)
+      targets: ticket.deliver_targets ? (JSON.parse(ticket.deliver_targets) as string[]) : undefined, // issue#289 DEC-06:多目标透传
       planPhase,
     });
   });

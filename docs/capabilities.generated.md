@@ -157,7 +157,7 @@
 | 表名 | Schema 符号 | 字段 |
 | --- | --- | --- |
 | `trigger_msg` | `triggerMsg` | `id`, `ts`, `source`, `channel`, `sender`, `text` |
-| `ticket` | `ticket` | `id`, `created_ts`, `updated_ts`, `stage`, `blocked_reason`, `external_ref`, `source`, `title`, `brief`, `trigger`, `origin_trigger`, `model_alias`, `env_tier`, `repo`, `report`, `report_ts`, `exec_hint`, `caps`, `exec_attempts`, `kind`, `budget_calls`, `budget_tokens`, `priority`, `turn_ref`, `report_json`, `human`, `consumer`, `visibility`, `origin`, `destructive`, `review_of`, `dryrun`, `asset_sha`, `asset_dirty`, `plan_hash`, `hop_count`, `origin_node`, `parent_id`, `sub_policy`, `delegation`, `action_ref` |
+| `ticket` | `ticket` | `id`, `created_ts`, `updated_ts`, `stage`, `blocked_reason`, `external_ref`, `source`, `title`, `brief`, `trigger`, `origin_trigger`, `model_alias`, `env_tier`, `repo`, `report`, `report_ts`, `exec_hint`, `caps`, `exec_attempts`, `kind`, `budget_calls`, `budget_tokens`, `priority`, `turn_ref`, `report_json`, `human`, `consumer`, `visibility`, `origin`, `destructive`, `review_of`, `dryrun`, `asset_sha`, `asset_dirty`, `plan_hash`, `hop_count`, `origin_node`, `parent_id`, `sub_policy`, `delegation`, `deliver_targets`, `action_ref` |
 | `assignment` | `assignment` | `id`, `ticket_id`, `created_ts`, `started_ts`, `ended_ts`, `status`, `cwd`, `session_dir`, `pid`, `result`, `error`, `tokens_in`, `tokens_out`, `cost`, `action_ref` |
 | `stage_history` | `stageHistory` | `id`, `ticket_id`, `stage`, `from_stage`, `ts`, `note` |
 | `inbox_state` | `inboxState` | `key`, `read_ts`, `snooze_until`, `archived_ts` |
@@ -272,6 +272,7 @@
 - `tools/create-home-test.mjs`
 - `tools/create-test.mjs`
 - `tools/decision-test.mjs`
+- `tools/deliver-multi-target-test.mjs`
 - `tools/deliver-test.mjs`
 - `tools/devassist-test.mjs`
 - `tools/dispatch-route-test.mjs`
