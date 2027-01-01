@@ -164,7 +164,7 @@
 | `inbox_mute` | `inboxMute` | `scope`, `until_ts` |
 | `decision_log` | `decisionLog` | `id`, `ts`, `point`, `subject`, `input`, `mode`, `decision`, `confidence`, `funnel`, `conflict` |
 | `effects` | `effects` | `id`, `kind`, `payload`, `status`, `attempts`, `next_ts`, `last_error`, `once_key`, `priority` |
-| `report_artifact` | `reportArtifact` | `assignment_id`, `artifact_ref`, `target`, `ticket_id`, `kind`, `sha256`, `scope`, `ts` |
+| `report_artifact` | `reportArtifact` | `assignment_id`, `artifact_ref`, `target`, `ticket_id`, `kind`, `sha256`, `scope`, `ts`, `sent_ts` |
 | `domain_events` | `domainEvents` | `id`, `ts`, `type`, `subject`, `data` |
 | `usage_ledger` | `usageLedger` | `id`, `gw_request_id`, `ts`, `trigger`, `identity`, `consumer`, `purpose`, `ticket`, `assignment`, `provider`, `model_id`, `model_class`, `tokens_in`, `tokens_out`, `cache_read`, `reasoning`, `transport`, `status`, `latency_ms`, `http_status`, `cost`, `basis`, `turn_ref`, `scene`, `format` |
 | `trigger_queue` | `triggerQueue` | `id`, `ts`, `source`, `kind`, `key`, `text`, `status`, `verdict`, `verdict_by`, `ticket_id`, `next_ts` |
