@@ -284,6 +284,7 @@
 - `tools/employee-deps-test.mjs`
 - `tools/employee-export-import-test.mjs`
 - `tools/employee-lifecycle-test.mjs`
+- `tools/employee-monitoring-test.mjs`
 - `tools/env-test.mjs`
 - `tools/event-runtime-test.mjs`
 - `tools/event-unsubscribe-test.mjs`
