@@ -139,6 +139,7 @@ flowchart TB
 | 两棵树与写边界 | `packages/core/src/paths.ts`（`PathGuard`、`runtimeLayout`）、`packages/core/src/runtime.ts`（`resolveRuntime`、`DURABILITY`） |
 | 状态目录解析 | `packages/cli/src/manifest.ts` 的 `resolveStateDir` |
 | 权限词表与角色模板 | `packages/core/src/perms.ts`（`PERMISSIONS`、`DOMAINS`、`ROLES`、`ROLE_DOMAINS`） |
+| 数字员工体系 | `packages/cli/src/employeestore.ts`（export/import）、`packages/core/src/assembly.ts`（依赖解析）、`packages/webview/src/panel-export-import.ts`（面板 DI）、`tools/employee-*-test.mjs`（台架） |
 | 不可自改清单 | `packages/core/src/selfdev.ts` 的 `DENY_PATHS` |
 
 **包布局**：`@cospi/*` 锁步发布，拓扑序的唯一真源是 `tools/publish-order.mjs` 的 `PUBLISH_ORDER`。主仓 `plugins/` 只保留与内核同生命周期的 `webapp` 与 `console`，其余渠道 / 算力 / 集成插件一律归 [marketplace](https://github.com/cospi-agent/marketplace)。

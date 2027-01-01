@@ -70,5 +70,6 @@ In more detail: Router folds history (last 12 messages verbatim + deterministic 
 | Token system (issue / rotate / revoke / admin split) | `packages/cli/src/tokens.ts` (`tk_*` tickets in `principals.json`) — acceptance `token-test.mjs`, `playbook-test.mjs` |
 | Panel approval tab + audit-bundle export | `packages/webview/src` (`state.ts` approvals, `index.ts` `/panel/audit` json/jsonl) — acceptance `audit-test.mjs`, `playbook-test.mjs` |
 | Panel | `packages/webview` |
+| Digital Employee System | `packages/cli/src/employeestore.ts` (export/import), `packages/core/src/assembly.ts` (dependency resolution), `packages/webview/src/panel-export-import.ts` (panel DI), `tools/employee-*-test.mjs` (benches) |
 
 **Auth**: `COSPI_TOKEN` covers everything in the diagram except the health probe and the data-free panel HTML. **Governance**: terminal GC, L1 memory-floor queueing and slot caps.
