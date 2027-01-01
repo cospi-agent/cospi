@@ -206,7 +206,7 @@ export const OPENAPI_SPEC = {
         capability: "员工包导出(/v1/admin/employee/export)",
         external: true,
         cells: { admin: "full", panel: "deny", chat: "full", worker: "deny" },
-        ops: ["GET /v1/admin/employee/export"],
+        ops: ["POST /v1/admin/employee/export"],
         note: "任何在场票面可读;员工包导出(自包含 + sha256 校验)",
       },
       {
@@ -382,7 +382,7 @@ export const OPENAPI_SPEC = {
   },
   paths: {
     "/openapi.json": {
-      get: {
+      post: {
         "x-scope": "public",
         summary: "本 OpenAPI 文档",
         description: "纯文档面,端点自身零鉴权(不含任何运行时数据)。内容 = JSON.stringify(OPENAPI_SPEC)。",
@@ -1275,7 +1275,7 @@ export const OPENAPI_SPEC = {
       },
     },
     "/v1/admin/employee/export": {
-      get: {
+      post: {
         "x-scope": "admin|chat",
         "x-scope-note": "任何在场票面可读;员工包导出(自包含 + sha256 校验)",
         summary: "员工包导出",
