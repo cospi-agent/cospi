@@ -279,6 +279,7 @@
 - `tools/docs-anchor-test.mjs`
 - `tools/docs-impact-test.mjs`
 - `tools/drift-test.mjs`
+- `tools/employee-credentials-test.mjs`
 - `tools/employee-deps-test.mjs`
 - `tools/employee-export-import-test.mjs`
 - `tools/employee-lifecycle-test.mjs`
