@@ -1,6 +1,6 @@
 {
   "name": "@cospi/plugin",
-  "version": "0.9.12",
+  "version": "0.9.13",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",

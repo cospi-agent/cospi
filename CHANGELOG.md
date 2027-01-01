@@ -656,3 +656,16 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.9.13] - 2027-01-01
+
+### 变更(issues)
+- #301 [feat] 员工维度运行监控与成本分析
+- #297 [feat] 员工生成 → 导出 → 导入本地工作区（面板侧闭环）
+- #296 [feat] 员工能力组合编辑器（可视化 + 校验 + 预览）
+- #295 [feat] 面板新增 Employees 页签与只读读面
+- #294 [feat] 员工工作凭据与独立预算桶（落 user 槽 + assignment 归因，不新建记账）
+- #293 [feat] 员工生命周期 —— 安装、升级、卸载
+- #292 [feat] 员工依赖解析 + 版本/兼容性校验
+- #291 [feat] cospi employee export / import —— 员工包的导出与导入
+- #283 [feat] ProcessorRegistry.select/dispatch 补一条生产派发链
