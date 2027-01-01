@@ -333,6 +333,7 @@
 - `tools/panel-auth-test.mjs`
 - `tools/panel-bugs-test.mjs`
 - `tools/panel-category-test.mjs`
+- `tools/panel-employees-test.mjs`
 - `tools/panel-login-test.mjs`
 - `tools/panel-perf-test.mjs`
 - `tools/panel-skills-test.mjs`
