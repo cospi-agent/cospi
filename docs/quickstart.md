@@ -182,7 +182,27 @@ npx @cospi/cli plugin list                   # 已装的启停态与权限
 
 ---
 
-## 8. 速查
+## 8. 管理数字员工
+
+```bash
+# 列出已安装的员工
+npx @cospi/cli employee list
+
+# 查看员工详情（能力、预算、版本）
+npx @cospi/cli employee show my-agent
+
+# 导出自包含包（sha256 校验），用于在其他机器部署
+npx @cospi/cli employee export my-agent --out my-agent.pkg
+
+# 在另一台机器导入
+npx @cospi/cli employee import my-agent.pkg
+```
+
+员工是可部署的智能体身份，拥有独立的资源授权、预算桶和版本绑定。他们不同于 `person`（人类委托人）和 `Principal`（认证票据）。面板化管理在 `/panel/employees`（需 admin 权限）。完整规格见 [数字员工系统设计](/employee-system)。
+
+---
+
+## 9. 速查
 
 | 场景 | 命令 |
 | --- | --- |

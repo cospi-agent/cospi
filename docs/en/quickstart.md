@@ -169,7 +169,25 @@ docker run -d --name sw-oap -p 4318:4318 -p 12800:12800 apache/skywalking-oap-se
 
 Invariants: the three streams succeed or fail independently with their own cursors (a failure never advances its cursor and retries next round); export never takes down the daemon. Framework-level model-call spans are enabled separately via the `OTEL_EXPORTER_OTLP_ENDPOINT` environment variable.
 
-## 8. Operations and TUI
+## 8. Managing Digital Employees
+
+```bash
+# List installed employees
+npx @cospi/cli employee list
+
+# Show employee details (capabilities, budget, version)
+npx @cospi/cli employee show my-agent
+
+# Export self-contained package (sha256-verified) for deployment on another machine
+npx @cospi/cli employee export my-agent --out my-agent.pkg
+
+# Import on another machine
+npx @cospi/cli employee import my-agent.pkg
+```
+
+Employees are deployable agent identities with their own resource grants, budget buckets, and version bindings. They are distinct from `person` (human principal) and `Principal` (auth ticket). Panel-based management is available at `/panel/employees` (admin scope required). Full specification: [Employee System Design](/en/employee-system).
+
+## 9. Operations and TUI
 
 ```bash
 npx @cospi/cli service status
