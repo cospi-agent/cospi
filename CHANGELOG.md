@@ -688,3 +688,8 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.9.17] - 2027-01-01
+
+### 变更(issues)
+- #350 fix(cli): OpenAPI spec /v1/admin/employee/export 声明 GET 但路由实为 POST
