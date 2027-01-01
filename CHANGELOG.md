@@ -683,3 +683,8 @@
 - #346 [feat] ProcessorRegistry 执行体接线未落地 + 台账 A3 判定失真（#283）
 - #345 [feat] deliver 多目标投递收尾：投递侧未接多目标循环 + markArtifactSent() 生产调用方 0 处（#289）
 - #289 [feat] deliver 单目标 → 多目标交付，兑现 report_artifact.target 的预留
+
+## [0.9.16] - 2027-01-01
+
+### 变更(issues)
+ 无关联 issue
