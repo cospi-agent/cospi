@@ -83,7 +83,7 @@ const viaModule = readWorkProducts(store, db, { ticketId: "T1", authorize: () =>
 ok(viaModule.issues.length === 4 && viaModule.readable.length === 0, "⑥模块入口与直调同口径(4 行全拒)");
 
 // ⑦ 关联行与内容同生命周期:过期 ⇒ 关联行删(不再回显死引用)
-const aged = sweepAndPurge(store, db, { ticketIds: ["T1"], beforeTs: "2027-01-01T00:00:00.000Z" });
+const aged = sweepAndPurge(store, db, { ticketIds: ["T1"], beforeTs: "2099-01-01T00:00:00.000Z" });
 ok(aged.purged === 4, `⑦关联行随过期删掉 4 行,实得 ${aged.purged}`);
 ok(listArtifactLinks(db, { ticketId: "T1" }).length === 0, "⑦删后查不到(不再回显已死引用)");
 
