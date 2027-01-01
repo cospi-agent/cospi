@@ -21,6 +21,7 @@ cospi 基于 **pi** 执行内核、**Mastra + Vercel AI SDK** 前台 Router、�
 - **执行集中于内核，渠道皆薄壳**：对话回复与任务报告由 Router / Worker 产出；渠道插件只做验签、身份翻译与消息投递，不藏业务逻辑、不私调模型。
 - **凭据保护与全链路脱敏**：敏感文件不进 Git、MR 与备份；工单输出、失败分支、漂移补丁、归档与插件出口经脱敏控制。这些机制不等于对受信进程内插件提供沙箱。
 - **权限与计量内建**：模型流量经 ModelGW，按 user × channel × purpose × class × transport 五维记账；具名票、OAuth2/OIDC、日预算、资源权限闸与破坏性四档审批统一处理。
+- **数字员工体系**：一等公民的员工生命周期——安装、升级、回滚、卸载；自包含包导出/导入（sha256 校验）；独立凭据与预算桶；面板化管理与能力编辑器；员工维度监控与成本追踪。员工不同于 `person`（人类委托人）和 `Principal`（认证票据）——他们是可部署的智能体身份，拥有独立的资源授权与版本绑定。
 - **扩展分清两层**：daemon 插件使用带权限闸的 PluginHost；pi 执行期扩展按票经 `pi_ext:<name>` 授权后物化，支持 `readOnlySafe` 收窄与 `required` 启动前检查。
 
 ## 系统架构
@@ -88,6 +89,24 @@ npx @cospi/cli show tkt_example
 npx @cospi/cli usage
 ```
 
+### 5. 管理数字员工
+
+```bash
+# 导出员工包（自包含，sha256 校验）
+npx @cospi/cli employee export my-agent --out my-agent.pkg
+
+# 在另一台机器上导入
+npx @cospi/cli employee import my-agent.pkg
+
+# 列出已安装的员工
+npx @cospi/cli employee list
+
+# 查看员工详情（能力、预算、版本）
+npx @cospi/cli employee show my-agent
+```
+
+员工是可部署的智能体身份，拥有独立的资源授权、预算桶和版本绑定。他们不同于 `person`（人类委托人）和 `Principal`（认证票据）。完整规格见[数字员工系统设计](docs/employee-system.md)。
+
 Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.md)。
 
 ## 能力与包清单（由代码生成，不手抄）
@@ -143,6 +162,12 @@ Starter Kits、技能、插件和 TUI 见 [完整快速上手](docs/quickstart.m
 13. Windows 先读 docs/windows.md:一台机器只装一个 node 管理器(推荐 mise,winget install jdx.mise),
     where node / Get-Command node -All 排 PATH,关 WindowsApps 应用执行别名(幽灵 stub),
     cospi doctor 报 node 解析真相;cospi create 产物带 .node-version 锚(fnm/mise/Volta 全认)。
+14. 数字员工管理：npx @cospi/cli employee list 显示已安装员工；
+    npx @cospi/cli employee export <id> --out <file> 创建自包含包（sha256 校验）；
+    npx @cospi/cli employee import <file> 在另一台机器安装；
+    npx @cospi/cli employee show <id> 显示能力、预算和版本。
+    员工是可部署的智能体身份，不同于 person（人类委托人）和 Principal（认证票据）。
+    面板化管理在 /panel/employees（需 admin 权限）。
 
 
 不要把 scoped 包名换成 npx cospi；可选市场插件先 inspect 权限再 install。

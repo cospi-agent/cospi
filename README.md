@@ -21,6 +21,7 @@ Built on the **pi** worker runtime, a **Mastra + Vercel AI SDK** front-desk Rout
 - **Thin channel adapters, centralized execution**: All model replies come from the Router / Worker runtime; channel plugins only verify signatures, translate identities, and deliver messages (`ingest` / `send` / `sendCard`) without hiding business logic or calling LLMs directly.
 - **Usable credentials, end-to-end redaction**: Sensitive files are excluded from Git, MRs, and backups; outputs, failure paths, drift patches, archives, and plugins (`api.redact`) pass through credential-redaction controls. These controls do not sandbox trusted in-process plugins.
 - **Built-in metering, auth, and governance**: Model traffic flows through ModelGW with five-dimensional ledger tracking (`user × channel × purpose × class × transport`), named principals, OAuth2/OIDC, daily budgets, resource permission gates, and four-tier destructive-action approvals.
+- **Digital Employee System**: First-class employee lifecycle — install, upgrade, rollback, uninstall; self-contained package export/import with sha256 verification; per-employee credentials and budget buckets; panel-based management with capability editor; employee-dimension monitoring and cost tracking. Employees are distinct from `person` (human principal) and `Principal` (auth ticket) — they are deployable agent identities with their own resource grants and version bindings.
 - **Two extension layers**: Daemon plugins use `PluginHost` with explicit permissions. Worker-side pi extensions are materialized per ticket after `ResourceResolver` (`pi_ext:<name>`) checks, including `readOnlySafe` narrowing and `required` fail-closed preflight.
 
 ## Architecture
@@ -88,6 +89,24 @@ npx @cospi/cli show tkt_example
 npx @cospi/cli usage
 ```
 
+### 5. Manage digital employees
+
+```bash
+# Export an employee package (self-contained, sha256-verified)
+npx @cospi/cli employee export my-agent --out my-agent.pkg
+
+# Import on another machine
+npx @cospi/cli employee import my-agent.pkg
+
+# List installed employees
+npx @cospi/cli employee list
+
+# View employee details (capabilities, budget, version)
+npx @cospi/cli employee show my-agent
+```
+
+Employees are deployable agent identities with their own resource grants, budget buckets, and version bindings. They are distinct from `person` (human principal) and `Principal` (auth ticket). See the [Employee System design](docs/employee-system.md) for the full specification.
+
 See the [full quick start](docs/en/quickstart.md) for starter kits, skills, plugins, and the TUI.
 
 ## Capabilities & Packages (Generated Source of Truth)
@@ -153,6 +172,12 @@ Deploy cospi using published npm packages (Node.js >= 23.6, npm, Git):
     winget install jdx.mise), triage PATH with where node / Get-Command node -All, disable the
     WindowsApps app-execution alias (ghost stub), and let cospi doctor report the node resolution
     truth; cospi create ships a .node-version anchor (fnm/mise/Volta all read it).
+14. For digital employee management: npx @cospi/cli employee list shows installed employees;
+    npx @cospi/cli employee export <id> --out <file> creates a self-contained package (sha256-verified);
+    npx @cospi/cli employee import <file> installs on another machine; npx @cospi/cli employee show <id>
+    displays capabilities, budget, and version. Employees are deployable agent identities distinct from
+    person (human principal) and Principal (auth ticket). Panel-based management is available at
+    /panel/employees (admin scope required).
 
 
 Do not replace the scoped package name with npx cospi.
