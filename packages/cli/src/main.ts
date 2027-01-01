@@ -53,6 +53,7 @@ import {
 } from "./template.ts";
 import { dirHash, fetchSkillFiles, installSkill, loadSkillIndex, readSkillLock, readSkillSources, removeSkill, skillSecurityGates, writeSkillSources, parseSkillEnvDecls, skillEnvProblems, DEFAULT_SKILLS_URL, type SkillIndexEntry } from "./skillstore.ts";
 import { exportEmployee, importEmployee } from "./employeestore.ts";
+import { installEmployee, upgradeEmployee, uninstallEmployee } from "./employeelifecycle.ts";
 import { createHash } from "node:crypto";
 import { setPluginReloader, adminRouter, recordOtlpFlush } from "./routes.ts";
 import { createDriftPropose } from "./drift-mr.ts"; // issue#38:漂移转 MR 的装配线(认仓 + 建进化票)
@@ -3232,10 +3233,38 @@ function printGrantRows(rows: GrantRowView[], drift: boolean): void {
   if (drift) console.error("⚠ 上面是**生效面**的内容,与真源 config/grants.json 不一致 ⇒ 真源改动未被采用(daemon 只按上一份索引判定);重启 daemon 或走 daemon 管理面才会生效。");
 }
 
-/** #291 员工包导出/导入——`cospi employee export <id> --out <file>` / `cospi employee import <file> [--employee-id <id>]`。 */
+/** #291/#351 员工管理——list/show/export/import/install/upgrade/uninstall。 */
 async function cmdEmployee(args: string[], flags: Record<string, string>): Promise<void> {
   const sub = args[0];
   const stateDir = resolveStateDir();
+
+  // list: 扫描 employee/ 目录下所有 manifest
+  if (sub === "list" || !sub) {
+    const empDir = join(stateDir, "employee");
+    if (!existsSync(empDir)) { console.log("(无已安装员工)"); return; }
+    const ids = readdirSync(empDir).filter((d: string) => existsSync(join(empDir, d, "template.json")));
+    if (!ids.length) { console.log("(无已安装员工)"); return; }
+    for (const id of ids) {
+      try {
+        const m = JSON.parse(readFileSync(join(empDir, id, "template.json"), "utf8"));
+        const caps = Array.isArray(m.capabilities) ? m.capabilities.length : 0;
+        console.log(`  ${id}  v${m.version ?? "?"}  ${m.name ?? id}  caps=${caps}`);
+      } catch { console.log(`  ${id}  (manifest 解析失败)`); }
+    }
+    return;
+  }
+
+  // show: 读单个员工 manifest 并打印详情
+  if (sub === "show") {
+    const id = args[1];
+    if (!id) { console.error("usage: cospi employee show <id>"); process.exitCode = 1; return; }
+    const mp = join(stateDir, "employee", id, "template.json");
+    if (!existsSync(mp)) { console.error(`员工 ${id} 不存在`); process.exitCode = 1; return; }
+    const m = JSON.parse(readFileSync(mp, "utf8"));
+    console.log(JSON.stringify(m, null, 2));
+    return;
+  }
+
   if (sub === "export") {
     const id = args[1];
     const out = flags.out;
@@ -3250,8 +3279,35 @@ async function cmdEmployee(args: string[], flags: Record<string, string>): Promi
     if (!r.ok) { console.error(`导入失败:${r.error}`); if (r.conflict?.length) console.error(`冲突文件:${r.conflict.join(",")}`); process.exitCode = 1; return; }
     console.log(`导入成功:${r.installed?.length ?? 0} 个文件装入`);
     if (r.conflict?.length) console.log(`冲突(未覆盖):${r.conflict.join(",")}`);
+  } else if (sub === "install") {
+    const id = args[1];
+    if (!id) { console.error("usage: cospi employee install <id>"); process.exitCode = 1; return; }
+    // install 从本地 manifest 读取（与 import 不同：import 从包文件装，install 从已有 manifest 落地资源）
+    const mp = join(stateDir, "employee", id, "template.json");
+    if (!existsSync(mp)) { console.error(`员工 ${id} 无 Manifest，请先 import 或手动创建 employee/${id}/template.json`); process.exitCode = 1; return; }
+    const manifest = JSON.parse(readFileSync(mp, "utf8"));
+    const r = installEmployee(stateDir, id, manifest);
+    if (!r.ok) { console.error(`安装失败:${r.error}`); process.exitCode = 1; return; }
+    console.log(`安装成功:${r.files?.length ?? 0} 个资源文件落地`);
+  } else if (sub === "upgrade") {
+    const id = args[1];
+    if (!id) { console.error("usage: cospi employee upgrade <id>"); process.exitCode = 1; return; }
+    const mp = join(stateDir, "employee", id, "template.json");
+    if (!existsSync(mp)) { console.error(`员工 ${id} 不存在`); process.exitCode = 1; return; }
+    // upgrade 读当前 manifest 作为 newManifest（实际升级应读新版本源，此处简化为重新落地）
+    const manifest = JSON.parse(readFileSync(mp, "utf8"));
+    const r = upgradeEmployee(stateDir, id, manifest);
+    if (!r.ok) { console.error(`升级失败:${r.error}`); process.exitCode = 1; return; }
+    console.log(`升级成功`);
+  } else if (sub === "uninstall") {
+    const id = args[1];
+    if (!id) { console.error("usage: cospi employee uninstall <id> [--yes]"); process.exitCode = 1; return; }
+    if (!flags.yes && process.stdin.isTTY) { console.error("需要 --yes 确认卸载"); process.exitCode = 1; return; }
+    const r = uninstallEmployee(stateDir, id);
+    if (!r.ok) { console.error(`卸载失败:${r.error}`); process.exitCode = 1; return; }
+    console.log(`卸载成功:删除 ${r.deleted?.length ?? 0} 项,保留共享资源 ${r.kept?.length ?? 0} 项`);
   } else {
-    console.error("usage: cospi employee export <id> --out <file> | import <file> [--employee-id <id>]");
+    console.error("usage: cospi employee [list|show <id>|export <id> --out <file>|import <file>|install <id>|upgrade <id>|uninstall <id> --yes]");
     process.exitCode = 1;
   }
 }

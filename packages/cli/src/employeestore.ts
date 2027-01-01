@@ -176,7 +176,7 @@ export function importEmployee(
   if (!existsSync(manifestDir)) mkdirSync(manifestDir, { recursive: true });
   const manifestPath = join(manifestDir, "template.json");
   const { id, name, description, capabilities, ...rest } = exp.employee;
-  writeFileSync(manifestPath, JSON.stringify({ version: 1, name, description, capabilities, ...rest }, null, 2) + "\n");
+  writeFileSync(manifestPath, JSON.stringify({ ...rest, version: 1, name, description, capabilities }, null, 2) + "\n");
 
   return { ok: conflict.length === 0, installed, conflict: conflict.length ? conflict : undefined };
 }
