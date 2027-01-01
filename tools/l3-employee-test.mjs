@@ -65,7 +65,7 @@ ok(read2.readable.length === 2 && read2.issues.length === 0, "④授权后同一
 ok(read3.rejected.length === 2, "④撤销授权 ⇒ 立刻回拒(撤销后仍 200 = 永久授权的反面)");
 
 // 过期:内容与关联行一起过期 ⇒ 引用不再回显(403 形要有依据 ⇒ 必须查得到"已死")
-const aged = sweepAndPurge(store, engine.db, { ticketIds: [A.ticketId], beforeTs: "2027-01-01T00:00:00.000Z" });
+const aged = sweepAndPurge(store, engine.db, { ticketIds: [A.ticketId], beforeTs: "2099-01-01T00:00:00.000Z" });
 ok(aged.purged === 2 && engine.db.$client.prepare("SELECT COUNT(*) c FROM report_artifact WHERE assignment_id = ?").get(A.assignmentId).c === 0, `⑤过期 ⇒ 关联行同批删(实得 ${aged.purged})`);
 const read4 = readWorkProducts(store, engine.db, { ticketId: A.ticketId, authorize: () => true });
 ok(read4.readable.length === 0 && read4.issues.length === 0, "⑤删后引用面为空(不再回显已死引用 ⇒ 30/90 天后不是 404/200 而是" + '"引用不存在"形)');
@@ -125,7 +125,7 @@ const rW2b = readWorkProducts(store2, engine2.db, { ticketId: w2.ticketId, autho
 ok(rW2b.readable.length === 1 && rW2b.issues.length === 0, "④ 共享池授权后可读,且跨执行体互查不到(W2 引用面只有它自己)");
 
 // 过期: 内容与关联行同批过期 ⇒ 引用不再回显(删掉的引用不悬挂 ⇒ 不是 404/悬挂而是「引用不存在」形)
-const aged2 = sweepAndPurge(store2, engine2.db, { ticketIds: [w1.ticketId, w2.ticketId], beforeTs: "2027-01-01T00:00:00.000Z" });
+const aged2 = sweepAndPurge(store2, engine2.db, { ticketIds: [w1.ticketId, w2.ticketId], beforeTs: "2099-01-01T00:00:00.000Z" });
 ok(aged2.purged === 5 && engine2.db.$client.prepare("SELECT COUNT(*) c FROM report_artifact").get().c === 0, `⑤ 过期 ⇒ 关联行同批删(实得 ${aged2.purged})`);
 const rW1d = readWorkProducts(store2, engine2.db, { ticketId: w1.ticketId, authorize: () => true });
 ok(rW1d.readable.length === 0 && rW1d.issues.length === 0, "⑤ 删后引用面为空(不再回显已死引用)");

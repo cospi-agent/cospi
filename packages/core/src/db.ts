@@ -251,6 +251,7 @@ export function migrate(db: Db): void {
   "ALTER TABLE resource_catalog ADD COLUMN card TEXT",
   "ALTER TABLE resource_grant ADD COLUMN expires_ts TEXT",
   "ALTER TABLE resource_grant ADD COLUMN granted_by TEXT",
+  "ALTER TABLE report_artifact ADD COLUMN sent_ts TEXT",
  ]) {
     try {
       db.$client.exec(alter);
