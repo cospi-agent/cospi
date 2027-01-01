@@ -136,7 +136,7 @@ Keys are logical paths (S3 semantics; `../` and absolute paths rejected); locall
 - **Panel management**: `/panel/employees` (admin scope required) provides visual interface including capability editor, export/import closure, and employee-dimension monitoring.
 - **Security gates**: Import checks sensitive files, inline plaintext keys, path traversal, and symlinks; any failure is fail-closed with zero writes.
 
-Full specification: [Employee System Design](/en/employee-system).
+Full specification: [Employee System Design](/employee-system) (Chinese).
 
 ## Plugin management
 

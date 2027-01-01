@@ -185,7 +185,7 @@ npx @cospi/cli employee export my-agent --out my-agent.pkg
 npx @cospi/cli employee import my-agent.pkg
 ```
 
-Employees are deployable agent identities with their own resource grants, budget buckets, and version bindings. They are distinct from `person` (human principal) and `Principal` (auth ticket). Panel-based management is available at `/panel/employees` (admin scope required). Full specification: [Employee System Design](/en/employee-system).
+Employees are deployable agent identities with their own resource grants, budget buckets, and version bindings. They are distinct from `person` (human principal) and `Principal` (auth ticket). Panel-based management is available at `/panel/employees` (admin scope required). Full specification: [Employee System Design](/employee-system) (Chinese).
 
 ## 9. Operations and TUI
 
