@@ -320,6 +320,7 @@
 - `tools/mcp-smoke-test.mjs`
 - `tools/multi-node-fault-drills-test.mjs`
 - `tools/multi-node-primitives-test.mjs`
+- `tools/multi-target-deliver-test.mjs`
 - `tools/node-resolution-test.mjs`
 - `tools/obs-features-test.mjs`
 - `tools/observability-test.mjs`

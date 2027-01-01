@@ -330,6 +330,8 @@ jobs:
         run: node tools/review-followup-test.mjs
       - name: "panel export wire(#347:面板导出接 exportEmployee DI/双向对称/可行动提示/不直接写 state)"
         run: node tools/panel-export-wire-test.mjs
+      - name: "multi-target deliver(#345:deliver_targets 逐目标投递/markArtifactSent 生产调用/已投不重投/失败补投)"
+        run: node tools/multi-target-deliver-test.mjs
       - name: "dispatch.route 决策点(#318:票面能力声明喂入决策点/无人覆盖落人工不静默/空 need 不回落 MIN_CAPS/收件人三态/子票降权链)"
         run: node tools/dispatch-route-test.mjs
       - name: "dispatch chain(#346:routeDispatch→ProcessorRegistry.dispatch 生产派发链/无 processors 不硬派/compatWarn 照常尝试/子票降权)"

@@ -255,3 +255,16 @@ graph LR
 | `packages/cli/src/routes.ts` 的 `owns` 归属闸 | `ticket.user === caller ‖ ticket.person === caller` | 收窄成只看 `consumer` = **跨主体隔离回归**（「发送方是 A、为谁做是 B」的票在 A 的非管理面清单里消失），必须在 PR body 写成行为变更 |
 
 **另**：`packages/core/src/db.ts` 的 `migrate()` 里 `CREATE TABLE IF NOT EXISTS` 对**既有库不生效**，而 `user`/`channel`/`person`/`on_behalf_of` 是 `NOT NULL`/既有列 ⇒ 光改 DDL 文本对老库无效，会得到同一逻辑表两套列名且无人报错。DEC-33 的「旧库不认」需要一个**真的 fail-closed 闸**（`cospi doctor` 侧），不是改 DDL 字符串就算完。
+
+### 7.3 DEC-34 与 `deliver_targets` 的关系（#345 裁定）
+
+**结论**：`ticket.deliver_targets`（#289/#344）**不是** DEC-34 回推路由的替代或冲突 —— 两者服务不同事实，并存不矛盾：
+
+| 事实 | 真源 | 用途 | 基数 |
+|---|---|---|---|
+| 回推路由（DEC-34） | `trigger_msg.channel`（按 `origin_trigger` 反查） | `sessionKey` + 对话回推（「这条消息从哪来回哪去」） | 每票 ≤1（来自哪条 trigger） |
+| 多目标投递清单（#289） | `ticket.deliver_targets`（JSON 数组） | 工作产物推送（「做完的活推给谁」：IM + 邮件 + Webhook） | 每票 0..N（派发侧显式给出） |
+
+DEC-34 拍的是「回推地址不落 ticket 列」—— 针对的是旧 `ticket.channel` 一列两用（回推 + sessionKey）。`deliver_targets` 是**新增事实**（工作产物多目标推送），不是回推地址的另一种存法。两者不撞 §0 纪律 5（同一事实只留一个真源），因为是两个事实。
+
+**落地**：channel `notify()` 的回推路由仍走 DEC-34（`addressOf` → `trigger_msg.channel`）；多目标投递走 `deliver_targets` 循环 + `markArtifactSent()` 落 `sent_ts`。两条路径独立，互不替代。
