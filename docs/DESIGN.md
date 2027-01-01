@@ -25,7 +25,7 @@ Event → Trigger → Ticket → Executor → Report(+ledger)
 
 其余均为修饰词、**禁止**再造成概念：skill=注入上下文的说明；MCP=外部 tool 来源；hook=事件订阅；plugin=装载代码的容器；channel=event source + 回推；workspace=按 person 的数据目录。
 
-**会话三名（#187 同词双读清零）**：「会话 / session」裸写**禁止**，必须指名是三者之一——① **执行会话**（assignment 粒度，五件套=资产版本 + 模型引用 + 工具权限快照 + 消息与工具调用记录 + 恢复检查点；落点 SQLite `session_meta`/`session_event` + `workers/<id>/session/*`）；② **投递归属键 `sessionKey`**（= `ticket.channel`，只决定投递并入哪张 live 卡，**不是**会话本体）；③ **会话历史桶 `router_message`**（键 = `(person ?? legacy:<user>):<session>` 两段复合 + `seq`，按桶回放）。②③ 都不蕴含 ①，① 也不蕴含 ②③；跨人不互串由 ③ 的 `person` 段与 ① 的 `session_dir` 隔离各自独立成立，**禁止**用「同会话键 = 同桶 = 同一会话」推权限。
+**会话三名（#187 同词双读清零）**：「会话 / session」裸写**禁止**，必须指名是三者之一——① **执行会话**（assignment 粒度，五件套=资产版本 + 模型引用 + 工具权限快照 + 消息与工具调用记录 + 恢复检查点；落点 SQLite `session_meta`/`session_event` + `workers/<id>/session/*`）；② **投递归属键 `sessionKey`**（= `trigger_msg.channel`，按 DEC-34 从 `ticket.origin_trigger` 反查，只决定投递并入哪张 live 卡，**不是**会话本体；DEC-33 后 `ticket.channel` 列已退场）；③ **会话历史桶 `router_message`**（键 = `(consumer ?? legacy:<anonymous>):<session>` 两段复合 + `seq`，按桶回放）。②③ 都不蕴含 ①，① 也不蕴含 ②③；跨人不互串由 ③ 的 `person` 段与 ① 的 `session_dir` 隔离各自独立成立，**禁止**用「同会话键 = 同桶 = 同一会话」推权限。
 
 **Artifact 三义（#185 同上）**：`Artifact` 作**内容面**时 = 可核验整体，判据三问全才是：① 完整可具名（有边界 + 稳定 digest）② 事后可被 `fetch(引用)` 校验（摘要不符 = 点名拒，不静默）③ 可脱离对话存在（回合结束仍在）。§5.2 的破坏性档 `artifact`（评审即审批）是**风险档名**，与内容面同名不同义——引用文档**必须**写「`artifact` 档」或「Artifact（产物）」之一，不留双读；档名本身是否改名属待点，改名前以本段的限定写法为准。**delta / 片段 = 流式原料，非 artifact、不入关联面**。
 

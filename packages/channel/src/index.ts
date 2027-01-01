@@ -40,6 +40,7 @@ import {
   OutputFrameQueue,
   outputRetryAfterMs,
   formatTrigger,
+  replyAddress,
   TRIGGER_NO_INSTANCE,
 } from "@cospi/core";
 import type { ActionRefService, OutputEffectQueue } from "@cospi/core";
@@ -642,11 +643,9 @@ export class ChannelManager implements ChannelBus {
    */
   /** issue#321 投递地址(`adapter:target`)不在 `ticket.trigger` 里 —— 中段只装「道」(`feishu`),装不下 `feishu:pm`。
    *  它在 `trigger_msg.channel`,按 `ticket.origin_trigger` 主键反查。查不到 = 这条票没有回推目标,**不猜、不退回中段**。 */
+  // #348⑤:委托 core 的 replyAddress —— 与 Engine.replyAddress() 同一段反查只留一份实现。
   private addressOf(t: { origin_trigger: string | null }): string {
-    if (!t.origin_trigger) return "";
-    const m = this.db.select({ channel: schema.triggerMsg.channel }).from(schema.triggerMsg)
-      .where(eq(schema.triggerMsg.id, t.origin_trigger)).get() as { channel: string | null } | undefined;
-    return m?.channel ?? "";
+    return replyAddress(this.db, t) ?? "";
   }
 
   async notify(ticket: TicketRow, assignmentId = "-"): Promise<void> {

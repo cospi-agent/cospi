@@ -366,6 +366,7 @@
 - `tools/release-pipeline-test.mjs`
 - `tools/repofs-test.mjs`
 - `tools/resolver-test.mjs`
+- `tools/review-followup-test.mjs`
 - `tools/router-eval-test.mjs`
 - `tools/router-fold-test.mjs`
 - `tools/routes-test.mjs`

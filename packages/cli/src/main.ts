@@ -2016,7 +2016,18 @@ async function cmdDoctor(flags: Record<string, string> = {}): Promise<void> {
     for (const g of nh.ghost) row("  幽灵 stub", `✗ ${g}(WindowsApps 应用执行别名)`);
     for (const i of nh.issues) console.log(`  ⚠ ${i}`);
     if (!nh.enginesOk) process.exitCode = 1;
-    row("schema", "只读可查 ✓(迁移归 daemon 启动,doctor 不动库)");
+    // #348①:DEC-33 旧库 fail-closed 闸 —— 旧形制库(user/person/channel/on_behalf_of 列还在 ticket 上)不认,报「需重建」。
+    // migrate() 用 CREATE TABLE IF NOT EXISTS,对既有库不生效;旧库不会自动迁移(DEC-33:旧库不认)。
+    {
+      const cols = (engine.db.$client.prepare("PRAGMA table_info(ticket)").all() as { name: string }[]).map((c) => c.name);
+      const old = ["user", "person", "channel", "on_behalf_of"].filter((c) => cols.includes(c));
+      if (old.length) {
+        row("schema", `✗ 库版本过旧,需重建 —— ticket 表仍有 DEC-33 退场列: ${old.join(", ")}(旧库不认,不自动迁移;删库重建或手动迁移)`);
+        process.exitCode = 1;
+      } else {
+        row("schema", "只读可查 ✓(迁移归 daemon 启动,doctor 不动库)");
+      }
+    }
     row("daemon", alive ? `running (pid ${alive}, port ${readGwPort()})` : "stopped");
     let gwNote = "";
     if (existsSync(gwPath)) {

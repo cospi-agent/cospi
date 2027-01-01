@@ -116,6 +116,7 @@
 | 未认人降权 | 已验签未认领 → `oauth:<sub>` chat 级：可对话、票无委托人、admin 面全关；`auto_project_person` 默认 false（先认证后认人） | 同上（真闸 http 断言） |
 | 渠道身份翻译 | `api.channel` 扩 `resolveSender/resolveTarget/capabilities`：插件只做无状态翻译，映射归中心；webapp=session、qqbot=`user_openid`（c2c/群同人）；命中映射才顶替 IM 自报 user（票面/OAuth 验证身份优先） | `qqbot-mock-test.mjs`、`webapp-channel-test.mjs` |
 | 票面收件人 | `ticket.consumer` 列（DEC-33 改名后,前 `ticket.person`）；chat/submit 带 `identity` 即解析落票（=consumer）；`show` 呈现；`/v1/admin/identity` list/issue/bind/revoke=admin/legacy 专属 | `identity-test.mjs`、`trust-test.mjs` |
+| 票面清单过滤收窄（#348②） | `listTickets(stage, forConsumer)` 只按 `ticket.consumer` 过滤（DEC-33 后 user/person 列退场）。**刻意收窄**：「发送方是 A、为谁做是 B」的票在 A 的非管理面清单里消失（OPEN-2 已拍）——非全量主体只看得见自己作收件人的票 | `access-test.mjs`、`acl-test.mjs` |
 
 > 身份边界：认证与登记已齐，**隔离面见下节**——wiki `acl` 检索期过滤与跨源求交、群聊票输出侧隔离（产物只回私聊+面板）、泄漏面逐条负向用例、Router 上下文按 person 过滤。owner 硬闸现按 `@` 前段 person 匹配，identity 表就绪后可切 person id 直连。
 

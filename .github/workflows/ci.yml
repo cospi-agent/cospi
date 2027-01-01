@@ -326,6 +326,8 @@ jobs:
         run: node tools/principal-test.mjs
       - name: "决策策略层(#107:级联漏斗计量/高频封顶零 agent/冲突人裁留痕/decision_log 回放归档/空槽位降级)"
         run: node tools/decision-test.mjs
+      - name: "复审收尾(#348:坏 trigger 拒收/doctor 旧库闸/addressOf 合一/functions formatTrigger)"
+        run: node tools/review-followup-test.mjs
       - name: "dispatch.route 决策点(#318:票面能力声明喂入决策点/无人覆盖落人工不静默/空 need 不回落 MIN_CAPS/收件人三态/子票降权链)"
         run: node tools/dispatch-route-test.mjs
       - name: "employee deps (#292:能力集合→引用集三类 id 形/版本冲突点名/宿主能力+min_core 拒装/未登记形态 fail-closed/登记 resource_catalog path 仓内相对形)"
