@@ -330,6 +330,8 @@ jobs:
         run: node tools/review-followup-test.mjs
       - name: "dispatch.route 决策点(#318:票面能力声明喂入决策点/无人覆盖落人工不静默/空 need 不回落 MIN_CAPS/收件人三态/子票降权链)"
         run: node tools/dispatch-route-test.mjs
+      - name: "dispatch chain(#346:routeDispatch→ProcessorRegistry.dispatch 生产派发链/无 processors 不硬派/compatWarn 照常尝试/子票降权)"
+        run: node tools/dispatch-chain-test.mjs
       - name: "employee deps (#292:能力集合→引用集三类 id 形/版本冲突点名/宿主能力+min_core 拒装/未登记形态 fail-closed/登记 resource_catalog path 仓内相对形)"
         run: node tools/employee-deps-test.mjs
       - name: "employee export/import (#291:自包含包 DEC-21/篡改拒装/含密钥拒导/重复导入幂等/安全闸同 template.ts 口径)"

@@ -314,6 +314,8 @@ export interface EngineOpts {
   /** issue#202: 执行侧引用面(资产面)注入位点(采集链唯一后端)。缺省=注入位点决定:openEngine 本地形态缺省建 <stateDir>/assets;
    *  纯域/云端(显式注入 PURE_HOST 等)⇒ 缺省无 ⇒ 采集链显式关死(不落盘, 不替执行体猜)。 */
   assets?: AssetStore;
+  /** #346:ProcessorRegistry 注入位点 —— routeDispatch 决策后接实际派发(execClaim/dispatch 的生产调用方)。缺省=不接线(只供决策点+留痕,#318 原状)。 */
+  processors?: import("./processor.ts").ProcessorRegistry;
 }
 
 /**
@@ -355,6 +357,8 @@ export class Engine implements ActionRefLedger {
   private readonly host: EngineHost;
   /** issue#202: 执行侧引用面(资产面);缺省=装配位点决定(见 EngineOpts.assets)。 */
   readonly assets: AssetStore | undefined;
+  /** #346:ProcessorRegistry(routeDispatch 决策后接实际派发的生产调用方);缺省=不接线。 */
+  readonly processors: import("./processor.ts").ProcessorRegistry | undefined;
   /** issue#96 进程内执行体在跑的派遣(execInline):tick 恢复不得把在跑当孤儿重派;进程重启即清空=照常重放。 */
   private readonly inlineRuns = new Set<string>();
 
@@ -366,6 +370,7 @@ export class Engine implements ActionRefLedger {
     this.nodeId = opts.nodeId ?? TRIGGER_NO_INSTANCE;
     this.host = opts.host ?? createLocalFace(stateDir);
     this.assets = opts.assets;
+    this.processors = opts.processors;
     this.host.ensureDirs(stateDir);
     this.workersDir = join(stateDir, "workers");
     this.db = opts.db ?? openDb(join(stateDir, "cospi.db"), opts);
@@ -2779,6 +2784,28 @@ export class Engine implements ActionRefLedger {
     // 落人工判据 = 决策结论 waiting_human(dispatch.route 的 fallback/冲突/不确定三路都归此;runDecision.escalated 只覆盖冲突/不确定两路,故不以它为准)。
     const fellToHuman = result.decision === "waiting_human";
     return { decision: result.decision, mode: result.mode, escalated: fellToHuman, recipient: fellToHuman ? recipient : null, emptyNeed: need.length === 0 };
+  }
+
+  /**
+   * #346:routeDispatch 决策 → ProcessorRegistry.dispatch() 生产派发链。
+   * 决策结论 `to:<id>` ⇒ 调 processors.dispatch(need, {text, ticket});select() 空 ⇒ fail-closed 不硬派;
+   * compatWarn = 警告+照常尝试(不硬拦);派发后按既有规则回写 exec_health(dispatch 内部已做)+ decision_log(routeDispatch 已做)。
+   * 未注入 processors ⇒ 只供决策点+留痕(#318 原状),不硬派。
+   */
+  async dispatchByRoute(ticketId: string): Promise<{ decision: string; dispatched: boolean; processor?: string; output?: string; error?: string; compatWarn?: string }> {
+    const t = this.getTicket(ticketId);
+    const need: string[] = t?.caps ? (JSON.parse(t.caps) as string[]) : [];
+    const route = await this.routeDispatch(ticketId);
+    if (route.emptyNeed || route.decision === "waiting_human") {
+      return { decision: route.decision, dispatched: false };
+    }
+    // decision 形如 "to:<executor-id>"
+    const execId = route.decision.startsWith("to:") ? route.decision.slice(3) : route.decision;
+    if (!this.processors) {
+      return { decision: route.decision, dispatched: false, error: "ProcessorRegistry 未注入(只供决策点+留痕)" };
+    }
+    const r = await this.processors.dispatch(need, { text: t?.brief ?? t?.title ?? "", ticket: ticketId });
+    return { decision: route.decision, dispatched: true, ...(r.processor ? { processor: r.processor } : {}), ...(r.output !== undefined ? { output: r.output } : {}), ...(r.error !== undefined ? { error: r.error } : {}), ...(r.compatWarn !== undefined ? { compatWarn: r.compatWarn } : {}) };
   }
 
   /** issue#107 决策回放面:按点/主体查漏斗全路径+置信("规则没命中→0.72→派给它"可回放)。 */

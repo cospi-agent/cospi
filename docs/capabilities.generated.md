@@ -275,6 +275,7 @@
 - `tools/deliver-multi-target-test.mjs`
 - `tools/deliver-test.mjs`
 - `tools/devassist-test.mjs`
+- `tools/dispatch-chain-test.mjs`
 - `tools/dispatch-route-test.mjs`
 - `tools/distribution-integrity-test.mjs`
 - `tools/docker-test.mjs`
