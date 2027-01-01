@@ -40,6 +40,9 @@ import {
   OutputFrameQueue,
   outputRetryAfterMs,
   formatTrigger,
+  replyAddress,
+  markArtifactSent,
+  listArtifactLinks,
   TRIGGER_NO_INSTANCE,
 } from "@cospi/core";
 import type { ActionRefService, OutputEffectQueue } from "@cospi/core";
@@ -642,11 +645,9 @@ export class ChannelManager implements ChannelBus {
    */
   /** issue#321 投递地址(`adapter:target`)不在 `ticket.trigger` 里 —— 中段只装「道」(`feishu`),装不下 `feishu:pm`。
    *  它在 `trigger_msg.channel`,按 `ticket.origin_trigger` 主键反查。查不到 = 这条票没有回推目标,**不猜、不退回中段**。 */
+  // #348⑤:委托 core 的 replyAddress —— 与 Engine.replyAddress() 同一段反查只留一份实现。
   private addressOf(t: { origin_trigger: string | null }): string {
-    if (!t.origin_trigger) return "";
-    const m = this.db.select({ channel: schema.triggerMsg.channel }).from(schema.triggerMsg)
-      .where(eq(schema.triggerMsg.id, t.origin_trigger)).get() as { channel: string | null } | undefined;
-    return m?.channel ?? "";
+    return replyAddress(this.db, t) ?? "";
   }
 
   async notify(ticket: TicketRow, assignmentId = "-"): Promise<void> {
@@ -692,6 +693,45 @@ export class ChannelManager implements ChannelBus {
     } catch (e) {
       this.db.delete(schema.imNotify).where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId))).run(); // release
       throw e; // 抛给 effects 队列:退避重试(中危#10)——终态票报告不再永久丢失
+    }
+    // #345:多目标投递 —— deliver_targets 逐目标投递 + markArtifactSent 落 sent_ts。
+    // 与 DEC-34 回推路由独立:回推走 addressOf(trigger_msg.channel),多目标走 deliver_targets。
+    await this.deliverMultiTarget(ticket, assignmentId);
+  }
+
+  /** #345:多目标投递循环 —— 按 ticket.deliver_targets 逐目标投递,成功落 sent_ts,已投不重投,失败留待补投。 */
+  private async deliverMultiTarget(ticket: TicketRow, assignmentId: string): Promise<void> {
+    const raw = ticket.deliver_targets;
+    if (!raw) return;
+    let targets: string[];
+    try { targets = JSON.parse(raw) as string[]; } catch { return; }
+    if (!Array.isArray(targets) || targets.length === 0) return;
+    for (const addr of targets) {
+      const sep = addr.indexOf(":");
+      if (sep <= 0) continue;
+      const adapterName = addr.slice(0, sep);
+      const adapter = this.adapters.get(adapterName);
+      if (!adapter) continue;
+      const target = addr.slice(sep + 1);
+      // 幂等:已投(sent_ts 非空)不重投
+      const links = listArtifactLinks(this.db, { ticketId: ticket.id, target: addr });
+      const alreadySent = links.some((l) => l.sentTs);
+      if (alreadySent) continue;
+      try {
+        const doc = this.reportDoc(ticket, assignmentId, "dm", false);
+        await this.deliver(adapter, target, doc, {
+          visibility: ticket.visibility ?? "owner",
+          redacted: false,
+          sessionKey: addr,
+          subject: `ticket:${ticket.id}:deliver`,
+          format: doc.format,
+          ticketId: ticket.id,
+          assignmentId,
+        });
+        markArtifactSent(this.db, { ticketId: ticket.id, assignmentId, target: addr });
+      } catch {
+        // 失败留待补投(sent_ts 仍为 null)
+      }
     }
   }
 

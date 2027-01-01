@@ -7,6 +7,7 @@ import type { Resource } from "./catalog.ts";
 import * as schema from "./schema.ts";
 import { isFlatName } from "./paths.ts";
 import { findSecretText, hasInlineSecrets, isSensitivePath } from "./secrets.ts";
+import { formatTrigger, TRIGGER_NO_IDENTITY } from "./trigger.ts";
 
 /** function.json 清单契约(issue#64):声明式能力白名单 + 资源上限,越界一律 fail-closed。 */
 export interface FunctionManifest {
@@ -234,7 +235,8 @@ export function recordFnRun(
   engine.db.insert(schema.usageLedger).values({
     gw_request_id: `fn:${rec.name}:${ts}:${rec.source}`,
     ts,
-    trigger: `@${engine.nodeId}/runner/anonymous`, // issue#321: fn/runner 调用无身份⇒identity 段恒 anonymous(源名不进身份段,否则 knownUsers 泄露检测静默失效);transport 列仍记 runner
+    // #348⑥:走 formatTrigger —— 手工拼 `@${nodeId}/runner/anonymous` 在 nodeId 空时写出 `@/runner/anonymous`,parseTrigger 回 null ⇒ 哨兵失效。formatTrigger 空 instance 落 `local`。
+    trigger: formatTrigger({ instance: engine.nodeId, lane: "runner", identity: TRIGGER_NO_IDENTITY }), // issue#321: fn/runner 调用无身份⇒identity 段恒 anonymous(源名不进身份段,否则 knownUsers 泄露检测静默失效);transport 列仍记 runner
     consumer: null,
     purpose: "function",
     ticket: "",

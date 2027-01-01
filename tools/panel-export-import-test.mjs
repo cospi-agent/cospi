@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// #297 面板导出导入闭环台架:Panel → CLI → 本地工作区;依赖 #291(未合入,验证占位响应)。
+// #297 面板导出导入闭环台架:Panel → CLI → 本地工作区;#291 已合入,DI 注入真实实现。
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { panelExportEmployee, panelImportEmployee, extractActionableHint } from "../packages/webview/src/panel-export-import.ts";
+import { exportEmployee, importEmployee } from "../packages/cli/src/employeestore.ts";
 
 let passed = 0;
 function ok(cond, msg) {
@@ -17,15 +18,26 @@ const state = mkdtempSync(join(tmpdir(), "panel-export-import-"));
 const engine = new Engine(state);
 
 try {
-  console.log("=== ① 面板导出(依赖 #291,返回占位) ===");
-  const exportResult = await panelExportEmployee(engine, "test-emp", "/tmp/test-export.json");
-  ok(!exportResult.ok, `导出返回 ok=false(依赖 #291)`);
-  ok(exportResult.error?.includes("#291"), `错误信息提及 #291`);
+  console.log("=== ① 面板导出(DI 注入 exportEmployee) ===");
+  // 不传 exportFn 时回退占位
+  const exportResultPlaceholder = await panelExportEmployee(engine, "test-emp", "/tmp/test-export.json");
+  ok(!exportResultPlaceholder.ok, `无 DI ⇒ 导出返回 ok=false(占位)`);
+  ok(exportResultPlaceholder.error?.includes("未接线") || exportResultPlaceholder.error?.includes("exportEmployee"), `无 DI ⇒ 占位提示`);
 
-  console.log("=== ② 面板导入(依赖 #291,返回占位) ===");
-  const importResult = await panelImportEmployee(engine, "/tmp/test-export.json");
-  ok(!importResult.ok, `导入返回 ok=false(依赖 #291)`);
-  ok(importResult.error?.includes("#291"), `错误信息提及 #291`);
+  // 传真实实现:exportEmployee(stateDir, employeeId, {out})
+  const exportResultReal = await panelExportEmployee(engine, "test-emp", "/tmp/test-export.json",
+    (sd, eid, opts) => exportEmployee(sd, eid, opts));
+  // exportEmployee 对不存在的员工会报错,但不应是占位消息
+  ok(!exportResultReal.error?.includes("未接线"), `有 DI ⇒ 不再返回占位`);
+
+  console.log("=== ② 面板导入(DI 注入 importEmployee) ===");
+  const importResultPlaceholder = await panelImportEmployee(engine, "/tmp/test-export.json");
+  ok(!importResultPlaceholder.ok, `无 DI ⇒ 导入返回 ok=false(占位)`);
+  ok(importResultPlaceholder.error?.includes("未接线") || importResultPlaceholder.error?.includes("importEmployee"), `无 DI ⇒ 占位提示`);
+
+  const importResultReal = await panelImportEmployee(engine, "/tmp/test-export.json",
+    (sd, p) => importEmployee(sd, p));
+  ok(!importResultReal.error?.includes("未接线"), `有 DI ⇒ 不再返回占位`);
 
   console.log("=== ③ 可行动提示提取 ===");
   const hint1 = extractActionableHint("sha256 校验失败");

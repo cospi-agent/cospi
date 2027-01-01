@@ -48,7 +48,7 @@ DESIGN §2 只承认 5 个概念（`Event → Trigger → Ticket → Executor �
 
 | #192 新词 | 撞上的既有真源 | 处置建议 |
 | --- | --- | --- |
-| `Employee Instance` | `person` 表（`packages/core/src/schema.ts`，`ticket.person:35` 非空）+ `identity` 多对一 + `vfs_node(person_id,…)` | 并掉 `person`，或明写"Instance = Package 在某 state 根的部署，`person` 留给人" |
+| `Employee Instance` | `person` 表（`packages/core/src/schema.ts`，DEC-33 后 `ticket.consumer` 替代了旧 `ticket.person`）+ `identity` 多对一 + `vfs_node(person_id,…)` | 并掉 `person`，或明写"Instance = Package 在某 state 根的部署，`person` 留给人" |
 | `Capability Bundle` | `Capability[]` 词表（`api.requireCapability` / `decideNext(caps, healthy, owner)` / `packages/plugin/src/index.ts`）；`CATEGORY_IDS` 才是"官方分类"词表（`packages/core/src/categories.ts`，头注要求与 `marketplace/categories.json` + `skills/categories.json` 镜像对账，漂移 = FAIL） | 改名 `CapabilitySet` / `SkillKit` / `Toolset` 之一，并先回答它归哪条缝 |
 | `Employee Manifest` | `cospi.json` 空壳标记文件 | 新 kind + 新文件名，或明确"扩 `cospi.json` = 改规范" |
 | `Employee Resolver`（§11 `router/employee-resolver/`） | `ResourceResolver` = 授权闸（`packages/core/src/grants.ts`）；`resolver.ts` = 引用形态解析（与授权**两职分家**，#186 拆开的） | 换名 + 明确插在 `submit → launch_worker` 派发**之前**，不造第二个派发口 |

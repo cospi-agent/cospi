@@ -1,3 +1,7 @@
+import { eq } from "drizzle-orm";
+import * as schema from "./schema.ts";
+import type { Db } from "./db.ts";
+
 /**
  * issue#321 票面主体①「从哪来」的唯一真源。
  *
@@ -30,6 +34,20 @@ export interface TriggerParts {
 /** 拼一条 trigger。三段恒齐全：缺 instance 落 `local`，缺 identity 落 `anonymous`。 */
 export function formatTrigger(t: { lane: string; instance?: string; identity?: string }): string {
   return `@${t.instance || TRIGGER_NO_INSTANCE}/${t.lane}/${t.identity || TRIGGER_NO_IDENTITY}`;
+}
+
+/**
+ * issue#321/#348⑤ 投递地址（`adapter:target`）唯一反查口。`trigger` 中段只承载「道」，装不下 `道:地址` 复合串，
+ * 地址在 `trigger_msg.channel`，按 `ticket.origin_trigger` 主键反查（每票一次）。
+ * 查不到 = 这条票没有回推目标，**不猜、不退回中段**。返 null = 无回推目标；返 string = 地址。
+ * #348⑤：与 `Engine.replyAddress()` / channel `addressOf()` 是同一段反查 —— 收到这里一份实现，两边调它，不再各写一遍。
+ */
+export function replyAddress(db: Db, ticket: { origin_trigger: string | null }): string | null {
+  if (!ticket.origin_trigger) return null;
+  // 主键查（origin_trigger 存的就是 trigger_msg.id），不扫描。
+  const m = db.select({ channel: schema.triggerMsg.channel }).from(schema.triggerMsg)
+    .where(eq(schema.triggerMsg.id, ticket.origin_trigger)).get() as { channel: string | null } | undefined;
+  return m?.channel ?? null;
 }
 
 /** 解析一条 trigger。形状不合（缺 `@`、段数不足、有空段）一律回 `null`，不猜。 */

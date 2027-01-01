@@ -11,7 +11,7 @@ import * as schema from "./schema.ts";
 import { EventBus, isEventSource, type EventSource, type SysEvent } from "./events.ts";
 import type { EngineHost } from "./host.ts";
 import { createLocalFace } from "./paths.ts";
-import { formatTrigger, parseTrigger, TRIGGER_NO_INSTANCE, TRIGGER_NO_IDENTITY, triggerChannel, triggerUser } from "./trigger.ts"; // issue#321 票面主体①的拼装/解析口(唯一真源)
+import { formatTrigger, parseTrigger, TRIGGER_NO_INSTANCE, TRIGGER_NO_IDENTITY, triggerChannel, triggerUser, replyAddress } from "./trigger.ts"; // issue#321 票面主体①的拼装/解析口(唯一真源);replyAddress=#348⑤ 投递地址反查唯一实现
 import { WikiIndex } from "./wiki.ts";
 import { envDeclsOf, envExpired, envGet, ENV_EXPIRING_LEAD_MS, SECRET_ENV_HINT, type EnvScopeKey, type PluginEnvDecl } from "./envdecl.ts";
 import { sanitizeReport } from "./triage.ts";
@@ -314,6 +314,8 @@ export interface EngineOpts {
   /** issue#202: 执行侧引用面(资产面)注入位点(采集链唯一后端)。缺省=注入位点决定:openEngine 本地形态缺省建 <stateDir>/assets;
    *  纯域/云端(显式注入 PURE_HOST 等)⇒ 缺省无 ⇒ 采集链显式关死(不落盘, 不替执行体猜)。 */
   assets?: AssetStore;
+  /** #346:ProcessorRegistry 注入位点 —— routeDispatch 决策后接实际派发(execClaim/dispatch 的生产调用方)。缺省=不接线(只供决策点+留痕,#318 原状)。 */
+  processors?: import("./processor.ts").ProcessorRegistry;
 }
 
 /**
@@ -355,6 +357,8 @@ export class Engine implements ActionRefLedger {
   private readonly host: EngineHost;
   /** issue#202: 执行侧引用面(资产面);缺省=装配位点决定(见 EngineOpts.assets)。 */
   readonly assets: AssetStore | undefined;
+  /** #346:ProcessorRegistry(routeDispatch 决策后接实际派发的生产调用方);缺省=不接线。 */
+  readonly processors: import("./processor.ts").ProcessorRegistry | undefined;
   /** issue#96 进程内执行体在跑的派遣(execInline):tick 恢复不得把在跑当孤儿重派;进程重启即清空=照常重放。 */
   private readonly inlineRuns = new Set<string>();
 
@@ -366,6 +370,7 @@ export class Engine implements ActionRefLedger {
     this.nodeId = opts.nodeId ?? TRIGGER_NO_INSTANCE;
     this.host = opts.host ?? createLocalFace(stateDir);
     this.assets = opts.assets;
+    this.processors = opts.processors;
     this.host.ensureDirs(stateDir);
     this.workersDir = join(stateDir, "workers");
     this.db = opts.db ?? openDb(join(stateDir, "cospi.db"), opts);
@@ -610,10 +615,8 @@ export class Engine implements ActionRefLedger {
    *  回推路由与 sessionKey 用的地址从 `trigger_msg.channel` 取(按 origin_trigger 主键查,每票一次)。
    *  返 null = 这条票没有回推目标(提交方没给渠道),**不猜、不退回中段**。 */
   replyAddress(t: TicketRow): string | null {
-    if (!t.origin_trigger) return null;
-    const m = this.db.select({ channel: schema.triggerMsg.channel }).from(schema.triggerMsg)
-      .where(eq(schema.triggerMsg.id, t.origin_trigger)).get() as { channel: string | null } | undefined;
-    return m?.channel ?? null;
+    // #348⑤:委托 trigger.ts 的 replyAddress —— 与 channel 侧同一段反查只留一份实现。
+    return replyAddress(this.db, t);
   }
 
   /** issue#115 票树:父链深度(根=0;不含自身)。 */
@@ -1055,6 +1058,10 @@ export class Engine implements ActionRefLedger {
     // issue#321 票面主体①:整条 trigger 由调用方给,或由「本机 node_id + 声明的道 + 声明的身份」拼出 —— 不从任务正文推断。
     // `lane`(道)与 `replyTo`(投递地址 `adapter:target`)是**两件事**:前者进 trigger 中段,后者落 trigger_msg.channel。
     const given = parseTrigger(input.trigger);
+    // #348③:形状不合的 trigger 不许原样入库(缺 @ / 段数不足 / 有空段 ⇒ parseTrigger 回 null;
+    // 原值入库 ⇒ triggerUser()/triggerChannel() 全回 null ⇒ knownUsers() 少一条、OTLP 写空、owns 闸少一个身份来源,全是静默失效)。
+    // 拒收 fail-closed —— 不静默重建:调用方给了坏值说明它有坏的值来源,重建等于把坏值合法化。
+    if (input.trigger !== undefined && !given) throw new Error(`trigger 形状不合 @<instance>/<lane>/<identity>: ${String(input.trigger)}(拒收,fail-closed)`);
     const lane = given?.lane ?? "cli";
     const identity = given?.identity ?? TRIGGER_NO_IDENTITY;
     const trigger = input.trigger ?? formatTrigger({ instance: this.nodeId, lane, identity });
@@ -2779,6 +2786,28 @@ export class Engine implements ActionRefLedger {
     return { decision: result.decision, mode: result.mode, escalated: fellToHuman, recipient: fellToHuman ? recipient : null, emptyNeed: need.length === 0 };
   }
 
+  /**
+   * #346:routeDispatch 决策 → ProcessorRegistry.dispatch() 生产派发链。
+   * 决策结论 `to:<id>` ⇒ 调 processors.dispatch(need, {text, ticket});select() 空 ⇒ fail-closed 不硬派;
+   * compatWarn = 警告+照常尝试(不硬拦);派发后按既有规则回写 exec_health(dispatch 内部已做)+ decision_log(routeDispatch 已做)。
+   * 未注入 processors ⇒ 只供决策点+留痕(#318 原状),不硬派。
+   */
+  async dispatchByRoute(ticketId: string): Promise<{ decision: string; dispatched: boolean; processor?: string; output?: string; error?: string; compatWarn?: string }> {
+    const t = this.getTicket(ticketId);
+    const need: string[] = t?.caps ? (JSON.parse(t.caps) as string[]) : [];
+    const route = await this.routeDispatch(ticketId);
+    if (route.emptyNeed || route.decision === "waiting_human") {
+      return { decision: route.decision, dispatched: false };
+    }
+    // decision 形如 "to:<executor-id>"
+    const execId = route.decision.startsWith("to:") ? route.decision.slice(3) : route.decision;
+    if (!this.processors) {
+      return { decision: route.decision, dispatched: false, error: "ProcessorRegistry 未注入(只供决策点+留痕)" };
+    }
+    const r = await this.processors.dispatch(need, { text: t?.brief ?? t?.title ?? "", ticket: ticketId });
+    return { decision: route.decision, dispatched: true, ...(r.processor ? { processor: r.processor } : {}), ...(r.output !== undefined ? { output: r.output } : {}), ...(r.error !== undefined ? { error: r.error } : {}), ...(r.compatWarn !== undefined ? { compatWarn: r.compatWarn } : {}) };
+  }
+
   /** issue#107 决策回放面:按点/主体查漏斗全路径+置信("规则没命中→0.72→派给它"可回放)。 */
   decisionLog(opts: { point?: string; subject?: string; limit?: number } = {}): DecisionLogRow[] {
     return this.db.select().from(schema.decisionLog)
@@ -2937,7 +2966,9 @@ export class Engine implements ActionRefLedger {
 
   // ------- read views -------
   listTickets(stage?: string, forConsumer?: string | null): TicketRow[] {
-    // 过滤下推(低危#10):WHERE user/person 进 SQL——否则非全量主体在别人票挤满 LIMIT 100 时看不到自己的。
+    // 过滤下推(低危#10):WHERE consumer 进 SQL——否则非全量主体在别人票挤满 LIMIT 100 时看不到自己的。
+    // #348②:DEC-33 票面主体改名后 user/person 列已退场,收窄为只按 `consumer`(为谁做)过滤。
+    // 这是**刻意收窄**不是等价改写:「发送方是 A、为谁做是 B」的票在 A 的非管理面清单里消失(OPEN-2 已拍)。
     return this.db.select().from(schema.ticket)
       .where(and(
         stage ? eq(schema.ticket.stage, stage) : undefined,

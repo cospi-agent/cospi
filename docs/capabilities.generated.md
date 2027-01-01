@@ -275,6 +275,7 @@
 - `tools/deliver-multi-target-test.mjs`
 - `tools/deliver-test.mjs`
 - `tools/devassist-test.mjs`
+- `tools/dispatch-chain-test.mjs`
 - `tools/dispatch-route-test.mjs`
 - `tools/distribution-integrity-test.mjs`
 - `tools/docker-test.mjs`
@@ -319,6 +320,7 @@
 - `tools/mcp-smoke-test.mjs`
 - `tools/multi-node-fault-drills-test.mjs`
 - `tools/multi-node-primitives-test.mjs`
+- `tools/multi-target-deliver-test.mjs`
 - `tools/node-resolution-test.mjs`
 - `tools/obs-features-test.mjs`
 - `tools/observability-test.mjs`
@@ -338,6 +340,7 @@
 - `tools/panel-category-test.mjs`
 - `tools/panel-employees-test.mjs`
 - `tools/panel-export-import-test.mjs`
+- `tools/panel-export-wire-test.mjs`
 - `tools/panel-login-test.mjs`
 - `tools/panel-perf-test.mjs`
 - `tools/panel-skills-test.mjs`
@@ -366,6 +369,7 @@
 - `tools/release-pipeline-test.mjs`
 - `tools/repofs-test.mjs`
 - `tools/resolver-test.mjs`
+- `tools/review-followup-test.mjs`
 - `tools/router-eval-test.mjs`
 - `tools/router-fold-test.mjs`
 - `tools/routes-test.mjs`

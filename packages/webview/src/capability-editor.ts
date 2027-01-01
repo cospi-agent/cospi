@@ -97,17 +97,18 @@ export function previewCapabilities(selected: CapabilityEntry[]): { refs: string
 }
 
 /**
- * 导出:调用 #291 的 exportEmployee(同一份契约 + 同一套安全闸)。
- * 注:#291 未合入前,这里返回占位;合入后换回真实调用。
+ * 导出:#347 已接线 —— 通过注入的 exportFn 调用 #291 的 exportEmployee(同一份契约 + 同一套安全闸)。
+ * 未注入 ⇒ 返回占位(向后兼容)。
  */
 export async function exportCapabilities(
   stateDir: string,
   employeeId: string,
   selected: CapabilityEntry[],
   out: string,
+  exportFn?: (stateDir: string, employeeId: string, opts: { out: string }) => { ok: boolean; error?: string },
 ): Promise<{ ok: boolean; error?: string }> {
-  // TODO: #291 合入后启用真实导出(从 cli 包导入 exportEmployee)
-  return { ok: false, error: "导出功能依赖 #291,待其合入后启用" };
+  if (!exportFn) return { ok: false, error: "导出功能未接线(路由层未注入 exportEmployee)" };
+  return exportFn(stateDir, employeeId, { out });
 }
 
 /**

@@ -7,7 +7,7 @@ export type { ActionRefLedger, ActionRefLike, ActionRefOutcome, ActionRefService
 export { Engine, BusyError, DEFAULT_STAGE_TRANSITIONS } from "./engine.ts";
 export type { EngineOpts } from "./engine.ts";
 // issue#321 票面主体①的拼装/解析口:三段串 `@<instance>/<lane>/<identity>` 的唯一真源。
-export { formatTrigger, parseTrigger, triggerChannel, triggerUser, TRIGGER_NO_INSTANCE, TRIGGER_NO_IDENTITY } from "./trigger.ts";
+export { formatTrigger, parseTrigger, triggerChannel, triggerUser, replyAddress, TRIGGER_NO_INSTANCE, TRIGGER_NO_IDENTITY } from "./trigger.ts";
 export type { TriggerParts } from "./trigger.ts";
 export { runDecision, DECISION_POINTS, decisionSlotWarnings } from "./decision.ts";
 export { DOMAINS, ROLES, ROLE_DOMAINS, LEGACY_PERMISSION_MAP, effectiveDomains } from "./perms.ts";
