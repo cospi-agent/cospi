@@ -133,6 +133,8 @@ export interface SubmitInput {
    */
   actionRef?: string;
   /** issue#131 回执链:本次提交烧掉的额度(元;缺省 0=不烧)。计费口径:一条引用至多记一笔,重放不重记。 */
+  /** issue#289 DEC-06:多目标投递清单(`channel:address` 形);缺省 = 不指向具体目标(target="")。 */
+  deliverTargets?: string[];
   cost?: number;
 }
 
@@ -222,6 +224,8 @@ export interface TicketRow {
   /** issue#321 委托授权上下文(JSON:{scope?,request?}):沿票链单调降权;委托方在 `consumer` 列,不在这里。 */
   delegation: string | null;
   /** issue#131 回执链:派生本票的那条动作回执引用(可空;空=非回执建单)。 */
+  /** issue#289 DEC-06:多目标投递清单(JSON 数组字符串;null=不指向具体目标)。 */
+  deliver_targets: string | null;
   action_ref: string | null;
 }
 
@@ -1161,6 +1165,7 @@ export class Engine implements ActionRefLedger {
         parent_id: parent,
         sub_policy: input.subPolicy ? JSON.stringify(input.subPolicy) : null,
         delegation: delegation ? JSON.stringify(delegation) : null,
+        deliver_targets: input.deliverTargets?.length ? JSON.stringify(input.deliverTargets) : null,
       }).run();
       this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage: "open", from_stage: null, ts: now(), note: null }).run();
       if (!noLocalWorker) {

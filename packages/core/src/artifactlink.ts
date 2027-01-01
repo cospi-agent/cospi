@@ -28,6 +28,8 @@ export interface ArtifactLink {
   /** 私密 scope(`scope:<id>`);null/缺省 = 不公开 ⇒ 缺省不公开,不是缺省公开。 */
   scope?: string | null;
   ts: string;
+  /** issue#289 DEC-07:投递确认时间戳;null=待投,有值=已投(幂等凭据)。 */
+  sentTs?: string | null;
 }
 
 export interface AuditIssue {
@@ -60,7 +62,7 @@ export function listArtifactLinks(
 ): ArtifactLink[] {
   const rows = db.$client
     .prepare(
-      "SELECT assignment_id, artifact_ref, target, ticket_id, kind, sha256, scope, ts FROM report_artifact" +
+      "SELECT assignment_id, artifact_ref, target, ticket_id, kind, sha256, scope, ts, sent_ts FROM report_artifact" +
         " WHERE (? IS NULL OR ticket_id = ?) AND (? IS NULL OR assignment_id = ?) AND (? IS NULL OR target = ?) AND (? IS NULL OR artifact_ref = ?)",
     )
     .all(
@@ -68,7 +70,7 @@ export function listArtifactLinks(
       where.assignmentId ?? null, where.assignmentId ?? null,
       where.target ?? null, where.target ?? null,
       where.artifactRef ?? null, where.artifactRef ?? null,
-    ) as { assignment_id: string; artifact_ref: string; target: string; ticket_id: string; kind: string | null; sha256: string | null; scope: string | null; ts: string }[];
+    ) as { assignment_id: string; artifact_ref: string; target: string; ticket_id: string; kind: string | null; sha256: string | null; scope: string | null; ts: string; sent_ts: string | null }[];
   return rows.map((r) => ({
     ticketId: r.ticket_id,
     assignmentId: r.assignment_id,
@@ -78,6 +80,7 @@ export function listArtifactLinks(
     sha256: r.sha256,
     scope: r.scope,
     ts: r.ts,
+    sentTs: r.sent_ts,
   }));
 }
 
@@ -120,6 +123,14 @@ export function auditArtifactLinks(
   return { readable, issues, rejected };
 }
 
+/** issue#289 DEC-07:投递确认——给指定(票,派遣,目标)的关联行落 sent_ts。返回更新行数(0=行不存在或已确认)。 */
+export function markArtifactSent(db: Db, opts: { ticketId: string; assignmentId: string; target: string; ts?: string }): number {
+  const ts = opts.ts ?? new Date().toISOString();
+  const r = db.$client
+    .prepare("UPDATE report_artifact SET sent_ts = ? WHERE ticket_id = ? AND assignment_id = ? AND target = ? AND sent_ts IS NULL")
+    .run(ts, opts.ticketId, opts.assignmentId, opts.target);
+  return Number((r as { changes: number }).changes);
+}
 /** 关联行逐出(报告过期 ⇒ 关联行删,内容交给 AssetStore.sweep)。返回删掉行数。 */
 export function purgeArtifactLinks(db: Db, opts: { beforeTs?: string; ticketIds?: string[] } = {}): number {
   const ids = opts.ticketIds ?? [];

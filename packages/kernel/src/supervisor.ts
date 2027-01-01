@@ -60,6 +60,8 @@ export interface WorkerSpec {
   /** issue#43:这一票要装载的 pi 执行期扩展(清单已按 alias 过滤);缺省=一个都不装。 */
   piExtensions?: PiExtensionRef[];
   /** issue#49:本票扩展的非敏感配置(qualifiedName → config)→ cospi-ext-config.json + COSPI_PI_EXT_CONFIG。 */
+  /** issue#289 DEC-06:多目标投递清单(`channel:address` 形);缺省 = 不指向具体目标(target="")。 */
+  targets?: string[];
   piExtConfig?: Record<string, Record<string, unknown>>;
 }
 
@@ -129,7 +131,7 @@ export class Supervisor {
    *  done 在 commitAll 前采集(commit 后 git porcelain 为空 ⇒ 太迟采集=空转); 错误两处分歧 = 采集当前磁盘快照(留脏给续跑/人审)。
    *  引用面缺省不公开(scope=null)+ 缺省不指向 deliver 目标(target="") ⇒ once_key/deliver 主键语义不动。 */
   private collectProducts(spec: WorkerSpec, cwd: string): void {
-    this.engine.collectWorkProducts(spec.assignmentId, { cwd, prefix: `workers/${spec.ticketId}/session/${spec.assignmentId}` });
+    this.engine.collectWorkProducts(spec.assignmentId, { cwd, prefix: `workers/${spec.ticketId}/session/${spec.assignmentId}`, targets: spec.targets });
   }
 
   async launch(spec: WorkerSpec): Promise<void> {

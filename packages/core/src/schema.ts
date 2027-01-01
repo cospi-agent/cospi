@@ -64,6 +64,8 @@ export const ticket = sqliteTable("ticket", {
   // issue#321 委托授权上下文(JSON:{scope?,request?})：不再存 person（恒等于 consumer = 重复真源）；沿票链单调降权。
   delegation: text(),
   // issue#131 回执链:派生/触发本票的那条动作回执引用;按它反查"这条回执是不是已经生效过"(同引用重发=查重)。
+  // issue#289 DEC-06:多目标投递清单(JSON 数组,`channel:address` 形);缺省 null = 不指向具体目标。
+  deliver_targets: text(),
   action_ref: text(),
 });
 
