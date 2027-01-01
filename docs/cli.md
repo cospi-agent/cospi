@@ -186,6 +186,29 @@ cospi panel pair       # 打配对码（另一台机器先输一次码，之后�
 
 ---
 
+## 数字员工
+
+```bash
+cospi employee list                              # 列出已安装的员工
+cospi employee show <id>                         # 查看员工详情（能力、预算、版本）
+cospi employee export <id> --out <file>          # 导出自包含包（sha256 校验）
+cospi employee import <file>                     # 导入员工包（sha256 校验 + 安全闸）
+cospi employee install <id> [--from <源>]        # 从源安装员工
+cospi employee upgrade <id> [--from <源>]        # 升级员工
+cospi employee rollback <id> [--to <version>]    # 回滚到上一版本
+cospi employee uninstall <id> [--yes]            # 卸载员工
+```
+
+- **员工 ≠ person ≠ Principal**：员工是可部署的智能体身份，拥有独立的资源授权、预算桶和版本绑定；`person` 是人类委托人，`Principal` 是认证票据。
+- **自包含包格式**：`export` 生成 sha256 校验的自包含包（Manifest + 资源本体 + 校验清单）；`import` 时逐文件校验，任一不匹配即拒。
+- **生命周期四态**：install → upgrade → rollback → uninstall；升级失败自动回滚旧版快照。
+- **面板管理**：`/panel/employees`（需 admin 权限）提供可视化界面，包括能力编辑器、导出导入闭环和员工维度监控。
+- **安全闸**：导入时检查敏感文件、内联明文密钥、路径穿越和 symlink，任一不过 fail-closed 零写入。
+
+完整规格见 [数字员工系统设计](/employee-system)。
+
+---
+
 ## 插件、技能与扩展
 
 ```bash

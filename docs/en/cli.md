@@ -117,6 +117,27 @@ Keys are logical paths (S3 semantics; `../` and absolute paths rejected); locall
 | `cospi tui [--once\|--send text]` | Full-screen TUI (tickets/usage/chat views; `--once` for non-TTY single frame) |
 | `cospi runner health\|list` / `cospi fn list\|run\|deploy\|invoke\|remove` | L2 lightweight compute and frozen functions (platform-neutral; backends are marketplace plugins). **Precondition: a loaded Runner-backend plugin declaring the `exec` permission** — no template declares it by default, so both return an empty face instead of failing (`cospi doctor`'s `runner 后端` row reports the state). An empty Runner face is not "no executor": dispatch goes through Supervisor plus per-dispatch worker tickets |
 
+## Digital Employee
+
+| Command | Notes |
+| --- | --- |
+| `cospi employee list` | List installed employees |
+| `cospi employee show <id>` | Show employee details (capabilities, budget, version) |
+| `cospi employee export <id> --out <file>` | Export self-contained package (sha256-verified) |
+| `cospi employee import <file>` | Import employee package (sha256 verification + security gates) |
+| `cospi employee install <id> [--from <source>]` | Install employee from source |
+| `cospi employee upgrade <id> [--from <source>]` | Upgrade employee |
+| `cospi employee rollback <id> [--to <version>]` | Rollback to previous version |
+| `cospi employee uninstall <id> [--yes]` | Uninstall employee |
+
+- **Employee ≠ person ≠ Principal**: An employee is a deployable agent identity with its own resource grants, budget buckets, and version bindings; `person` is a human principal, `Principal` is an auth ticket.
+- **Self-contained package format**: `export` produces a sha256-verified package (Manifest + resource bodies + verification manifest); `import` verifies each file, any mismatch rejects.
+- **Lifecycle four states**: install → upgrade → rollback → uninstall; upgrade failure auto-rolls back to old version snapshot.
+- **Panel management**: `/panel/employees` (admin scope required) provides visual interface including capability editor, export/import closure, and employee-dimension monitoring.
+- **Security gates**: Import checks sensitive files, inline plaintext keys, path traversal, and symlinks; any failure is fail-closed with zero writes.
+
+Full specification: [Employee System Design](/en/employee-system).
+
 ## Plugin management
 
 | Command | Notes |
