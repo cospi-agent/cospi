@@ -669,3 +669,8 @@
 - #292 [feat] 员工依赖解析 + 版本/兼容性校验
 - #291 [feat] cospi employee export / import —— 员工包的导出与导入
 - #283 [feat] ProcessorRegistry.select/dispatch 补一条生产派发链
+
+## [0.9.14] - 2027-01-01
+
+### 变更(issues)
+ 无关联 issue
