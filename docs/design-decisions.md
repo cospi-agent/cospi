@@ -268,3 +268,13 @@ graph LR
 DEC-34 拍的是「回推地址不落 ticket 列」—— 针对的是旧 `ticket.channel` 一列两用（回推 + sessionKey）。`deliver_targets` 是**新增事实**（工作产物多目标推送），不是回推地址的另一种存法。两者不撞 §0 纪律 5（同一事实只留一个真源），因为是两个事实。
 
 **落地**：channel `notify()` 的回推路由仍走 DEC-34（`addressOf` → `trigger_msg.channel`）；多目标投递走 `deliver_targets` 循环 + `markArtifactSent()` 落 `sent_ts`。两条路径独立，互不替代。
+
+---
+
+## 10. 能力与基础设施分层(DEC-35 · 2027-01-02 架构讨论定稿,#394/#395)
+
+**DEC-35(能力五层,Skill 只依赖接口)**:Employee 声明需要什么能力,Skill 定义如何使用能力,**Capability 定义统一接口,Provider 提供具体实现,Resolver 根据上下文和权限选择实现**。Skill 不感知具体服务(系统/Channel/Plugin/MCP/远程节点 interchangeable);Provider 可只实现部分 operation,能力完整性按 operation 检查;**Provider 优先级 ≠ 权限优先级**(选源与授权是两道闸)。落地:#394。
+
+**DEC-36(基础设施是实例级,不随 Employee/Skill 存)**:Connection(连接哪个账号)/Secret(加密凭证)/ENV(统一 Environment Manager 四层作用域注入)/Approval(操作级审批,参数哈希绑定、不复用、过期失效)是 COSPI 实例级一等对象,被所有 Employee/Skill/Workflow/Automation 复用;**Skill 只声明依赖,不创建全局连接、不自授权限**;Grant 决定「是否允许」,Approval 决定「是否人工确认」,不可互替;外部业务数据(如日历事件)默认不复制进本地库/Memory。落地:#395。
+
+**对既有 DEC 的影响**:不推翻 DEC-15(能力资产仍在既有白名单层)、DEC-18(读可见性)、DEC-33(票面主体)——Capability/Connection 层消费它们,不替代。#359/#360 的 EmployeeDefinition/Resolver 按 DEC-35 基线实现(resolver 解析的是 capability+operation,不是工具名)。
