@@ -10,12 +10,31 @@ export function isGreeting(text: string): boolean {
 }
 
 /** 内置功能概览(纯文本,渠道无关;各渠道可自行包装格式)。 */
-export function onboardText(opts?: { userName?: string; channels?: string[]; employees?: number }): string {
+export function onboardText(opts?: { userName?: string; channels?: string[]; employees?: number; identity?: { provider: string; externalId: string; claimed: boolean; personName?: string } }): string {
   const name = opts?.userName ?? "用户";
   const lines: string[] = [];
 
-  lines.push(`你好${name}！我是 cospi，你的数字员工底座。`);
-  lines.push("");
+  // 身份提示:未认领用户优先显示认领引导
+  if (opts?.identity && !opts.identity.claimed) {
+    lines.push(`👋 你好！我是 cospi，你的数字员工底座。`);
+    lines.push("");
+    lines.push(`⚠️ **你还未认领身份**`);
+    lines.push(`当前渠道身份: ${opts.identity.provider}:${opts.identity.externalId}`);
+    lines.push("");
+    lines.push("认领后我可以识别你、追踪你的任务成本和权限。");
+    lines.push("在终端执行:");
+    lines.push("```");
+    lines.push(`cospi identity issue ${opts.identity.provider} ${opts.identity.externalId}`);
+    lines.push("```");
+    lines.push("然后在飞书/聊天里回复收到的认领码即可完成绑定。");
+    lines.push("");
+    lines.push("---");
+    lines.push("");
+  } else {
+    lines.push(`你好${name}！我是 cospi，你的数字员工底座。`);
+    lines.push("");
+  }
+
   lines.push("## 我能做什么");
   lines.push("");
   lines.push("📋 **任务管理** — 给我派活，我建票、调度执行体、追踪状态、交付报告");

@@ -1118,8 +1118,14 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       // 落票整改(决策 #1/#2):对话回合默认落票——execInline 带票+派遣跑 runTurn(台账可按票对账;deliver=false 不向渠道回推)。
       // chat.json 缺文件=默认开;`ticket:false`=回滚老直答(无票无台账,回滚护栏);配置非法=400(fail-closed,不猜开关)。
       // 渠道内置引导:问候/帮助类消息直接返回功能概览,不走模型(零延迟、模型挂了也能用)。
+      // 未认领身份的用户优先显示认领引导。
       if (isGreeting(message)) {
-        sendJson(res, 200, { session: sessionKey, reply: onboardText({ userName: user }) });
+        let identityInfo: { provider: string; externalId: string; claimed: boolean; personName?: string } | undefined;
+        if (ident && typeof ident.provider === "string" && typeof ident.external_id === "string") {
+          const pid = engine.resolvePerson(ident.provider, ident.external_id);
+          identityInfo = { provider: ident.provider, externalId: ident.external_id, claimed: !!pid, personName: pid ?? undefined };
+        }
+        sendJson(res, 200, { session: sessionKey, reply: onboardText({ userName: user, identity: identityInfo }) });
         return true;
       }
 
