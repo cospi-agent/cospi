@@ -527,6 +527,46 @@ export function migrate(db: Db): void {
   );
   CREATE INDEX IF NOT EXISTS idx_followup_check_followup ON followup_check(followup_id);
   CREATE INDEX IF NOT EXISTS idx_followup_check_time ON followup_check(checked_at);
+
+  CREATE TABLE IF NOT EXISTS mesh_automation (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL,
+    source_node_id TEXT NOT NULL,
+    target_node_id TEXT NOT NULL,
+    delegation_policy TEXT NOT NULL,
+    routing_rules TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    total_delegations INTEGER NOT NULL DEFAULT 0,
+    successful_delegations INTEGER NOT NULL DEFAULT 0,
+    failed_delegations INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_mesh_automation_automation ON mesh_automation(automation_id);
+  CREATE INDEX IF NOT EXISTS idx_mesh_automation_source ON mesh_automation(source_node_id);
+  CREATE INDEX IF NOT EXISTS idx_mesh_automation_target ON mesh_automation(target_node_id);
+  CREATE INDEX IF NOT EXISTS idx_mesh_automation_enabled ON mesh_automation(enabled);
+
+  CREATE TABLE IF NOT EXISTS mesh_delegation_run (
+    id TEXT PRIMARY KEY,
+    mesh_automation_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    source_ticket_id TEXT NOT NULL,
+    target_ticket_id TEXT,
+    source_employee_id TEXT NOT NULL,
+    target_employee_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    result_artifacts TEXT,
+    result_summary TEXT,
+    cost REAL,
+    duration_seconds INTEGER,
+    error_message TEXT,
+    created_at INTEGER NOT NULL,
+    completed_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_mesh_delegation_run_automation ON mesh_delegation_run(mesh_automation_id);
+  CREATE INDEX IF NOT EXISTS idx_mesh_delegation_run_status ON mesh_delegation_run(status);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [
