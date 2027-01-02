@@ -483,3 +483,69 @@ export const personGroup = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.person_id, t.group_name] })],
 );
+
+// ---- Phase 2: EventSource & Trigger System (issue #373) ----
+
+export const eventSource = sqliteTable(
+  "event_source",
+  {
+    id: text().primaryKey(),
+    name: text().notNull(),
+    type: text().notNull(), // "webhook" | "gitlab" | "github" | "timer" | "api" | "custom"
+    config: text().notNull(), // JSON: endpoint URL, secrets, auth config
+    status: text().notNull().default("active"), // "active" | "paused" | "disabled"
+    verification: text(), // JSON: signature verification, IP whitelist
+    created_at: integer().notNull(),
+    created_by: text().notNull(),
+    updated_at: integer().notNull(),
+  },
+  (t) => [index("idx_event_source_type").on(t.type), index("idx_event_source_status").on(t.status)],
+);
+
+export const event = sqliteTable(
+  "event",
+  {
+    id: text().primaryKey(),
+    source_id: text().notNull(),
+    event_type: text().notNull(), // "merge_request.open" | "timer.tick" etc
+    payload: text().notNull(), // JSON: event data
+    headers: text(), // JSON: HTTP headers (for Webhook)
+    idempotency_key: text().unique(), // Idempotency key for deduplication
+    fingerprint: text(), // Event fingerprint for deduplication
+    status: text().notNull().default("received"), // "received" | "processed" | "failed" | "dead"
+    processed_at: integer(),
+    error_message: text(),
+    trigger_rule_id: text(), // Matched TriggerRule
+    ticket_id: text(), // Created Ticket
+    received_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_event_source").on(t.source_id),
+    index("idx_event_type").on(t.event_type),
+    index("idx_event_status").on(t.status),
+    index("idx_event_fingerprint").on(t.fingerprint),
+  ],
+);
+
+export const triggerRule = sqliteTable(
+  "trigger_rule",
+  {
+    id: text().primaryKey(),
+    name: text().notNull(),
+    automation_id: text().notNull(), // Associated Automation
+    source_id: text(), // Limited event source (NULL = all sources)
+    event_types: text().notNull(), // JSON: matching event types list
+    filters: text(), // JSON: filter conditions (project, branch, etc)
+    employee_selector: text().notNull(), // JSON: employee selection strategy
+    routing_policy: text(), // JSON: routing policy
+    priority: integer().notNull().default(0),
+    enabled: integer().notNull().default(1), // Boolean: 0=false, 1=true
+    created_at: integer().notNull(),
+    updated_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_trigger_rule_automation").on(t.automation_id),
+    index("idx_trigger_rule_source").on(t.source_id),
+    index("idx_trigger_rule_enabled").on(t.enabled),
+  ],
+);

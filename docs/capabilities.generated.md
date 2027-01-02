@@ -190,6 +190,9 @@
 | `resource_catalog` | `resourceCatalog` | `id`, `type`, `path`, `title`, `description`, `version`, `created_ts`, `updated_ts`, `state`, `card` |
 | `resource_grant` | `resourceGrant` | `id`, `subject`, `resource_id`, `level`, `created_ts`, `expires_ts`, `granted_by`, `note` |
 | `person_group` | `personGroup` | `person_id`, `group_name`, `created_ts` |
+| `event_source` | `eventSource` | `id`, `name`, `type`, `config`, `status`, `verification`, `created_at`, `created_by`, `updated_at` |
+| `event` | `event` | `id`, `source_id`, `event_type`, `payload`, `headers`, `idempotency_key`, `fingerprint`, `status`, `processed_at`, `error_message`, `trigger_rule_id`, `ticket_id`, `received_at` |
+| `trigger_rule` | `triggerRule` | `id`, `name`, `automation_id`, `source_id`, `event_types`, `filters`, `employee_selector`, `routing_policy`, `priority`, `enabled`, `created_at`, `updated_at` |
 
 <a id="mcp-tools"></a>
 ## MCP HTTP 单面登记工具
@@ -289,6 +292,7 @@
 - `tools/employee-monitoring-test.mjs`
 - `tools/env-test.mjs`
 - `tools/event-runtime-test.mjs`
+- `tools/event-source-test.mjs`
 - `tools/event-unsubscribe-test.mjs`
 - `tools/evolve-test.mjs`
 - `tools/exec-live-test.mjs`
