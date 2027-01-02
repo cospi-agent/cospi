@@ -276,6 +276,57 @@ export function migrate(db: Db): void {
   CREATE INDEX IF NOT EXISTS idx_trigger_rule_automation ON trigger_rule(automation_id);
   CREATE INDEX IF NOT EXISTS idx_trigger_rule_source ON trigger_rule(source_id);
   CREATE INDEX IF NOT EXISTS idx_trigger_rule_enabled ON trigger_rule(enabled);
+
+  CREATE TABLE IF NOT EXISTS automation (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    employee_selector TEXT NOT NULL,
+    employee_scope TEXT NOT NULL,
+    trigger_config TEXT NOT NULL,
+    execution_mode TEXT NOT NULL,
+    max_retries INTEGER NOT NULL DEFAULT 3,
+    timeout_seconds INTEGER,
+    budget_limit REAL,
+    permissions TEXT NOT NULL,
+    reporting_config TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'draft',
+    version INTEGER NOT NULL DEFAULT 1,
+    previous_version_id TEXT,
+    total_runs INTEGER NOT NULL DEFAULT 0,
+    successful_runs INTEGER NOT NULL DEFAULT 0,
+    failed_runs INTEGER NOT NULL DEFAULT 0,
+    last_run_at INTEGER,
+    total_cost REAL NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_automation_enabled ON automation(enabled);
+  CREATE INDEX IF NOT EXISTS idx_automation_status ON automation(status);
+  CREATE INDEX IF NOT EXISTS idx_automation_scope ON automation(employee_scope);
+
+  CREATE TABLE IF NOT EXISTS automation_run (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL,
+    automation_version INTEGER NOT NULL,
+    trigger_event_id TEXT,
+    trigger_type TEXT NOT NULL,
+    ticket_id TEXT NOT NULL,
+    employee_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    started_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    result_summary TEXT,
+    artifacts TEXT,
+    cost REAL,
+    error_message TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_automation_run_automation ON automation_run(automation_id);
+  CREATE INDEX IF NOT EXISTS idx_automation_run_status ON automation_run(status);
+  CREATE INDEX IF NOT EXISTS idx_automation_run_started ON automation_run(started_at);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [
