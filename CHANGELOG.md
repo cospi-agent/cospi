@@ -698,3 +698,8 @@
 
 ### 变更(issues)
 - #351 feat(cli): employee CLI 补齐 list/show/install/upgrade/rollback/uninstall 命令
+
+## [0.9.19] - 2027-01-02
+
+### 变更(issues)
+ 无关联 issue
