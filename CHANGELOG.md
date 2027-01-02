@@ -723,3 +723,9 @@
 
 ### 变更(issues)
 - #376 Execution Policy: 自主执行权限等级与约束
+
+## [0.9.24] - 2027-01-02
+
+### 变更(issues)
+- #378 GitLab Integration: MR 自动审查与持续跟踪
+- #377 Reporter Integration: 主动汇报与多目标交付
