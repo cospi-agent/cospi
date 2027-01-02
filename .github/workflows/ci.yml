@@ -417,6 +417,8 @@ jobs:
         run: node tools/autonomy-policy-test.mjs
       - name: reporter integration (issue #377)
         run: node tools/reporter-integration-test.mjs
+      - name: gitlab integration (issue #378)
+        run: node tools/gitlab-integration-test.mjs
       - name: boot daemon, probe routes (no upstream needed)
         run: |
           # 走 cospi create 工程路(issue#17 根对齐哨兵):工程根即运行根

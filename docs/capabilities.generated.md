@@ -200,6 +200,8 @@
 | `execution_constraint` | `executionConstraint` | `id`, `automation_id`, `constraint_type`, `max_value`, `max_count`, `stop_condition`, `created_at` |
 | `report_policy` | `reportPolicy` | `id`, `automation_id`, `targets`, `report_level`, `format`, `trigger_conditions`, `enabled`, `created_at`, `created_by` |
 | `report` | `report` | `id`, `automation_id`, `ticket_id`, `title`, `summary`, `details`, `artifacts`, `target_type`, `target_id`, `status`, `sent_at`, `read_at`, `error_message`, `created_at` |
+| `gitlab_mr_tracking` | `gitlabMrTracking` | `id`, `project_id`, `mr_iid`, `mr_url`, `last_processed_commit_sha`, `last_processed_at`, `status`, `automation_id`, `primary_ticket_id`, `employee_id`, `total_commits_processed`, `total_reviews_generated`, `total_issues_found`, `created_at`, `updated_at` |
+| `gitlab_mr_review` | `gitlabMrReview` | `id`, `tracking_id`, `commit_sha`, `commit_message`, `author`, `review_type`, `findings`, `summary`, `risk_level`, `actions_taken`, `status`, `error_message`, `created_at` |
 
 <a id="mcp-tools"></a>
 ## MCP HTTP 单面登记工具
@@ -314,6 +316,7 @@
 - `tools/gc-mem-test.mjs`
 - `tools/gc-test.mjs`
 - `tools/gen-capabilities-test.mjs`
+- `tools/gitlab-integration-test.mjs`
 - `tools/grant-cli-test.mjs`
 - `tools/grant-lock-test.mjs`
 - `tools/grant-test.mjs`

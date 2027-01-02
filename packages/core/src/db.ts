@@ -409,6 +409,46 @@ export function migrate(db: Db): void {
   CREATE INDEX IF NOT EXISTS idx_report_automation ON report(automation_id);
   CREATE INDEX IF NOT EXISTS idx_report_ticket ON report(ticket_id);
   CREATE INDEX IF NOT EXISTS idx_report_status ON report(status);
+
+  CREATE TABLE IF NOT EXISTS gitlab_mr_tracking (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    mr_iid INTEGER NOT NULL,
+    mr_url TEXT NOT NULL,
+    last_processed_commit_sha TEXT NOT NULL,
+    last_processed_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'tracking',
+    automation_id TEXT NOT NULL,
+    primary_ticket_id TEXT NOT NULL,
+    employee_id TEXT NOT NULL,
+    total_commits_processed INTEGER NOT NULL DEFAULT 0,
+    total_reviews_generated INTEGER NOT NULL DEFAULT 0,
+    total_issues_found INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_gitlab_mr_tracking_project_mr ON gitlab_mr_tracking(project_id, mr_iid);
+  CREATE INDEX IF NOT EXISTS idx_gitlab_mr_tracking_project ON gitlab_mr_tracking(project_id);
+  CREATE INDEX IF NOT EXISTS idx_gitlab_mr_tracking_status ON gitlab_mr_tracking(status);
+
+  CREATE TABLE IF NOT EXISTS gitlab_mr_review (
+    id TEXT PRIMARY KEY,
+    tracking_id TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    commit_message TEXT,
+    author TEXT,
+    review_type TEXT NOT NULL,
+    findings TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    risk_level TEXT NOT NULL,
+    actions_taken TEXT,
+    status TEXT NOT NULL DEFAULT 'completed',
+    error_message TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_gitlab_mr_review_tracking ON gitlab_mr_review(tracking_id);
+  CREATE INDEX IF NOT EXISTS idx_gitlab_mr_review_commit ON gitlab_mr_review(commit_sha);
+  CREATE INDEX IF NOT EXISTS idx_gitlab_mr_review_status ON gitlab_mr_review(status);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [
