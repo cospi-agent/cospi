@@ -224,6 +224,58 @@ export function migrate(db: Db): void {
     ts         TEXT NOT NULL,
     PRIMARY KEY(session_id, seq)
   );
+  -- Phase 2: EventSource & Trigger System (issue #373)
+  CREATE TABLE IF NOT EXISTS event_source (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    config TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    verification TEXT,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_event_source_type ON event_source(type);
+  CREATE INDEX IF NOT EXISTS idx_event_source_status ON event_source(status);
+  
+  CREATE TABLE IF NOT EXISTS event (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    headers TEXT,
+    idempotency_key TEXT UNIQUE,
+    fingerprint TEXT,
+    status TEXT NOT NULL DEFAULT 'received',
+    processed_at INTEGER,
+    error_message TEXT,
+    trigger_rule_id TEXT,
+    ticket_id TEXT,
+    received_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_event_source ON event(source_id);
+  CREATE INDEX IF NOT EXISTS idx_event_type ON event(event_type);
+  CREATE INDEX IF NOT EXISTS idx_event_status ON event(status);
+  CREATE INDEX IF NOT EXISTS idx_event_fingerprint ON event(fingerprint);
+  
+  CREATE TABLE IF NOT EXISTS trigger_rule (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    automation_id TEXT NOT NULL,
+    source_id TEXT,
+    event_types TEXT NOT NULL,
+    filters TEXT,
+    employee_selector TEXT NOT NULL,
+    routing_policy TEXT,
+    priority INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_trigger_rule_automation ON trigger_rule(automation_id);
+  CREATE INDEX IF NOT EXISTS idx_trigger_rule_source ON trigger_rule(source_id);
+  CREATE INDEX IF NOT EXISTS idx_trigger_rule_enabled ON trigger_rule(enabled);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [
