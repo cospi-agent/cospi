@@ -10,9 +10,9 @@ function ok(cond, msg) {
 }
 
 console.log("=== isGreeting ===");
-ok(isGreeting("你好"), "你好 → greeting");
-ok(isGreeting("hi"), "hi → greeting");
-ok(isGreeting("hello"), "hello → greeting");
+ok(!isGreeting("你好"), "你好 → not greeting (日常问候走模型)");
+ok(!isGreeting("hi"), "hi → not greeting (日常问候走模型)");
+ok(!isGreeting("hello"), "hello → not greeting (日常问候走模型)");
 ok(isGreeting("help"), "help → greeting");
 ok(isGreeting("帮助"), "帮助 → greeting");
 ok(isGreeting("？"), "？ → greeting");

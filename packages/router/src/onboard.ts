@@ -1,8 +1,8 @@
 // 渠道内置引导响应:不依赖模型,用户发"你好/help/?"时返回功能概览。
 // 设计原则:零网络、零模型调用、纯文本;多渠道共用同一份内容。
 
-/** 触发引导的关键词(小写匹配;中英文均覆盖)。 */
-const GREETING_RE = /^(你好|hi|hello|hey|help|帮助|？|\?|能做什么|你能做什么|你是谁|介绍|what can you do|who are you)/i;
+/** 触发引导的关键词(精确匹配;仅帮助/身份类请求,不含日常问候如 hi/你好)。 */
+const GREETING_RE = /^(help|帮助|？|\?|能做什么|你能做什么|你是谁|介绍|what can you do|who are you|功能|怎么用|使用方法)/i;
 
 /** 是否为引导/问候类消息(触发内置响应而非走模型)。 */
 export function isGreeting(text: string): boolean {
