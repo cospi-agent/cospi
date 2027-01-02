@@ -528,6 +528,98 @@ export function migrate(db: Db): void {
   CREATE INDEX IF NOT EXISTS idx_followup_check_followup ON followup_check(followup_id);
   CREATE INDEX IF NOT EXISTS idx_followup_check_time ON followup_check(checked_at);
 
+  CREATE TABLE IF NOT EXISTS external_identity (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    tenant TEXT,
+    display_name TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_external_identity_provider_subject ON external_identity(provider, subject);
+
+  CREATE TABLE IF NOT EXISTS identity_mapping (
+    id TEXT PRIMARY KEY,
+    external_identity_id TEXT NOT NULL REFERENCES external_identity(id),
+    principal_id TEXT NOT NULL,
+    mapping_type TEXT NOT NULL,
+    trusted_channel_id TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_by TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    revoked_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_identity_mapping_external ON identity_mapping(external_identity_id);
+  CREATE INDEX IF NOT EXISTS idx_identity_mapping_principal ON identity_mapping(principal_id);
+
+  CREATE TABLE IF NOT EXISTS channel_trust (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    issuer TEXT NOT NULL,
+    identity_field TEXT NOT NULL,
+    trust_enabled INTEGER NOT NULL DEFAULT 0,
+    mapping_strategy TEXT NOT NULL DEFAULT 'pre_registered',
+    unknown_user_policy TEXT NOT NULL DEFAULT 'reject',
+    signature_verified INTEGER NOT NULL DEFAULT 0,
+    replay_protection INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_channel_trust_channel_issuer ON channel_trust(channel_id, issuer);
+
+  CREATE TABLE IF NOT EXISTS pairing_session (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    principal_id TEXT NOT NULL,
+    channel_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    confirmed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_pairing_session_code ON pairing_session(code);
+  CREATE INDEX IF NOT EXISTS idx_pairing_session_principal ON pairing_session(principal_id);
+
+  CREATE TABLE IF NOT EXISTS device (
+    id TEXT PRIMARY KEY,
+    principal_id TEXT NOT NULL,
+    device_type TEXT NOT NULL,
+    device_name TEXT,
+    channel_trust_id TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    last_seen_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_device_principal ON device(principal_id);
+
+  CREATE TABLE IF NOT EXISTS device_credential (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES device(id),
+    credential_type TEXT NOT NULL,
+    credential_ref TEXT NOT NULL,
+    scopes TEXT,
+    expires_at TEXT,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_device_credential_device ON device_credential(device_id);
+
+  CREATE TABLE IF NOT EXISTS authentication_session (
+    id TEXT PRIMARY KEY,
+    principal_id TEXT NOT NULL,
+    authentication_method TEXT NOT NULL,
+    channel_id TEXT,
+    external_identity_id TEXT,
+    trusted_channel_id TEXT,
+    device_id TEXT,
+    context TEXT,
+    expires_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_auth_session_principal ON authentication_session(principal_id);
+
   CREATE TABLE IF NOT EXISTS mesh_automation (
     id TEXT PRIMARY KEY,
     automation_id TEXT NOT NULL,

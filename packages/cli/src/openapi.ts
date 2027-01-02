@@ -2788,6 +2788,41 @@ export const OPENAPI_SPEC = {
         },
       },
     },
+    "/v1/admin/automations": {
+      get: { "x-scope": "admin", summary: "列出所有 Automation", tags: ["Admin"], responses: { "200": { description: "Automation 列表" } } },
+      post: { "x-scope": "admin", summary: "创建 Automation", tags: ["Admin"], requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } }, responses: { "201": { description: "创建成功" } } },
+    },
+    "/v1/admin/automations/{id}": {
+      get: { "x-scope": "admin", summary: "获取 Automation 详情", tags: ["Admin"], parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Automation 详情" } } },
+      patch: { "x-scope": "admin", summary: "更新 Automation", tags: ["Admin"], parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } }, responses: { "200": { description: "更新成功" } } },
+    },
+    "/v1/admin/automations/{id}/runs": {
+      get: { "x-scope": "admin", summary: "列出 Automation 运行记录", tags: ["Admin"], parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "运行记录列表" } } },
+    },
+    "/v1/admin/event-sources": {
+      get: { "x-scope": "admin", summary: "列出所有 Event Source", tags: ["Admin"], responses: { "200": { description: "Event Source 列表" } } },
+      post: { "x-scope": "admin", summary: "创建 Event Source", tags: ["Admin"], requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } }, responses: { "201": { description: "创建成功" } } },
+    },
+    "/v1/admin/monitoring/stats": {
+      get: { "x-scope": "admin", summary: "获取监控统计", tags: ["Admin"], responses: { "200": { description: "统计数据" } } },
+    },
+    "/v1/admin/identity/external-identities": {
+      get: { "x-scope": "admin", summary: "列出外部身份", tags: ["Admin", "Identity"], responses: { "200": { description: "外部身份列表" } } },
+    },
+    "/v1/admin/identity/mappings": {
+      get: { "x-scope": "admin", summary: "列出身份映射", tags: ["Admin", "Identity"], responses: { "200": { description: "映射列表" } } },
+      post: { "x-scope": "admin", summary: "创建身份映射", tags: ["Admin", "Identity"], requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } }, responses: { "201": { description: "创建成功" } } },
+    },
+    "/v1/admin/identity/channel-trust": {
+      get: { "x-scope": "admin", summary: "列出 Channel 信任配置", tags: ["Admin", "Identity"], responses: { "200": { description: "信任配置列表" } } },
+      post: { "x-scope": "admin", summary: "创建 Channel 信任", tags: ["Admin", "Identity"], requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } }, responses: { "201": { description: "创建成功" } } },
+    },
+    "/v1/admin/identity/pairing": {
+      post: { "x-scope": "admin", summary: "创建配对会话", tags: ["Admin", "Identity"], requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } }, responses: { "201": { description: "配对会话创建成功" } } },
+    },
+    "/v1/admin/identity/devices": {
+      get: { "x-scope": "admin", summary: "列出设备", tags: ["Admin", "Identity"], responses: { "200": { description: "设备列表" } } },
+    },
   },
   components: {
     securitySchemes: {
@@ -2866,3 +2901,4 @@ export const OPENAPI_SPEC = {
     },
   },
 };
+
