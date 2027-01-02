@@ -196,6 +196,8 @@
 | `automation` | `automation` | `id`, `name`, `description`, `employee_selector`, `employee_scope`, `trigger_config`, `execution_mode`, `max_retries`, `timeout_seconds`, `budget_limit`, `permissions`, `reporting_config`, `enabled`, `status`, `version`, `previous_version_id`, `total_runs`, `successful_runs`, `failed_runs`, `last_run_at`, `total_cost`, `created_at`, `created_by`, `updated_at` |
 | `automation_run` | `automationRun` | `id`, `automation_id`, `automation_version`, `trigger_event_id`, `trigger_type`, `ticket_id`, `employee_id`, `status`, `started_at`, `completed_at`, `result_summary`, `artifacts`, `cost`, `error_message`, `retry_count` |
 | `employee_event_binding` | `employeeEventBinding` | `id`, `employee_id`, `automation_id`, `binding_type`, `match_conditions`, `priority`, `enabled`, `total_assigned`, `last_assigned_at`, `created_at`, `created_by` |
+| `employee_autonomy_policy` | `employeeAutonomyPolicy` | `id`, `employee_id`, `autonomy_level`, `allowed_operations`, `forbidden_operations`, `constraints`, `approval_rules`, `enabled`, `created_at`, `created_by`, `updated_at` |
+| `execution_constraint` | `executionConstraint` | `id`, `automation_id`, `constraint_type`, `max_value`, `max_count`, `stop_condition`, `created_at` |
 
 <a id="mcp-tools"></a>
 ## MCP HTTP 单面登记工具
@@ -265,6 +267,7 @@
 - `tools/audit-test.mjs`
 - `tools/auth-test.mjs`
 - `tools/automation-test.mjs`
+- `tools/autonomy-policy-test.mjs`
 - `tools/backup-test.mjs`
 - `tools/capability-editor-test.mjs`
 - `tools/capability-registration-test.mjs`
