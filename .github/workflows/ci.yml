@@ -409,6 +409,8 @@ jobs:
         run: node tools/panel-perf-test.mjs
       - name: event source & trigger system (issue #373)
         run: node tools/event-source-test.mjs
+      - name: automation management (issue #374)
+        run: node tools/automation-test.mjs
       - name: boot daemon, probe routes (no upstream needed)
         run: |
           # 走 cospi create 工程路(issue#17 根对齐哨兵):工程根即运行根

@@ -549,3 +549,93 @@ export const triggerRule = sqliteTable(
     index("idx_trigger_rule_enabled").on(t.enabled),
   ],
 );
+
+// ---- Phase 2: Automation System (issue #374) ----
+
+export const automation = sqliteTable(
+  "automation",
+  {
+    id: text().primaryKey(),
+    name: text().notNull(),
+    description: text(),
+
+    // Employee binding
+    employee_selector: text().notNull(), // JSON: employee selection strategy
+    employee_scope: text().notNull(), // "personal" | "project" | "team" | "enterprise"
+
+    // Trigger configuration
+    trigger_config: text().notNull(), // JSON: trigger rule reference or inline config
+
+    // Execution configuration
+    execution_mode: text().notNull(), // "autonomous" | "approval_required" | "manual"
+    max_retries: integer().notNull().default(3),
+    timeout_seconds: integer(),
+    budget_limit: real(), // USD
+
+    // Permission configuration
+    permissions: text().notNull(), // JSON: permission list
+
+    // Reporting configuration
+    reporting_config: text().notNull(), // JSON: reporting targets and frequency
+
+    // Status
+    enabled: integer().notNull().default(0),
+    status: text().notNull().default("draft"), // "draft" | "testing" | "active" | "paused" | "archived"
+
+    // Version management
+    version: integer().notNull().default(1),
+    previous_version_id: text(), // Points to previous version
+
+    // Run statistics
+    total_runs: integer().notNull().default(0),
+    successful_runs: integer().notNull().default(0),
+    failed_runs: integer().notNull().default(0),
+    last_run_at: integer(),
+    total_cost: real().notNull().default(0),
+
+    created_at: integer().notNull(),
+    created_by: text().notNull(),
+    updated_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_automation_enabled").on(t.enabled),
+    index("idx_automation_status").on(t.status),
+    index("idx_automation_scope").on(t.employee_scope),
+  ],
+);
+
+export const automationRun = sqliteTable(
+  "automation_run",
+  {
+    id: text().primaryKey(),
+    automation_id: text().notNull(),
+    automation_version: integer().notNull(),
+
+    // Trigger information
+    trigger_event_id: text(), // Triggered event ID (if event-driven)
+    trigger_type: text().notNull(), // "event" | "timer" | "manual" | "retry"
+
+    // Execution information
+    ticket_id: text().notNull(), // Created Ticket
+    employee_id: text().notNull(),
+
+    // Status
+    status: text().notNull().default("running"), // "running" | "completed" | "failed" | "timeout" | "cancelled"
+    started_at: integer().notNull(),
+    completed_at: integer(),
+
+    // Result
+    result_summary: text(),
+    artifacts: text(), // JSON: Artifact ID list
+    cost: real(),
+
+    // Error information
+    error_message: text(),
+    retry_count: integer().notNull().default(0),
+  },
+  (t) => [
+    index("idx_automation_run_automation").on(t.automation_id),
+    index("idx_automation_run_status").on(t.status),
+    index("idx_automation_run_started").on(t.started_at),
+  ],
+);

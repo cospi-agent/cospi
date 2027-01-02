@@ -193,6 +193,8 @@
 | `event_source` | `eventSource` | `id`, `name`, `type`, `config`, `status`, `verification`, `created_at`, `created_by`, `updated_at` |
 | `event` | `event` | `id`, `source_id`, `event_type`, `payload`, `headers`, `idempotency_key`, `fingerprint`, `status`, `processed_at`, `error_message`, `trigger_rule_id`, `ticket_id`, `received_at` |
 | `trigger_rule` | `triggerRule` | `id`, `name`, `automation_id`, `source_id`, `event_types`, `filters`, `employee_selector`, `routing_policy`, `priority`, `enabled`, `created_at`, `updated_at` |
+| `automation` | `automation` | `id`, `name`, `description`, `employee_selector`, `employee_scope`, `trigger_config`, `execution_mode`, `max_retries`, `timeout_seconds`, `budget_limit`, `permissions`, `reporting_config`, `enabled`, `status`, `version`, `previous_version_id`, `total_runs`, `successful_runs`, `failed_runs`, `last_run_at`, `total_cost`, `created_at`, `created_by`, `updated_at` |
+| `automation_run` | `automationRun` | `id`, `automation_id`, `automation_version`, `trigger_event_id`, `trigger_type`, `ticket_id`, `employee_id`, `status`, `started_at`, `completed_at`, `result_summary`, `artifacts`, `cost`, `error_message`, `retry_count` |
 
 <a id="mcp-tools"></a>
 ## MCP HTTP 单面登记工具
@@ -261,6 +263,7 @@
 - `tools/assets-test.mjs`
 - `tools/audit-test.mjs`
 - `tools/auth-test.mjs`
+- `tools/automation-test.mjs`
 - `tools/backup-test.mjs`
 - `tools/capability-editor-test.mjs`
 - `tools/capability-registration-test.mjs`
