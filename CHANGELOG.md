@@ -734,3 +734,8 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.9.26] - 2027-01-02
+
+### 变更(issues)
+- #379 Scheduled Automation: 定时任务与周期扫描
