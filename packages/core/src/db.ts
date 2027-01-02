@@ -327,6 +327,24 @@ export function migrate(db: Db): void {
   CREATE INDEX IF NOT EXISTS idx_automation_run_automation ON automation_run(automation_id);
   CREATE INDEX IF NOT EXISTS idx_automation_run_status ON automation_run(status);
   CREATE INDEX IF NOT EXISTS idx_automation_run_started ON automation_run(started_at);
+
+  CREATE TABLE IF NOT EXISTS employee_event_binding (
+    id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL,
+    automation_id TEXT NOT NULL,
+    binding_type TEXT NOT NULL,
+    match_conditions TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    total_assigned INTEGER NOT NULL DEFAULT 0,
+    last_assigned_at INTEGER,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_employee_event_binding_employee ON employee_event_binding(employee_id);
+  CREATE INDEX IF NOT EXISTS idx_employee_event_binding_automation ON employee_event_binding(automation_id);
+  CREATE INDEX IF NOT EXISTS idx_employee_event_binding_type ON employee_event_binding(binding_type);
+  CREATE INDEX IF NOT EXISTS idx_employee_event_binding_enabled ON employee_event_binding(enabled);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [

@@ -195,6 +195,7 @@
 | `trigger_rule` | `triggerRule` | `id`, `name`, `automation_id`, `source_id`, `event_types`, `filters`, `employee_selector`, `routing_policy`, `priority`, `enabled`, `created_at`, `updated_at` |
 | `automation` | `automation` | `id`, `name`, `description`, `employee_selector`, `employee_scope`, `trigger_config`, `execution_mode`, `max_retries`, `timeout_seconds`, `budget_limit`, `permissions`, `reporting_config`, `enabled`, `status`, `version`, `previous_version_id`, `total_runs`, `successful_runs`, `failed_runs`, `last_run_at`, `total_cost`, `created_at`, `created_by`, `updated_at` |
 | `automation_run` | `automationRun` | `id`, `automation_id`, `automation_version`, `trigger_event_id`, `trigger_type`, `ticket_id`, `employee_id`, `status`, `started_at`, `completed_at`, `result_summary`, `artifacts`, `cost`, `error_message`, `retry_count` |
+| `employee_event_binding` | `employeeEventBinding` | `id`, `employee_id`, `automation_id`, `binding_type`, `match_conditions`, `priority`, `enabled`, `total_assigned`, `last_assigned_at`, `created_at`, `created_by` |
 
 <a id="mcp-tools"></a>
 ## MCP HTTP 单面登记工具
@@ -290,6 +291,7 @@
 - `tools/drift-test.mjs`
 - `tools/employee-credentials-test.mjs`
 - `tools/employee-deps-test.mjs`
+- `tools/employee-event-binding-test.mjs`
 - `tools/employee-export-import-test.mjs`
 - `tools/employee-lifecycle-test.mjs`
 - `tools/employee-monitoring-test.mjs`
