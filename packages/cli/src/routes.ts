@@ -3319,5 +3319,243 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     sendJson(res, r.ok ? 200 : 400, r);
     return true;
   }
+
+  // ---- Phase 2: Automation Center API (issue #382) ----
+
+  // GET /v1/admin/automations - list automations
+  if (req.method === "GET" && url.pathname === "/v1/admin/automations") {
+    const status = url.searchParams.get("status");
+    const employeeId = url.searchParams.get("employee_id");
+    
+    let sql = "SELECT * FROM automation WHERE 1=1";
+    const params: (string | number)[] = [];
+    
+    if (status) {
+      sql += " AND status = ?";
+      params.push(status);
+    }
+    
+    if (employeeId) {
+      sql += " AND employee_selector LIKE ?";
+      params.push(`%${employeeId}%`);
+    }
+    
+    sql += " ORDER BY created_at DESC";
+    
+    const results = await engine.db.$client.prepare(sql).all(...params);
+    sendJson(res, 200, { automations: results });
+    return true;
+  }
+
+  // POST /v1/admin/automations - create automation
+  if (req.method === "POST" && url.pathname === "/v1/admin/automations") {
+    const body = JSON.parse((await readReqBody(req)).toString("utf8")) as {
+      name?: string;
+      description?: string;
+      employee_selector?: Record<string, unknown>;
+      employee_scope?: string;
+      trigger_config?: Record<string, unknown>;
+      execution_mode?: string;
+      max_retries?: number;
+      timeout_seconds?: number;
+      budget_limit?: number;
+      permissions?: string[];
+      reporting_config?: Record<string, unknown>;
+    };
+    
+    if (!body.name || !body.employee_selector || !body.trigger_config) {
+      sendJson(res, 400, { error: "name, employee_selector, trigger_config 必填" });
+      return true;
+    }
+    
+    const id = `auto_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+    const now = Date.now();
+    
+    await engine.db.$client.prepare(`
+      INSERT INTO automation (
+        id, name, description, employee_selector, employee_scope, trigger_config,
+        execution_mode, max_retries, timeout_seconds, budget_limit, permissions,
+        reporting_config, enabled, status, version, total_runs, successful_runs,
+        failed_runs, total_cost, created_at, created_by, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      body.name,
+      body.description || null,
+      JSON.stringify(body.employee_selector),
+      body.employee_scope || "personal",
+      JSON.stringify(body.trigger_config),
+      body.execution_mode || "autonomous",
+      body.max_retries || 3,
+      body.timeout_seconds || null,
+      body.budget_limit || null,
+      JSON.stringify(body.permissions || []),
+      JSON.stringify(body.reporting_config || {}),
+      0,
+      "draft",
+      1,
+      0,
+      0,
+      0,
+      0,
+      now,
+      "admin",
+      now,
+    );
+    
+    sendJson(res, 200, { id, message: "Automation created successfully" });
+    return true;
+  }
+
+  // GET /v1/admin/automations/:id - get automation details
+  const automationMatch = url.pathname.match(/^\/v1\/admin\/automations\/([^\/]+)$/);
+  if (req.method === "GET" && automationMatch) {
+    const automationId = automationMatch[1];
+    
+    const results = await engine.db.$client.prepare(`
+      SELECT * FROM automation WHERE id = ?
+    `).all(automationId) as Array<Record<string, unknown>>;
+    
+    if (results.length === 0) {
+      sendJson(res, 404, { error: "Automation not found" });
+      return true;
+    }
+    
+    sendJson(res, 200, { automation: results[0] });
+    return true;
+  }
+
+  // PATCH /v1/admin/automations/:id - update automation
+  if (req.method === "PATCH" && automationMatch) {
+    const automationId = automationMatch[1];
+    const body = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    
+    const now = Date.now();
+    const updates: string[] = [];
+    const params: (string | number | null)[] = [];
+    
+    if (body.name !== undefined) {
+      updates.push("name = ?");
+      params.push(body.name as string);
+    }
+    if (body.description !== undefined) {
+      updates.push("description = ?");
+      params.push(body.description as string);
+    }
+    if (body.enabled !== undefined) {
+      updates.push("enabled = ?");
+      params.push(body.enabled ? 1 : 0);
+    }
+    if (body.status !== undefined) {
+      updates.push("status = ?");
+      params.push(body.status as string);
+    }
+    
+    if (updates.length === 0) {
+      sendJson(res, 400, { error: "No fields to update" });
+      return true;
+    }
+    
+    updates.push("updated_at = ?");
+    params.push(now);
+    params.push(automationId);
+    
+    await engine.db.$client.prepare(`
+      UPDATE automation SET ${updates.join(", ")} WHERE id = ?
+    `).run(...params);
+    
+    sendJson(res, 200, { message: "Automation updated successfully" });
+    return true;
+  }
+
+  // GET /v1/admin/automations/:id/runs - list automation runs
+  const runsMatch = url.pathname.match(/^\/v1\/admin\/automations\/([^\/]+)\/runs$/);
+  if (req.method === "GET" && runsMatch) {
+    const automationId = runsMatch[1];
+    const limit = parseInt(url.searchParams.get("limit") || "50", 10);
+    
+    const results = await engine.db.$client.prepare(`
+      SELECT * FROM automation_run
+      WHERE automation_id = ?
+      ORDER BY started_at DESC
+      LIMIT ?
+    `).all(automationId, limit);
+    
+    sendJson(res, 200, { runs: results });
+    return true;
+  }
+
+  // GET /v1/admin/event-sources - list event sources
+  if (req.method === "GET" && url.pathname === "/v1/admin/event-sources") {
+    const results = await engine.db.$client.prepare(`
+      SELECT * FROM event_source ORDER BY created_at DESC
+    `).all();
+    
+    sendJson(res, 200, { event_sources: results });
+    return true;
+  }
+
+  // POST /v1/admin/event-sources - create event source
+  if (req.method === "POST" && url.pathname === "/v1/admin/event-sources") {
+    const body = JSON.parse((await readReqBody(req)).toString("utf8")) as {
+      name?: string;
+      type?: string;
+      config?: Record<string, unknown>;
+    };
+    
+    if (!body.name || !body.type) {
+      sendJson(res, 400, { error: "name and type 必填" });
+      return true;
+    }
+    
+    const id = `evtsrc_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+    const now = Date.now();
+    
+    await engine.db.$client.prepare(`
+      INSERT INTO event_source (id, name, type, config, enabled, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      body.name,
+      body.type,
+      JSON.stringify(body.config || {}),
+      1,
+      now,
+      "admin",
+    );
+    
+    sendJson(res, 200, { id, message: "Event source created successfully" });
+    return true;
+  }
+
+  // GET /v1/admin/monitoring/stats - get monitoring statistics
+  if (req.method === "GET" && url.pathname === "/v1/admin/monitoring/stats") {
+    const automationStats = await engine.db.$client.prepare(`
+      SELECT
+        COUNT(*) as total_automations,
+        SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) as enabled_automations,
+        SUM(total_runs) as total_runs,
+        SUM(successful_runs) as successful_runs,
+        SUM(failed_runs) as failed_runs,
+        SUM(total_cost) as total_cost
+      FROM automation
+    `).get();
+    
+    const runStats = await engine.db.$client.prepare(`
+      SELECT
+        COUNT(*) as total_runs,
+        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as completed_runs,
+        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed_runs,
+        SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) as running_runs
+      FROM automation_run
+    `).get();
+    
+    sendJson(res, 200, {
+      automation_stats: automationStats,
+      run_stats: runStats,
+    });
+    return true;
+  }
+
   return false;
 }
