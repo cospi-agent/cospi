@@ -184,7 +184,7 @@ describe("Reporter Integration", () => {
       targets: [
         { type: "user", id: "user_1" },
         { type: "workspace", id: "ws_1" },
-        { type: "channel", id: "ch_1", channelType: "feishu", channelId: "feishu_ch_1" },
+        { type: "channel", id: "ch_1", channelType: "chat", channelId: "chat_ch_1" },
       ],
       report_level: "on_completion",
     };
@@ -284,8 +284,8 @@ describe("Reporter Integration", () => {
         {
           type: "channel",
           id: "ch_security",
-          channelType: "feishu",
-          channelId: "feishu_security_team",
+          channelType: "chat",
+          channelId: "chat_security_team",
           filter: {
             tags: ["security", "critical"],
           },

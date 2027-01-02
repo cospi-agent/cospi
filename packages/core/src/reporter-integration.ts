@@ -12,7 +12,7 @@ export interface ReportTarget {
   id: string;
 
   // Channel information (if type is channel)
-  channelType?: "feishu" | "telegram" | "discord" | "slack" | "email" | "webhook";
+  channelType?: string; // Generic channel type identifier
   channelId?: string;
 
   // Filter conditions
