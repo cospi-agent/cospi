@@ -677,3 +677,62 @@ export const employeeEventBinding = sqliteTable(
     index("idx_employee_event_binding_enabled").on(t.enabled),
   ],
 );
+
+// ---- Phase 2: Employee Autonomy Policy (issue #376) ----
+
+export const employeeAutonomyPolicy = sqliteTable(
+  "employee_autonomy_policy",
+  {
+    id: text().primaryKey(),
+    employee_id: text().notNull(),
+
+    // Autonomy level
+    autonomy_level: text().notNull(), // "L0" | "L1" | "L2" | "L3"
+
+    // Permission configuration
+    allowed_operations: text().notNull(), // JSON: allowed operations list
+    forbidden_operations: text(), // JSON: forbidden operations list
+
+    // Constraints
+    constraints: text().notNull(), // JSON: constraint conditions
+
+    // Approval rules
+    approval_rules: text(), // JSON: operations requiring approval
+
+    // Status
+    enabled: integer().notNull().default(1),
+
+    created_at: integer().notNull(),
+    created_by: text().notNull(),
+    updated_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_employee_autonomy_policy_employee").on(t.employee_id),
+    index("idx_employee_autonomy_policy_level").on(t.autonomy_level),
+    index("idx_employee_autonomy_policy_enabled").on(t.enabled),
+  ],
+);
+
+export const executionConstraint = sqliteTable(
+  "execution_constraint",
+  {
+    id: text().primaryKey(),
+    automation_id: text().notNull(),
+
+    // Constraint type
+    constraint_type: text().notNull(), // "budget" | "time" | "retry" | "delegation_depth" | "custom"
+
+    // Constraint value
+    max_value: real(), // Maximum value (budget, time, etc)
+    max_count: integer(), // Maximum count (retries, delegation depth, etc)
+
+    // Stop condition
+    stop_condition: text(), // JSON: stop condition expression
+
+    created_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_execution_constraint_automation").on(t.automation_id),
+    index("idx_execution_constraint_type").on(t.constraint_type),
+  ],
+);

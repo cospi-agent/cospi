@@ -345,6 +345,35 @@ export function migrate(db: Db): void {
   CREATE INDEX IF NOT EXISTS idx_employee_event_binding_automation ON employee_event_binding(automation_id);
   CREATE INDEX IF NOT EXISTS idx_employee_event_binding_type ON employee_event_binding(binding_type);
   CREATE INDEX IF NOT EXISTS idx_employee_event_binding_enabled ON employee_event_binding(enabled);
+
+  CREATE TABLE IF NOT EXISTS employee_autonomy_policy (
+    id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL,
+    autonomy_level TEXT NOT NULL,
+    allowed_operations TEXT NOT NULL,
+    forbidden_operations TEXT,
+    constraints TEXT NOT NULL,
+    approval_rules TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_employee_autonomy_policy_employee ON employee_autonomy_policy(employee_id);
+  CREATE INDEX IF NOT EXISTS idx_employee_autonomy_policy_level ON employee_autonomy_policy(autonomy_level);
+  CREATE INDEX IF NOT EXISTS idx_employee_autonomy_policy_enabled ON employee_autonomy_policy(enabled);
+
+  CREATE TABLE IF NOT EXISTS execution_constraint (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL,
+    constraint_type TEXT NOT NULL,
+    max_value REAL,
+    max_count INTEGER,
+    stop_condition TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_execution_constraint_automation ON execution_constraint(automation_id);
+  CREATE INDEX IF NOT EXISTS idx_execution_constraint_type ON execution_constraint(constraint_type);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [
