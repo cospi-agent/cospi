@@ -492,6 +492,41 @@ export function migrate(db: Db): void {
   CREATE INDEX IF NOT EXISTS idx_scheduled_run_automation ON scheduled_run(scheduled_automation_id);
   CREATE INDEX IF NOT EXISTS idx_scheduled_run_status ON scheduled_run(status);
   CREATE INDEX IF NOT EXISTS idx_scheduled_run_scheduled ON scheduled_run(scheduled_for);
+
+  CREATE TABLE IF NOT EXISTS task_followup (
+    id TEXT PRIMARY KEY,
+    ticket_id TEXT NOT NULL,
+    employee_id TEXT NOT NULL,
+    followup_type TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_identifier TEXT NOT NULL,
+    followup_policy TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    check_count INTEGER NOT NULL DEFAULT 0,
+    last_check_at INTEGER,
+    next_check_at INTEGER,
+    progress_notes TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_task_followup_ticket ON task_followup(ticket_id);
+  CREATE INDEX IF NOT EXISTS idx_task_followup_employee ON task_followup(employee_id);
+  CREATE INDEX IF NOT EXISTS idx_task_followup_status ON task_followup(status);
+  CREATE INDEX IF NOT EXISTS idx_task_followup_next_check ON task_followup(next_check_at);
+
+  CREATE TABLE IF NOT EXISTS followup_check (
+    id TEXT PRIMARY KEY,
+    followup_id TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    result TEXT NOT NULL,
+    status_changed INTEGER NOT NULL DEFAULT 0,
+    actions_taken TEXT,
+    should_continue INTEGER NOT NULL DEFAULT 1,
+    next_check_at INTEGER,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_followup_check_followup ON followup_check(followup_id);
+  CREATE INDEX IF NOT EXISTS idx_followup_check_time ON followup_check(checked_at);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [
