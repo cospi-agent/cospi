@@ -3,7 +3,7 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { openDb } from "../packages/core/src/index.ts";
 import { migrate } from "../packages/core/src/db.ts";
-import { GitLabIntegrationManager } from "../packages/core/src/gitlab-integration.ts";
+import { GitLabIntegrationManager } from "../packages/core/src/mr-integration.ts";
 
 describe("GitLab Integration", () => {
   let db;
