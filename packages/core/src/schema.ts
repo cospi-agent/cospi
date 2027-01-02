@@ -736,3 +736,72 @@ export const executionConstraint = sqliteTable(
     index("idx_execution_constraint_type").on(t.constraint_type),
   ],
 );
+
+// ---- Phase 2: Reporter Integration (issue #377) ----
+
+export const reportPolicy = sqliteTable(
+  "report_policy",
+  {
+    id: text().primaryKey(),
+    automation_id: text().notNull(),
+
+    // Report targets
+    targets: text().notNull(), // JSON: report targets list
+
+    // Report level
+    report_level: text().notNull(), // "immediate" | "on_completion" | "digest" | "exception_only"
+
+    // Report format
+    format: text().notNull().default("auto"), // "auto" | "text" | "card" | "digest"
+
+    // Trigger conditions
+    trigger_conditions: text(), // JSON: conditions that trigger reporting
+
+    // Status
+    enabled: integer().notNull().default(1),
+
+    created_at: integer().notNull(),
+    created_by: text().notNull(),
+  },
+  (t) => [
+    index("idx_report_policy_automation").on(t.automation_id),
+    index("idx_report_policy_level").on(t.report_level),
+    index("idx_report_policy_enabled").on(t.enabled),
+  ],
+);
+
+export const report = sqliteTable(
+  "report",
+  {
+    id: text().primaryKey(),
+    automation_id: text().notNull(),
+    ticket_id: text().notNull(),
+
+    // Report content
+    title: text().notNull(),
+    summary: text().notNull(),
+    details: text(), // JSON: detailed content
+
+    // Artifact references
+    artifacts: text(), // JSON: Artifact ID list
+
+    // Report target
+    target_type: text().notNull(), // "user" | "workspace" | "channel" | "external"
+    target_id: text().notNull(),
+
+    // Status
+    status: text().notNull().default("pending"), // "pending" | "sent" | "failed" | "read"
+    sent_at: integer(),
+    read_at: integer(),
+
+    // Error information
+    error_message: text(),
+
+    created_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_report_automation").on(t.automation_id),
+    index("idx_report_ticket").on(t.ticket_id),
+    index("idx_report_status").on(t.status),
+  ],
+);
