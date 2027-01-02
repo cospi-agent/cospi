@@ -374,6 +374,41 @@ export function migrate(db: Db): void {
   );
   CREATE INDEX IF NOT EXISTS idx_execution_constraint_automation ON execution_constraint(automation_id);
   CREATE INDEX IF NOT EXISTS idx_execution_constraint_type ON execution_constraint(constraint_type);
+
+  CREATE TABLE IF NOT EXISTS report_policy (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL,
+    targets TEXT NOT NULL,
+    report_level TEXT NOT NULL,
+    format TEXT NOT NULL DEFAULT 'auto',
+    trigger_conditions TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_report_policy_automation ON report_policy(automation_id);
+  CREATE INDEX IF NOT EXISTS idx_report_policy_level ON report_policy(report_level);
+  CREATE INDEX IF NOT EXISTS idx_report_policy_enabled ON report_policy(enabled);
+
+  CREATE TABLE IF NOT EXISTS report (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL,
+    ticket_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    details TEXT,
+    artifacts TEXT,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    sent_at INTEGER,
+    read_at INTEGER,
+    error_message TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_report_automation ON report(automation_id);
+  CREATE INDEX IF NOT EXISTS idx_report_ticket ON report(ticket_id);
+  CREATE INDEX IF NOT EXISTS idx_report_status ON report(status);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [

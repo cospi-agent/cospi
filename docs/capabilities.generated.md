@@ -198,6 +198,8 @@
 | `employee_event_binding` | `employeeEventBinding` | `id`, `employee_id`, `automation_id`, `binding_type`, `match_conditions`, `priority`, `enabled`, `total_assigned`, `last_assigned_at`, `created_at`, `created_by` |
 | `employee_autonomy_policy` | `employeeAutonomyPolicy` | `id`, `employee_id`, `autonomy_level`, `allowed_operations`, `forbidden_operations`, `constraints`, `approval_rules`, `enabled`, `created_at`, `created_by`, `updated_at` |
 | `execution_constraint` | `executionConstraint` | `id`, `automation_id`, `constraint_type`, `max_value`, `max_count`, `stop_condition`, `created_at` |
+| `report_policy` | `reportPolicy` | `id`, `automation_id`, `targets`, `report_level`, `format`, `trigger_conditions`, `enabled`, `created_at`, `created_by` |
+| `report` | `report` | `id`, `automation_id`, `ticket_id`, `title`, `summary`, `details`, `artifacts`, `target_type`, `target_id`, `status`, `sent_at`, `read_at`, `error_message`, `created_at` |
 
 <a id="mcp-tools"></a>
 ## MCP HTTP 单面登记工具
@@ -381,6 +383,7 @@
 - `tools/read-all-test.mjs`
 - `tools/release-pipeline-test.mjs`
 - `tools/repofs-test.mjs`
+- `tools/reporter-integration-test.mjs`
 - `tools/resolver-test.mjs`
 - `tools/review-followup-test.mjs`
 - `tools/router-eval-test.mjs`
