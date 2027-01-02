@@ -729,3 +729,8 @@
 ### 变更(issues)
 - #378 GitLab Integration: MR 自动审查与持续跟踪
 - #377 Reporter Integration: 主动汇报与多目标交付
+
+## [0.9.25] - 2027-01-02
+
+### 变更(issues)
+ 无关联 issue
