@@ -328,6 +328,8 @@ jobs:
         run: node tools/decision-test.mjs
       - name: "复审收尾(#348:坏 trigger 拒收/doctor 旧库闸/addressOf 合一/functions formatTrigger)"
         run: node tools/review-followup-test.mjs
+      - name: "渠道引导(onboard:问候检测/功能概览/模型失败兜底)"
+        run: node tools/onboard-test.mjs
       - name: "panel export wire(#347:面板导出接 exportEmployee DI/双向对称/可行动提示/不直接写 state)"
         run: node tools/panel-export-wire-test.mjs
       - name: "multi-target deliver(#345:deliver_targets 逐目标投递/markArtifactSent 生产调用/已投不重投/失败补投)"

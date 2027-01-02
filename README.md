@@ -24,6 +24,18 @@ Built on the **pi** worker runtime, a **Mastra + Vercel AI SDK** front-desk Rout
 - **Digital Employee System**: First-class employee lifecycle — install, upgrade, rollback, uninstall; self-contained package export/import with sha256 verification; per-employee credentials and budget buckets; panel-based management with capability editor; employee-dimension monitoring and cost tracking. Employees are distinct from `person` (human principal) and `Principal` (auth ticket) — they are deployable agent identities with their own resource grants and version bindings.
 - **Two extension layers**: Daemon plugins use `PluginHost` with explicit permissions. Worker-side pi extensions are materialized per ticket after `ResourceResolver` (`pi_ext:<name>`) checks, including `readOnlySafe` narrowing and `required` fail-closed preflight.
 
+### What cospi is — and what it isn't
+
+cospi is a **digital employee infrastructure**, not a chatbot wrapper. The difference shows up in three architectural constraints that are hard to retrofit:
+
+| Constraint | What it means | What you get that a chat gateway can't |
+| --- | --- | --- |
+| **All model traffic through ModelGW** | Single egress point for every LLM call | Per-employee cost tracking, daily budgets, scene caps, tier routing, and output redaction — all enforced at the gateway, not bolted on |
+| **Every side effect is traceable and idempotent** | `once_key` dedup + `domain_events` + `stage_history` | Full ticket replay from trigger to delivery; retry never double-sends; audit bundle answers "what happened and why" |
+| **Core knows zero products or channels** | Five-word concept chain: Event → Trigger → Ticket → Executor → Report | Same employee package runs on Feishu today, Telegram tomorrow, zero config change; channels are plugins, not code paths |
+
+**cospi is not**: a SaaS chatbot, a prompt engine, a RAG pipeline, or a coding-agent wrapper. It doesn't replace your IDE or your CI — it manages the **people-shaped work** (tickets, budgets, credentials, audit) that surrounds them. If you need "reply to messages in my chat app", a lighter gateway may suffice. If you need "run a team of digital employees with cost control, permission isolation, and replayable audit", that's cospi.
+
 ## Architecture
 
 ```mermaid
