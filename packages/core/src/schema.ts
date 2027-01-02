@@ -805,3 +805,79 @@ export const report = sqliteTable(
     index("idx_report_status").on(t.status),
   ],
 );
+
+// ---- Phase 2: GitLab Integration (issue #378) ----
+
+export const gitlabMrTracking = sqliteTable(
+  "gitlab_mr_tracking",
+  {
+    id: text().primaryKey(),
+
+    // GitLab information
+    project_id: text().notNull(),
+    mr_iid: integer().notNull(), // MR IID (unique within project)
+    mr_url: text().notNull(),
+
+    // Last processed commit
+    last_processed_commit_sha: text().notNull(),
+    last_processed_at: integer().notNull(),
+
+    // Processing status
+    status: text().notNull().default("tracking"), // "tracking" | "completed" | "closed"
+
+    // Related information
+    automation_id: text().notNull(),
+    primary_ticket_id: text().notNull(), // Primary Ticket
+    employee_id: text().notNull(),
+
+    // Statistics
+    total_commits_processed: integer().notNull().default(0),
+    total_reviews_generated: integer().notNull().default(0),
+    total_issues_found: integer().notNull().default(0),
+
+    created_at: integer().notNull(),
+    updated_at: integer().notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_gitlab_mr_tracking_project_mr").on(t.project_id, t.mr_iid),
+    index("idx_gitlab_mr_tracking_project").on(t.project_id),
+    index("idx_gitlab_mr_tracking_status").on(t.status),
+  ],
+);
+
+export const gitlabMrReview = sqliteTable(
+  "gitlab_mr_review",
+  {
+    id: text().primaryKey(),
+    tracking_id: text().notNull(),
+
+    // Commit information
+    commit_sha: text().notNull(),
+    commit_message: text(),
+    author: text(),
+
+    // Review content
+    review_type: text().notNull(), // "initial" | "incremental" | "recheck"
+    findings: text().notNull(), // JSON: list of found issues
+    summary: text().notNull(),
+
+    // Risk level
+    risk_level: text().notNull(), // "low" | "medium" | "high" | "critical"
+
+    // Actions taken
+    actions_taken: text(), // JSON: actions executed (comment, create issue, etc)
+
+    // Status
+    status: text().notNull().default("completed"), // "completed" | "failed" | "pending_approval"
+
+    // Error information
+    error_message: text(),
+
+    created_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_gitlab_mr_review_tracking").on(t.tracking_id),
+    index("idx_gitlab_mr_review_commit").on(t.commit_sha),
+    index("idx_gitlab_mr_review_status").on(t.status),
+  ],
+);
