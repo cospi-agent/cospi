@@ -713,3 +713,8 @@
 
 ### 变更(issues)
 - #374 Automation: 主动任务定义与管理
+
+## [0.9.22] - 2027-01-02
+
+### 变更(issues)
+- #375 Employee Event Binding: 员工事件绑定与自动分派
