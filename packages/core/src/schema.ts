@@ -639,3 +639,41 @@ export const automationRun = sqliteTable(
     index("idx_automation_run_started").on(t.started_at),
   ],
 );
+
+// ---- Phase 2: Employee Event Binding (issue #375) ----
+
+export const employeeEventBinding = sqliteTable(
+  "employee_event_binding",
+  {
+    id: text().primaryKey(),
+
+    // Binding target
+    employee_id: text().notNull(),
+    automation_id: text().notNull(),
+
+    // Binding type
+    binding_type: text().notNull(), // "primary" | "fallback" | "specialist"
+
+    // Match conditions
+    match_conditions: text().notNull(), // JSON: match conditions (project, repository, labels, etc)
+
+    // Priority
+    priority: integer().notNull().default(0),
+
+    // Status
+    enabled: integer().notNull().default(1),
+
+    // Statistics
+    total_assigned: integer().notNull().default(0),
+    last_assigned_at: integer(),
+
+    created_at: integer().notNull(),
+    created_by: text().notNull(),
+  },
+  (t) => [
+    index("idx_employee_event_binding_employee").on(t.employee_id),
+    index("idx_employee_event_binding_automation").on(t.automation_id),
+    index("idx_employee_event_binding_type").on(t.binding_type),
+    index("idx_employee_event_binding_enabled").on(t.enabled),
+  ],
+);
