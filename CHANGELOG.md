@@ -739,3 +739,8 @@
 
 ### 变更(issues)
 - #379 Scheduled Automation: 定时任务与周期扫描
+
+## [0.9.27] - 2027-01-02
+
+### 变更(issues)
+- #380 Autonomous Follow-up: 员工自主跟进与持续跟踪
