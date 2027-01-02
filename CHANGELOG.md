@@ -718,3 +718,8 @@
 
 ### 变更(issues)
 - #375 Employee Event Binding: 员工事件绑定与自动分派
+
+## [0.9.23] - 2027-01-02
+
+### 变更(issues)
+- #376 Execution Policy: 自主执行权限等级与约束
