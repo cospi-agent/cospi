@@ -1027,3 +1027,83 @@ export const followupCheck = sqliteTable(
     index("idx_followup_check_time").on(t.checked_at),
   ],
 );
+
+// ---- Phase 2: Mesh Automation (issue #381) ----
+
+export const meshAutomation = sqliteTable(
+  "mesh_automation",
+  {
+    id: text().primaryKey(),
+    automation_id: text().notNull(),
+
+    // Source node information
+    source_node_id: text().notNull(),
+
+    // Target node information
+    target_node_id: text().notNull(),
+
+    // Delegation policy
+    delegation_policy: text().notNull(), // JSON: delegation policy configuration
+
+    // Routing rules
+    routing_rules: text().notNull(), // JSON: routing rules (project, repository, etc)
+
+    // Status
+    enabled: integer().notNull().default(0),
+
+    // Statistics
+    total_delegations: integer().notNull().default(0),
+    successful_delegations: integer().notNull().default(0),
+    failed_delegations: integer().notNull().default(0),
+
+    created_at: integer().notNull(),
+    created_by: text().notNull(),
+    updated_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_mesh_automation_automation").on(t.automation_id),
+    index("idx_mesh_automation_source").on(t.source_node_id),
+    index("idx_mesh_automation_target").on(t.target_node_id),
+    index("idx_mesh_automation_enabled").on(t.enabled),
+  ],
+);
+
+export const meshDelegationRun = sqliteTable(
+  "mesh_delegation_run",
+  {
+    id: text().primaryKey(),
+    mesh_automation_id: text().notNull(),
+
+    // Event information
+    event_id: text().notNull(), // Source node event ID
+
+    // Delegation information
+    source_ticket_id: text().notNull(), // Source node Ticket
+    target_ticket_id: text(), // Target node Ticket (if created)
+
+    // Employee information
+    source_employee_id: text().notNull(),
+    target_employee_id: text(),
+
+    // Status
+    status: text().notNull().default("pending"), // "pending" | "delegated" | "completed" | "failed" | "timeout"
+
+    // Result information
+    result_artifacts: text(), // JSON: result Artifact list
+    result_summary: text(),
+
+    // Cost information
+    cost: real(),
+    duration_seconds: integer(),
+
+    // Error information
+    error_message: text(),
+
+    created_at: integer().notNull(),
+    completed_at: integer(),
+  },
+  (t) => [
+    index("idx_mesh_delegation_run_automation").on(t.mesh_automation_id),
+    index("idx_mesh_delegation_run_status").on(t.status),
+  ],
+);
