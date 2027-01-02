@@ -744,3 +744,8 @@
 
 ### 变更(issues)
 - #380 Autonomous Follow-up: 员工自主跟进与持续跟踪
+
+## [0.9.28] - 2027-01-02
+
+### 变更(issues)
+- #381 Mesh Automation: 跨 COSPI 实例的主动任务委派
