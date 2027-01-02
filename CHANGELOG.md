@@ -749,3 +749,8 @@
 
 ### 变更(issues)
 - #381 Mesh Automation: 跨 COSPI 实例的主动任务委派
+
+## [0.9.29] - 2027-01-02
+
+### 变更(issues)
+ 无关联 issue
