@@ -956,3 +956,74 @@ export const scheduledRun = sqliteTable(
     index("idx_scheduled_run_scheduled").on(t.scheduled_for),
   ],
 );
+
+// ---- Phase 2: Autonomous Follow-up (issue #380) ----
+
+export const taskFollowup = sqliteTable(
+  "task_followup",
+  {
+    id: text().primaryKey(),
+    ticket_id: text().notNull(), // Related main task
+    employee_id: text().notNull(),
+
+    // Follow-up type
+    followup_type: text().notNull(), // "watch" | "monitor" | "iterate" | "escalate"
+
+    // Tracking target
+    target_type: text().notNull(), // "event" | "commit" | "comment" | "status" | "custom"
+    target_identifier: text().notNull(), // Target identifier (e.g., MR IID, Commit SHA)
+
+    // Follow-up policy
+    followup_policy: text().notNull(), // JSON: follow-up policy configuration
+
+    // Status
+    status: text().notNull().default("active"), // "active" | "paused" | "completed" | "cancelled"
+
+    // Statistics
+    check_count: integer().notNull().default(0),
+    last_check_at: integer(),
+    next_check_at: integer(),
+
+    // Progress tracking
+    progress_notes: text(), // JSON: progress notes array
+
+    created_at: integer().notNull(),
+    updated_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_task_followup_ticket").on(t.ticket_id),
+    index("idx_task_followup_employee").on(t.employee_id),
+    index("idx_task_followup_status").on(t.status),
+    index("idx_task_followup_next_check").on(t.next_check_at),
+  ],
+);
+
+export const followupCheck = sqliteTable(
+  "followup_check",
+  {
+    id: text().primaryKey(),
+    followup_id: text().notNull(),
+
+    // Check information
+    checked_at: integer().notNull(),
+
+    // Check result
+    result: text().notNull(), // JSON: check result
+    status_changed: integer().notNull().default(0), // Boolean: 0=false, 1=true
+
+    // Actions taken
+    actions_taken: text(), // JSON: list of actions executed
+
+    // Whether to continue follow-up
+    should_continue: integer().notNull().default(1), // Boolean: 0=false, 1=true
+
+    // Next check time
+    next_check_at: integer(),
+
+    created_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_followup_check_followup").on(t.followup_id),
+    index("idx_followup_check_time").on(t.checked_at),
+  ],
+);

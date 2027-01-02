@@ -204,6 +204,8 @@
 | `gitlab_mr_review` | `gitlabMrReview` | `id`, `tracking_id`, `commit_sha`, `commit_message`, `author`, `review_type`, `findings`, `summary`, `risk_level`, `actions_taken`, `status`, `error_message`, `created_at` |
 | `scheduled_automation` | `scheduledAutomation` | `id`, `automation_id`, `schedule_type`, `cron_expression`, `interval_seconds`, `fixed_time`, `timezone`, `retry_policy`, `timeout_seconds`, `enabled`, `next_run_at`, `last_run_at`, `total_runs`, `successful_runs`, `failed_runs`, `created_at`, `created_by`, `updated_at` |
 | `scheduled_run` | `scheduledRun` | `id`, `scheduled_automation_id`, `scheduled_for`, `started_at`, `completed_at`, `status`, `ticket_id`, `result_summary`, `cost`, `error_message`, `retry_count`, `previous_run_id`, `created_at` |
+| `task_followup` | `taskFollowup` | `id`, `ticket_id`, `employee_id`, `followup_type`, `target_type`, `target_identifier`, `followup_policy`, `status`, `check_count`, `last_check_at`, `next_check_at`, `progress_notes`, `created_at`, `updated_at` |
+| `followup_check` | `followupCheck` | `id`, `followup_id`, `checked_at`, `result`, `status_changed`, `actions_taken`, `should_continue`, `next_check_at`, `created_at` |
 
 <a id="mcp-tools"></a>
 ## MCP HTTP 单面登记工具
@@ -273,6 +275,7 @@
 - `tools/audit-test.mjs`
 - `tools/auth-test.mjs`
 - `tools/automation-test.mjs`
+- `tools/autonomous-followup-test.mjs`
 - `tools/autonomy-policy-test.mjs`
 - `tools/backup-test.mjs`
 - `tools/capability-editor-test.mjs`
