@@ -449,6 +449,49 @@ export function migrate(db: Db): void {
   CREATE INDEX IF NOT EXISTS idx_gitlab_mr_review_tracking ON gitlab_mr_review(tracking_id);
   CREATE INDEX IF NOT EXISTS idx_gitlab_mr_review_commit ON gitlab_mr_review(commit_sha);
   CREATE INDEX IF NOT EXISTS idx_gitlab_mr_review_status ON gitlab_mr_review(status);
+
+  CREATE TABLE IF NOT EXISTS scheduled_automation (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL,
+    schedule_type TEXT NOT NULL,
+    cron_expression TEXT,
+    interval_seconds INTEGER,
+    fixed_time TEXT,
+    timezone TEXT NOT NULL DEFAULT 'UTC',
+    retry_policy TEXT,
+    timeout_seconds INTEGER,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    next_run_at INTEGER,
+    last_run_at INTEGER,
+    total_runs INTEGER NOT NULL DEFAULT 0,
+    successful_runs INTEGER NOT NULL DEFAULT 0,
+    failed_runs INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_scheduled_automation_automation ON scheduled_automation(automation_id);
+  CREATE INDEX IF NOT EXISTS idx_scheduled_automation_enabled ON scheduled_automation(enabled);
+  CREATE INDEX IF NOT EXISTS idx_scheduled_automation_next_run ON scheduled_automation(next_run_at);
+
+  CREATE TABLE IF NOT EXISTS scheduled_run (
+    id TEXT PRIMARY KEY,
+    scheduled_automation_id TEXT NOT NULL,
+    scheduled_for INTEGER NOT NULL,
+    started_at INTEGER,
+    completed_at INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending',
+    ticket_id TEXT,
+    result_summary TEXT,
+    cost REAL,
+    error_message TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    previous_run_id TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_scheduled_run_automation ON scheduled_run(scheduled_automation_id);
+  CREATE INDEX IF NOT EXISTS idx_scheduled_run_status ON scheduled_run(status);
+  CREATE INDEX IF NOT EXISTS idx_scheduled_run_scheduled ON scheduled_run(scheduled_for);
   `);
   // 增量补列(老库无迁移链,⚠ 不可移植点):列已存在即忽略——结构真相源仍是 schema.ts。
   for (const alter of [

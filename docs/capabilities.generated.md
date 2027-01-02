@@ -202,6 +202,8 @@
 | `report` | `report` | `id`, `automation_id`, `ticket_id`, `title`, `summary`, `details`, `artifacts`, `target_type`, `target_id`, `status`, `sent_at`, `read_at`, `error_message`, `created_at` |
 | `gitlab_mr_tracking` | `gitlabMrTracking` | `id`, `project_id`, `mr_iid`, `mr_url`, `last_processed_commit_sha`, `last_processed_at`, `status`, `automation_id`, `primary_ticket_id`, `employee_id`, `total_commits_processed`, `total_reviews_generated`, `total_issues_found`, `created_at`, `updated_at` |
 | `gitlab_mr_review` | `gitlabMrReview` | `id`, `tracking_id`, `commit_sha`, `commit_message`, `author`, `review_type`, `findings`, `summary`, `risk_level`, `actions_taken`, `status`, `error_message`, `created_at` |
+| `scheduled_automation` | `scheduledAutomation` | `id`, `automation_id`, `schedule_type`, `cron_expression`, `interval_seconds`, `fixed_time`, `timezone`, `retry_policy`, `timeout_seconds`, `enabled`, `next_run_at`, `last_run_at`, `total_runs`, `successful_runs`, `failed_runs`, `created_at`, `created_by`, `updated_at` |
+| `scheduled_run` | `scheduledRun` | `id`, `scheduled_automation_id`, `scheduled_for`, `started_at`, `completed_at`, `status`, `ticket_id`, `result_summary`, `cost`, `error_message`, `retry_count`, `previous_run_id`, `created_at` |
 
 <a id="mcp-tools"></a>
 ## MCP HTTP 单面登记工具
@@ -396,6 +398,7 @@
 - `tools/scene-budget-test.mjs`
 - `tools/scene-chain-test.mjs`
 - `tools/scene-dispatch-test.mjs`
+- `tools/scheduled-automation-test.mjs`
 - `tools/secret-redaction-test.mjs`
 - `tools/secrets-test.mjs`
 - `tools/selfdev-test.mjs`

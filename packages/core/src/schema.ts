@@ -881,3 +881,78 @@ export const gitlabMrReview = sqliteTable(
     index("idx_gitlab_mr_review_status").on(t.status),
   ],
 );
+
+// ---- Phase 2: Scheduled Automation (issue #379) ----
+
+export const scheduledAutomation = sqliteTable(
+  "scheduled_automation",
+  {
+    id: text().primaryKey(),
+    automation_id: text().notNull(),
+
+    // Schedule configuration
+    schedule_type: text().notNull(), // "cron" | "interval" | "fixed_time"
+    cron_expression: text(), // Cron expression (if cron type)
+    interval_seconds: integer(), // Interval in seconds (if interval type)
+    fixed_time: text(), // Fixed time HH:MM (if fixed_time type)
+    timezone: text().notNull().default("UTC"), // Timezone
+
+    // Execution configuration
+    retry_policy: text(), // JSON: retry policy
+    timeout_seconds: integer(),
+
+    // Status
+    enabled: integer().notNull().default(0),
+    next_run_at: integer(), // Next run time
+    last_run_at: integer(),
+
+    // Statistics
+    total_runs: integer().notNull().default(0),
+    successful_runs: integer().notNull().default(0),
+    failed_runs: integer().notNull().default(0),
+
+    created_at: integer().notNull(),
+    created_by: text().notNull(),
+    updated_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_scheduled_automation_automation").on(t.automation_id),
+    index("idx_scheduled_automation_enabled").on(t.enabled),
+    index("idx_scheduled_automation_next_run").on(t.next_run_at),
+  ],
+);
+
+export const scheduledRun = sqliteTable(
+  "scheduled_run",
+  {
+    id: text().primaryKey(),
+    scheduled_automation_id: text().notNull(),
+
+    // Execution information
+    scheduled_for: integer().notNull(), // Scheduled execution time
+    started_at: integer(),
+    completed_at: integer(),
+
+    // Status
+    status: text().notNull().default("pending"), // "pending" | "running" | "completed" | "failed" | "skipped"
+
+    // Result
+    ticket_id: text(), // Created Ticket
+    result_summary: text(),
+    cost: real(),
+
+    // Error information
+    error_message: text(),
+    retry_count: integer().notNull().default(0),
+
+    // Context passing
+    previous_run_id: text(), // Previous run ID (for context passing)
+
+    created_at: integer().notNull(),
+  },
+  (t) => [
+    index("idx_scheduled_run_automation").on(t.scheduled_automation_id),
+    index("idx_scheduled_run_status").on(t.status),
+    index("idx_scheduled_run_scheduled").on(t.scheduled_for),
+  ],
+);
