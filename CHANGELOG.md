@@ -693,3 +693,8 @@
 
 ### 变更(issues)
 - #350 fix(cli): OpenAPI spec /v1/admin/employee/export 声明 GET 但路由实为 POST
+
+## [0.9.18] - 2027-01-02
+
+### 变更(issues)
+- #351 feat(cli): employee CLI 补齐 list/show/install/upgrade/rollback/uninstall 命令
