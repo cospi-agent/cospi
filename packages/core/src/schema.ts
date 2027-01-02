@@ -1,6 +1,7 @@
 // 数据面 schema(drizzle,issue ORM 对接):列名保持 snake_case = 现 SQL 行形状零漂移。
 // 唯一真相源:换底层库(如 PostgreSQL)时由本文件重生成 DDL;散落的 PRAGMA/FTS5/事务括号除外(db.ts 注释标为不可移植点)。
 import { sqliteTable, text, integer, real, uniqueIndex, index, primaryKey } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
 
 export const triggerMsg = sqliteTable("trigger_msg", {
   id: text().primaryKey(),
@@ -1107,3 +1108,97 @@ export const meshDelegationRun = sqliteTable(
     index("idx_mesh_delegation_run_status").on(t.status),
   ],
 );
+
+// Issue #396: Identity Trust & Pairing System
+// 统一身份认证:ExternalIdentity/IdentityMapping/ChannelTrust/PairingSession/Device
+
+
+/** 外部身份(enterprise IM open_id / chat-app user_id / community-app id 等) */
+export const externalIdentity = sqliteTable("external_identity", {
+  id: text("id").primaryKey(),
+  provider: text("provider").notNull(), // identity provider id(enterprise-im/chat-app/community-app/…)
+  subject: text("subject").notNull(), // 平台内唯一 id(open_id/user_id/…)
+  tenant: text("tenant"), // 多租户场景(飞书 tenant_key / Slack team_id)
+  displayName: text("display_name"),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+});
+
+/** 外部身份 → COSPI Principal 映射(与 ChannelTrust 分开:信任来源 ≠ 自动创建用户) */
+export const identityMapping = sqliteTable("identity_mapping", {
+  id: text("id").primaryKey(),
+  externalIdentityId: text("external_identity_id").notNull().references(() => externalIdentity.id),
+  principalId: text("principal_id").notNull(), // COSPI Principal(user/employee/service)
+  mappingType: text("mapping_type").notNull(), // pairing / trusted_channel / manual / admin_bind
+  trustedChannelId: text("trusted_channel_id"), // 经哪个 trusted channel 映射
+  status: text("status").notNull().default("active"), // active / revoked / pending
+  createdBy: text("created_by"), // 谁创建的映射(user_id / admin)
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  revokedAt: text("revoked_at"),
+});
+
+/** Channel 信任配置(信任哪个身份来源,不是信任任意 user_id) */
+export const channelTrust = sqliteTable("channel_trust", {
+  id: text("id").primaryKey(),
+  channelId: text("channel_id").notNull(), // channel plugin id
+  issuer: text("issuer").notNull(), // 身份声明来源标识(enterprise-im / chat-app-bot)
+  identityField: text("identity_field").notNull(), // 从消息提取身份的字段(open_id / from.id)
+  trustEnabled: integer("trust_enabled", { mode: "boolean" }).notNull().default(false),
+  mappingStrategy: text("mapping_strategy").notNull().default("pre_registered"), // pre_registered / auto_create / reject
+  unknownUserPolicy: text("unknown_user_policy").notNull().default("reject"), // reject / prompt_pairing / anonymous
+  signatureVerified: integer("signature_verified", { mode: "boolean" }).notNull().default(false), // webhook 签名已验证
+  replayProtection: integer("replay_protection", { mode: "boolean" }).notNull().default(false), // 时间戳+nonce 防重放
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+});
+
+/** 配对会话(一次性、短时、限流) */
+export const pairingSession = sqliteTable("pairing_session", {
+  id: text("id").primaryKey(),
+  code: text("code").notNull().unique(), // 8XK-29PQ 格式,不可预测
+  principalId: text("principal_id").notNull(), // 发起配对的目标用户
+  channelId: text("channel_id"), // 预期 Channel(可选,Panel 发起时用户还没在 IM 输入)
+  status: text("status").notNull().default("pending"), // pending / confirmed / expired / revoked
+  expiresAt: text("expires_at").notNull(), // 短时有效(5-15 分钟)
+  usedAt: text("used_at"), // 单次使用
+  confirmedAt: text("confirmed_at"), // Panel 最终确认时间
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+});
+
+/** 已配对设备(Channel Account Pairing ≠ Device Pairing,数据模型区分) */
+export const device = sqliteTable("device", {
+  id: text("id").primaryKey(),
+  principalId: text("principal_id").notNull(),
+  deviceType: text("device_type").notNull(), // channel_account / desktop / mobile / cli
+  deviceName: text("device_name"),
+  channelTrustId: text("channel_trust_id"), // 若为 channel_account,关联的信任配置
+  status: text("status").notNull().default("active"), // active / disabled / revoked
+  lastSeenAt: text("last_seen_at"),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+});
+
+/** 设备认证凭证(Device Credential,独立于 Channel Bot Token) */
+export const deviceCredential = sqliteTable("device_credential", {
+  id: text("id").primaryKey(),
+  deviceId: text("device_id").notNull().references(() => device.id),
+  credentialType: text("credential_type").notNull(), // api_key / oauth_token / certificate
+  credentialRef: text("credential_ref").notNull(), // secret:// 引用,不内联明文
+  scopes: text("scopes"), // JSON array: ["chat", "calendar.read"]
+  expiresAt: text("expires_at"),
+  revokedAt: text("revoked_at"),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+});
+
+/** 认证会话(当前请求的认证上下文,短期,不永久存储) */
+export const authenticationSession = sqliteTable("authentication_session", {
+  id: text("id").primaryKey(),
+  principalId: text("principal_id").notNull(),
+  authenticationMethod: text("authentication_method").notNull(), // anonymous / pairing / trusted_channel / device_credential
+  channelId: text("channel_id"),
+  externalIdentityId: text("external_identity_id"),
+  channelTrustId: text("trusted_channel_id"),
+  deviceId: text("device_id"),
+  context: text("context"), // JSON: {user_id, workspace_id, channel_id, task_id}
+  expiresAt: text("expires_at"),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+});

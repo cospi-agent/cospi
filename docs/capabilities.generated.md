@@ -208,6 +208,13 @@
 | `followup_check` | `followupCheck` | `id`, `followup_id`, `checked_at`, `result`, `status_changed`, `actions_taken`, `should_continue`, `next_check_at`, `created_at` |
 | `mesh_automation` | `meshAutomation` | `id`, `automation_id`, `source_node_id`, `target_node_id`, `delegation_policy`, `routing_rules`, `enabled`, `total_delegations`, `successful_delegations`, `failed_delegations`, `created_at`, `created_by`, `updated_at` |
 | `mesh_delegation_run` | `meshDelegationRun` | `id`, `mesh_automation_id`, `event_id`, `source_ticket_id`, `target_ticket_id`, `source_employee_id`, `target_employee_id`, `status`, `result_artifacts`, `result_summary`, `cost`, `duration_seconds`, `error_message`, `created_at`, `completed_at` |
+| `external_identity` | `externalIdentity` | `id`, `provider`, `subject`, `tenant`, `display_name`, `created_at`, `updated_at` |
+| `identity_mapping` | `identityMapping` | `id`, `external_identity_id`, `principal_id`, `mapping_type`, `trusted_channel_id`, `status`, `created_by`, `created_at`, `revoked_at` |
+| `channel_trust` | `channelTrust` | `id`, `channel_id`, `issuer`, `identity_field`, `trust_enabled`, `mapping_strategy`, `unknown_user_policy`, `signature_verified`, `replay_protection`, `created_at`, `updated_at` |
+| `pairing_session` | `pairingSession` | `id`, `code`, `principal_id`, `channel_id`, `status`, `expires_at`, `used_at`, `confirmed_at`, `created_at` |
+| `device` | `device` | `id`, `principal_id`, `device_type`, `device_name`, `channel_trust_id`, `status`, `last_seen_at`, `created_at` |
+| `device_credential` | `deviceCredential` | `id`, `device_id`, `credential_type`, `credential_ref`, `scopes`, `expires_at`, `revoked_at`, `created_at` |
+| `authentication_session` | `authenticationSession` | `id`, `principal_id`, `authentication_method`, `channel_id`, `external_identity_id`, `trusted_channel_id`, `device_id`, `context`, `expires_at`, `created_at` |
 
 <a id="mcp-tools"></a>
 ## MCP HTTP 单面登记工具
@@ -330,6 +337,7 @@
 - `tools/hooks-test.mjs`
 - `tools/host-config-test.mjs`
 - `tools/identity-test.mjs`
+- `tools/identity-trust-test.mjs`
 - `tools/inbox-test.mjs`
 - `tools/isolation-test.mjs`
 - `tools/knowledge-test.mjs`
